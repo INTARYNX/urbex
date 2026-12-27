@@ -25,8 +25,38 @@ const CHAMPS_FIXES: &[&str] = &["_time", "_raw", "index", "host", "source", "sou
 
 /// Commandes SPL acceptees en tete de pipeline.
 const COMMANDES_SPL: &[&str] = &[
-    "search", "where", "fields", "rename", "eval", "stats", "sort", "head", "tail", "regex",
-    "dedup", "table", "fillnull",
+    "search",
+    "where",
+    "fields",
+    "rename",
+    "eval",
+    "stats",
+    "sort",
+    "head",
+    "tail",
+    "regex",
+    "rex",
+    "dedup",
+    "table",
+    "fillnull",
+    "lookup",
+    "inputlookup",
+    "outputlookup",
+    "tstats",
+    "datamodel",
+    "tags",
+    "top",
+    "rare",
+    "chart",
+    "makeresults",
+    "eventstats",
+    "streamstats",
+    "spath",
+    "transaction",
+    "append",
+    "union",
+    "multisearch",
+    "join",
 ];
 
 /// Le moteur d'index, ouvert une fois pour toute la duree du serveur.
@@ -35,6 +65,12 @@ pub struct Engine {
     store: IndexStore,
     /// Instant de demarrage du serveur.
     demarre_a: DateTime<Utc>,
+    /// Data models declares.
+    models: urbex_core::datamodel::DataModelRegistry,
+    /// Tags declares.
+    tags: urbex_core::datamodel::TagStore,
+    /// Recherches sauvegardees.
+    recherches: Vec<urbex_core::saved::SavedSearch>,
 }
 
 impl Engine {
@@ -58,10 +94,67 @@ impl Engine {
                 .ensure_index(&cfg.name)
                 .with_context(|| format!("creation de l'index {}", cfg.name))?;
         }
+        // Les recherches sauvegardees sont lues sur disque ; leur absence
+        // n est pas une erreur.
+        let recherches =
+            match urbex_core::saved::SavedSearchStore::open(data.join("saved-searches.json")) {
+                Ok(magasin) => magasin.list().into_iter().cloned().collect(),
+                Err(_) => Vec::new(),
+            };
         Ok(Engine {
             store,
             demarre_a: Utc::now(),
+            models: settings.data_models.clone(),
+            tags: settings.tags.clone(),
+            recherches,
         })
+    }
+
+    /// Data models declares.
+    pub fn lister_datamodels(&self) -> Value {
+        let mut liste = Vec::new();
+        for nom in self.models.names() {
+            if let Some(modele) = self.models.get(&nom) {
+                liste.push(json!({
+                    "nom": modele.name,
+                    "description": modele.description,
+                    "recherche": modele.search,
+                    "champs": modele.fields.iter().map(|f| f.name.clone()).collect::<Vec<String>>(),
+                    "tags": modele.tags,
+                }));
+            }
+        }
+        json!({ "nombre": liste.len(), "datamodels": liste })
+    }
+
+    /// Tags declares.
+    pub fn lister_tags(&self) -> Value {
+        let mut evenement = Vec::new();
+        for (tag, champs) in &self.tags.eventtype {
+            evenement.push(json!({ "tag": tag, "type": "eventtype", "champs": champs }));
+        }
+        for (tag, types) in &self.tags.sourcetype {
+            evenement.push(json!({ "tag": tag, "type": "sourcetype", "champs": types }));
+        }
+        json!({ "nombre": evenement.len(), "tags": evenement })
+    }
+
+    /// Recherches sauvegardees.
+    pub fn lister_recherches(&self) -> Value {
+        let liste: Vec<Value> = self
+            .recherches
+            .iter()
+            .map(|r| {
+                json!({
+                    "nom": r.name,
+                    "recherche": r.search,
+                    "description": r.description,
+                    "cron": r.cron,
+                    "active": r.enabled,
+                })
+            })
+            .collect();
+        json!({ "nombre": liste.len(), "recherches": liste })
     }
 
     /// Nombre d'index ouverts.
@@ -233,6 +326,49 @@ mod tests {
         assert!(est_pipeline("| head 10"));
         assert!(!est_pipeline("erreur"));
         assert!(!est_pipeline(""));
+    }
+
+    #[test]
+    fn les_inventaires_sont_disponibles() {
+        let dossier = crate::testutil::dossier_temporaire("inventaire");
+        let data = dossier.join("data");
+        let etc = dossier.join("etc");
+        let defauts = etc.join("system/default");
+        std::fs::create_dir_all(&defauts).expect("dossier de configuration");
+        std::fs::write(
+            defauts.join("datamodels.conf"),
+            "[Web]\nsearch = search index=main\n\n[Web.fields]\nuri = uri\n",
+        )
+        .expect("datamodels.conf");
+        std::fs::write(defauts.join("tags.conf"), "[eventtype]\nweb_access = uri\n")
+            .expect("tags.conf");
+        let engine = Engine::open(&data, &etc).expect("ouverture du moteur");
+
+        let modeles = engine.lister_datamodels();
+        let liste = modeles
+            .get("datamodels")
+            .and_then(|v| v.as_array())
+            .expect("liste des data models");
+        assert_eq!(liste.len(), 1);
+        assert_eq!(liste[0].get("nom").and_then(|v| v.as_str()), Some("Web"));
+
+        let tags = engine.lister_tags();
+        let liste = tags
+            .get("tags")
+            .and_then(|v| v.as_array())
+            .expect("liste des tags");
+        assert_eq!(liste.len(), 1);
+        assert_eq!(
+            liste[0].get("tag").and_then(|v| v.as_str()),
+            Some("web_access")
+        );
+
+        let recherches = engine.lister_recherches();
+        assert!(recherches
+            .get("recherches")
+            .and_then(|v| v.as_array())
+            .is_some());
+        let _ = std::fs::remove_dir_all(&dossier);
     }
 
     #[test]

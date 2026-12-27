@@ -16,6 +16,12 @@ pub const OUTIL_INDEX: &str = "urbex_list_indexes";
 pub const OUTIL_INFOS: &str = "urbex_server_info";
 /// Inventaire des champs disponibles.
 pub const OUTIL_CHAMPS: &str = "urbex_fields";
+/// Inventaire des data models.
+pub const OUTIL_DATAMODELS: &str = "urbex_datamodels";
+/// Inventaire des tags.
+pub const OUTIL_TAGS: &str = "urbex_tags";
+/// Inventaire des recherches sauvegardees.
+pub const OUTIL_RECHERCHES: &str = "urbex_saved_searches";
 
 /// Description des outils : nom, description et schema des parametres.
 pub fn catalogue() -> Vec<Value> {
@@ -68,6 +74,33 @@ pub fn catalogue() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": OUTIL_DATAMODELS,
+            "description": "Liste les data models declares, avec leur recherche de base et leurs champs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": OUTIL_TAGS,
+            "description": "Liste les tags declares (par evenement et par sourcetype) et les champs qui les declenchent.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": OUTIL_RECHERCHES,
+            "description": "Liste les recherches sauvegardees, avec leur requete SPL et leur planification cron.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -97,6 +130,9 @@ pub fn executer(engine: &Engine, nom: &str, arguments: &Value) -> Result<Value, 
         OUTIL_INDEX => Ok(contenu(&json_texte(&engine.lister_index()), false)),
         OUTIL_INFOS => Ok(contenu(&json_texte(&engine.infos_serveur()), false)),
         OUTIL_CHAMPS => Ok(contenu(&json_texte(&engine.lister_champs()), false)),
+        OUTIL_DATAMODELS => Ok(contenu(&json_texte(&engine.lister_datamodels()), false)),
+        OUTIL_TAGS => Ok(contenu(&json_texte(&engine.lister_tags()), false)),
+        OUTIL_RECHERCHES => Ok(contenu(&json_texte(&engine.lister_recherches()), false)),
         _ => Err(ErreurRpc::new(
             ERREUR_PARAMETRES,
             format!("outil inconnu : {nom}"),
@@ -165,6 +201,9 @@ mod tests {
         assert!(noms.contains(&OUTIL_INDEX));
         assert!(noms.contains(&OUTIL_INFOS));
         assert!(noms.contains(&OUTIL_CHAMPS));
+        assert!(noms.contains(&OUTIL_DATAMODELS));
+        assert!(noms.contains(&OUTIL_TAGS));
+        assert!(noms.contains(&OUTIL_RECHERCHES));
         for outil in &catalogue {
             assert!(
                 outil.get("description").and_then(|v| v.as_str()).is_some(),

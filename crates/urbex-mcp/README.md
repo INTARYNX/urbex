@@ -30,6 +30,9 @@ fermeture de stdin. Il ne modifie jamais les donnees : il ne fait que lire.
 | `urbex_list_indexes` | aucun | Index ouverts, nombre de buckets et nombre d'evenements. |
 | `urbex_server_info` | aucun | Version du moteur, nombre d'index, instant de demarrage. |
 | `urbex_fields` | aucun | Champs disponibles : metadonnees indexees et champs extraits. |
+| `urbex_datamodels` | aucun | Data models declares, avec leur recherche de base et leurs champs. |
+| `urbex_tags` | aucun | Tags declares (par evenement et par sourcetype) et champs declencheurs. |
+| `urbex_saved_searches` | aucun | Recherches sauvegardees, requete SPL et planification cron. |
 
 `urbex_search` attend une requete SPL (`search erreur | stats count by host`) ;
 une suite de mots simples est traitee comme une recherche plein texte.

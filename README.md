@@ -238,7 +238,8 @@ Le serveur MCP expose la recherche a un client MCP ou a un assistant :
 ```
 
 Outils : `urbex_search`, `urbex_list_indexes`, `urbex_server_info`,
-`urbex_fields`. Le detail est dans
+`urbex_fields`, `urbex_datamodels`, `urbex_tags`, `urbex_saved_searches`. Le
+detail est dans
 [crates/urbex-mcp/README.md](crates/urbex-mcp/README.md).
 
 ## Divergences assumees
