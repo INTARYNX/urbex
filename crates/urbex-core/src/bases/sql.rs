@@ -1,27 +1,24 @@
 //! Requete SQL en construction. Le texte de l'utilisateur en est la source ;
 //! les conditions et les calculs s'y ajoutent autour, sans le modifier.
 
-use super::{Classe, Colonne};
+use super::dialecte::Dialecte;
+use super::{Base, Colonne};
+use anyhow::Result;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Source {
     texte: String,
+    pub dialecte: &'static dyn Dialecte,
     pub colonnes: Vec<Colonne>,
     conditions: Vec<String>,
-}
-
-/// Nom entre guillemets.
-pub fn nom(s: &str) -> String {
-    format!("\"{}\"", s.replace('"', "\"\""))
-}
-
-/// Texte entre apostrophes. Le caractere nul n'existe pas dans PostgreSQL.
-pub fn litteral(s: &str) -> String {
-    format!("'{}'", s.replace('\0', "").replace('\'', "''"))
+    /// La requete trie ses lignes, et la base oublierait cet ordre.
+    pub triee: bool,
+    /// Deja bornee : elle ne peut plus l'etre en la completant.
+    bornee: bool,
 }
 
 /// Remplace chaque `?` hors des textes, des noms et des commentaires.
-pub fn parametres(sql: &str, valeurs: &[String]) -> Option<String> {
+pub fn parametres(sql: &str, valeurs: &[String], d: &dyn Dialecte) -> Option<String> {
     let mut valeurs = valeurs.iter();
     let mut out = String::new();
     let mut r = sql;
@@ -33,7 +30,7 @@ pub fn parametres(sql: &str, valeurs: &[String]) -> Option<String> {
             '-' if r.starts_with("--") => fin("\n", 2),
             '/' if r.starts_with("/*") => fin("*/", 2),
             '?' => {
-                out += &litteral(valeurs.next()?);
+                out += &d.litteral(valeurs.next()?);
                 r = &r[1..];
                 continue;
             }
@@ -47,25 +44,52 @@ pub fn parametres(sql: &str, valeurs: &[String]) -> Option<String> {
 }
 
 impl Source {
-    pub fn new(texte: &str, colonnes: Vec<Colonne>) -> Source {
-        Source {
-            texte: texte.trim().trim_end_matches(';').trim_end().to_string(),
-            colonnes,
+    /// Decrit la requete de l'utilisateur.
+    pub fn new(texte: &str, base: &mut dyn Base) -> Result<Source> {
+        let texte = texte.trim().trim_end_matches(';').trim_end().to_string();
+        let dialecte = base.dialecte();
+        let mots = texte.to_lowercase();
+        let mots: Vec<&str> = mots.split_whitespace().collect();
+        let trie = mots.windows(2).any(|m| m == ["order", "by"]);
+        Ok(Source {
+            colonnes: base.decrire(&texte)?,
+            triee: trie && dialecte.perd_l_ordre(),
+            texte,
+            dialecte,
             conditions: Vec::new(),
-        }
+            bornee: false,
+        })
     }
 
     /// Vrai si chaque colonne se designe sans ambiguite.
-    pub fn traduisible(&self) -> bool {
+    pub fn colonnes_distinctes(&self) -> bool {
         let mut noms: Vec<&str> = self.colonnes.iter().map(|c| c.nom.as_str()).collect();
         noms.sort_unstable();
         noms.windows(2).all(|p| p[0] != p[1]) && noms.iter().all(|n| !n.is_empty())
     }
 
-    /// Classe d'une colonne ; `None` si la requete ne la rend pas.
-    pub fn classe(&self, champ: &str) -> Option<Classe> {
-        let c = self.colonnes.iter().find(|c| c.nom == champ)?;
-        Some(c.classe)
+    /// Met la requete sous une forme que d'autres peuvent entourer. Faux si
+    /// la base n'en accepte aucune.
+    pub fn entourer(&mut self, base: &mut dyn Base) -> bool {
+        if !self.colonnes_distinctes() {
+            return false;
+        }
+        let formes = self.dialecte.sources(&self.texte);
+        if formes.is_empty() || self.bornee {
+            return true;
+        }
+        for f in formes {
+            if base.decrire(&format!("SELECT * FROM ({f}\n) AS q")).is_ok() {
+                self.texte = f;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Une colonne ; `None` si la requete ne la rend pas.
+    pub fn colonne(&self, champ: &str) -> Option<&Colonne> {
+        self.colonnes.iter().find(|c| c.nom == champ)
     }
 
     pub fn filtrer(&mut self, condition: String) {
@@ -73,20 +97,33 @@ impl Source {
     }
 
     /// Ne garde que les `n` premieres lignes ; les conditions suivantes ne
-    /// portent que sur elles.
-    pub fn limiter(&mut self, n: usize) {
-        self.texte = self.choisir("*", &format!(" LIMIT {n}"));
-        self.conditions.clear();
+    /// portent que sur elles. Faux si la base ne saurait plus lesquelles.
+    pub fn limiter(&mut self, n: usize) -> bool {
+        if self.triee {
+            if self.bornee || !self.conditions.is_empty() || n == 0 {
+                return false;
+            }
+            self.texte = self.dialecte.premieres_triees(&self.texte, n);
+            self.bornee = true;
+        } else {
+            self.texte = self.dialecte.premieres(&self.de(), n);
+            self.conditions.clear();
+        }
+        true
+    }
+
+    fn de(&self) -> String {
+        // Le saut de ligne ferme un commentaire final.
+        let mut s = format!("({}\n) AS q", self.texte);
+        if !self.conditions.is_empty() {
+            s += &format!(" WHERE {}", self.conditions.join(" AND "));
+        }
+        s
     }
 
     /// `SELECT <choix>` sur les lignes retenues ; `suite` : `GROUP BY`.
     pub fn choisir(&self, choix: &str, suite: &str) -> String {
-        // Le saut de ligne ferme un commentaire final.
-        let mut s = format!("SELECT {choix} FROM ({}\n) AS q", self.texte);
-        if !self.conditions.is_empty() {
-            s += &format!(" WHERE {}", self.conditions.join(" AND "));
-        }
-        s + suite
+        format!("SELECT {choix} FROM {}{suite}", self.de())
     }
 
     /// Requete qui rend les lignes retenues.

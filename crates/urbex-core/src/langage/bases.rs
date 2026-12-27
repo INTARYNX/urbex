@@ -13,7 +13,8 @@ use super::recherche::{self, R};
 use super::temps::Unite;
 use super::valeur::{Ligne, Nb, Val};
 use super::{crochets, mots, Moteur, Options, Tab};
-use crate::bases::sql::{litteral, nom as entre, parametres, Source};
+use crate::bases::dialecte::{Cle as Groupe, Mesure};
+use crate::bases::sql::{parametres, Source};
 use crate::bases::{Base, Classe, Rangee};
 use crate::kvstore::KvTable;
 use anyhow::{anyhow, bail, Result};
@@ -22,52 +23,6 @@ use std::collections::BTreeSet;
 /// Lignes rendues sans `maxrows`, comme DB Connect.
 const MAX_LIGNES: usize = 100_000;
 const DELAI: usize = 600;
-
-/// Texte d'une colonne, tel qu'urbex le lit ; une valeur vide y est absente.
-fn texte(s: &Source, champ: &str) -> Option<String> {
-    Some(match s.classe(champ) {
-        None => "NULL::text".into(),
-        Some(Classe::Texte) => format!("nullif({}::text, '')", entre(champ)),
-        Some(Classe::Autre) => return None,
-        Some(_) => format!("{}::text", entre(champ)),
-    })
-}
-
-fn numerique(c: Classe) -> bool {
-    matches!(
-        c,
-        Classe::Entier | Classe::Decimal | Classe::Double | Classe::Simple
-    )
-}
-
-/// Le nombre tel que la base le compare a un nombre ecrit.
-fn valeur(champ: &str, c: Classe) -> String {
-    match c {
-        // 0.1 sur 4 octets n'est pas 0.1 : urbex compare son ecriture.
-        Classe::Simple => format!("{}::text::float8", entre(champ)),
-        _ => entre(champ),
-    }
-}
-
-/// Ecriture SQL d'un nombre. Un entier garde tous ses chiffres.
-fn nombre(n: &Nb) -> String {
-    let brut = n.txt.as_deref().unwrap_or_default();
-    let corps = brut.strip_prefix('-').unwrap_or(brut);
-    if !corps.is_empty() && corps.bytes().all(|c| c.is_ascii_digit()) {
-        brut.to_string()
-    } else {
-        n.court()
-    }
-}
-
-/// Vrai si la colonne porte un nombre fini.
-fn fini(colonne: &str, c: Classe) -> String {
-    if c == Classe::Decimal {
-        // Sans convertir en texte : l'echelle de `NaN` et de l'infini est nulle.
-        return format!("scale({colonne}) IS NOT NULL");
-    }
-    format!("{colonne}::text NOT IN ('NaN', 'Infinity', '-Infinity')")
-}
 
 fn operateur(op: &str) -> Option<&'static str> {
     Some(match op {
@@ -81,66 +36,35 @@ fn operateur(op: &str) -> Option<&'static str> {
     })
 }
 
-/// Comparaison d'une date a un texte : celle des textes. `>=` et `<` a un jour
-/// entier valent autant sur la date elle-meme, ou un index peut servir.
-fn comparer_date(champ: &str, op: &str, v: &str) -> String {
-    let jour = v.len() == 10 && chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d").is_ok();
-    if jour && matches!(op, ">=" | "<") {
-        return format!("{} {op} {}", entre(champ), litteral(v));
-    }
-    format!("{}::text COLLATE \"C\" {op} {}", entre(champ), litteral(v))
-}
-
 /// `champ op valeur` dans la langue de `search`.
 fn terme(s: &Source, champ: &str, op: &str, v: &str) -> Option<String> {
     if champ == "tag" || champ.starts_with("tag::") {
         return None;
     }
-    let Some(c) = s.classe(champ) else {
+    let d = s.dialecte;
+    let Some(c) = s.colonne(champ) else {
         // Un champ absent ne verifie aucune comparaison, meme `!=`.
-        return Some("FALSE".into());
+        return Some(d.faux().into());
     };
-    if c == Classe::Autre {
+    if c.classe == Classe::Autre {
         return None;
     }
-    let present = || Some(format!("{} IS NOT NULL", texte(s, champ)?));
     if v == "*" && op == "=" {
-        return present();
+        return d.presente(c);
     }
     let o = operateur(op)?;
     if let Some(n) = Nb::lire(v) {
-        return numerique(c).then(|| format!("{} {o} {}", valeur(champ, c), nombre(&n)));
+        return d.nombre(c, o, &n, false).filter(|_| c.classe.numerique());
     }
     // Hors ASCII, la base peut changer la casse autrement qu'urbex.
     if v.is_empty() || !v.is_ascii() || (v.contains('/') && cidr(v, "0.0.0.0").is_some()) {
         return None;
     }
     let bas = v.to_ascii_lowercase();
-    if v.contains('*') {
-        let motif = bas
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-            .replace('*', "%");
-        let non = match op {
-            "=" => "",
-            "!=" => "NOT ",
-            _ => return None,
-        };
-        return Some(format!(
-            "lower({} COLLATE \"C\") {non}LIKE {}",
-            texte(s, champ)?,
-            litteral(&motif)
-        ));
-    }
-    match (c, op) {
-        (Classe::Date, _) => Some(comparer_date(champ, o, &bas)),
-        (Classe::Texte | Classe::Booleen, "=" | "!=") => Some(format!(
-            "lower({} COLLATE \"C\") {o} {}",
-            texte(s, champ)?,
-            litteral(&bas)
-        )),
-        _ => None,
+    match (v.contains('*'), op) {
+        (true, "=" | "!=") => d.motif(c, op == "=", &bas),
+        (true, _) => None,
+        _ => d.sans_casse(c, o, &bas),
     }
 }
 
@@ -156,13 +80,13 @@ fn condition(s: &Source, r: &R) -> Option<String> {
             .collect::<Option<Vec<_>>>()
     };
     Some(match r {
-        R::Tout => "TRUE".into(),
-        R::Et(l) if l.is_empty() => "TRUE".into(),
-        R::Ou(l) if l.is_empty() => "FALSE".into(),
+        R::Tout => s.dialecte.vrai().into(),
+        R::Et(l) if l.is_empty() => s.dialecte.vrai().into(),
+        R::Ou(l) if l.is_empty() => s.dialecte.faux().into(),
         R::Et(l) => joindre(tous(l)?, " AND "),
         R::Ou(l) => joindre(tous(l)?, " OR "),
         // Une comparaison a une valeur absente est fausse, pas inconnue.
-        R::Non(r) => format!("({}) IS NOT TRUE", condition(s, r)?),
+        R::Non(r) => s.dialecte.non(&condition(s, r)?),
         R::Mot { .. } => return None,
         R::Champ { nom, op, val } => terme(s, nom, op, val)?,
     })
@@ -171,36 +95,14 @@ fn condition(s: &Source, r: &R) -> Option<String> {
 /// Condition de `where`.
 fn expression(s: &Source, e: &E) -> Option<String> {
     let comparer = |op: &str, champ: &str, v: &Val| -> Option<String> {
-        let c = s.classe(champ)?;
+        let c = s.colonne(champ)?;
         let o = operateur(op)?;
         match v {
             // Au-dela, un nombre de `where` a perdu des chiffres.
-            Val::Num(n) if numerique(c) && n.v.abs() < 9e15 => {
-                let t = format!("{} {o} {}", valeur(champ, c), nombre(n));
-                // `NaN` et l'infini, des textes pour urbex, ne se comparent
-                // pas a un nombre.
-                Some(if c == Classe::Entier || o == "=" {
-                    t
-                } else {
-                    format!("({t} AND {})", fini(&entre(champ), c))
-                })
+            Val::Num(n) if c.classe.numerique() && n.v.abs() < 9e15 => {
+                s.dialecte.nombre(c, o, n, true)
             }
-            Val::Txt(v) if c == Classe::Date => Some(comparer_date(champ, o, v)),
-            Val::Txt(v) if c == Classe::Texte && !v.is_empty() && op != "!=" => {
-                // Sans fonction autour de la colonne, un index peut servir.
-                let ordre = if o == "=" { "" } else { " COLLATE \"C\"" };
-                let colonne = if o == "=" {
-                    format!("{}::text", entre(champ))
-                } else {
-                    texte(s, champ)?
-                };
-                Some(format!("{colonne}{ordre} {o} {}", litteral(v)))
-            }
-            Val::Txt(v) if matches!(c, Classe::Texte | Classe::Booleen) => Some(format!(
-                "{} COLLATE \"C\" {o} {}",
-                texte(s, champ)?,
-                litteral(v)
-            )),
+            Val::Txt(v) if !c.classe.numerique() => s.dialecte.exacte(c, o, v),
             _ => None,
         }
     };
@@ -213,7 +115,7 @@ fn expression(s: &Source, e: &E) -> Option<String> {
         _ => None,
     };
     Some(match e {
-        E::Non(x) => format!("({}) IS NOT TRUE", expression(s, x)?),
+        E::Non(x) => s.dialecte.non(&expression(s, x)?),
         E::Bin("AND", a, b) => joindre(vec![expression(s, a)?, expression(s, b)?], " AND "),
         E::Bin("OR", a, b) => joindre(vec![expression(s, a)?, expression(s, b)?], " OR "),
         E::Bin(op, a, b) => match (&**a, &**b) {
@@ -240,8 +142,12 @@ fn expression(s: &Source, e: &E) -> Option<String> {
         }
         E::Appel(f, args) => match (f.as_str(), args.as_slice()) {
             ("isnull" | "isnotnull", [E::Champ(c)]) => {
-                let non = if f == "isnull" { "" } else { "NOT " };
-                format!("{} IS {non}NULL", texte(s, c)?)
+                let la = s.dialecte.presente(s.colonne(c)?)?;
+                if f == "isnull" {
+                    s.dialecte.non(&la)
+                } else {
+                    la
+                }
             }
             _ => return None,
         },
@@ -286,74 +192,72 @@ fn places(s: &Source, x: &mut Choix, f: F, arg: &Arg) -> Option<Places> {
         Arg::Champ(c) => c,
         _ => return None,
     };
-    let c = s.classe(champ);
-    let brut = entre(champ);
-    let present = match c {
-        None | Some(Classe::Texte) => texte(s, champ)?,
-        Some(_) => brut.clone(),
+    let Some(c) = s.colonne(champ) else {
+        // Champ absent : ni valeur ni nombre.
+        return connue(f).then(|| Places {
+            n: x.rang("0".into()),
+            ..Default::default()
+        });
     };
+    let mut rang = |m| Some(x.rang(s.dialecte.mesure(m, c)?));
     let mut p = Places {
-        n: x.rang(format!("count({present})")),
+        n: rang(Mesure::Compte)?,
         ..Default::default()
     };
-    match f {
-        F::Count => return Some(p),
-        F::Dc => {
-            let t = texte(s, champ)?;
-            p.distinctes = Some(x.rang(format!("count(DISTINCT {t})")));
-            return Some(p);
-        }
-        F::Sum
-        | F::Avg
-        | F::Min
-        | F::Max
-        | F::Range
-        | F::Stdev
-        | F::Stdevp
-        | F::Var
-        | F::Varp
-        | F::Sumsq
-        | F::Par(_) => {}
-        _ => return None,
+    if f == F::Count {
+        return Some(p);
     }
-    let c = match c {
-        // Champ absent : aucun nombre.
-        None => return Some(p),
-        Some(Classe::Date) if matches!(f, F::Min | F::Max) => {
-            let t = format!("{brut}::text COLLATE \"C\"");
-            p.bornes = Some((x.rang(format!("min({t})")), x.rang(format!("max({t})"))));
-            return Some(p);
-        }
-        Some(c) if numerique(c) => c,
-        _ => return None,
-    };
-    // `NaN` et l'infini sont des textes pour urbex : ils ne comptent pas.
-    let (v, filtre) = match c {
-        Classe::Entier => (format!("{brut}::numeric"), String::new()),
-        Classe::Decimal => (brut.clone(), format!(" FILTER (WHERE {})", fini(&brut, c))),
-        _ => (
-            format!("{brut}::text::numeric"),
-            format!(" FILTER (WHERE {})", fini(&brut, c)),
-        ),
-    };
-    p.nombres = Some(x.rang(format!("count({brut}){filtre}")));
-    p.decimales = (c != Classe::Entier).then(|| x.rang(format!("max(scale({v})){filtre}")));
-    match f {
-        F::Min | F::Max | F::Range => {
-            p.bornes = Some((
-                x.rang(format!("(min({brut}){filtre})::text")),
-                x.rang(format!("(max({brut}){filtre})::text")),
-            ));
-        }
-        F::Sumsq => p.carres = Some(x.rang(format!("sum({v} * {v}){filtre}"))),
-        F::Stdev | F::Stdevp | F::Var | F::Varp => {
-            p.variance = Some(x.rang(format!("var_pop({v}){filtre}")));
-            // Reunir deux groupes demande aussi leurs moyennes.
-            p.somme = Some(x.rang(format!("sum({v}){filtre}")));
-        }
-        _ => p.somme = Some(x.rang(format!("sum({v}){filtre}"))),
+    if f == F::Dc {
+        p.distinctes = Some(rang(Mesure::Distinctes)?);
+        return Some(p);
     }
+    let bornes = matches!(f, F::Min | F::Max | F::Range);
+    if matches!(c.classe, Classe::Date | Classe::Instant) && matches!(f, F::Min | F::Max) {
+        p.bornes = Some((rang(Mesure::Min)?, rang(Mesure::Max)?));
+        return Some(p);
+    }
+    if !connue(f) || !c.classe.numerique() {
+        return None;
+    }
+    p.nombres = Some(rang(Mesure::Nombres)?);
+    if bornes || f == F::Sum {
+        // Ces resultats prennent les decimales de leurs valeurs.
+        p.decimales = Some(rang(Mesure::Decimales)?);
+    }
+    if bornes {
+        p.bornes = Some((rang(Mesure::Min)?, rang(Mesure::Max)?));
+        return Some(p);
+    }
+    if f == F::Sumsq {
+        p.carres = Some(rang(Mesure::Carres)?);
+        return Some(p);
+    }
+    if !matches!(f, F::Sum | F::Avg | F::Par(_)) {
+        p.variance = Some(rang(Mesure::Variance)?);
+    }
+    // Reunir deux variances demande aussi leurs moyennes.
+    p.somme = Some(rang(Mesure::Somme)?);
     Some(p)
+}
+
+/// Agregats qu'une base peut calculer.
+fn connue(f: F) -> bool {
+    matches!(
+        f,
+        F::Count
+            | F::Dc
+            | F::Sum
+            | F::Avg
+            | F::Min
+            | F::Max
+            | F::Range
+            | F::Stdev
+            | F::Stdevp
+            | F::Var
+            | F::Varp
+            | F::Sumsq
+            | F::Par(_)
+    )
 }
 
 /// Un plan traduit, et comment en relire les lignes.
@@ -374,34 +278,49 @@ fn intervalle(u: Unite, n: f64) -> f64 {
     }
 }
 
+/// Cle de regroupement par un champ.
+fn groupe(s: &Source, champ: &str) -> Option<Groupe> {
+    let c = s.colonne(champ);
+    Some(Groupe {
+        sql: match c {
+            Some(c) => s.dialecte.cle(c)?,
+            None => s.dialecte.cle_absente().into(),
+        },
+        constante: c.is_none(),
+    })
+}
+
 fn traduire(s: &Source, plan: &Plan) -> Option<Traduit> {
     let mut x = Choix::default();
     let seul_releve = plan.aggs.is_empty();
     if plan.etendue.is_some() && !seul_releve {
         return None;
     }
-    let mut par: Vec<String> = Vec::new();
+    let mut par: Vec<Groupe> = Vec::new();
+    let groupe = |champ: &str| groupe(s, champ);
     match &plan.cle {
         _ if seul_releve => {}
         Cle::Champs(by) => {
             for c in by {
-                par.push(texte(s, c)?);
+                par.push(groupe(c)?);
             }
         }
         Cle::Case { x: axe, serie } => {
             match axe {
                 Axe::Aucun => {}
-                Axe::Champ(c) => par.push(texte(s, c)?),
+                Axe::Champ(c) => par.push(groupe(c)?),
                 Axe::Temps(pas) => {
-                    let c = s.classe("_time").filter(|c| numerique(*c))?;
+                    let c = s.colonne("_time").filter(|c| c.classe.numerique())?;
                     let p = intervalle(pas.unite, pas.n);
-                    let t = valeur("_time", c);
-                    par.push(format!("floor({t}::float8 / {p} + 1e-9) * {p}"));
+                    par.push(Groupe {
+                        sql: s.dialecte.intervalle(c, p)?,
+                        constante: false,
+                    });
                 }
                 Axe::Decoupe(..) => return None,
             }
             if let Some(c) = &serie.champ {
-                par.push(texte(s, c)?);
+                par.push(groupe(c)?);
             }
             // Les cases peuvent se reunir ensuite, pas leurs valeurs distinctes.
             if plan.aggs.iter().any(|a| a.f == F::Dc) {
@@ -418,21 +337,16 @@ fn traduire(s: &Source, plan: &Plan) -> Option<Traduit> {
         if let Some(c) = &plan.etendue {
             let p = places(s, &mut x, F::Min, &Arg::Champ(c.clone()))?;
             // Une date n'a pas d'etendue numerique.
-            p.nombres.or_else(|| s.classe(c).is_none().then_some(0))?;
+            p.nombres.or_else(|| s.colonne(c).is_none().then_some(0))?;
             agregats.push(p);
         }
         for c in s.colonnes.iter().filter(|_| plan.colonnes) {
             agregats.push(places(s, &mut x, F::Count, &Arg::Champ(c.nom.clone()))?);
         }
     }
-    let suite = match par.len() {
-        0 => String::new(),
-        n => {
-            let rangs: Vec<String> = (1..=n).map(|i| i.to_string()).collect();
-            format!(" GROUP BY {}", rangs.join(", "))
-        }
-    };
+    let suite = s.dialecte.regrouper(&par);
     let cles = par.len();
+    let par = par.into_iter().map(|g| g.sql).collect();
     let choix = [par, x.0].concat().join(", ");
     Some(Traduit {
         sql: s.choisir(&choix, &suite),
@@ -481,7 +395,7 @@ impl Traduit {
                 }
                 continue;
             }
-            let Some(cle) = cle(plan, &l[..self.cles]) else {
+            let Some(cle) = cle(s, plan, &l[..self.cles]) else {
                 continue;
             };
             let accus = self.agregats.iter().zip(&plan.aggs);
@@ -493,25 +407,30 @@ impl Traduit {
 }
 
 /// Cle d'un groupe rendu ; `None` si ses lignes n'entrent dans aucun.
-fn cle(plan: &Plan, l: &[Option<String>]) -> Option<Vec<String>> {
+fn cle(s: &Source, plan: &Plan, l: &[Option<String>]) -> Option<Vec<String>> {
+    let mut l = l.iter().cloned();
+    let mut lire = |champ: &str| {
+        let v = l.next().flatten()?;
+        Some(match s.colonne(champ) {
+            Some(c) => s.dialecte.relire(c, v),
+            None => v,
+        })
+    };
     let (x, serie) = match &plan.cle {
-        Cle::Champs(_) => return l.iter().cloned().collect(),
+        Cle::Champs(by) => return by.iter().map(|c| lire(c)).collect(),
         Cle::Case { x, serie } => (x, serie),
     };
-    let mut l = l.iter();
     let abscisse = match x {
         Axe::Aucun => String::new(),
         Axe::Temps(pas) => {
-            let t: f64 = l.next()?.as_deref()?.parse().ok()?;
+            let t: f64 = lire("_time")?.parse().ok()?;
             super::valeur::court(pas.plancher(t))
         }
-        _ => l.next()?.clone()?,
+        Axe::Champ(c) | Axe::Decoupe(c, _) => lire(c)?,
     };
     let serie = match &serie.champ {
         None => String::new(),
-        Some(_) => l
-            .next()?
-            .clone()
+        Some(c) => lire(c)
             .or(serie.sans_valeur.clone())
             .unwrap_or(SANS_SERIE.into()),
     };
@@ -558,6 +477,14 @@ struct Lecture {
     max: Option<usize>,
 }
 
+/// Nombre de lignes que garde `head`.
+fn debut(args: &str) -> Option<usize> {
+    match args.trim().trim_start_matches("limit=") {
+        "" => Some(10),
+        n => n.parse().ok(),
+    }
+}
+
 /// Ajoute une commande a la requete. Faux si elle reste a faire, meme si
 /// une partie de sa condition a deja ete ajoutee.
 fn traduire_commande(s: &mut Source, nom: &str, args: &str) -> Result<bool> {
@@ -567,16 +494,7 @@ fn traduire_commande(s: &mut Source, nom: &str, args: &str) -> Result<bool> {
         _ => return Ok(false),
     };
     match nom {
-        "head" => {
-            let n = args.trim_start_matches("limit=");
-            let n = if n.is_empty() {
-                Some(10)
-            } else {
-                n.parse().ok()
-            };
-            n.inspect(|n| s.limiter(*n));
-            Ok(n.is_some())
-        }
+        "head" => Ok(debut(args).is_some_and(|n| s.limiter(n))),
         "where" if args.is_empty() => Ok(true),
         "where" => {
             let e = expr::analyser(args).map_err(sur_erreur(nom))?;
@@ -633,27 +551,26 @@ impl Moteur<'_> {
         if !o.bool("shortnames", true) {
             bail!("shortnames=false is not supported by urbex.");
         }
-        let mut sql = decoder(
+        let sql = decoder(
             o.texte("query")
                 .filter(|q| !q.trim().is_empty())
                 .ok_or_else(|| anyhow!("The 'query' argument is required."))?,
         );
-        if let Some(p) = o.texte("params") {
-            sql = parametres(&sql, &valeurs(p)).ok_or_else(|| {
-                anyhow!("The number of 'params' does not match the '?' of the query.")
-            })?;
-        }
         let max = match o.texte("maxrows") {
             Some(_) => Some(o.nombre("maxrows", 0)?),
             None => None,
         };
         let mut base = self.backend.base(nom, o.nombre("timeout", DELAI)? as u64)?;
-        let source = Source::new(&sql, Vec::new());
-        let colonnes = base.decrire(&source.lignes())?;
+        let sql = match o.texte("params") {
+            Some(p) => parametres(&sql, &valeurs(p), base.dialecte()).ok_or_else(|| {
+                anyhow!("The number of 'params' does not match the '?' of the query.")
+            })?,
+            None => sql,
+        };
         Ok(Lecture {
             nom: nom.to_string(),
+            source: Source::new(&sql, &mut *base)?,
             base,
-            source: Source::new(&sql, colonnes),
             max,
         })
     }
@@ -703,48 +620,97 @@ impl Moteur<'_> {
         let erreur = sur_erreur("dbxquery");
         let args = self.substituer(&commandes[0].1)?;
         let mut d = self.ouvrir_base(&args).map_err(&erreur)?;
-        let mut faites = 1;
-        if d.base.traduit() && d.source.traduisible() {
-            if let Some(n) = d.max.filter(|_| commandes.len() > 1) {
-                d.source.limiter(n);
-            }
-            while let Some((nom, args)) = commandes.get(faites) {
-                if !traduire_commande(&mut d.source, nom, args)? {
-                    break;
-                }
-                faites += 1;
-            }
-            if let Some((nom, args)) = commandes.get(faites).filter(|c| est_reductible(&c.0)) {
-                let mut lues: Option<Tab> = None;
-                let tab = reduire_avec(
-                    |connu| {
-                        let p = self.preparer(nom, args, connu);
-                        Ok((p.map_err(sur_erreur(nom))?, None))
-                    },
-                    |plan, _| {
-                        if let Some(t) = traduire(&d.source, plan).filter(|_| lues.is_none()) {
-                            self.dire_le_sql(&d.nom, &t.sql);
-                            let mut l = d.base.lire(&t.sql, self.limite + 1).map_err(&erreur)?;
-                            if l.len() > self.limite {
-                                l.truncate(self.limite);
-                                self.backend.avertir(format!(
-                                    "dbxquery: only the first {} groups were read. Results may be incomplete.",
-                                    self.limite
-                                ));
-                            }
-                            return Ok(t.reduit(&d.source, plan, l));
-                        }
-                        if lues.is_none() {
-                            lues = Some(self.lignes_de_la_base(&mut d).map_err(&erreur)?);
-                        }
-                        Ok(plan.reduire(lues.as_ref().map_or(&[], |t| &t.lignes)))
-                    },
-                )?;
-                return Ok((tab, faites + 1));
+        if commandes.len() > 1 && d.base.traduit() {
+            if let Some(r) = self.avancer(&mut d, commandes)? {
+                return Ok(r);
             }
         }
         let tab = self.lignes_de_la_base(&mut d).map_err(erreur)?;
-        Ok((tab, faites))
+        Ok((tab, 1))
+    }
+
+    /// Traduit ce qui peut l'etre des commandes qui suivent `dbxquery`.
+    /// `None` : rien ne s'y prete, et la source reste intacte.
+    fn avancer(
+        &self,
+        d: &mut Lecture,
+        commandes: &[(String, String)],
+    ) -> Result<Option<(Tab, usize)>> {
+        let erreur = sur_erreur("dbxquery");
+        let mut s = d.source.clone();
+        let mut faites = 1;
+        // Borner d'abord : une requete triee ne peut l'etre qu'en la completant.
+        if let Some(n) = d.max {
+            if !s.limiter(n) {
+                return Ok(None);
+            }
+        } else if let Some((_, args)) = commandes.get(1).filter(|c| c.0 == "head" && s.triee) {
+            if debut(args).is_some_and(|n| s.limiter(n)) {
+                faites = 2;
+            }
+        }
+        let triee = s.triee;
+        let bornee = s.clone();
+        let deja = faites;
+        if !s.entourer(&mut *d.base) {
+            return Ok(None);
+        }
+        while let Some((nom, args)) = commandes.get(faites) {
+            if !traduire_commande(&mut s, nom, args)? {
+                break;
+            }
+            faites += 1;
+        }
+        // Lues a travers une autre requete, des lignes triees ne le seraient
+        // plus : seuls les calculs peuvent alors partir.
+        let intacte = |d: &mut Lecture| {
+            d.source = bornee;
+            let tab = self.lignes_de_la_base(d).map_err(&erreur)?;
+            Ok(Some((tab, deja)))
+        };
+        let Some((nom, args)) = commandes.get(faites).filter(|c| est_reductible(&c.0)) else {
+            if triee {
+                return intacte(d);
+            }
+            d.source = s;
+            let tab = self.lignes_de_la_base(d).map_err(&erreur)?;
+            return Ok(Some((tab, faites)));
+        };
+        let mut lues: Option<Tab> = None;
+        let mut abandon = false;
+        let tab = reduire_avec(
+            |connu| {
+                let p = self.preparer(nom, args, connu);
+                Ok((p.map_err(sur_erreur(nom))?, None))
+            },
+            |plan, _| {
+                if let Some(t) = traduire(&s, plan).filter(|_| lues.is_none()) {
+                    self.dire_le_sql(&d.nom, &t.sql);
+                    let mut l = d.base.lire(&t.sql, self.limite + 1).map_err(&erreur)?;
+                    if l.len() > self.limite {
+                        l.truncate(self.limite);
+                        self.backend.avertir(format!(
+                            "dbxquery: only the first {} groups were read. Results may be incomplete.",
+                            self.limite
+                        ));
+                    }
+                    return Ok(t.reduit(&s, plan, l));
+                }
+                if triee {
+                    abandon = true;
+                    bail!("lignes triees");
+                }
+                if lues.is_none() {
+                    d.source = s.clone();
+                    lues = Some(self.lignes_de_la_base(d).map_err(&erreur)?);
+                }
+                Ok(plan.reduire(lues.as_ref().map_or(&[], |t| &t.lignes)))
+            },
+        );
+        if abandon {
+            return intacte(d);
+        }
+        Ok(Some((tab?, faites + 1)))
     }
 
     /// `dbxlookup` : complete les lignes par celles d'une requete, demandees
@@ -771,8 +737,8 @@ impl Moteur<'_> {
             .into_iter()
             .filter(|m| !m.to_lowercase().starts_with("chunksize="));
         let mut d = self.ouvrir_base(&sans_paquet.collect::<Vec<_>>().join(" "))?;
-        if !d.source.traduisible() {
-            bail!("Every column of the query must have a distinct name.");
+        if !d.source.entourer(&mut *d.base) {
+            bail!("The query cannot be used by dbxlookup: every column needs a distinct name.");
         }
         let fin = reste
             .iter()
@@ -792,7 +758,7 @@ impl Moteur<'_> {
         }
         let mut vues = BTreeSet::new();
         colonnes.retain(|c| vues.insert(c.clone()));
-        if let Some(c) = colonnes.iter().find(|c| d.source.classe(c).is_none()) {
+        if let Some(c) = colonnes.iter().find(|c| d.source.colonne(c).is_none()) {
             bail!("The query does not return the column '{c}'.");
         }
         // Une premiere cle suffit a restreindre la requete ; les autres se
@@ -805,20 +771,29 @@ impl Moteur<'_> {
             .filter_map(|l| l.get(champ))
             .flat_map(Val::valeurs)
             .collect();
-        let entiers = d.source.classe(premiere) == Some(Classe::Entier);
+        let entiers = d
+            .source
+            .colonne(premiere)
+            .is_some_and(|c| c.classe == Classe::Entier);
+        let langue = d.source.dialecte;
         let cherchees: Vec<String> = cherchees
             .into_iter()
             .filter_map(|v| match entiers {
                 // Une cle entiere se compare sans conversion : l'index sert.
                 true => v.parse::<i64>().ok().map(|n| n.to_string()),
-                false => Some(litteral(&v)),
+                false => Some(langue.litteral(&v)),
             })
             .collect();
         let gauche = match entiers {
-            true => entre(premiere),
-            false => format!("{}::text", entre(premiere)),
+            true => langue.nom(premiere),
+            false => {
+                let c = d.source.colonne(premiere);
+                c.and_then(|c| langue.en_texte(c)).ok_or_else(|| {
+                    anyhow!("The column '{premiere}' cannot be used as a lookup key.")
+                })?
+            }
         };
-        let choix: Vec<String> = colonnes.iter().map(|c| entre(c)).collect();
+        let choix: Vec<String> = colonnes.iter().map(|c| langue.nom(c)).collect();
         let mut table = KvTable::new("dbxlookup");
         colonnes.iter().for_each(|c| table.add_column(c.clone()));
         for l in cherchees.chunks(paquet) {

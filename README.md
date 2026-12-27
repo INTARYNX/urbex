@@ -14,12 +14,12 @@ l'original.
 
 Urbex reprend les fichiers et les routes de Splunk Enterprise 10, et son langage,
 UPL, est compatible avec le SPL. Les comportements sont releves sur un vrai Splunk,
-puis testes (172 tests).
+puis testes (175 tests).
 
 | Domaine | Etat |
 |---|---|
 | Langage UPL | 950 recherches identiques a Splunk sur 961 |
-| Bases de donnees externes | `dbxquery`, traduit en SQL, et `dbxlookup` ; PostgreSQL |
+| Bases de donnees externes | `dbxquery`, traduit en SQL, et `dbxlookup` ; PostgreSQL, SQL Server |
 | Fichiers `.conf`, tags, eventtypes, data models | formats de Splunk |
 | API REST, jobs, alertes, collecte HEC | routes et reponses de Splunk, sous-ensemble |
 | Comptes et roles, index et filtres par role, audit dans `_audit` | fait |

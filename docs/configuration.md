@@ -231,15 +231,16 @@ accéléré : `summariesonly=t` ne rend rien, sauf si `datamodels.conf` porte
 
 ### Bases de données externes
 
-Les fichiers sont ceux de DB Connect. urbex ouvre aujourd'hui PostgreSQL.
+Les fichiers sont ceux de DB Connect. urbex ouvre aujourd'hui PostgreSQL et
+SQL Server.
 
 ```
 # db_connections.conf
 [boutique]
-connection_type = postgres
+connection_type = postgres    # ou generic_mssql, mssql
 identity = lecteur
 host = db.exemple.fr
-port = 5432
+port = 5432                   # 1433 par défaut pour SQL Server
 database = boutique
 jdbcUseSSL = true
 
@@ -253,7 +254,10 @@ password = secret
   clé est `etc/auth/splunk.secret`, créé s'il manque. Un mot de passe chiffré par un autre
   serveur est à ressaisir, sauf si ce fichier est copié avec lui.
 - `jdbcUseSSL = true` contrôle le certificat de la base, avec les autorités publiques et
-  `sslRootCAPath`. Sans lui, la liaison est en clair.
+  `sslRootCAPath`. Sans lui, la liaison est en clair ; SQL Server chiffre quand même le mot
+  de passe, sans contrôler le certificat.
+- SQL Server : compte SQL seulement, pas de compte Windows ni d'instance nommée ; donner le
+  port de l'instance.
 - `disabled = 1` ferme une connexion.
 - urbex ne lit qu'en lecture seule. Donner quand même au compte de la base les seuls
   droits de lecture utiles : c'est lui qui limite ce que les recherches peuvent voir.
