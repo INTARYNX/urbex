@@ -387,25 +387,7 @@ impl Parser {
             }
             "streamstats" => {
                 self.idx += 1;
-                let aggs = self.parse_agg_list()?;
-                if aggs.is_empty() {
-                    return self.err("streamstats sans agrégation");
-                }
-                let mut by = Vec::new();
-                if self.eat_ident("by") {
-                    loop {
-                        match self.field_name() {
-                            Some(f) => by.push(f),
-                            None => break,
-                        }
-                        if matches!(self.peek(), Tok::Comma) {
-                            self.idx += 1;
-                            continue;
-                        }
-                        break;
-                    }
-                }
-                Ok(Command::StreamStats { aggs, by })
+                self.parse_streamstats()
             }
             "chart" => {
                 self.idx += 1;
@@ -446,6 +428,82 @@ impl Parser {
             }
             _ => self.err(&format!("commande inconnue « {name} »")),
         }
+    }
+
+    /// Nombre maximal d'evenements dans une fenetre glissante.
+    const MAX_FENETRE: usize = 10_000;
+
+    /// Analyse `streamstats [window=N | time_window=<duree>] <aggs> [by <champ>]`.
+    ///
+    /// Les options de fenetre peuvent se placer avant l'agregation ou apres le
+    /// regroupement.
+    fn parse_streamstats(&mut self) -> Result<Command, ParseError> {
+        let mut window: Option<Fenetre> = None;
+        self.parse_streamstats_options(&mut window)?;
+        let aggs = self.parse_agg_list()?;
+        if aggs.is_empty() {
+            return self.err("streamstats sans agrégation");
+        }
+        let mut by = Vec::new();
+        if self.eat_ident("by") {
+            loop {
+                match self.field_name() {
+                    Some(f) => by.push(f),
+                    None => break,
+                }
+                if matches!(self.peek(), Tok::Comma) {
+                    self.idx += 1;
+                    continue;
+                }
+                break;
+            }
+        }
+        self.parse_streamstats_options(&mut window)?;
+        Ok(Command::StreamStats { aggs, by, window })
+    }
+
+    /// Lit les options de fenetre d'un `streamstats`.
+    ///
+    /// Une fenetre nulle n'en est pas une : le cumul reste global.
+    fn parse_streamstats_options(
+        &mut self,
+        window: &mut Option<Fenetre>,
+    ) -> Result<(), ParseError> {
+        loop {
+            if self.eat_ident("window") {
+                if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                    return self.err("« = » attendu après window");
+                }
+                self.idx += 1;
+                let n = self.parse_usize()?;
+                if n > Self::MAX_FENETRE {
+                    return self.err(&format!(
+                        "fenêtre de {n} événements : la limite est de {}",
+                        Self::MAX_FENETRE
+                    ));
+                }
+                if n > 0 {
+                    *window = Some(Fenetre::Evenements(n));
+                }
+                continue;
+            }
+            if self.eat_ident("time_window") {
+                if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                    return self.err("« = » attendu après time_window");
+                }
+                self.idx += 1;
+                let texte = self.parse_param()?;
+                let duree =
+                    crate::datamodel::TimeSpan::parse(&texte).ok_or_else(|| ParseError {
+                        message: format!("durée « {texte} » invalide"),
+                        pos: self.pos(),
+                    })?;
+                *window = Some(Fenetre::Duree(duree.millis));
+                continue;
+            }
+            break;
+        }
+        Ok(())
     }
 
     /// Analyse `timechart [span=1h] [<agreg>(<champ>)] [by <champ>]`.
@@ -1466,6 +1524,32 @@ mod tests {
         assert!(matches!(p.commands[1], Command::Bin { .. }));
         // Sans span, la commande est incomplete.
         assert!(parse("search index=main | bin taille").is_err());
+    }
+
+    #[test]
+    fn parses_streamstats_avec_fenetre() {
+        let p = parse("search index=main | streamstats window=5 count by host").unwrap();
+        match &p.commands[1] {
+            Command::StreamStats { aggs, by, window } => {
+                assert_eq!(aggs[0].0, "count");
+                assert_eq!(by, &["host".to_string()]);
+                assert_eq!(*window, Some(Fenetre::Evenements(5)));
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        let p = parse("search index=main | streamstats time_window=1h count").unwrap();
+        match &p.commands[1] {
+            Command::StreamStats { window, .. } => {
+                assert_eq!(*window, Some(Fenetre::Duree(3_600_000)));
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // Sans fenetre, le cumul reste global.
+        let p = parse("search index=main | streamstats count").unwrap();
+        match &p.commands[1] {
+            Command::StreamStats { window, .. } => assert!(window.is_none()),
+            other => panic!("commande inattendue : {other:?}"),
+        }
     }
 
     #[test]

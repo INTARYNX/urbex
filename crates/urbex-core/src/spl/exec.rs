@@ -7,7 +7,7 @@ use crate::kvstore::{apply_lookup, KvTable};
 use anyhow::Result;
 use regex::Regex;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 /// Contraintes indexables transmises au moteur de recherche.
@@ -374,36 +374,10 @@ fn apply_command<B: Backend>(
                 })
                 .collect())
         }
-        Command::StreamStats { aggs, by } => {
-            let mut groupes: Vec<(Vec<String>, Cumul)> = Vec::new();
-            let mut out = Vec::new();
-            for e in events {
-                let cle: Vec<String> = by
-                    .iter()
-                    .map(|f| e.field_text(f).unwrap_or_default())
-                    .collect();
-                let position = match groupes.iter().position(|(k, _)| *k == cle) {
-                    Some(i) => i,
-                    None => {
-                        groupes.push((cle.clone(), Cumul::default()));
-                        groupes.len() - 1
-                    }
-                };
-                let cumul = &mut groupes[position].1;
-                cumul.ajouter(&e);
-                for (_, _, champ) in aggs.iter() {
-                    if let Some(f) = champ {
-                        cumul.champ(&e, f);
-                    }
-                }
-                let mut fields = e.fields.clone();
-                for (alias, op, champ) in &aggs {
-                    fields.insert(alias.clone(), cumul.valeur(op, champ.as_deref()));
-                }
-                out.push(e.with_fields(fields));
-            }
-            Ok(out)
-        }
+        Command::StreamStats { aggs, by, window } => match window {
+            None => cumul_global(&events, &aggs, &by),
+            Some(fenetre) => fenetre_glissante(&events, &aggs, &by, fenetre),
+        },
         Command::Chart { aggs, by } => {
             let groupes = compute_stats(&events, &aggs, &by)?;
             Ok(groupes)
@@ -889,6 +863,123 @@ fn compute_tstats(
         });
     }
     out
+}
+
+/// Statistiques cumulees sur l'ensemble du flux, groupe par groupe.
+fn cumul_global(
+    events: &[Event],
+    aggs: &[(String, AggOp, Option<String>)],
+    by: &[String],
+) -> Result<Vec<Event>> {
+    let mut groupes: Vec<(Vec<String>, Cumul)> = Vec::new();
+    let mut out = Vec::new();
+    for e in events {
+        let cle: Vec<String> = by
+            .iter()
+            .map(|f| e.field_text(f).unwrap_or_default())
+            .collect();
+        let position = match groupes.iter().position(|(k, _)| *k == cle) {
+            Some(i) => i,
+            None => {
+                groupes.push((cle.clone(), Cumul::default()));
+                groupes.len() - 1
+            }
+        };
+        let cumul = &mut groupes[position].1;
+        cumul.ajouter(e);
+        for (_, _, champ) in aggs.iter() {
+            if let Some(f) = champ {
+                cumul.champ(e, f);
+            }
+        }
+        let mut fields = e.fields.clone();
+        for (alias, op, champ) in aggs {
+            fields.insert(alias.clone(), cumul.valeur(op, champ.as_deref()));
+        }
+        out.push(e.with_fields(fields));
+    }
+    Ok(out)
+}
+
+/// Statistiques calculees sur une fenetre glissante.
+///
+/// La fenetre se termine sur l'evenement courant : elle contient les N
+/// derniers evenements (`window=5`) ou ceux de la derniere duree
+/// (`time_window=1h`). Chaque groupe a son propre tampon.
+///
+/// Le parcours se fait dans l'ordre **chronologique** : l'index restitue
+/// du plus recent au plus ancien, mais « les N derniers evenements » se
+/// dit dans le temps. Les valeurs sont ensuite replacees dans l'ordre de
+/// restitution.
+fn fenetre_glissante(
+    events: &[Event],
+    aggs: &[(String, AggOp, Option<String>)],
+    by: &[String],
+    fenetre: Fenetre,
+) -> Result<Vec<Event>> {
+    let mut ordre: Vec<usize> = (0..events.len()).collect();
+    ordre.sort_by_key(|i| events[*i].time);
+
+    let mut valeurs: Vec<Option<BTreeMap<String, FieldValue>>> = vec![None; events.len()];
+    let mut tampons: Vec<(Vec<String>, VecDeque<Event>)> = Vec::new();
+    for &i in &ordre {
+        let e = &events[i];
+        let cle: Vec<String> = by
+            .iter()
+            .map(|f| e.field_text(f).unwrap_or_default())
+            .collect();
+        let position = match tampons.iter().position(|(k, _)| *k == cle) {
+            Some(i) => i,
+            None => {
+                tampons.push((cle.clone(), VecDeque::new()));
+                tampons.len() - 1
+            }
+        };
+        let tampon = &mut tampons[position].1;
+        tampon.push_back(e.clone());
+        match fenetre {
+            Fenetre::Evenements(n) => {
+                while tampon.len() > n {
+                    tampon.pop_front();
+                }
+            }
+            Fenetre::Duree(d) => {
+                let debut = e.time - d;
+                while let Some(premier) = tampon.front() {
+                    if premier.time < debut {
+                        tampon.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        // L agregation porte sur la fenetre seule.
+        let contenu: &[Event] = tampon.make_contiguous();
+        let lignes = compute_stats(contenu, aggs, by)?;
+        if let Some(ligne) = lignes.first() {
+            let mut champs = BTreeMap::new();
+            for (alias, _, _) in aggs {
+                if let Some(valeur) = ligne.fields.get(alias) {
+                    champs.insert(alias.clone(), valeur.clone());
+                }
+            }
+            valeurs[i] = Some(champs);
+        }
+    }
+
+    // Les evenements sont rendus dans l'ordre de restitution.
+    let mut out = Vec::with_capacity(events.len());
+    for (i, e) in events.iter().enumerate() {
+        let mut fields = e.fields.clone();
+        if let Some(champs) = &valeurs[i] {
+            for (nom, valeur) in champs {
+                fields.insert(nom.clone(), valeur.clone());
+            }
+        }
+        out.push(e.with_fields(fields));
+    }
+    Ok(out)
 }
 
 fn compare_values(a: Option<&FieldValue>, b: Option<&FieldValue>) -> Ordering {
@@ -1993,6 +2084,56 @@ mod tests {
             100,
         );
         assert!(out.is_err());
+    }
+
+    #[test]
+    fn streamstats_avec_fenetre_glissante() {
+        let events = vec![
+            ev("a", "h1", &[("duree", "10")]),
+            ev("b", "h1", &[("duree", "20")]),
+            ev("c", "h1", &[("duree", "30")]),
+        ];
+        let aggs = vec![("somme".to_string(), AggOp::Sum, Some("duree".to_string()))];
+        let out = fenetre_glissante(&events, &aggs, &[], Fenetre::Evenements(2)).unwrap();
+        // La fenetre contient l'evenement courant et le precedent.
+        assert_eq!(out[0].field_num("somme"), Some(10.0));
+        assert_eq!(out[1].field_num("somme"), Some(30.0));
+        assert_eq!(out[2].field_num("somme"), Some(50.0));
+    }
+
+    #[test]
+    fn streamstats_avec_fenetre_suit_le_temps() {
+        // Les evenements arrivent du plus recent au plus ancien : la fenetre
+        // doit suivre l'ordre chronologique, pas celui de l'index.
+        let mut e1 = ev("a", "h1", &[("duree", "10")]);
+        e1.time = 1_000;
+        let mut e2 = ev("b", "h1", &[("duree", "20")]);
+        e2.time = 2_000;
+        let mut e3 = ev("c", "h1", &[("duree", "30")]);
+        e3.time = 3_000;
+        let aggs = vec![("somme".to_string(), AggOp::Sum, Some("duree".to_string()))];
+        let out = fenetre_glissante(&[e3, e1, e2], &aggs, &[], Fenetre::Evenements(2)).unwrap();
+        // L ordre de restitution est conserve.
+        assert_eq!(out[0].time, 3_000);
+        assert_eq!(out[1].time, 1_000);
+        assert_eq!(out[2].time, 2_000);
+        // La fenetre porte sur les deux derniers evenements dans le temps.
+        assert_eq!(out[0].field_num("somme"), Some(50.0));
+        assert_eq!(out[1].field_num("somme"), Some(10.0));
+        assert_eq!(out[2].field_num("somme"), Some(30.0));
+    }
+
+    #[test]
+    fn streamstats_avec_fenetre_temporelle() {
+        let mut e1 = ev("a", "h1", &[("duree", "10")]);
+        e1.time = 0;
+        let mut e2 = ev("b", "h1", &[("duree", "20")]);
+        e2.time = 3_600_000;
+        let aggs = vec![("somme".to_string(), AggOp::Sum, Some("duree".to_string()))];
+        let out = fenetre_glissante(&[e1, e2], &aggs, &[], Fenetre::Duree(3_600_000)).unwrap();
+        assert_eq!(out[0].field_num("somme"), Some(10.0));
+        // L evenement d'une heure plus tot est encore dans la fenetre.
+        assert_eq!(out[1].field_num("somme"), Some(30.0));
     }
 
     #[test]

@@ -247,8 +247,8 @@ detail est dans
 
 - Le tokenizer par defaut de tantivy met en minuscules : la recherche de
   mots-cles est insensible a la casse, alors que Splunk distingue la casse.
-- Pas de fenetres glissantes (`streamstats window=`) ni d accumulation par
-  fenetre dans le dialecte SPL.
+- La fenetre glissante de `streamstats` inclut toujours l evenement courant ;
+  Splunk l exclut par defaut et attend `current=1` pour l inclure.
 - L'acceleration des data models est approchee : `tstats` memorise le resultat
   d une requete sur un data model pendant cinq minutes, la ou Splunk maintient
   un index de resume par le processus d'acceleration.

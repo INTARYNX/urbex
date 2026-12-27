@@ -417,6 +417,33 @@ Exemple : `urbex query 'search index=main | tags | fields tags'`
 → `server_error,web,web_access` (tag `web` par sourcetype, `web_access` et
 `server_error` par champs présents).
 
+### `eventstats` et `streamstats` — statistiques le long du flux
+
+`eventstats` calcule une statistique sur **l'ensemble** du resultat et la
+reporte sur chaque evenement ; `streamstats` calcule une statistique
+**cumulée** le long du flux.
+
+```bash
+urbex query 'search index=main | eventstats avg(bytes)'
+urbex query 'search index=main | streamstats count by host'
+```
+
+`streamstats` accepte une **fenetre glissante** :
+
+- `window=N` : la fenetre porte sur les N derniers evenements ;
+- `time_window=<duree>` : la fenetre porte sur la derniere duree.
+
+```bash
+urbex query 'search index=main | streamstats window=5 count by host'
+```
+
+La fenetre **se termine sur l'evenement courant** : elle le contient, avec
+les N-1 evenements qui le precedent (pour `window=N`) ou ceux de la
+duree ecoulee (pour `time_window`). Splunk exclut l'evenement courant par
+defaut et attend `current=1` pour l'inclure : ici, il est toujours
+inclus. Chaque groupe de `by` a sa propre fenetre ; une fenetre est
+limitee a 10 000 evenements.
+
 ## 4. `tstats` — statistiques temporelles
 
 ```
@@ -463,8 +490,8 @@ de résumé par le processus d'accélération.
 Cette section est volontairement exacte : elle décrit ce que le moteur **ne
 fait pas**.
 
-- **Pas de fenêtre glissante** (`streamstats window=`) ni d'accumulation par
-  fenêtre.
+- **Pas d'accumulation par fenêtre** au-delà de `streamstats` : ni
+  `current=`, ni `reset_on_change=`.
 - **Pas de sous-requête par `sid`** : une sous-recherche s'écrit entre
   crochets et ne peut pas référencer une autre recherche par son `sid`.
 - **Pas de jokers dans les termes de recherche** : `*` et `?` ne sont pas

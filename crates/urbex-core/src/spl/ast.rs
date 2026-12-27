@@ -67,6 +67,15 @@ pub struct SearchTerm {
     pub group: usize,
 }
 
+/// Fenetre glissante d'un `streamstats`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fenetre {
+    /// Nombre d'evenements de la fenetre (`window=5`).
+    Evenements(usize),
+    /// Duree de la fenetre en millisecondes (`time_window=1h`).
+    Duree(i64),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AggOp {
     Count,
@@ -242,9 +251,14 @@ pub enum Command {
         aggs: Vec<(String, AggOp, Option<String>)>,
     },
     /// Statistiques cumulatives le long du flux : `streamstats count by host`.
+    ///
+    /// Avec une fenetre, les statistiques ne portent plus que sur les
+    /// derniers evenements : `streamstats window=5 count by host`.
     StreamStats {
         aggs: Vec<(String, AggOp, Option<String>)>,
         by: Vec<String>,
+        /// Fenetre glissante, si elle est demandee.
+        window: Option<Fenetre>,
     },
     /// Restreint le flux aux evenements d'un data model.
     DataModel {
