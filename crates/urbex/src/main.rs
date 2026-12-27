@@ -104,12 +104,27 @@ async fn main() -> Result<()> {
         .iter()
         .map(|c| (c.name.clone(), c.clone()))
         .collect();
-    let store = Arc::new(IndexStore::open_clustered(
+    // Contexte SPL : tables de correspondance, data models et tags.
+    let kvstore = match urbex_core::kvstore::KvStore::open(cli.data.join("kvstore")) {
+        Ok(store) => store,
+        Err(e) => {
+            tracing::warn!("magasin de correspondances indisponible : {e:#}");
+            urbex_core::kvstore::KvStore::new()
+        }
+    };
+    let spl_context = urbex_core::context::SplContext::new(
+        settings.data_models.clone(),
+        settings.tags.clone(),
+        kvstore,
+    );
+    let mut store = IndexStore::open_clustered(
         &cli.data,
         BucketConfig::default(),
         per_index,
         Some(settings.cluster.clone()),
-    )?);
+    )?;
+    store.set_context(spl_context.clone());
+    let store = Arc::new(store);
     // Les index declares doivent exister, meme vides.
     for cfg in &settings.indexes {
         store.ensure_index(&cfg.name)?;
@@ -123,6 +138,17 @@ async fn main() -> Result<()> {
                 ingest_config(&settings),
             ));
             let jobs = jobs::JobManager::new();
+            // Recherches sauvegardees et alertes : un fichier JSON dans le
+            // repertoire de donnees.
+            let saved = match urbex_core::saved::SavedSearchStore::open(
+                cli.data.join("saved-searches.json"),
+            ) {
+                Ok(store) => store,
+                Err(e) => {
+                    tracing::warn!("recherches sauvegardees indisponibles : {e:#}");
+                    urbex_core::saved::SavedSearchStore::new()
+                }
+            };
             // Comptes et roles : lus dans etc/users.conf et
             // etc/authorization.conf. Sans compte declare, le serveur refuse
             // toute connexion plutot que de s'ouvrir a tout le monde.
@@ -148,6 +174,10 @@ async fn main() -> Result<()> {
                 auth,
                 audit,
                 hec_token,
+                Some(spl_context.clone()),
+                Some(Arc::new(std::sync::Mutex::new(
+                    urbex_core::saved::Scheduler::new(saved),
+                ))),
             );
             let bg = state.clone();
             tokio::spawn(async move { api::maintenance(bg).await });

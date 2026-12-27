@@ -11,7 +11,7 @@
 //! « AlertEvent », que l'appelant transforme ensuite en notifications avec
 //! « render_actions ».
 
-use crate::spl::{Backend, SearchRequest};
+use crate::spl::Backend;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{Datelike, Timelike, TimeZone};
 use serde::{Deserialize, Serialize};
@@ -684,6 +684,7 @@ fn substitute(template: &str, event: &AlertEvent) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spl::SearchRequest;
     use crate::event::Event;
     use chrono::Local;
 

@@ -5,6 +5,7 @@
 //! apps/*/default > system/default) est appliquée par le chargeur.
 
 use crate::cluster::ClusterConfig;
+use crate::datamodel::{DataModelRegistry, TagStore};
 use crate::ingest::ExtractionRules;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -225,6 +226,10 @@ pub struct ServerSettings {
     pub cluster: ClusterConfig,
     /// Jeton exige par la collecte HEC (server.conf, [hec] token).
     pub hec_token: Option<String>,
+    /// Data models declares (datamodels.conf).
+    pub data_models: DataModelRegistry,
+    /// Tags declares (tags.conf).
+    pub tags: TagStore,
     /// Index déclarés dans indexes.conf.
     pub indexes: Vec<IndexConfig>,
     /// Règles d'extraction index-time, par sourcetype.
@@ -239,6 +244,8 @@ impl Default for ServerSettings {
             bind: "127.0.0.1:8089".to_string(),
             cluster: ClusterConfig::default(),
             hec_token: None,
+            data_models: DataModelRegistry::default(),
+            tags: TagStore::default(),
             indexes: Vec::new(),
             rules_by_sourcetype: BTreeMap::new(),
             default_rules: ExtractionRules::default(),
@@ -315,6 +322,12 @@ impl ServerSettings {
                 settings.hec_token = Some(token.to_string());
             }
         }
+
+        // datamodels.conf : les data models.
+        settings.data_models = DataModelRegistry::from_conf(&tree.merged("datamodels.conf"));
+
+        // tags.conf : les tags poses sur les evenements.
+        settings.tags = TagStore::from_conf(&tree.merged("tags.conf"));
 
         // indexes.conf : une stanza par index.
         let indexes = tree.merged("indexes.conf");

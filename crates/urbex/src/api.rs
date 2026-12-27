@@ -35,6 +35,12 @@ pub struct AppState {
     pub audit: Option<Arc<AuditLog>>,
     /// Jeton exige par la collecte HEC, s'il est configure.
     pub hec_token: Option<String>,
+    /// Contexte SPL : tables de correspondance, data models, tags.
+    pub spl_context: Option<Arc<urbex_core::context::SplContext>>,
+    /// Planificateur de recherches sauvegardees et d'alertes.
+    pub scheduler: Option<Arc<Mutex<urbex_core::saved::Scheduler>>>,
+    /// Alertes declenchees lors du dernier tour du planificateur.
+    pub alerts: Arc<Mutex<Vec<urbex_core::saved::AlertEvent>>>,
     pub started: i64,
     pub hec_counter: AtomicU64,
     /// Configuration du cluster, si le noeud en fait partie.
@@ -50,6 +56,8 @@ impl AppState {
         auth: Arc<AuthStore>,
         audit: Option<Arc<AuditLog>>,
         hec_token: Option<String>,
+        spl_context: Option<Arc<urbex_core::context::SplContext>>,
+        scheduler: Option<Arc<Mutex<urbex_core::saved::Scheduler>>>,
     ) -> Arc<AppState> {
         Arc::new(AppState {
             store,
@@ -59,6 +67,9 @@ impl AppState {
             auth,
             audit,
             hec_token,
+            spl_context,
+            scheduler,
+            alerts: Arc::new(Mutex::new(Vec::new())),
             started: chrono::Utc::now().timestamp_millis(),
             hec_counter: AtomicU64::new(0),
             cluster,
@@ -81,6 +92,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/services/auth/users", get(list_users))
         .route("/services/auth/roles", get(list_roles))
         .route("/services/audit/events", get(list_audit_events))
+        .route("/services/datamodels", get(list_datamodels))
+        .route("/services/datamodels/{name}", get(get_datamodel))
+        .route("/services/kvstore/tables", get(list_kv_tables))
+        .route("/services/kvstore/tables/{name}", get(get_kv_table))
+        .route("/services/saved/searches", get(list_saved_searches).post(create_saved_search))
+        .route("/services/saved/searches/{name}", get(get_saved_search).delete(delete_saved_search))
+        .route("/services/alerts", get(list_alerts))
         .route("/services/server/info", get(server_info))
         .route("/services/server/status", get(server_status))
         .route("/services/data/indexes", get(list_indexes))
@@ -961,7 +979,391 @@ struct AuditQuery {
     count: Option<usize>,
 }
 
-/// Taches de maintenance : roulement des buckets et rotation des retention.
+/// Liste des data models declares.
+async fn list_datamodels(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = require(&state, &headers, "list_server_info") {
+        return response;
+    }
+    let Some(context) = &state.spl_context else {
+        return Json(json!({ "entry": [] })).into_response();
+    };
+    let entries: Vec<Value> = context
+        .models
+        .names()
+        .into_iter()
+        .filter_map(|name| context.models.get(&name))
+        .map(|m| {
+            json!({
+                "name": m.name,
+                "description": m.description,
+                "search": m.search,
+                "tags": m.tags,
+                "fields": m.fields.iter().map(|f| json!({
+                    "name": f.name,
+                    "source": f.source,
+                    "type": f.field_type.as_str(),
+                    "tags": f.tags,
+                })).collect::<Vec<Value>>(),
+            })
+        })
+        .collect();
+    Json(json!({ "entry": entries })).into_response()
+}
+
+/// Detail d'un data model.
+async fn get_datamodel(
+    State(state): State<Arc<AppState>>,
+    AxPath(name): AxPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = require(&state, &headers, "list_server_info") {
+        return response;
+    }
+    let Some(context) = &state.spl_context else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "messages": ["aucun data model"] })),
+        )
+            .into_response();
+    };
+    match context.models.get(&name) {
+        Some(m) => Json(json!({
+            "entry": [{
+                "name": m.name,
+                "description": m.description,
+                "search": m.search,
+                "tags": m.tags,
+                "fields": m.fields.iter().map(|f| json!({
+                    "name": f.name,
+                    "source": f.source,
+                    "type": f.field_type.as_str(),
+                    "tags": f.tags,
+                })).collect::<Vec<Value>>(),
+            }]
+        }))
+        .into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "messages": [format!("data model « {name} » inconnu")] })),
+        )
+            .into_response(),
+    }
+}
+
+/// Liste des tables de correspondance.
+async fn list_kv_tables(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = require(&state, &headers, "list_indexes") {
+        return response;
+    }
+    let Some(context) = &state.spl_context else {
+        return Json(json!({ "entry": [] })).into_response();
+    };
+    let entries: Vec<Value> = context
+        .table_names()
+        .into_iter()
+        .map(|name| {
+            let lignes = context.table(&name).map(|t| t.len()).unwrap_or(0);
+            json!({ "name": name, "rows": lignes })
+        })
+        .collect();
+    Json(json!({ "entry": entries })).into_response()
+}
+
+/// Contenu d'une table de correspondance.
+async fn get_kv_table(
+    State(state): State<Arc<AppState>>,
+    AxPath(name): AxPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = require(&state, &headers, "list_indexes") {
+        return response;
+    }
+    let Some(context) = &state.spl_context else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "messages": ["aucune table"] })),
+        )
+            .into_response();
+    };
+    match context.table(&name) {
+        Some(table) => Json(json!({
+            "entry": [{
+                "name": table.name,
+                "columns": table.columns,
+                "rows": table.rows,
+            }]
+        }))
+        .into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "messages": [format!("table « {name} » inconnue")] })),
+        )
+            .into_response(),
+    }
+}
+
+/// Corps de creation d'une recherche sauvegardee.
+#[derive(Debug, Deserialize)]
+struct SavedSearchForm {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    search: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    cron: Option<String>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    alert: Option<AlertForm>,
+}
+
+/// Description d'une alerte attachee a une recherche sauvegardee.
+#[derive(Debug, Deserialize)]
+struct AlertForm {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    condition: Option<String>,
+    #[serde(default)]
+    severity: Option<String>,
+    #[serde(default)]
+    threshold: Option<usize>,
+    #[serde(default)]
+    actions: Vec<String>,
+}
+
+/// Liste des recherches sauvegardees.
+async fn list_saved_searches(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = require(&state, &headers, "list_jobs") {
+        return response;
+    }
+    let Some(scheduler) = &state.scheduler else {
+        return Json(json!({ "entry": [] })).into_response();
+    };
+    let guard = scheduler.lock().unwrap();
+    let entries: Vec<Value> = guard
+        .store()
+        .list()
+        .iter()
+        .map(|s| {
+            json!({
+                "name": s.name,
+                "search": s.search,
+                "description": s.description,
+                "cron": s.cron,
+                "enabled": s.enabled,
+                "last_run": s.last_run,
+                "last_result_count": s.last_result_count,
+                "alert": s.alert.as_ref().map(|a| json!({
+                    "name": a.name,
+                    "condition": a.condition,
+                    "severity": a.severity.as_str(),
+                    "threshold": a.threshold,
+                    "actions": a.actions,
+                })),
+            })
+        })
+        .collect();
+    Json(json!({ "entry": entries })).into_response()
+}
+
+/// Cree ou remplace une recherche sauvegardee.
+async fn create_saved_search(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(form): Json<SavedSearchForm>,
+) -> Response {
+    let identity = match require(&state, &headers, "edit_server_config") {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    if form.name.trim().is_empty() || form.search.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "messages": ["nom et recherche obligatoires"] })),
+        )
+            .into_response();
+    }
+    let Some(scheduler) = &state.scheduler else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "messages": ["planificateur indisponible"] })),
+        )
+            .into_response();
+    };
+    let mut saved = urbex_core::saved::SavedSearch::new(form.name.clone(), form.search.clone());
+    if let Some(description) = form.description {
+        saved = saved.with_description(description);
+    }
+    if let Some(cron) = form.cron {
+        // Un cron invalide est refuse : la recherche ne tournerait jamais.
+        if let Err(e) = urbex_core::saved::parse_cron(&cron) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "messages": [format!("cron invalide : {e}")] })),
+            )
+                .into_response();
+        }
+        saved = saved.with_cron(cron);
+    }
+    if let Some(enabled) = form.enabled {
+        saved.enabled = enabled;
+    }
+    if let Some(alert) = form.alert {
+        let name = alert.name.unwrap_or_else(|| form.name.clone());
+        let mut spec = urbex_core::saved::AlertSpec::new(
+            name,
+            alert.condition.unwrap_or_else(|| form.search.clone()),
+        );
+        if let Some(severity) = alert.severity {
+            spec = spec.with_severity(severity.parse().unwrap_or(
+                urbex_core::saved::Severity::Warning,
+            ));
+        }
+        if let Some(threshold) = alert.threshold {
+            spec = spec.with_threshold(threshold);
+        }
+        if !alert.actions.is_empty() {
+            spec = spec.with_actions(alert.actions);
+        }
+        saved = saved.with_alert(spec);
+    }
+    let result = {
+        let mut guard = scheduler.lock().unwrap();
+        guard.store_mut().put(saved)
+    };
+    match result {
+        Ok(()) => {
+            state.audit(
+                AuditEvent::new(&identity.username, "saved_search", "success")
+                    .with_target(form.name),
+            );
+            (
+                StatusCode::CREATED,
+                Json(json!({ "messages": [], "success": true })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "messages": [e.to_string()] })),
+        )
+            .into_response(),
+    }
+}
+
+/// Detail d'une recherche sauvegardee.
+async fn get_saved_search(
+    State(state): State<Arc<AppState>>,
+    AxPath(name): AxPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = require(&state, &headers, "list_jobs") {
+        return response;
+    }
+    let Some(scheduler) = &state.scheduler else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "messages": ["planificateur indisponible"] })),
+        )
+            .into_response();
+    };
+    let guard = scheduler.lock().unwrap();
+    match guard.store().get(&name) {
+        Some(s) => Json(json!({
+            "entry": [{
+                "name": s.name,
+                "search": s.search,
+                "description": s.description,
+                "cron": s.cron,
+                "enabled": s.enabled,
+                "last_run": s.last_run,
+                "last_result_count": s.last_result_count,
+            }]
+        }))
+        .into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "messages": [format!("recherche « {name} » inconnue")] })),
+        )
+            .into_response(),
+    }
+}
+
+/// Supprime une recherche sauvegardee.
+async fn delete_saved_search(
+    State(state): State<Arc<AppState>>,
+    AxPath(name): AxPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let identity = match require(&state, &headers, "edit_server_config") {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let Some(scheduler) = &state.scheduler else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "messages": ["planificateur indisponible"] })),
+        )
+            .into_response();
+    };
+    let removed = {
+        let mut guard = scheduler.lock().unwrap();
+        guard.store_mut().remove(&name)
+    };
+    match removed {
+        Ok(true) => {
+            state.audit(
+                AuditEvent::new(&identity.username, "saved_search", "deleted")
+                    .with_target(name),
+            );
+            Json(json!({ "messages": [], "success": true })).into_response()
+        }
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "messages": [format!("recherche « {name} » inconnue")] })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "messages": [e.to_string()] })),
+        )
+            .into_response(),
+    }
+}
+
+/// Alertes declenchees lors du dernier tour du planificateur.
+async fn list_alerts(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = require(&state, &headers, "list_audit") {
+        return response;
+    }
+    let entries: Vec<Value> = state
+        .alerts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            json!({
+                "name": a.name,
+                "search": a.search,
+                "severity": a.severity.as_str(),
+                "count": a.count,
+                "message": a.message,
+                "ts": a.ts,
+            })
+        })
+        .collect();
+    Json(json!({ "entry": entries })).into_response()
+}
+
+
+/// Taches de maintenance : roulement des buckets, rotation de la retention
+/// et execution des recherches sauvegardees dues.
 pub async fn maintenance(state: Arc<AppState>) {
     let mut ticker = tokio::time::interval(Duration::from_secs(60));
     loop {
@@ -970,5 +1372,27 @@ pub async fn maintenance(state: Arc<AppState>) {
             let _ = state.store.age_buckets(&name);
         }
         let _ = state.store.commit();
+
+        // Recherches sauvegardees : seules celles dont l'echeance est
+        // echue sont executees.
+        if let Some(scheduler) = &state.scheduler {
+            let now = chrono::Utc::now().timestamp_millis();
+            let outcome = {
+                let mut guard = scheduler.lock().unwrap();
+                guard.tick(state.store.as_ref(), now)
+            };
+            match outcome {
+                Ok(events) => {
+                    if !events.is_empty() {
+                        let mut alerts = state.alerts.lock().unwrap();
+                        alerts.extend(events);
+                        // Le journal ne garde que les hundred dernieres alertes.
+                        let excess = alerts.len().saturating_sub(100);
+                        alerts.drain(0..excess);
+                    }
+                }
+                Err(e) => tracing::warn!("planificateur en erreur : {e:#}"),
+            }
+        }
     }
 }
