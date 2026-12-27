@@ -348,6 +348,90 @@ fn build_event(raw: &RawLine, cfg: &IngestConfig) -> Event {
     }
 }
 
+use crate::config::ConfFile;
+
+impl ExtractionRules {
+    /// Deduit les regles d'extraction index-time d'un props.conf.
+    ///
+    /// La stanza [default] s'applique a tous les sourcetypes, la stanza
+    /// [sourcetype::<st>] la complete. Regles reconnues : KV_MODE (avec
+    /// FIELD_DELIMITERS) et EXTRACT-<n> (groupes nommes ou positions).
+    pub fn from_props(conf: &ConfFile, sourcetype: &str) -> ExtractionRules {
+        let mut rules = ExtractionRules::default();
+        rules.apply_stanza(conf, "default");
+        if !sourcetype.is_empty() {
+            let prefix = format!("sourcetype::{sourcetype}");
+            for (name, _) in conf.stanzas_with_prefix(&prefix) {
+                rules.apply_stanza(conf, name);
+            }
+        }
+        rules
+    }
+
+    /// Applique une stanza de props.conf aux regles.
+    fn apply_stanza(&mut self, conf: &ConfFile, stanza: &str) {
+        let Some(kv) = conf.stanzas.get(stanza) else {
+            return;
+        };
+        for (key, value) in kv {
+            if key == "KV_MODE" {
+                match value.trim().to_ascii_lowercase().as_str() {
+                    "none" => self.kv_delims = None,
+                    "delimited" | "auto" => {
+                        self.kv_delims = Some(
+                            conf.get(stanza, "FIELD_DELIMITERS")
+                                .map(parse_field_delimiters)
+                                .unwrap_or_else(|| vec![' ', '=', ';', ',']),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            if key.starts_with("EXTRACT-") {
+                if let Ok(re) = regex::Regex::new(value) {
+                    for (group, named) in re.capture_names().enumerate() {
+                        if group == 0 {
+                            continue;
+                        }
+                        // Groupe nomme si possible, sinon position (convention
+                        // de Splunk : field1, field2, ...).
+                        let name = named
+                            .map(|n| n.to_string())
+                            .unwrap_or_else(|| format!("field{group}"));
+                        self.extract.push((name, value.to_string(), group));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Analyse FIELD_DELIMITERS : un caractere par separateur, separes par des
+/// espaces ou des virgules (convention Splunk). Un separateur peut etre
+/// echappe : \\t, \\n, \\r.
+fn parse_field_delimiters(spec: &str) -> Vec<char> {
+    let mut out = Vec::new();
+    for part in spec.split_whitespace() {
+        let mut chars = part.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(escaped) = chars.next() {
+                    out.push(match escaped {
+                        't' => '\t',
+                        'n' => '\n',
+                        'r' => '\r',
+                        's' => ' ',
+                        c => c,
+                    });
+                }
+            } else {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,7 +440,10 @@ mod tests {
     fn les_champs_fournis_sont_indexes_tels_quels() {
         let cfg = IngestConfig::default();
         let mut champs = BTreeMap::new();
-        champs.insert("uri".to_string(), FieldValue::Str("/index.html".to_string()));
+        champs.insert(
+            "uri".to_string(),
+            FieldValue::Str("/index.html".to_string()),
+        );
         champs.insert("status".to_string(), FieldValue::Num(200.0));
         let raw = RawLine {
             text: "GET /index.html".to_string(),
@@ -406,9 +493,13 @@ mod tests {
         let sink = Arc::new(MemorySink::default());
         let pipe = IngestPipeline::start(sink.clone(), IngestConfig::default());
         for i in 0..3 {
-            pipe.submit(RawLine { text: format!("event {i}"), meta: meta(), fields: BTreeMap::new() })
-                .await
-                .unwrap();
+            pipe.submit(RawLine {
+                text: format!("event {i}"),
+                meta: meta(),
+                fields: BTreeMap::new(),
+            })
+            .await
+            .unwrap();
         }
         pipe.drain().await;
         let events = sink.events.lock().unwrap();
@@ -422,8 +513,20 @@ mod tests {
     async fn merges_continuation_lines() {
         let sink = Arc::new(MemorySink::default());
         let pipe = IngestPipeline::start(sink.clone(), IngestConfig::default());
-        pipe.submit(RawLine { text: "ligne 1".into(), meta: meta(), fields: BTreeMap::new() }).await.unwrap();
-        pipe.submit(RawLine { text: "  suite".into(), meta: meta(), fields: BTreeMap::new() }).await.unwrap();
+        pipe.submit(RawLine {
+            text: "ligne 1".into(),
+            meta: meta(),
+            fields: BTreeMap::new(),
+        })
+        .await
+        .unwrap();
+        pipe.submit(RawLine {
+            text: "  suite".into(),
+            meta: meta(),
+            fields: BTreeMap::new(),
+        })
+        .await
+        .unwrap();
         pipe.drain().await;
         let events = sink.events.lock().unwrap();
         assert_eq!(events.len(), 1);
@@ -441,9 +544,13 @@ mod tests {
             ..Default::default()
         };
         let pipe = IngestPipeline::start(sink.clone(), cfg);
-        pipe.submit(RawLine { text: "status=200; level=error".into(), meta: meta(), fields: BTreeMap::new() })
-            .await
-            .unwrap();
+        pipe.submit(RawLine {
+            text: "status=200; level=error".into(),
+            meta: meta(),
+            fields: BTreeMap::new(),
+        })
+        .await
+        .unwrap();
         pipe.drain().await;
         let events = sink.events.lock().unwrap();
         assert_eq!(
@@ -465,12 +572,21 @@ mod tests {
             .join("pipeline-index");
         let _ = std::fs::remove_dir_all(&dir);
         let store = std::sync::Arc::new(IndexStore::open(&dir, BucketConfig::default()).unwrap());
-        let pipe = IngestPipeline::start(store.clone() as Arc<dyn EventSink>, IngestConfig::default());
-        pipe.submit(RawLine { text: "hello world".into(), meta: meta(), fields: BTreeMap::new() })
-            .await
-            .unwrap();
+        let pipe =
+            IngestPipeline::start(store.clone() as Arc<dyn EventSink>, IngestConfig::default());
+        pipe.submit(RawLine {
+            text: "hello world".into(),
+            meta: meta(),
+            fields: BTreeMap::new(),
+        })
+        .await
+        .unwrap();
         pipe.drain().await;
-        assert_eq!(store.bucket_summary("main").len(), 1, "le bucket doit exister");
+        assert_eq!(
+            store.bucket_summary("main").len(),
+            1,
+            "le bucket doit exister"
+        );
         let req = crate::spl::SearchRequest {
             indexes: vec!["main".into()],
             limit: 10,
@@ -561,98 +677,24 @@ mod tests {
                 Ok(())
             }
         }
-        let cfg = IngestConfig { queue_capacity: 2, ..Default::default() };
+        let cfg = IngestConfig {
+            queue_capacity: 2,
+            ..Default::default()
+        };
         let pipe = IngestPipeline::start(Arc::new(SlowSink), cfg);
         let start = std::time::Instant::now();
         for i in 0..40 {
-            pipe.submit(RawLine { text: format!("e{i}"), meta: meta(), fields: BTreeMap::new() }).await.unwrap();
+            pipe.submit(RawLine {
+                text: format!("e{i}"),
+                meta: meta(),
+                fields: BTreeMap::new(),
+            })
+            .await
+            .unwrap();
         }
         assert!(
             start.elapsed().as_millis() >= 20,
             "la contre-pression doit ralentir l'emetteur"
         );
     }
-}
-
-
-use crate::config::ConfFile;
-
-impl ExtractionRules {
-    /// Deduit les regles d'extraction index-time d'un props.conf.
-    ///
-    /// La stanza [default] s'applique a tous les sourcetypes, la stanza
-    /// [sourcetype::<st>] la complete. Regles reconnues : KV_MODE (avec
-    /// FIELD_DELIMITERS) et EXTRACT-<n> (groupes nommes ou positions).
-    pub fn from_props(conf: &ConfFile, sourcetype: &str) -> ExtractionRules {
-        let mut rules = ExtractionRules::default();
-        rules.apply_stanza(conf, "default");
-        if !sourcetype.is_empty() {
-            let prefix = format!("sourcetype::{sourcetype}");
-            for (name, _) in conf.stanzas_with_prefix(&prefix) {
-                rules.apply_stanza(conf, name);
-            }
-        }
-        rules
-    }
-
-    /// Applique une stanza de props.conf aux regles.
-    fn apply_stanza(&mut self, conf: &ConfFile, stanza: &str) {
-        let Some(kv) = conf.stanzas.get(stanza) else { return };
-        for (key, value) in kv {
-            if key == "KV_MODE" {
-                match value.trim().to_ascii_lowercase().as_str() {
-                    "none" => self.kv_delims = None,
-                    "delimited" | "auto" => {
-                        self.kv_delims = Some(
-                            conf.get(stanza, "FIELD_DELIMITERS")
-                                .map(parse_field_delimiters)
-                                .unwrap_or_else(|| vec![' ', '=', ';', ',']),
-                        );
-                    }
-                    _ => {}
-                }
-            }
-            if key.starts_with("EXTRACT-") {
-                if let Ok(re) = regex::Regex::new(value) {
-                    for (group, named) in re.capture_names().enumerate() {
-                        if group == 0 {
-                            continue;
-                        }
-                        // Groupe nomme si possible, sinon position (convention
-                        // de Splunk : field1, field2, ...).
-                        let name = named
-                            .map(|n| n.to_string())
-                            .unwrap_or_else(|| format!("field{group}"));
-                        self.extract.push((name, value.to_string(), group));
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Analyse FIELD_DELIMITERS : un caractere par separateur, separes par des
-/// espaces ou des virgules (convention Splunk). Un separateur peut etre
-/// echappe : \\t, \\n, \\r.
-fn parse_field_delimiters(spec: &str) -> Vec<char> {
-    let mut out = Vec::new();
-    for part in spec.split_whitespace() {
-        let mut chars = part.chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                if let Some(escaped) = chars.next() {
-                    out.push(match escaped {
-                        't' => '\t',
-                        'n' => '\n',
-                        'r' => '\r',
-                        's' => ' ',
-                        c => c,
-                    });
-                }
-            } else {
-                out.push(c);
-            }
-        }
-    }
-    out
 }

@@ -139,8 +139,8 @@ mod tests {
 
     #[test]
     fn les_options_se_lisent_avec_ou_sans_signe_egal() {
-        let options = analyser_options(&args(&["--data", "/tmp/d", "--etc=/tmp/e"]))
-            .expect("options lues");
+        let options =
+            analyser_options(&args(&["--data", "/tmp/d", "--etc=/tmp/e"])).expect("options lues");
         assert_eq!(options.data, PathBuf::from("/tmp/d"));
         assert_eq!(options.etc, PathBuf::from("/tmp/e"));
 

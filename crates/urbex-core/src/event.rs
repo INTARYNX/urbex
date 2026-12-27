@@ -112,8 +112,14 @@ mod tests {
             raw: "brut".into(),
             fields,
         };
-        assert_eq!(e.field("host").map(|v| v.to_text()), Some("web01".to_string()));
+        assert_eq!(
+            e.field("host").map(|v| v.to_text()),
+            Some("web01".to_string())
+        );
         assert_eq!(e.field("autre"), None);
-        assert_eq!(e.field("_time").map(|v| v.to_text()), Some("42".to_string()));
+        assert_eq!(
+            e.field("_time").map(|v| v.to_text()),
+            Some("42".to_string())
+        );
     }
 }

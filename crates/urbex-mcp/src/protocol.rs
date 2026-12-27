@@ -55,17 +55,16 @@ pub struct Requete {
 impl Requete {
     /// Analyse une ligne JSON-RPC.
     pub fn analyser(ligne: &str) -> Result<Requete, ErreurRpc> {
-        let valeur = serde_json::from_str::<Value>(ligne).map_err(|e| {
-            ErreurRpc::new(ERREUR_ANALYSE, format!("JSON invalide : {e}"))
-        })?;
+        let valeur = serde_json::from_str::<Value>(ligne)
+            .map_err(|e| ErreurRpc::new(ERREUR_ANALYSE, format!("JSON invalide : {e}")))?;
         Requete::depuis_valeur(&valeur)
     }
 
     /// Analyse une valeur JSON deja analysee.
     pub fn depuis_valeur(valeur: &Value) -> Result<Requete, ErreurRpc> {
-        let objet = valeur.as_object().ok_or_else(|| {
-            ErreurRpc::new(ERREUR_REQUETE, "la requete doit etre un objet JSON")
-        })?;
+        let objet = valeur
+            .as_object()
+            .ok_or_else(|| ErreurRpc::new(ERREUR_REQUETE, "la requete doit etre un objet JSON"))?;
         match objet.get("jsonrpc").and_then(|v| v.as_str()) {
             Some("2.0") => {}
             Some(other) => {
@@ -92,10 +91,7 @@ impl Requete {
             })?
             .to_string();
         let id = objet.get("id").cloned();
-        let params = objet
-            .get("params")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+        let params = objet.get("params").cloned().unwrap_or_else(|| json!({}));
         Ok(Requete {
             id,
             methode,
@@ -144,8 +140,9 @@ mod tests {
 
     #[test]
     fn une_notification_na_pas_d_identifiant() {
-        let requete = Requete::analyser(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
-            .expect("notification valide");
+        let requete =
+            Requete::analyser(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+                .expect("notification valide");
         assert!(requete.est_notification());
         assert_eq!(requete.params, json!({}));
     }

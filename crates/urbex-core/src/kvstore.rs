@@ -466,7 +466,10 @@ pub fn parse_inline_lookup(spec: &str) -> Result<KvTable> {
     table.add_column(COLONNE_VALEUR);
     let cle = paires[0].1.clone();
     // Sans valeur associée, la clé se mappe sur elle-même.
-    let valeur = paires.get(1).map(|p| p.1.clone()).unwrap_or_else(|| cle.clone());
+    let valeur = paires
+        .get(1)
+        .map(|p| p.1.clone())
+        .unwrap_or_else(|| cle.clone());
     let mut ligne = vec![cle, valeur];
     for (champ, valeur) in paires.iter().skip(2) {
         let mut nom_colonne = champ.clone();
@@ -485,9 +488,8 @@ pub fn parse_inline_lookup(spec: &str) -> Result<KvTable> {
 /// Écrit une table dans le répertoire du magasin (nom de table plus .csv).
 fn ecrire_table(dir: &Path, nom: &str, table: &KvTable) -> Result<()> {
     let fichier = dir.join(nom_fichier(nom));
-    fs::write(&fichier, table.to_csv()).with_context(|| {
-        format!("impossible d'écrire le fichier « {} »", fichier.display())
-    })
+    fs::write(&fichier, table.to_csv())
+        .with_context(|| format!("impossible d'écrire le fichier « {} »", fichier.display()))
 }
 
 /// Nom de fichier d'une table : nom de la table plus .csv, débarrassé des
@@ -610,7 +612,10 @@ fn parse_csv(contenu: &str) -> Result<Vec<Vec<String>>> {
                     enregistrements.push(std::mem::take(&mut enregistrement));
                     etat = Etat::Debut;
                 }
-                '"' => bail!("guillemet inattendu dans un champ non encadré (position {})", i),
+                '"' => bail!(
+                    "guillemet inattendu dans un champ non encadré (position {})",
+                    i
+                ),
                 _ => {
                     champ.push(c);
                     i += 1;
@@ -794,10 +799,7 @@ mod tests {
             ])
             .expect("ligne valide");
         let csv = table.to_csv();
-        assert_eq!(
-            csv,
-            "id,texte\n1,\"il dit « bonjour », puis partit\"\n"
-        );
+        assert_eq!(csv, "id,texte\n1,\"il dit « bonjour », puis partit\"\n");
         let relue = KvTable::from_csv("citations", &csv).expect("lecture CSV");
         assert_eq!(relue.rows[0][1], "il dit « bonjour », puis partit");
     }
@@ -962,10 +964,7 @@ mod tests {
         let table = table_de_test();
         let events = vec![evenement(&[("ip", "10.0.0.9")])];
         let resultat = apply_lookup(&table, "ip", "hote", events, Some("inconnu".to_string()));
-        assert_eq!(
-            resultat[0].field_text("hote"),
-            Some("inconnu".to_string())
-        );
+        assert_eq!(resultat[0].field_text("hote"), Some("inconnu".to_string()));
     }
 
     #[test]
@@ -981,10 +980,7 @@ mod tests {
         let table = table_de_test();
         let events = vec![evenement(&[("autre", "valeur")])];
         let resultat = apply_lookup(&table, "ip", "hote", events, Some("defaut".to_string()));
-        assert_eq!(
-            resultat[0].field_text("hote"),
-            Some("defaut".to_string())
-        );
+        assert_eq!(resultat[0].field_text("hote"), Some("defaut".to_string()));
         let events = vec![evenement(&[("autre", "valeur")])];
         let resultat = apply_lookup(&table, "ip", "hote", events, None);
         assert_eq!(resultat[0].field_text("hote"), None);
@@ -1024,8 +1020,8 @@ mod tests {
 
     #[test]
     fn inline_lookup_nom_de_champ_entre_guillemets() {
-        let table = parse_inline_lookup("table,\"champ avec espace\"=valeur")
-            .expect("lookup inline");
+        let table =
+            parse_inline_lookup("table,\"champ avec espace\"=valeur").expect("lookup inline");
         assert_eq!(table.columns.len(), 2);
         assert_eq!(table.rows[0][0], "valeur");
         assert_eq!(table.rows[0][1], "valeur");

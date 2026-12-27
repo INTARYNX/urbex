@@ -98,10 +98,18 @@ impl Serveur {
     }
 
     /// Envoie une requete HTTP et renvoie le code et le corps.
-    fn requete(&self, methode: &str, chemin: &str, entetes: &[(&str, &str)], corps: Option<&str>) -> (u16, String) {
+    fn requete(
+        &self,
+        methode: &str,
+        chemin: &str,
+        entetes: &[(&str, &str)],
+        corps: Option<&str>,
+    ) -> (u16, String) {
         let mut flux = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        flux.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-        let mut requete = format!("{methode} {chemin} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+        flux.set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let mut requete =
+            format!("{methode} {chemin} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
         for (cle, valeur) in entetes {
             requete.push_str(&format!("{cle}: {valeur}\r\n"));
         }
@@ -235,11 +243,11 @@ fn ingestion_et_recherche_sont_coherentes() {
     assert_eq!(serveur.rechercher(&cle, "search index=main"), 4);
 
     // Les champs envoyes par la collecte sont indexes.
-    assert_eq!(serveur.rechercher(&cle, "search index=main | stats count by status"), 1);
     assert_eq!(
-        serveur.rechercher(&cle, "search index=main uri=/page2"),
+        serveur.rechercher(&cle, "search index=main | stats count by status"),
         1
     );
+    assert_eq!(serveur.rechercher(&cle, "search index=main uri=/page2"), 1);
 }
 
 #[test]
@@ -270,13 +278,14 @@ fn les_capacites_sont_verifiees() {
     let analyste = serveur.connecter("analyste", "test");
     // Le role « power » peut chercher et lister les index.
     assert_eq!(
-        serveur.requete(
-            "GET",
-            "/services/data/indexes",
-            &[("Authorization", &format!("Urbex {analyste}"))],
-            None
-        )
-        .0,
+        serveur
+            .requete(
+                "GET",
+                "/services/data/indexes",
+                &[("Authorization", &format!("Urbex {analyste}"))],
+                None
+            )
+            .0,
         200
     );
     // Mais pas lister les comptes.
@@ -286,7 +295,10 @@ fn les_capacites_sont_verifiees() {
         &[("Authorization", &format!("Urbex {analyste}"))],
         None,
     );
-    assert_eq!(code, 403, "la capacite list_users doit etre refusee : {corps}");
+    assert_eq!(
+        code, 403,
+        "la capacite list_users doit etre refusee : {corps}"
+    );
 }
 
 #[test]
@@ -308,7 +320,10 @@ fn le_journal_d_audit_trace_les_actions() {
     let connexion = entrees
         .iter()
         .find(|e| e["action"] == "login" && e["result"] == "success");
-    assert!(connexion.is_some(), "la connexion doit etre tracee : {corps}");
+    assert!(
+        connexion.is_some(),
+        "la connexion doit etre tracee : {corps}"
+    );
 }
 
 #[test]
@@ -332,7 +347,10 @@ fn les_evenements_sont_visibles_dans_le_journal_d_audit() {
     let recherche = entrees
         .iter()
         .find(|e| e["action"] == "search" && e["result"] == "success");
-    assert!(recherche.is_some(), "la recherche doit etre tracee : {corps}");
+    assert!(
+        recherche.is_some(),
+        "la recherche doit etre tracee : {corps}"
+    );
 }
 
 #[test]
@@ -387,5 +405,8 @@ fn le_cli_ingere_et_recherche() {
         String::from_utf8_lossy(&recherche.stderr)
     );
     let sortie = String::from_utf8_lossy(&recherche.stdout);
-    assert!(sortie.contains('1'), "la sortie doit contenir le compte : {sortie}");
+    assert!(
+        sortie.contains('1'),
+        "la sortie doit contenir le compte : {sortie}"
+    );
 }

@@ -11,11 +11,11 @@ mod jobs;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use urbex_core::config::{IndexConfig, ServerSettings};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
+use urbex_core::config::{IndexConfig, ServerSettings};
 use urbex_core::index::{BucketConfig, IndexStore};
 use urbex_core::ingest::{EventMeta, EventSink, IngestConfig, IngestPipeline};
 

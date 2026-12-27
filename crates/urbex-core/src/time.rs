@@ -83,9 +83,10 @@ pub fn extract_timestamp(line: &str) -> Option<i64> {
         let mut parts = line.split_whitespace();
         if let (Some(mon), Some(day), Some(hms)) = (parts.next(), parts.next(), parts.next()) {
             if let Some(month) = month_number(mon) {
-                if let (Ok(day), Ok(time)) =
-                    (day.parse::<u32>(), NaiveTime::parse_from_str(hms, "%H:%M:%S"))
-                {
+                if let (Ok(day), Ok(time)) = (
+                    day.parse::<u32>(),
+                    NaiveTime::parse_from_str(hms, "%H:%M:%S"),
+                ) {
                     let year = Utc::now().year();
                     if let Some(date) = NaiveDate::from_ymd_opt(year, month, day) {
                         let dt = date.and_time(time);
@@ -106,7 +107,13 @@ pub fn extract_timestamp(line: &str) -> Option<i64> {
             let rest = &line[i..];
             let end = rest
                 .find(|c: char| {
-                    !(c.is_ascii_digit() || c == '-' || c == ':' || c == '.' || c == 'T' || c == 'Z' || c == '+')
+                    !(c.is_ascii_digit()
+                        || c == '-'
+                        || c == ':'
+                        || c == '.'
+                        || c == 'T'
+                        || c == 'Z'
+                        || c == '+')
                 })
                 .unwrap_or(rest.len());
             let candidate = &rest[..end];

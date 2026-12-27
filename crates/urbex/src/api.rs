@@ -96,8 +96,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/services/datamodels/{name}", get(get_datamodel))
         .route("/services/kvstore/tables", get(list_kv_tables))
         .route("/services/kvstore/tables/{name}", get(get_kv_table))
-        .route("/services/saved/searches", get(list_saved_searches).post(create_saved_search))
-        .route("/services/saved/searches/{name}", get(get_saved_search).delete(delete_saved_search))
+        .route(
+            "/services/saved/searches",
+            get(list_saved_searches).post(create_saved_search),
+        )
+        .route(
+            "/services/saved/searches/{name}",
+            get(get_saved_search).delete(delete_saved_search),
+        )
         .route("/services/alerts", get(list_alerts))
         .route("/services/server/info", get(server_info))
         .route("/services/server/status", get(server_status))
@@ -113,7 +119,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/services/collector/raw", post(hec_raw))
         .route("/services/collector/health", get(hec_health))
         .route("/services/collector/ack", post(hec_ack))
-        .route("/services/cluster/replicate/{index}/{bucket}", post(cluster_replicate))
+        .route(
+            "/services/cluster/replicate/{index}/{bucket}",
+            post(cluster_replicate),
+        )
         .route("/services/cluster/search", post(cluster_search))
         .route("/services/cluster/peers", get(cluster_peers))
         .with_state(state)
@@ -127,10 +136,7 @@ struct LoginForm {
     password: String,
 }
 
-async fn login(
-    State(state): State<Arc<AppState>>,
-    Form(form): Form<LoginForm>,
-) -> Response {
+async fn login(State(state): State<Arc<AppState>>, Form(form): Form<LoginForm>) -> Response {
     // Mode ouvert : aucun compte n'est declare, l'authentification est
     // impossible et le serveur refuse toute connexion.
     if state.auth.is_open() {
@@ -147,7 +153,10 @@ async fn login(
 
     match state.auth.authenticate(&form.username, &form.password) {
         Ok(id) => {
-            let key = format!("{:032x}", state.hec_counter.fetch_add(1, Ordering::SeqCst) + 1);
+            let key = format!(
+                "{:032x}",
+                state.hec_counter.fetch_add(1, Ordering::SeqCst) + 1
+            );
             let key = format!("{key}{:016x}", chrono::Utc::now().timestamp_millis());
             state
                 .sessions
@@ -167,8 +176,7 @@ async fn login(
         }
         Err(e) => {
             state.audit(
-                AuditEvent::new(&form.username, "login", "failure")
-                    .with_detail(e.to_string()),
+                AuditEvent::new(&form.username, "login", "failure").with_detail(e.to_string()),
             );
             (
                 StatusCode::UNAUTHORIZED,
@@ -236,7 +244,11 @@ fn require(state: &AppState, headers: &HeaderMap, capability: &str) -> Result<Id
 
 /// Reponse 401 homogeneous pour les routes protegees.
 fn unauthorized() -> Response {
-    (StatusCode::UNAUTHORIZED, Json(json!({ "messages": ["unauthorized"] }))).into_response()
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "messages": ["unauthorized"] })),
+    )
+        .into_response()
 }
 
 /// Reponse 403 : le compte est identifie mais n'a pas la capacite demandee.
@@ -451,10 +463,16 @@ async fn run_search(
         limit: max_count,
         ..Default::default()
     };
-    if let Some(ts) = earliest.as_deref().and_then(urbex_core::time::parse_timestamp) {
+    if let Some(ts) = earliest
+        .as_deref()
+        .and_then(urbex_core::time::parse_timestamp)
+    {
         req.earliest = Some(ts);
     }
-    if let Some(ts) = latest.as_deref().and_then(urbex_core::time::parse_timestamp) {
+    if let Some(ts) = latest
+        .as_deref()
+        .and_then(urbex_core::time::parse_timestamp)
+    {
         req.latest = Some(ts);
     }
     let mut events = urbex_core::spl::execute(store, &pipeline, max_count)?;
@@ -715,7 +733,9 @@ fn hec_authorized(state: &AppState, headers: &HeaderMap) -> bool {
     let Some(expected) = &state.hec_token else {
         return true;
     };
-    session_key(headers).map(|k| &k == expected).unwrap_or(false)
+    session_key(headers)
+        .map(|k| &k == expected)
+        .unwrap_or(false)
 }
 
 /// La collecte est elle acceptee ?
@@ -778,11 +798,7 @@ async fn hec_batch(
     Json(json!({ "text": "Success", "code": 0, "accepted": accepted })).into_response()
 }
 
-async fn hec_raw(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    body: String,
-) -> Response {
+async fn hec_raw(State(state): State<Arc<AppState>>, headers: HeaderMap, body: String) -> Response {
     if let Some(response) = hec_guard(&state, &headers) {
         return response;
     }
@@ -1150,10 +1166,7 @@ struct AlertForm {
 }
 
 /// Liste des recherches sauvegardees.
-async fn list_saved_searches(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn list_saved_searches(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(response) = require(&state, &headers, "list_jobs") {
         return response;
     }
@@ -1236,9 +1249,11 @@ async fn create_saved_search(
             alert.condition.unwrap_or_else(|| form.search.clone()),
         );
         if let Some(severity) = alert.severity {
-            spec = spec.with_severity(severity.parse().unwrap_or(
-                urbex_core::saved::Severity::Warning,
-            ));
+            spec = spec.with_severity(
+                severity
+                    .parse()
+                    .unwrap_or(urbex_core::saved::Severity::Warning),
+            );
         }
         if let Some(threshold) = alert.threshold {
             spec = spec.with_threshold(threshold);
@@ -1334,8 +1349,7 @@ async fn delete_saved_search(
     match removed {
         Ok(true) => {
             state.audit(
-                AuditEvent::new(&identity.username, "saved_search", "deleted")
-                    .with_target(name),
+                AuditEvent::new(&identity.username, "saved_search", "deleted").with_target(name),
             );
             Json(json!({ "messages": [], "success": true })).into_response()
         }
@@ -1375,7 +1389,6 @@ async fn list_alerts(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
         .collect();
     Json(json!({ "entry": entries })).into_response()
 }
-
 
 /// Taches de maintenance : roulement des buckets, rotation de la retention
 /// et execution des recherches sauvegardees dues.

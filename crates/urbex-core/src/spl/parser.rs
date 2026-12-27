@@ -12,7 +12,11 @@ pub struct ParseError {
 
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "erreur SPL à la position {} : {}", self.pos, self.message)
+        write!(
+            f,
+            "erreur SPL à la position {} : {}",
+            self.pos, self.message
+        )
     }
 }
 
@@ -39,7 +43,10 @@ impl Parser {
     }
 
     fn err<T>(&self, msg: &str) -> Result<T, ParseError> {
-        Err(ParseError { message: msg.to_string(), pos: self.pos() })
+        Err(ParseError {
+            message: msg.to_string(),
+            pos: self.pos(),
+        })
     }
 
     fn eat_ident(&mut self, kw: &str) -> bool {
@@ -113,15 +120,21 @@ impl Parser {
             }
             "fields" => {
                 self.idx += 1;
-                Ok(Command::Fields { keep: self.parse_field_list()? })
+                Ok(Command::Fields {
+                    keep: self.parse_field_list()?,
+                })
             }
             "rename" => {
                 self.idx += 1;
-                Ok(Command::Rename { mapping: self.parse_rename()? })
+                Ok(Command::Rename {
+                    mapping: self.parse_rename()?,
+                })
             }
             "eval" => {
                 self.idx += 1;
-                Ok(Command::Eval { assignments: self.parse_eval()? })
+                Ok(Command::Eval {
+                    assignments: self.parse_eval()?,
+                })
             }
             "stats" => {
                 self.idx += 1;
@@ -143,9 +156,10 @@ impl Parser {
             }
             "regex" => {
                 self.idx += 1;
-                let field = self
-                    .field_name()
-                    .ok_or_else(|| ParseError { message: "champ attendu".into(), pos: self.pos() })?;
+                let field = self.field_name().ok_or_else(|| ParseError {
+                    message: "champ attendu".into(),
+                    pos: self.pos(),
+                })?;
                 self.expect_ident("max")?;
                 let pattern = self.parse_string()?;
                 Ok(Command::Regex { field, pattern })
@@ -169,7 +183,9 @@ impl Parser {
             }
             "table" => {
                 self.idx += 1;
-                Ok(Command::Table { fields: self.parse_field_list()? })
+                Ok(Command::Table {
+                    fields: self.parse_field_list()?,
+                })
             }
             "fillnull" => {
                 self.idx += 1;
@@ -178,12 +194,12 @@ impl Parser {
                 let mut fields = Vec::new();
                 loop {
                     if let Some(name) = self.field_name() {
-                        if name.eq_ignore_ascii_case("value") {
-                            if matches!(self.peek(), Tok::Op(ref o) if o == "=") {
-                                self.idx += 1;
-                                value = self.parse_expr()?;
-                                continue;
-                            }
+                        if name.eq_ignore_ascii_case("value")
+                            && matches!(self.peek(), Tok::Op(ref o) if o == "=")
+                        {
+                            self.idx += 1;
+                            value = self.parse_expr()?;
+                            continue;
                         }
                         fields.push(name);
                         continue;
@@ -197,32 +213,41 @@ impl Parser {
             }
             "lookup" => {
                 self.idx += 1;
-                let table = self
-                    .field_name()
-                    .ok_or_else(|| ParseError { message: "table attendue".into(), pos: self.pos() })?;
-                let field = self
-                    .field_name()
-                    .ok_or_else(|| ParseError { message: "champ attendu".into(), pos: self.pos() })?;
+                let table = self.field_name().ok_or_else(|| ParseError {
+                    message: "table attendue".into(),
+                    pos: self.pos(),
+                })?;
+                let field = self.field_name().ok_or_else(|| ParseError {
+                    message: "champ attendu".into(),
+                    pos: self.pos(),
+                })?;
                 // « AS sortie » est facultatif : sans lui, la sortie porte
                 // le nom du champ de la table.
                 self.eat_ident("as");
-                let output = self
-                    .field_name()
-                    .ok_or_else(|| ParseError { message: "champ de sortie attendu".into(), pos: self.pos() })?;
-                Ok(Command::Lookup { table, field, output })
+                let output = self.field_name().ok_or_else(|| ParseError {
+                    message: "champ de sortie attendu".into(),
+                    pos: self.pos(),
+                })?;
+                Ok(Command::Lookup {
+                    table,
+                    field,
+                    output,
+                })
             }
             "inputlookup" => {
                 self.idx += 1;
-                let table = self
-                    .field_name()
-                    .ok_or_else(|| ParseError { message: "table attendue".into(), pos: self.pos() })?;
+                let table = self.field_name().ok_or_else(|| ParseError {
+                    message: "table attendue".into(),
+                    pos: self.pos(),
+                })?;
                 Ok(Command::InputLookup { table })
             }
             "outputlookup" => {
                 self.idx += 1;
-                let table = self
-                    .field_name()
-                    .ok_or_else(|| ParseError { message: "table attendue".into(), pos: self.pos() })?;
+                let table = self.field_name().ok_or_else(|| ParseError {
+                    message: "table attendue".into(),
+                    pos: self.pos(),
+                })?;
                 // Un second mot peut designer le champ cle.
                 let key = self.field_name();
                 Ok(Command::OutputLookup { table, key })
@@ -233,9 +258,10 @@ impl Parser {
             }
             "datamodel" => {
                 self.idx += 1;
-                let name = self
-                    .field_name()
-                    .ok_or_else(|| ParseError { message: "data model attendu".into(), pos: self.pos() })?;
+                let name = self.field_name().ok_or_else(|| ParseError {
+                    message: "data model attendu".into(),
+                    pos: self.pos(),
+                })?;
                 Ok(Command::DataModel { name })
             }
             "tags" => {
@@ -282,9 +308,10 @@ impl Parser {
             };
             let mut alias = fname.clone();
             if self.eat_ident("as") {
-                alias = self
-                    .field_name()
-                    .ok_or_else(|| ParseError { message: "alias attendu".into(), pos: self.pos() })?;
+                alias = self.field_name().ok_or_else(|| ParseError {
+                    message: "alias attendu".into(),
+                    pos: self.pos(),
+                })?;
             }
             aggs.push((alias, op, field));
             if matches!(self.peek(), Tok::Comma) {
@@ -343,7 +370,13 @@ impl Parser {
             span = Some(self.parse_string()?);
         }
 
-        Ok(Command::TStats { aggs, from, where_terms, by, span })
+        Ok(Command::TStats {
+            aggs,
+            from,
+            where_terms,
+            by,
+            span,
+        })
     }
 
     fn parse_usize(&mut self) -> Result<usize, ParseError> {
@@ -467,9 +500,10 @@ impl Parser {
             };
             let mut alias = fname.clone();
             if self.eat_ident("as") {
-                alias = self
-                    .field_name()
-                    .ok_or_else(|| ParseError { message: "alias attendu".into(), pos: self.pos() })?;
+                alias = self.field_name().ok_or_else(|| ParseError {
+                    message: "alias attendu".into(),
+                    pos: self.pos(),
+                })?;
             }
             aggs.push((alias, op, field));
             if matches!(self.peek(), Tok::Comma) {
@@ -557,13 +591,12 @@ impl Parser {
                 // Un mot-clé qui introduit la suite de la commande arrete
                 // la liste des termes, sauf s'il est suivi d'un operateur
                 // (le champ pourrait s'appeler « by »).
-                if matches!(
-                    low.as_str(),
-                    "by" | "span" | "from" | "where" | "as"
-                ) && !matches!(
-                    self.toks.get(self.idx + 1).map(|t| &t.tok),
-                    Some(Tok::Op(_))
-                ) {
+                if matches!(low.as_str(), "by" | "span" | "from" | "where" | "as")
+                    && !matches!(
+                        self.toks.get(self.idx + 1).map(|t| &t.tok),
+                        Some(Tok::Op(_))
+                    )
+                {
                     break;
                 }
             }
@@ -779,7 +812,10 @@ impl Parser {
                     return Ok(Expr::Null);
                 }
                 // appel de fonction si "(" suit
-                if matches!(self.toks.get(self.idx + 1).map(|t| t.tok.clone()), Some(Tok::LParen)) {
+                if matches!(
+                    self.toks.get(self.idx + 1).map(|t| t.tok.clone()),
+                    Some(Tok::LParen)
+                ) {
                     self.idx += 2;
                     let mut args = Vec::new();
                     if !matches!(self.peek(), Tok::RParen) {

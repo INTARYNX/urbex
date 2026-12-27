@@ -13,7 +13,7 @@
 
 use crate::spl::Backend;
 use anyhow::{anyhow, bail, Context, Result};
-use chrono::{Datelike, Timelike, TimeZone};
+use chrono::{Datelike, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -684,8 +684,8 @@ fn substitute(template: &str, event: &AlertEvent) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spl::SearchRequest;
     use crate::event::Event;
+    use crate::spl::SearchRequest;
     use chrono::Local;
 
     /// Backend de test : renvoie toujours la même liste d'événements.
@@ -851,7 +851,9 @@ mod tests {
                     .with_enabled(false),
             )
             .unwrap();
-        magasin.put(SavedSearch::new("sans_cron", "search c")).unwrap();
+        magasin
+            .put(SavedSearch::new("sans_cron", "search c"))
+            .unwrap();
 
         let dues = magasin.due(instant(9, 0));
         assert_eq!(dues.len(), 1);
@@ -951,7 +953,12 @@ mod tests {
 
         let alertes = planificateur.tick(&backend, instant(9, 0)).unwrap();
         assert!(alertes.is_empty());
-        assert!(planificateur.store().get("cassee").unwrap().last_run.is_none());
+        assert!(planificateur
+            .store()
+            .get("cassee")
+            .unwrap()
+            .last_run
+            .is_none());
         assert_eq!(
             planificateur
                 .store()

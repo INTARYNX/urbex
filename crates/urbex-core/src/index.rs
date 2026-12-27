@@ -20,9 +20,9 @@ use crate::spl::{Backend, SearchRequest};
 use anyhow::{Context, Result};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::ops::Bound;
 use tantivy::collector::TopDocs;
 use tantivy::query::{AllQuery, BooleanQuery, FastFieldRangeQuery, Occur, Query, TermQuery};
 use tantivy::schema::{
@@ -118,7 +118,8 @@ impl Bucket {
         schema: &Schema,
     ) -> Result<Bucket> {
         let index = if path.join("meta.json").exists() {
-            Index::open_in_dir(path).with_context(|| format!("ouverture de l'index {}", path.display()))?
+            Index::open_in_dir(path)
+                .with_context(|| format!("ouverture de l'index {}", path.display()))?
         } else {
             Index::create_in_dir(path, schema.clone())
                 .with_context(|| format!("creation de l'index {}", path.display()))?
@@ -337,42 +338,41 @@ impl IndexStore {
             if !dir.is_dir() {
                 continue;
             }
-                let mut children: Vec<_> =
-                    std::fs::read_dir(&dir)?.filter_map(|e| e.ok()).collect();
-                children.sort_by_key(|e| e.file_name());
-                for child in children {
-                    let path = child.path();
-                    if !path.is_dir() {
-                        continue;
-                    }
-                    let fname = child.file_name().to_string_lossy().to_string();
-                    let (id, start_ms, end_ms, kind) = if fname.starts_with("hot_v1_") {
-                        (fname.clone(), i64::MIN, i64::MAX, BucketKind::Hot)
-                    } else {
-                        let parts: Vec<&str> = fname.split('_').collect();
-                        // Le nom du bucket porte des secondes : on les convertit en
-                        // millisecondes, comme les bornes internes.
-                        let start = parts
-                            .first()
-                            .and_then(|s| s.parse::<i64>().ok())
-                            .map(|s| s * 1000)
-                            .unwrap_or(i64::MIN);
-                        let end = parts
-                            .get(1)
-                            .and_then(|s| s.parse::<i64>().ok())
-                            .map(|s| s * 1000)
-                            .unwrap_or(i64::MAX);
-                        let kind = match dir_kind {
-                            BucketKind::Cold => BucketKind::Cold,
-                            BucketKind::Thawed => BucketKind::Thawed,
-                            // Sous db/, un bucket qui n'est pas chaud est warm.
-                            _ => BucketKind::Warm,
-                        };
-                        (fname.clone(), start, end, kind)
-                    };
-                    let bucket = Bucket::open(&path, kind, id, start_ms, end_ms, &self.schema)?;
-                    state.entry(name.clone()).or_default().push(bucket);
+            let mut children: Vec<_> = std::fs::read_dir(&dir)?.filter_map(|e| e.ok()).collect();
+            children.sort_by_key(|e| e.file_name());
+            for child in children {
+                let path = child.path();
+                if !path.is_dir() {
+                    continue;
                 }
+                let fname = child.file_name().to_string_lossy().to_string();
+                let (id, start_ms, end_ms, kind) = if fname.starts_with("hot_v1_") {
+                    (fname.clone(), i64::MIN, i64::MAX, BucketKind::Hot)
+                } else {
+                    let parts: Vec<&str> = fname.split('_').collect();
+                    // Le nom du bucket porte des secondes : on les convertit en
+                    // millisecondes, comme les bornes internes.
+                    let start = parts
+                        .first()
+                        .and_then(|s| s.parse::<i64>().ok())
+                        .map(|s| s * 1000)
+                        .unwrap_or(i64::MIN);
+                    let end = parts
+                        .get(1)
+                        .and_then(|s| s.parse::<i64>().ok())
+                        .map(|s| s * 1000)
+                        .unwrap_or(i64::MAX);
+                    let kind = match dir_kind {
+                        BucketKind::Cold => BucketKind::Cold,
+                        BucketKind::Thawed => BucketKind::Thawed,
+                        // Sous db/, un bucket qui n'est pas chaud est warm.
+                        _ => BucketKind::Warm,
+                    };
+                    (fname.clone(), start, end, kind)
+                };
+                let bucket = Bucket::open(&path, kind, id, start_ms, end_ms, &self.schema)?;
+                state.entry(name.clone()).or_default().push(bucket);
+            }
         }
         *self.state.lock().unwrap() = state;
         Ok(())
@@ -610,10 +610,10 @@ impl IndexStore {
                 let Some(buckets) = state.get_mut(name) else {
                     continue;
                 };
-                match buckets.iter().position(|b| b.path == from) {
-                    Some(pos) => Some(buckets.remove(pos)),
-                    None => None,
-                }
+                buckets
+                    .iter()
+                    .position(|b| b.path == from)
+                    .map(|pos| buckets.remove(pos))
             };
             let Some(bucket) = bucket else { continue };
             let (docs, start_ms, end_ms) = (bucket.docs, bucket.start_ms, bucket.end_ms);
@@ -622,8 +622,14 @@ impl IndexStore {
             std::fs::rename(&from, &target)?;
             // Reouverture au nouvel emplacement : l'ancien handle pointait le
             // chemin d'origine (son watcher de fichiers y cherchait encore).
-            let mut cold =
-                Bucket::open(&target, BucketKind::Cold, id, start_ms, end_ms, &self.schema)?;
+            let mut cold = Bucket::open(
+                &target,
+                BucketKind::Cold,
+                id,
+                start_ms,
+                end_ms,
+                &self.schema,
+            )?;
             cold.docs = docs;
             {
                 let mut state = self.state.lock().unwrap();
@@ -638,10 +644,10 @@ impl IndexStore {
                 let Some(buckets) = state.get_mut(name) else {
                     continue;
                 };
-                match buckets.iter().position(|b| b.path == from) {
-                    Some(pos) => Some(buckets.remove(pos)),
-                    None => None,
-                }
+                buckets
+                    .iter()
+                    .position(|b| b.path == from)
+                    .map(|pos| buckets.remove(pos))
             };
             // Le handle d'index doit etre libere avant la suppression.
             drop(bucket);
@@ -669,15 +675,7 @@ impl IndexStore {
             .map(|buckets| {
                 buckets
                     .iter()
-                    .map(|b| {
-                        (
-                            b.id.clone(),
-                            b.kind.label(),
-                            b.start_ms,
-                            b.end_ms,
-                            b.docs,
-                        )
-                    })
+                    .map(|b| (b.id.clone(), b.kind.label(), b.start_ms, b.end_ms, b.docs))
                     .collect()
             })
             .unwrap_or_default()
@@ -785,13 +783,12 @@ fn build_query(schema: &Schema, req: &SearchRequest) -> Box<dyn Query> {
     let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
 
     for (field, value, negate) in &req.field_filters {
-        let Ok(f) = schema.get_field(field) else { continue };
+        let Ok(f) = schema.get_field(field) else {
+            continue;
+        };
         let term = Term::from_field_text(f, value);
         let q: Box<dyn Query> = Box::new(TermQuery::new(term, IndexRecordOption::Basic));
-        clauses.push((
-            if *negate { Occur::MustNot } else { Occur::Must },
-            q,
-        ));
+        clauses.push((if *negate { Occur::MustNot } else { Occur::Must }, q));
     }
 
     // Bornes temporelles : appliquees par l'index, sur le fast field _time.
@@ -817,11 +814,14 @@ fn build_query(schema: &Schema, req: &SearchRequest) -> Box<dyn Query> {
     let mut groups: BTreeMap<usize, Vec<Box<dyn Query>>> = BTreeMap::new();
     for (group, term) in &req.terms {
         for token in segment::tokenize(term) {
-            let Ok(f) = schema.get_field(F_ALL) else { continue };
+            let Ok(f) = schema.get_field(F_ALL) else {
+                continue;
+            };
             let t = Term::from_field_text(f, &token.to_lowercase());
-            groups.entry(*group).or_default().push(
-                Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>,
-            );
+            groups
+                .entry(*group)
+                .or_default()
+                .push(Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>);
         }
     }
     if !groups.is_empty() {
@@ -1001,9 +1001,13 @@ mod tests {
         let dir = test_dir("or");
         let _ = std::fs::remove_dir_all(&dir);
         let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
-        store.write_event("main", &event_at("alpha", 1_000)).unwrap();
+        store
+            .write_event("main", &event_at("alpha", 1_000))
+            .unwrap();
         store.write_event("main", &event_at("beta", 2_000)).unwrap();
-        store.write_event("main", &event_at("gamma", 3_000)).unwrap();
+        store
+            .write_event("main", &event_at("gamma", 3_000))
+            .unwrap();
         store.commit().unwrap();
 
         // Deux groupes : l'un OU l'autre.
@@ -1031,8 +1035,12 @@ mod tests {
         let dir = test_dir("temps");
         let _ = std::fs::remove_dir_all(&dir);
         let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
-        store.write_event("main", &event_at("ancien", 1_000)).unwrap();
-        store.write_event("main", &event_at("recent", 9_000)).unwrap();
+        store
+            .write_event("main", &event_at("ancien", 1_000))
+            .unwrap();
+        store
+            .write_event("main", &event_at("recent", 9_000))
+            .unwrap();
         store.commit().unwrap();
 
         let req = SearchRequest {

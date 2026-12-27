@@ -2,3 +2,6 @@
 **/target
 /data
 *.log
+/crates/urbex/data
+/spool
+/monitored

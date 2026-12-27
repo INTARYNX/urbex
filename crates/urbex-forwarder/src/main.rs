@@ -204,9 +204,7 @@ async fn sender_task(
                 queue.drain(..n);
             }
             Err(e) => {
-                tracing::error!(
-                    "envoi impossible, les evenements restent dans le spool : {e}"
-                );
+                tracing::error!("envoi impossible, les evenements restent dans le spool : {e}");
                 // On retente le meme lot plus tard.
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
@@ -231,7 +229,11 @@ async fn hec_event(
 ) -> Response {
     let payload = body.to_payload();
     match tx.send(payload).await {
-        Ok(()) => (StatusCode::CREATED, Json(json!({ "text": "Success", "code": 0 }))).into_response(),
+        Ok(()) => (
+            StatusCode::CREATED,
+            Json(json!({ "text": "Success", "code": 0 })),
+        )
+            .into_response(),
         Err(_) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "text": "file d'attente indisponible", "code": 1 })),
@@ -253,5 +255,9 @@ async fn hec_raw(State(tx): State<mpsc::Sender<Value>>, body: String) -> Respons
                 .into_response();
         }
     }
-    (StatusCode::CREATED, Json(json!({ "text": "Success", "code": 0 }))).into_response()
+    (
+        StatusCode::CREATED,
+        Json(json!({ "text": "Success", "code": 0 })),
+    )
+        .into_response()
 }

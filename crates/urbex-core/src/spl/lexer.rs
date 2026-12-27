@@ -32,22 +32,34 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
             continue;
         }
         if c == '|' {
-            out.push(Token { tok: Tok::Pipe, pos: i });
+            out.push(Token {
+                tok: Tok::Pipe,
+                pos: i,
+            });
             i += 1;
             continue;
         }
         if c == '(' {
-            out.push(Token { tok: Tok::LParen, pos: i });
+            out.push(Token {
+                tok: Tok::LParen,
+                pos: i,
+            });
             i += 1;
             continue;
         }
         if c == ')' {
-            out.push(Token { tok: Tok::RParen, pos: i });
+            out.push(Token {
+                tok: Tok::RParen,
+                pos: i,
+            });
             i += 1;
             continue;
         }
         if c == ',' {
-            out.push(Token { tok: Tok::Comma, pos: i });
+            out.push(Token {
+                tok: Tok::Comma,
+                pos: i,
+            });
             i += 1;
             continue;
         }
@@ -75,7 +87,10 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
             if !closed {
                 return Err(format!("chaîne non terminée à la position {start}"));
             }
-            out.push(Token { tok: Tok::Str(s), pos: start });
+            out.push(Token {
+                tok: Tok::Str(s),
+                pos: start,
+            });
             continue;
         }
         if c.is_ascii_digit() {
@@ -95,41 +110,62 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
                     s.push(chars[i]);
                     i += 1;
                 }
-                out.push(Token { tok: Tok::Ident(s), pos: start });
+                out.push(Token {
+                    tok: Tok::Ident(s),
+                    pos: start,
+                });
                 continue;
             }
             let v: f64 = s.parse().map_err(|_| format!("nombre invalide « {s} »"))?;
-            out.push(Token { tok: Tok::Num(v, s), pos: start });
+            out.push(Token {
+                tok: Tok::Num(v, s),
+                pos: start,
+            });
             continue;
         }
         if c.is_alphabetic() || c == '_' {
             let start = i;
             let mut s = String::new();
             while i < chars.len()
-                && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '.' || chars[i] == ':')
+                && (chars[i].is_alphanumeric()
+                    || chars[i] == '_'
+                    || chars[i] == '.'
+                    || chars[i] == ':')
             {
                 s.push(chars[i]);
                 i += 1;
             }
-            out.push(Token { tok: Tok::Ident(s), pos: start });
+            out.push(Token {
+                tok: Tok::Ident(s),
+                pos: start,
+            });
             continue;
         }
         // Opérateurs
         let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
         if matches!(two.as_str(), "!=" | ">=" | "<=" | "==" | "<>") {
             let op = if two == "<>" { "!=" } else { two.as_str() };
-            out.push(Token { tok: Tok::Op(op.to_string()), pos: i });
+            out.push(Token {
+                tok: Tok::Op(op.to_string()),
+                pos: i,
+            });
             i += 2;
             continue;
         }
         if "=<>+-*/%".contains(c) {
-            out.push(Token { tok: Tok::Op(c.to_string()), pos: i });
+            out.push(Token {
+                tok: Tok::Op(c.to_string()),
+                pos: i,
+            });
             i += 1;
             continue;
         }
         return Err(format!("caractère inattendu « {c} » à la position {i}"));
     }
-    out.push(Token { tok: Tok::Eof, pos: chars.len() });
+    out.push(Token {
+        tok: Tok::Eof,
+        pos: chars.len(),
+    });
     Ok(out)
 }
 
@@ -147,15 +183,21 @@ mod tests {
     #[test]
     fn lexes_quoted_strings() {
         let toks = lex("| eval x=\"a b\"").unwrap();
-        assert!(toks.iter().any(|t| matches!(&t.tok, Tok::Str(s) if s == "a b")));
+        assert!(toks
+            .iter()
+            .any(|t| matches!(&t.tok, Tok::Str(s) if s == "a b")));
     }
 
     #[test]
     fn lexes_une_duree_comme_un_seul_jeton() {
         let toks = lex("| tstats count span=1h").unwrap();
-        assert!(toks.iter().any(|t| matches!(&t.tok, Tok::Ident(s) if s == "1h")));
+        assert!(toks
+            .iter()
+            .any(|t| matches!(&t.tok, Tok::Ident(s) if s == "1h")));
         let toks = lex("| tstats count span=30s").unwrap();
-        assert!(toks.iter().any(|t| matches!(&t.tok, Tok::Ident(s) if s == "30s")));
+        assert!(toks
+            .iter()
+            .any(|t| matches!(&t.tok, Tok::Ident(s) if s == "30s")));
         // Un nombre seul reste un nombre.
         let toks = lex("search 404").unwrap();
         assert!(toks.iter().any(|t| matches!(t.tok, Tok::Num(404.0, _))));

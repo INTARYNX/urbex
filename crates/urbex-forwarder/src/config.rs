@@ -77,10 +77,16 @@ impl ForwarderConfig {
         if let Some(v) = forwarder.get("forwarder", "spool") {
             cfg.spool_dir = PathBuf::from(v.trim());
         }
-        if let Some(v) = forwarder.get("forwarder", "batchSize").and_then(|v| v.trim().parse().ok()) {
+        if let Some(v) = forwarder
+            .get("forwarder", "batchSize")
+            .and_then(|v| v.trim().parse().ok())
+        {
             cfg.batch_size = v;
         }
-        if let Some(v) = forwarder.get("forwarder", "flushMs").and_then(|v| v.trim().parse().ok()) {
+        if let Some(v) = forwarder
+            .get("forwarder", "flushMs")
+            .and_then(|v| v.trim().parse().ok())
+        {
             cfg.flush_ms = v;
         }
         if let Some(v) = forwarder

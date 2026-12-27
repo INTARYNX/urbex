@@ -77,7 +77,6 @@ impl Spool {
         file.flush()?;
         Ok(())
     }
-
 }
 
 #[cfg(test)]

@@ -5,9 +5,9 @@
 //! jusqu'a expiration. Le stockage est en memoire pour la version 0.
 
 use chrono::Utc;
-use urbex_core::event::Event;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use urbex_core::event::Event;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "UPPERCASE")]
@@ -31,7 +31,9 @@ pub struct Job {
 
 impl Job {
     pub fn elapsed_ms(&self) -> i64 {
-        let end = self.finished.unwrap_or_else(|| Utc::now().timestamp_millis());
+        let end = self
+            .finished
+            .unwrap_or_else(|| Utc::now().timestamp_millis());
         end - self.started
     }
 }
@@ -63,7 +65,10 @@ impl JobManager {
             finished: None,
             matched: 0,
         });
-        self.jobs.lock().unwrap().insert(job.sid.clone(), job.clone());
+        self.jobs
+            .lock()
+            .unwrap()
+            .insert(job.sid.clone(), job.clone());
         job
     }
 
@@ -78,7 +83,11 @@ impl JobManager {
             let mut updated = (**job).clone();
             updated.events = events;
             updated.matched = updated.events.len();
-            updated.state = if error.is_some() { JobState::Failed } else { JobState::Done };
+            updated.state = if error.is_some() {
+                JobState::Failed
+            } else {
+                JobState::Done
+            };
             updated.finished = Some(Utc::now().timestamp_millis());
             jobs.insert(sid.to_string(), Arc::new(updated));
         }

@@ -25,19 +25,8 @@ const CHAMPS_FIXES: &[&str] = &["_time", "_raw", "index", "host", "source", "sou
 
 /// Commandes SPL acceptees en tete de pipeline.
 const COMMANDES_SPL: &[&str] = &[
-    "search",
-    "where",
-    "fields",
-    "rename",
-    "eval",
-    "stats",
-    "sort",
-    "head",
-    "tail",
-    "regex",
-    "dedup",
-    "table",
-    "fillnull",
+    "search", "where", "fields", "rename", "eval", "stats", "sort", "head", "tail", "regex",
+    "dedup", "table", "fillnull",
 ];
 
 /// Le moteur d'index, ouvert une fois pour toute la duree du serveur.
@@ -155,8 +144,7 @@ impl Engine {
     pub fn lister_champs(&self) -> Value {
         let mut index = Vec::new();
         for nom in self.store.index_names() {
-            let mut champs: BTreeSet<String> =
-                CHAMPS_FIXES.iter().map(|c| c.to_string()).collect();
+            let mut champs: BTreeSet<String> = CHAMPS_FIXES.iter().map(|c| c.to_string()).collect();
             let requete = SearchRequest {
                 indexes: vec![nom.clone()],
                 limit: ECHANTILLON_CHAMPS,
@@ -261,9 +249,15 @@ mod tests {
             fields: champs,
         };
         let json = evenement_json(&event);
-        assert_eq!(json.get("_raw").and_then(|v| v.as_str()), Some("GET / HTTP/1.1 200"));
+        assert_eq!(
+            json.get("_raw").and_then(|v| v.as_str()),
+            Some("GET / HTTP/1.1 200")
+        );
         assert_eq!(json.get("host").and_then(|v| v.as_str()), Some("web01"));
-        assert_eq!(json.get("_time").and_then(|v| v.as_i64()), Some(1_700_000_000_000));
+        assert_eq!(
+            json.get("_time").and_then(|v| v.as_i64()),
+            Some(1_700_000_000_000)
+        );
         assert_eq!(
             json.get("fields")
                 .and_then(|f| f.get("status"))

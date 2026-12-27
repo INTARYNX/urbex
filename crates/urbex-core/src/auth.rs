@@ -144,10 +144,7 @@ impl AuthStore {
                     password: kv.get("password").map(|s| s.trim().to_string()),
                     roles,
                     email: kv.get("email").map(|s| s.trim().to_string()),
-                    disabled: kv
-                        .get("disabled")
-                        .map(|v| !is_enabled(v))
-                        .unwrap_or(false),
+                    disabled: kv.get("disabled").map(|v| !is_enabled(v)).unwrap_or(false),
                 },
             );
         }
@@ -216,9 +213,7 @@ impl AuthStore {
 
     /// Identite d'un compte sans verifier le mot de passe (usage interne).
     pub fn identity_of(&self, username: &str) -> Option<Identity> {
-        self.users
-            .get(username)
-            .map(|u| self.identity_for(u))
+        self.users.get(username).map(|u| self.identity_for(u))
     }
 
     /// Le magasin ne declare-t-il aucun compte ? Dans ce cas, le serveur
@@ -303,8 +298,7 @@ fn read_conf(etc: &Path, name: &str) -> Result<ConfFile> {
 /// Hache un mot de passe : `pbkdf2-sha256$<iterations>$<sel>$<empreinte>`.
 pub fn hash_password(password: &str) -> Result<String> {
     let mut salt = [0u8; 16];
-    getrandom::fill(&mut salt)
-        .map_err(|e| anyhow!("generateur aleatoire indisponible : {e}"))?;
+    getrandom::fill(&mut salt).map_err(|e| anyhow!("generateur aleatoire indisponible : {e}"))?;
     let derived = pbkdf2_sha256(password.as_bytes(), &salt, PBKDF2_ITERATIONS, 32);
     Ok(format!(
         "pbkdf2-sha256{D}{}{D}{}{D}{}",
@@ -425,7 +419,10 @@ mod tests {
     #[test]
     fn empreinte_abimee_est_refusee() {
         assert!(!verify_password("pas-une-empreinte", "secret"));
-        assert!(!verify_password("pbkdf2-sha256{D}10000{D}zz{D}00", "secret"));
+        assert!(!verify_password(
+            "pbkdf2-sha256{D}10000{D}zz{D}00",
+            "secret"
+        ));
     }
 
     #[test]

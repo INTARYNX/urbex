@@ -1,0 +1,381 @@
+# Référence du dialecte SPL
+
+Urbex implémente un dialecte de SPL : une requête est un **pipeline** de
+commandes séparées par des barres verticales. Chaque commande reçoit le flux
+de la précédente et renvoie un nouveau flux.
+
+Les exemples s'appuient sur le jeu de test `tests/data/access.log` (4
+lignes), ingéré ainsi :
+
+```bash
+urbex ingest --file tests/data/access.log --index main --host web01 \
+  --sourcetype access_combined
+```
+
+Les champs extraits sont alors `client_ip`, `ts`, `method`, `uri`, `status`
+et `bytes` (règle `EXTRACT-1` du sourcetype `access_combined`). Les requêtes
+sont exécutées avec `urbex query '<requête>'` (`--data` et `--etc` valent
+`./data` et `./etc` par défaut).
+
+## 1. Forme générale
+
+```
+search <termes> | commande | commande
+```
+
+- Le pipeline **commence** par `search`, sauf s'il est réduit à une seule
+  commande : `| stats count` est accepté et interroge alors tous les index.
+- Un tube peut figurer en tête de pipeline : `| head 10`.
+- Une commande inconnue est une erreur explicite :
+  `erreur SPL à la position N : commande inconnue « frobnicate »`.
+- Les commandes s'appliquent dans l'ordre, de gauche à droite.
+
+## 2. Les termes de recherche
+
+| Forme | Effet |
+|---|---|
+| `champ=valeur` | Égalité sur un champ extrait, ou sur une métadonnée indexée |
+| `champ!=valeur` | Différence (négation indexée sur les métadonnées) |
+| `champ>valeur`, `>=`, `<`, `<=` | Comparaison numérique |
+| `terme` | Recherche plein texte dans le texte brut de l'événement |
+| `"expression"` | Terme entre guillemets (les espaces sont conservés) |
+| `terme OR terme2` | Alternative entre deux groupes |
+| `terme AND terme2` | Équivalent à deux termes dans le même groupe |
+| `earliest=<date>` | Borne inférieure sur `_time` |
+| `latest=<date>` | Borne supérieure sur `_time` |
+
+### 2.1 Les métadonnées indexées
+
+Quatre champs sont indexés au niveau du moteur : `index`, `host`, `source`,
+`sourcetype`.
+
+- `index=main` **sélectionne les index à interroger** : ce n'est pas un champ
+  filtré. Sans `index=`, la recherche porte sur tous les index.
+- `host=web01`, `source=access.log`, `sourcetype=access_combined` sont des
+  filtres indexés : la comparaison est **exacte et sensible à la casse**.
+- `host!=web01` est traduit en exclusion au niveau de l'index.
+
+Tout autre `champ=valeur` (`status=200`, `bytes>500`) est un **post-filtre** :
+la valeur est comparée sur l'événement reconstruit, après la lecture de
+l'index. Un champ absent ne correspond jamais ; `champ!=valeur` est en
+revanche vrai quand le champ est absent.
+
+### 2.2 Les groupes (OR / AND)
+
+Les termes plein texte sont regroupés : **dans un groupe** les termes sont
+cumulés (ET), **entre groupes** ils sont cumulés (OU). `AND` lie plus fort
+que `OR`, donc `search alpha OR beta gamma` équivaut à
+`(alpha) OR (beta AND gamma)`.
+
+Conséquence : `OR` ne porte que sur les termes plein texte. Comme `index=`
+est une sélection et non un terme, `search index=main OR erreur` ne veut pas
+dire « l'index main ou une erreur » : le terme `erreur` devient la seule
+contrainte de la requête, qui peut donc ne rien retourner. Écrivez plutôt
+deux requêtes, ou filtrez avec `where`.
+
+### 2.3 Les bornes temporelles
+
+`earliest` et `latest` acceptent :
+
+| Format | Exemple |
+|---|---|
+| Epoch en millisecondes | `earliest=1466784665000` |
+| Epoch en secondes | `earliest=1466784665` |
+| RFC 3339 | `earliest="2016-06-24T16:11:05Z"` |
+| ISO 8601 | `earliest="2016-06-24 16:11:05"` |
+| Apache | `earliest="24/Jun/2016:18:11:03 +0200"` |
+
+Les valeurs contenant `:` doivent être **entre guillemets**, sinon
+l'analyse lexicale échoue sur le caractère `:`.
+
+## 3. Les commandes
+
+### `search` — filtrer
+
+Tête de pipeline : sélectionne les événements.
+Exemple : `urbex query 'search index=main status=200'` → 2 événements sur 4
+(`/index.html` et `/health`).
+
+### `where` — filtrer sur une expression
+
+Filtre le flux courant avec une expression booléenne.
+Exemple : `urbex query 'search index=main | where status >= 400 | table uri, status'`
+→ `/admin` (403) et `/api/login` (401).
+
+La comparaison est numérique quand les deux operands peuvent être convertis :
+`"403"` est une chaîne mais `as_f64()` la convertit, donc `status >= 400`
+fonctionne.
+
+### `fields` — ne garder que certains champs
+
+`fields champ1, champ2` ne conserve que les champs **extraits** listés ; les
+métadonnées (`_time`, `_raw`, `host`, `source`, `sourcetype`, `index`) restent
+toujours disponibles.
+Exemple : `urbex query 'search index=main | eval taille = bytes * 2 | fields taille, uri'`.
+
+### `rename` — renommer un champ
+
+`rename ancien AS nouveau` (plusieurs paires séparées par des virgules).
+Exemple : `urbex query 'search index=main | rename uri AS chemin | fields chemin'`
+→ un champ `chemin` reprend la valeur de `uri`.
+
+### `eval` — calculer un champ
+
+`eval nom = expression[, nom2 = expression2]`.
+
+Opérateurs : `+`, `-`, `*`, `/`, `%`, `=`, `==`, `!=`, `<`, `>`, `<=`, `>=`,
+`AND`, `OR`, `NOT`, parenthèses, littéraux `true`, `false`, `null`.
+
+```bash
+urbex query 'search index=main | eval a = 1 + 2 * 3, b = (1+2)*3, c = 7 % 3 | fields a, b, c'
+```
+
+→ `a = 7.0`, `b = 9.0`, `c = 1.0`. Division ou modulo par zéro ne
+provoquent pas d'erreur : le champ vaut `null`.
+
+#### Les fonctions disponibles
+
+| Fonction | Rôle | Exemple |
+|---|---|---|
+| `len(x)` | Nombre de caractères | `len("/admin")` → 6 |
+| `lower(x)` | Minuscules | `lower("GET")` → `"get"` |
+| `upper(x)` | Majuscules | `upper("get")` → `"GET"` |
+| `trim(x)` | Espaces de début et de fin retirés | `trim("  x  ")` → `"x"` |
+| `tostring(x)` | Rendu textuel | `tostring(200)` → `"200"` |
+| `tonumber(x)` | Conversion numérique | `tonumber("200")` → `200` |
+| `abs(x)` | Valeur absolue | `abs(-3)` → `3` |
+| `round(x[, d])` | Arrondi, `d` décimales | `round(1.234, 2)` → `1.23` |
+| `coalesce(a, b, …)` | Première valeur non nulle | `coalesce(missing, "defaut")` |
+| `if(c, a, b)` | Conditionnelle | `if(status=200,"ok","ko")` |
+| `isnull(x)` | Le champ est absent ou nul | |
+| `isnotnull(x)` | Le champ est présent et non nul | |
+| `contains(x, y)` | Sous-chaîne | `contains(uri, "admin")` |
+| `startswith(x, y)` | Préfixe | `startswith(uri, "/api")` |
+| `endswith(x, y)` | Suffixe | `endswith(uri, ".html")` |
+| `match(x, "motif")` | Expression régulière | `match(uri, "^/a.*")` |
+| `replace(x, "de", "par")` | Remplacement littéral | `replace(uri, "/", "-")` |
+| `split(x, sep)` | Découpe, recolée par `\|` | `split(uri, "/")` |
+| `now()` | Horodatage courant en ms | |
+
+**Fonctions absentes**, souvent utilisées ailleurs : `floor`, `ceil`,
+`sqrt`, `like`, `strftime`, `md5`, `relative_time`, `printf`. Une fonction
+inconnue ne provoque pas d'erreur : l'expression vaut `null`.
+
+Exemple : `urbex query 'search index=main | eval etat = if(status >= 400, "erreur", "ok") | fields etat, status'`.
+
+### `stats` — agréger
+
+`stats <agrégations> [BY champ1, champ2]`.
+
+| Agrégation | Résultat |
+|---|---|
+| `count` | Nombre d'événements du groupe |
+| `sum <champ>` | Somme des valeurs numériques |
+| `avg <champ>` | Moyenne (champ vide si aucune valeur numérique) |
+| `min <champ>` | Minimum |
+| `max <champ>` | Maximum |
+| `values <champ>` | Valeurs distinctes, séparées par des virgules |
+| `distinct <champ>` | Nombre de valeurs distinctes |
+| `dc <champ>` | Idem `distinct` |
+
+Point de syntaxe important : **le champ est donné sans parenthèses**.
+`stats sum(bytes)` est refusé par l'analyseur ; on écrit `stats sum bytes`.
+Un alias peut être donné avec `AS` ; par défaut le nom du champ de résultat
+est celui de la fonction.
+
+```bash
+urbex query 'search index=main | stats count by status'
+```
+
+→ `200 → 2.0`, `403 → 1.0`, `401 → 1.0` (les nombres sont des flottants).
+Variante : `stats sum bytes AS total, dc uri AS pages by status`.
+
+### `sort` — trier
+
+`sort champ [asc|desc] [limit N]`. Plusieurs critères sont séparés par des
+virgules. La variante `sort by champ` est acceptée. Le tri est numérique
+quand les valeurs se convertissent, alphabétique sinon.
+Exemple : `urbex query 'search index=main | sort status desc | head 3'`.
+
+### `head` / `tail` — tronquer
+
+`head N` garde les N premiers événements, `tail N` les N derniers, dans
+l'ordre du flux (les plus récents d'abord).
+Exemple : `urbex query 'search index=main | tail 2 | table uri'`.
+
+### `regex` — filtrer par expression régulière
+
+`regex <champ> max "<motif>"`. Le mot-clé `max` est **obligatoire** et
+n'est **pas** suivi d'un signe `=`.
+Exemple : `urbex query 'search index=main | regex uri max "/(index|health)"'`
+→ 2 événements (`/index.html` et `/health`).
+
+### `dedup` — dédoublonner
+
+`dedup [keep_last|keep_first] champ1 [champ2 …]`. Par défaut la **première**
+occurrence est conservée ; `keep_last` conserve la dernière.
+Exemple : `urbex query 'search index=main | dedup status | table uri, status'`
+→ 3 événements (les deux `200` sont fusionnés).
+
+### `table` — ne montrer que des colonnes
+
+Syntaxe identique à `fields` ; `table` est l'alias utilisé pour un résultat
+destiné à l'affichage.
+
+### `fillnull` — remplacer les valeurs manquantes
+
+`fillnull value=<expression> champ1 [champ2 …]`.
+Exemple : `urbex query 'search index=main | fillnull value=0 bytes | table uri, bytes'`.
+
+### `lookup` — enrichir avec une table de correspondance
+
+`lookup <table> <champ> [AS] <sortie>`. La table vient du KV store
+(`data/kvstore/<table>.csv`) : la première ligne nomme les colonnes, la
+colonne dont le nom est passé à la commande est la clé, la colonne `value`
+sinon la première colonne restante est la valeur. Si la clé n'est pas
+trouvée, le champ de sortie **n'est pas créé**.
+
+Avec la table `data/kvstore/urls.csv` :
+
+```
+uri,nom
+/index.html,Accueil
+/api/login,Connexion
+```
+
+Exemple : `urbex query 'search index=main | lookup urls uri AS page | fields uri, page'`
+→ `/index.html` reçoit `page = "Accueil"`, `/api/login` reçoit
+`page = "Connexion"` ; `/admin` et `/health` n'ont pas de champ `page`.
+
+### `inputlookup` — lire une table
+
+`inputlookup <table>` produit un événement par ligne de la table.
+Exemple : `urbex query 'inputlookup sites'` → pour la table `uri,nom,zone` :
+`/page1 Accueil public` et `/page2 Contact public`.
+
+### `outputlookup` — écrire une table
+
+`outputlookup <table> [champ]` écrit le flux courant dans le KV store et ne
+renvoie rien. Le fichier produit est `data/kvstore/<table>.csv`.
+Exemple : `urbex query 'search index=main | outputlookup mon_resultat uri'`.
+
+### `datamodel` — restreindre à un data model
+
+`datamodel <Nom>` ne conserve que les événements qui portent **tous** les
+champs déclarés par le modèle, et ajoute le champ `datamodel`.
+Exemple : `urbex query 'search index=main | datamodel Web | fields datamodel, uri'`.
+
+### `tags` — poser les tags
+
+`tags` ajoute le champ `tags` : la liste des étiquettes de l'événement,
+séparées par des virgules.
+Exemple : `urbex query 'search index=main | tags | fields tags'`
+→ `server_error,web,web_access` (tag `web` par sourcetype, `web_access` et
+`server_error` par champs présents).
+
+## 4. `tstats` — statistiques temporelles
+
+```
+tstats <agrégations> FROM datamodel=<Nom> [WHERE <termes>] [BY <champs>] [span=<durée>]
+```
+
+- Les **agrégations** sont celles de `stats` (sans parenthèses).
+- `FROM datamodel=X` : le data model porte sa propre recherche, exécutée
+  comme une tête de pipeline. C'est le seul `FROM` accepté.
+- `WHERE` : filtrage supplémentaire sur les événements issus du modèle.
+- `BY` : regroupement.
+- `span=<durée>` : découpe le temps en seaux ; le début du seau est exposé
+  dans le champ `_time`.
+
+Les durées acceptées :
+
+| Unité | Exemple | Durée |
+|---|---|---|
+| secondes (`s`) | `30s` | 30 s |
+| minutes (`m`) | `5m` | 5 min |
+| heures (`h`) | `1h` | 1 h |
+| jours (`d`) | `2d` | 48 h |
+| semaines (`w`) | `1w` | 7 j |
+
+Les formes longues sont acceptées (`sec`, `seconds`, `min`, `minutes`,
+`hour`, `hours`, `day`, `days`, `week`, `weeks`). Une durée nulle ou une
+unité inconnue est refusée : `durée « 10x » invalide`.
+
+```bash
+urbex query 'search index=main | tstats count FROM datamodel=Web BY status span=1h'
+```
+
+→ 3 lignes, `_time = 1466784000000` (début de l'heure, soit
+2016-06-24T16:00:00Z), avec `count` = 2, 1 et 1.
+
+Contrairement à Splunk, `tstats` **recalcule tout à chaque exécution** : il
+n'existe pas de résumé de maintenance pré-calculé.
+
+## 5. Les limites connues
+
+Cette section est volontairement exacte : elle décrit ce que le moteur **ne
+fait pas**.
+
+- **Pas de `join`**, pas de `transaction`, pas de `append`/`union`, pas de
+  `chart`, pas de `timechart`, pas de `streamstats` ni de fenêtre glissante.
+- **Pas de sous-requête** : une commande ne peut pas contenir un pipeline
+  imbriqué, ni référencer une autre recherche par son `sid`.
+- **Pas de jokers** : `*`, `?` et les motifs `like` ne sont pas supportés dans
+  les termes de recherche. Le caractère `*` termine l'analyse des termes ; la
+  suite de la requête est alors ignorée **sans erreur**.
+- **Pas de recherche floue**, pas de synonymes, pas de stemming.
+- **La casse** : l'index est en minuscules, donc la recherche plein texte est
+  **insensible à la casse**, là où Splunk est sensible. Les métadonnées
+  (`host`, `source`, `sourcetype`) restent sensibles à la casse.
+- **Pas d'extraction à la recherche** : les champs sont figés à l'indexation
+  (sauf ceux fournis par l'expéditeur via HEC). Il n'y a pas d'équivalent de
+  `rex`/`spath`.
+- **Pas de `stats` avec `WHERE`**, pas de `stats` sur une fenêtre
+  temporelle ; seul `tstats` sait découper le temps.
+- **Pas de `inputlookup` depuis un fichier** : seules les tables du KV store
+  sont accessibles. Il n'y a pas de lookup « inline » dans une requête.
+- **Les agrégations ignorent les valeurs non numériques** : `sum` et `avg`
+  ne retenent que les champs convertibles en `f64`.
+- **Les jobs sont en mémoire** : les résultats d'une recherche disparaisent au
+  redémarrage du serveur.
+- **Le nombre de résultats est plafonné** : par `--max` (CLI, 100 par
+  défaut), `max_count` (API, 10 000 par défaut) ou 10 000 (serveur MCP).
+- **Une commande inconnue est une erreur**, mais un **champ** inconnu n'en est
+  pas une : il vaut `null` et les filtres correspondants ne sélectionnent
+  rien.
+
+## 6. Exemples complets
+
+### 6.1 Tableau de bord des erreurs
+
+```bash
+urbex query 'search index=main status>=400 | eval ko = if(status=500, "serveur", "client") | stats sum bytes AS volume by ko'
+```
+
+→ `ko = client`, `volume = 599.0` (512 + 87 octets).
+
+### 6.2 Enrichissement puis filtrage
+
+```bash
+urbex query 'search index=main | lookup urls uri AS page | where isnotnull(page) | fields uri, page'
+```
+
+→ 2 événements (`/index.html` et `/api/login`), les deux autres étant écartés
+faute de correspondance.
+
+### 6.3 Fenêtre temporelle et comptage
+
+```bash
+urbex query 'search index=main earliest="2016-06-24T16:11:05Z" latest="2016-06-24T16:11:07Z" | stats dc uri AS pages'
+```
+
+→ `pages = 2.0` (`/admin` et `/health`).
+
+### 6.4 Texte libre
+
+`urbex query 'search index=main health'`
+
+`index=main` est une sélection d'index, pas un terme : la seule contrainte
+est le mot `health`, qui ne figure que dans une ligne du fichier (`/health`).
+Pour une alternative entre deux mots, utilisez `OR` entre termes plein texte :
+`search GET OR POST`.

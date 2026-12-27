@@ -194,13 +194,16 @@ mod tests {
         let erreur = argument_texte(&json!({ "query": 12 }), "query").expect_err("mauvais type");
         assert_eq!(erreur.code, ERREUR_PARAMETRES);
 
-        assert_eq!(argument_entier(&json!({}), "max_count").expect("absent"), None);
+        assert_eq!(
+            argument_entier(&json!({}), "max_count").expect("absent"),
+            None
+        );
         assert_eq!(
             argument_entier(&json!({ "max_count": 42 }), "max_count").expect("present"),
             Some(42)
         );
-        let erreur = argument_entier(&json!({ "max_count": -1 }), "max_count")
-            .expect_err("valeur negative");
+        let erreur =
+            argument_entier(&json!({ "max_count": -1 }), "max_count").expect_err("valeur negative");
         assert_eq!(erreur.code, ERREUR_PARAMETRES);
     }
 
@@ -211,7 +214,8 @@ mod tests {
         let echec = contenu("texte", true);
         assert_eq!(echec.get("isError").and_then(|v| v.as_bool()), Some(true));
         assert_eq!(
-            echec.get("content")
+            echec
+                .get("content")
                 .and_then(|c| c.get(0))
                 .and_then(|c| c.get("type"))
                 .and_then(|v| v.as_str()),

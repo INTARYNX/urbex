@@ -121,7 +121,9 @@ impl DataModelRegistry {
                     if attr != "type" && attr != "tag" && attr != "tags" {
                         continue;
                     }
-                    if let Some(existing) = fields.iter_mut().find(|f: &&mut DataModelField| f.name == field)
+                    if let Some(existing) = fields
+                        .iter_mut()
+                        .find(|f: &&mut DataModelField| f.name == field)
                     {
                         match attr {
                             "type" => existing.field_type = FieldType::parse(value),
@@ -147,7 +149,10 @@ impl DataModelRegistry {
             }
             let model = DataModel {
                 name: stanza.clone(),
-                search: kv.get("search").map(|s| s.trim().to_string()).unwrap_or_default(),
+                search: kv
+                    .get("search")
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default(),
                 description: kv
                     .get("description")
                     .map(|s| s.trim().to_string())
@@ -221,10 +226,11 @@ impl TagStore {
     pub fn tags_for(&self, event: &Event) -> Vec<String> {
         let mut out = Vec::new();
         for (tag, fields) in &self.eventtype {
-            if fields
-                .iter()
-                .any(|f| event.field(f).is_some_and(|v| !matches!(v, crate::event::FieldValue::Null)))
-            {
+            if fields.iter().any(|f| {
+                event
+                    .field(f)
+                    .is_some_and(|v| !matches!(v, crate::event::FieldValue::Null))
+            }) {
                 out.push(tag.clone());
             }
         }
@@ -363,7 +369,8 @@ mod tests {
 
     #[test]
     fn pose_les_tags_sur_les_evenements() {
-        let c = conf("[eventtype]\nweb_access = source,uri\n\n[sourcetype]\nweb = access_combined\n");
+        let c =
+            conf("[eventtype]\nweb_access = source,uri\n\n[sourcetype]\nweb = access_combined\n");
         let store = TagStore::from_conf(&c);
         let e = event("access_combined", &[("uri", "/index.html")]);
         let tags = store.tags_for(&e);

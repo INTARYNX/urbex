@@ -142,9 +142,7 @@ mod tests {
                         if let Some(pos) = request.find("\r\n\r\n") {
                             let length = request
                                 .find("Content-Length: ")
-                                .and_then(|p| {
-                                    request[p + 16..].split_whitespace().next()
-                                })
+                                .and_then(|p| request[p + 16..].split_whitespace().next())
                                 .and_then(|v| v.parse::<usize>().ok())
                                 .unwrap_or(0);
                             if request.len() >= pos + 4 + length {

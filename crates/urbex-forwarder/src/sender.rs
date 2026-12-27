@@ -89,15 +89,15 @@ impl HttpClient {
             let mut raw = Vec::new();
             stream.read_to_end(&mut raw).await?;
             let text = String::from_utf8_lossy(&raw).to_string();
-            let (head, body) = text
-                .split_once("\r\n\r\n")
-                .unwrap_or((text.as_str(), ""));
+            let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
             let status = head
                 .lines()
                 .next()
                 .and_then(|line| line.split_whitespace().nth(1))
                 .and_then(|code| code.parse::<u16>().ok())
-                .ok_or_else(|| anyhow!("reponse HTTP illisible : {}", &head[..head.len().min(120)]))?;
+                .ok_or_else(|| {
+                    anyhow!("reponse HTTP illisible : {}", &head[..head.len().min(120)])
+                })?;
             Ok(HttpResponse {
                 status,
                 body: body.to_string(),

@@ -17,12 +17,7 @@ use std::io::{BufRead, Write};
 /// Version du protocole MCP annoncee par defaut.
 pub const VERSION_PROTOCOLE: &str = "2025-11-25";
 /// Versions du protocole reconnues a l'initialisation.
-pub const VERSIONS_PROTOCOLE: &[&str] = &[
-    "2025-11-25",
-    "2025-06-18",
-    "2025-03-26",
-    "2024-11-05",
-];
+pub const VERSIONS_PROTOCOLE: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// Sert le protocole MCP sur les flux fournis.
 ///
@@ -173,9 +168,14 @@ mod tests {
 
     /// Envoie des lignes au serveur et renvoie les reponses lues.
     fn reponses(engine: &Engine, lignes: &[&str]) -> Vec<Value> {
-        let entree = BufReader::new(Cursor::new(format!("{}
-", lignes.join("
-"))));
+        let entree = BufReader::new(Cursor::new(format!(
+            "{}
+",
+            lignes.join(
+                "
+"
+            )
+        )));
         let mut sortie: Vec<u8> = Vec::new();
         servir(entree, &mut sortie, engine).expect("service du serveur");
         String::from_utf8(sortie)
@@ -204,7 +204,9 @@ mod tests {
         let (dossier, engine) = moteur_de_test("initialisation");
         let reponses = reponses(
             &engine,
-            &[r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#],
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+            ],
         );
         assert_eq!(reponses.len(), 1);
         let resultat = resultat(&reponses[0]);
@@ -220,7 +222,10 @@ mod tests {
                 .and_then(|v| v.as_str()),
             Some("urbex")
         );
-        assert!(resultat.get("capabilities").and_then(|c| c.get("tools")).is_some());
+        assert!(resultat
+            .get("capabilities")
+            .and_then(|c| c.get("tools"))
+            .is_some());
         let _ = std::fs::remove_dir_all(&dossier);
     }
 
@@ -255,7 +260,10 @@ mod tests {
             ],
         );
         let resultat = resultat(&reponses[0]);
-        assert_eq!(resultat.get("isError").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(
+            resultat.get("isError").and_then(|v| v.as_bool()),
+            Some(false)
+        );
         let texte = resultat
             .get("content")
             .and_then(|c| c.get(0))
@@ -305,7 +313,11 @@ mod tests {
                 r#"{"jsonrpc":"2.0","id":6,"method":"ping"}"#,
             ],
         );
-        assert_eq!(reponses.len(), 2, "le serveur continue apres une ligne illisible");
+        assert_eq!(
+            reponses.len(),
+            2,
+            "le serveur continue apres une ligne illisible"
+        );
         assert_eq!(code_erreur(&reponses[0]), -32700);
         assert!(reponses[0].get("id").is_some());
         // La requete suivante est bien servie.
@@ -318,7 +330,9 @@ mod tests {
         let (dossier, engine) = moteur_de_test("outil-inconnu");
         let reponses = reponses(
             &engine,
-            &[r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"urbex_inconnu"}}"#],
+            &[
+                r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"urbex_inconnu"}}"#,
+            ],
         );
         assert_eq!(code_erreur(&reponses[0]), -32602);
         let _ = std::fs::remove_dir_all(&dossier);
@@ -356,10 +370,15 @@ mod tests {
         let (dossier, engine) = moteur_de_test("spl-invalide");
         let reponses = reponses(
             &engine,
-            &[r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"urbex_search","arguments":{"query":"stats"}}}"#],
+            &[
+                r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"urbex_search","arguments":{"query":"stats"}}}"#,
+            ],
         );
         let resultat = resultat(&reponses[0]);
-        assert_eq!(resultat.get("isError").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            resultat.get("isError").and_then(|v| v.as_bool()),
+            Some(true)
+        );
         let _ = std::fs::remove_dir_all(&dossier);
     }
 }

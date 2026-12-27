@@ -48,13 +48,19 @@ impl SplContext {
 
     /// Ecrit une table de correspondance.
     pub fn write_table(&self, table: KvTable) -> Result<()> {
-        let mut guard = self.kvstore.lock().map_err(|_| anyhow::anyhow!("magain de tables verrouille"))?;
+        let mut guard = self
+            .kvstore
+            .lock()
+            .map_err(|_| anyhow::anyhow!("magain de tables verrouille"))?;
         guard.put(table)
     }
 
     /// Supprime une table de correspondance.
     pub fn remove_table(&self, name: &str) -> Result<bool> {
-        let mut guard = self.kvstore.lock().map_err(|_| anyhow::anyhow!("magasin de tables verrouille"))?;
+        let mut guard = self
+            .kvstore
+            .lock()
+            .map_err(|_| anyhow::anyhow!("magasin de tables verrouille"))?;
         guard.remove(name)
     }
 

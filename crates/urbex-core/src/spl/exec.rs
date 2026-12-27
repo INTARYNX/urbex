@@ -3,7 +3,7 @@ use super::ast::*;
 use crate::context::SplContext;
 use crate::datamodel::TimeSpan;
 use crate::event::{Event, FieldValue};
-use crate::kvstore::{KvTable, apply_lookup};
+use crate::kvstore::{apply_lookup, KvTable};
 use anyhow::Result;
 use regex::Regex;
 use std::cmp::Ordering;
@@ -57,7 +57,13 @@ pub fn execute<B: Backend>(
         Command::Search { terms } => build_request(&terms, default_limit),
         other => {
             commands.insert(0, other);
-            (SearchRequest { limit: default_limit, ..Default::default() }, Vec::new())
+            (
+                SearchRequest {
+                    limit: default_limit,
+                    ..Default::default()
+                },
+                Vec::new(),
+            )
         }
     };
 
@@ -79,19 +85,26 @@ pub fn execute<B: Backend>(
 
 /// Transforme les termes de recherche en contraintes indexables + prédicats.
 fn build_request(terms: &[SearchTerm], default_limit: usize) -> (SearchRequest, Vec<SearchTerm>) {
-    let mut req = SearchRequest { limit: default_limit, ..Default::default() };
+    let mut req = SearchRequest {
+        limit: default_limit,
+        ..Default::default()
+    };
     let mut residual = Vec::new();
     for t in terms {
         match (&t.field, t.op) {
             (Some(f), TermOp::Eq) if f == "earliest" => {
-                req.earliest = t.value.parse::<i64>().ok().or_else(|| {
-                    crate::time::parse_timestamp(&t.value)
-                });
+                req.earliest = t
+                    .value
+                    .parse::<i64>()
+                    .ok()
+                    .or_else(|| crate::time::parse_timestamp(&t.value));
             }
             (Some(f), TermOp::Eq) if f == "latest" => {
-                req.latest = t.value.parse::<i64>().ok().or_else(|| {
-                    crate::time::parse_timestamp(&t.value)
-                });
+                req.latest = t
+                    .value
+                    .parse::<i64>()
+                    .ok()
+                    .or_else(|| crate::time::parse_timestamp(&t.value));
             }
             // Le nom d'index selectionne les index a interroger : ce n'est
             // pas un champ indexe.
@@ -220,7 +233,6 @@ fn apply_command<B: Backend>(
             Ok(events)
         }
         Command::Tail(n) => {
-            let events = events;
             let skip = events.len().saturating_sub(n);
             Ok(events.into_iter().skip(skip).collect())
         }
@@ -236,7 +248,10 @@ fn apply_command<B: Backend>(
                 e.with_fields(fields)
             })
             .collect()),
-        Command::Sort { fields: keys, limit } => {
+        Command::Sort {
+            fields: keys,
+            limit,
+        } => {
             let mut events = events;
             events.sort_by(|a, b| {
                 for (name, dir) in &keys {
@@ -277,22 +292,29 @@ fn apply_command<B: Backend>(
                 e.with_fields(new_fields)
             })
             .collect()),
-        Command::Lookup { table, field, output } => {
-            let context = context.ok_or_else(|| anyhow::anyhow!("lookup sans contexte de tables"))?;
+        Command::Lookup {
+            table,
+            field,
+            output,
+        } => {
+            let context =
+                context.ok_or_else(|| anyhow::anyhow!("lookup sans contexte de tables"))?;
             let table = context.table(&table).ok_or_else(|| {
                 anyhow::anyhow!("table de correspondance « {table} » introuvable")
             })?;
             Ok(apply_lookup(&table, &field, &output, events, None))
         }
         Command::InputLookup { table } => {
-            let context = context.ok_or_else(|| anyhow::anyhow!("inputlookup sans contexte de tables"))?;
+            let context =
+                context.ok_or_else(|| anyhow::anyhow!("inputlookup sans contexte de tables"))?;
             let table = context.table(&table).ok_or_else(|| {
                 anyhow::anyhow!("table de correspondance « {table} » introuvable")
             })?;
             Ok(table_to_events(&table))
         }
         Command::OutputLookup { table, key } => {
-            let context = context.ok_or_else(|| anyhow::anyhow!("outputlookup sans contexte de tables"))?;
+            let context =
+                context.ok_or_else(|| anyhow::anyhow!("outputlookup sans contexte de tables"))?;
             let table = events_to_table(&table, key.as_deref(), events)?;
             context.write_table(table)?;
             Ok(Vec::new())
@@ -323,15 +345,18 @@ fn apply_command<B: Backend>(
                 .map(|e| {
                     let tags = context.tags.tags_for(&e);
                     let mut fields = e.fields.clone();
-                    fields.insert(
-                        "tags".to_string(),
-                        FieldValue::Str(tags.join(",")),
-                    );
+                    fields.insert("tags".to_string(), FieldValue::Str(tags.join(",")));
                     e.with_fields(fields)
                 })
                 .collect())
         }
-        Command::TStats { aggs, from, where_terms, by, span } => {
+        Command::TStats {
+            aggs,
+            from,
+            where_terms,
+            by,
+            span,
+        } => {
             let mut events = match &from {
                 Some(name) => {
                     // Le data model porte sa propre recherche : on l'execute
@@ -432,8 +457,8 @@ fn compute_tstats(
             .iter()
             .map(|f| e.field_text(f).unwrap_or_default())
             .collect();
-        if span.is_some() {
-            key.push(span.unwrap().bucket(e.time).to_string());
+        if let Some(s) = span {
+            key.push(s.bucket(e.time).to_string());
         }
         match groups.iter_mut().find(|(k, _)| *k == key) {
             Some((_, v)) => v.push(e.clone()),
@@ -472,8 +497,7 @@ fn compute_tstats(
                 AggOp::Min => {
                     let f = arg.as_deref().unwrap_or("_raw");
                     let vals: Vec<f64> = rows.iter().filter_map(|r| r.field_num(f)).collect();
-                    vals
-                        .iter()
+                    vals.iter()
                         .cloned()
                         .fold(None::<f64>, |acc, v| Some(acc.map_or(v, |a| a.min(v))))
                         .map(FieldValue::Num)
@@ -482,8 +506,7 @@ fn compute_tstats(
                 AggOp::Max => {
                     let f = arg.as_deref().unwrap_or("_raw");
                     let vals: Vec<f64> = rows.iter().filter_map(|r| r.field_num(f)).collect();
-                    vals
-                        .iter()
+                    vals.iter()
                         .cloned()
                         .fold(None::<f64>, |acc, v| Some(acc.map_or(v, |a| a.max(v))))
                         .map(FieldValue::Num)
@@ -491,14 +514,16 @@ fn compute_tstats(
                 }
                 AggOp::Values => {
                     let f = arg.as_deref().unwrap_or("_raw");
-                    let mut vals: Vec<String> = rows.iter().filter_map(|r| r.field_text(f)).collect();
+                    let mut vals: Vec<String> =
+                        rows.iter().filter_map(|r| r.field_text(f)).collect();
                     vals.sort();
                     vals.dedup();
                     FieldValue::Str(vals.join(","))
                 }
                 AggOp::Distinct | AggOp::Dc => {
                     let f = arg.as_deref().unwrap_or("_raw");
-                    let mut vals: Vec<String> = rows.iter().filter_map(|r| r.field_text(f)).collect();
+                    let mut vals: Vec<String> =
+                        rows.iter().filter_map(|r| r.field_text(f)).collect();
                     vals.sort();
                     vals.dedup();
                     FieldValue::Num(vals.len() as f64)
@@ -577,8 +602,7 @@ fn compute_stats(
                 AggOp::Min => {
                     let f = arg.as_deref().unwrap_or("_raw");
                     let vals: Vec<f64> = rows.iter().filter_map(|r| r.field_num(f)).collect();
-                    vals
-                        .iter()
+                    vals.iter()
                         .cloned()
                         .fold(None::<f64>, |acc, v| Some(acc.map_or(v, |a| a.min(v))))
                         .map(FieldValue::Num)
@@ -587,8 +611,7 @@ fn compute_stats(
                 AggOp::Max => {
                     let f = arg.as_deref().unwrap_or("_raw");
                     let vals: Vec<f64> = rows.iter().filter_map(|r| r.field_num(f)).collect();
-                    vals
-                        .iter()
+                    vals.iter()
                         .cloned()
                         .fold(None::<f64>, |acc, v| Some(acc.map_or(v, |a| a.max(v))))
                         .map(FieldValue::Num)
@@ -596,14 +619,16 @@ fn compute_stats(
                 }
                 AggOp::Values => {
                     let f = arg.as_deref().unwrap_or("_raw");
-                    let mut vals: Vec<String> = rows.iter().filter_map(|r| r.field_text(f)).collect();
+                    let mut vals: Vec<String> =
+                        rows.iter().filter_map(|r| r.field_text(f)).collect();
                     vals.sort();
                     vals.dedup();
                     FieldValue::Str(vals.join(","))
                 }
                 AggOp::Distinct | AggOp::Dc => {
                     let f = arg.as_deref().unwrap_or("_raw");
-                    let mut vals: Vec<String> = rows.iter().filter_map(|r| r.field_text(f)).collect();
+                    let mut vals: Vec<String> =
+                        rows.iter().filter_map(|r| r.field_text(f)).collect();
                     vals.sort();
                     vals.dedup();
                     FieldValue::Num(vals.len() as f64)
@@ -668,7 +693,9 @@ pub fn eval_expr(e: &Event, expr: &Expr) -> Option<FieldValue> {
         Expr::Bool(b) => Some(FieldValue::Bool(*b)),
         Expr::Null => Some(FieldValue::Null),
         Expr::Field(name) => e.field(name),
-        Expr::Neg(inner) => eval_expr(e, inner).and_then(|v| v.as_f64()).map(|n| FieldValue::Num(-n)),
+        Expr::Neg(inner) => eval_expr(e, inner)
+            .and_then(|v| v.as_f64())
+            .map(|n| FieldValue::Num(-n)),
         Expr::Not(inner) => Some(FieldValue::Bool(!truthy(&eval_expr(e, inner)))),
         Expr::Bin(op, l, r) => eval_bin(e, *op, l, r),
         Expr::Call(name, args) => eval_call(e, name, args),
@@ -754,20 +781,41 @@ pub fn truthy(v: &Option<FieldValue>) -> bool {
 fn eval_call(e: &Event, name: &str, args: &[Expr]) -> Option<FieldValue> {
     let a0 = args.first().and_then(|a| eval_expr(e, a));
     match name {
-        "len" => Some(FieldValue::Num(a0.map(|v| v.to_text().chars().count() as f64).unwrap_or(0.0))),
-        "lower" => Some(FieldValue::Str(a0.map(|v| v.to_text().to_lowercase()).unwrap_or_default())),
-        "upper" => Some(FieldValue::Str(a0.map(|v| v.to_text().to_uppercase()).unwrap_or_default())),
-        "trim" => Some(FieldValue::Str(a0.map(|v| v.to_text().trim().to_string()).unwrap_or_default())),
+        "len" => Some(FieldValue::Num(
+            a0.map(|v| v.to_text().chars().count() as f64)
+                .unwrap_or(0.0),
+        )),
+        "lower" => Some(FieldValue::Str(
+            a0.map(|v| v.to_text().to_lowercase()).unwrap_or_default(),
+        )),
+        "upper" => Some(FieldValue::Str(
+            a0.map(|v| v.to_text().to_uppercase()).unwrap_or_default(),
+        )),
+        "trim" => Some(FieldValue::Str(
+            a0.map(|v| v.to_text().trim().to_string())
+                .unwrap_or_default(),
+        )),
         "tostring" => Some(FieldValue::Str(a0.map(|v| v.to_text()).unwrap_or_default())),
         "tonumber" => Some(match a0.as_ref().and_then(|v| v.as_f64()) {
             Some(n) => FieldValue::Num(n),
             None => FieldValue::Null,
         }),
-        "abs" => Some(FieldValue::Num(a0.as_ref().and_then(|v| v.as_f64()).map(f64::abs).unwrap_or(0.0))),
+        "abs" => Some(FieldValue::Num(
+            a0.as_ref()
+                .and_then(|v| v.as_f64())
+                .map(f64::abs)
+                .unwrap_or(0.0),
+        )),
         "round" => {
-            let digits = args.get(1).and_then(|a| eval_expr(e, a)).and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let digits = args
+                .get(1)
+                .and_then(|a| eval_expr(e, a))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
             let factor = 10f64.powi(digits as i32);
-            Some(FieldValue::Num((a0.as_ref().and_then(|v| v.as_f64()).unwrap_or(0.0) * factor).round() / factor))
+            Some(FieldValue::Num(
+                (a0.as_ref().and_then(|v| v.as_f64()).unwrap_or(0.0) * factor).round() / factor,
+            ))
         }
         "coalesce" => args
             .iter()
@@ -794,41 +842,78 @@ fn eval_call(e: &Event, name: &str, args: &[Expr]) -> Option<FieldValue> {
         ))),
         "contains" => {
             let hay = a0.map(|v| v.to_text()).unwrap_or_default();
-            let needle = args.get(1).and_then(|a| eval_expr(e, a)).map(|v| v.to_text()).unwrap_or_default();
+            let needle = args
+                .get(1)
+                .and_then(|a| eval_expr(e, a))
+                .map(|v| v.to_text())
+                .unwrap_or_default();
             Some(FieldValue::Bool(hay.contains(&needle)))
         }
         "startswith" => {
             let hay = a0.map(|v| v.to_text()).unwrap_or_default();
-            let needle = args.get(1).and_then(|a| eval_expr(e, a)).map(|v| v.to_text()).unwrap_or_default();
+            let needle = args
+                .get(1)
+                .and_then(|a| eval_expr(e, a))
+                .map(|v| v.to_text())
+                .unwrap_or_default();
             Some(FieldValue::Bool(hay.starts_with(&needle)))
         }
         "endswith" => {
             let hay = a0.map(|v| v.to_text()).unwrap_or_default();
-            let needle = args.get(1).and_then(|a| eval_expr(e, a)).map(|v| v.to_text()).unwrap_or_default();
+            let needle = args
+                .get(1)
+                .and_then(|a| eval_expr(e, a))
+                .map(|v| v.to_text())
+                .unwrap_or_default();
             Some(FieldValue::Bool(hay.ends_with(&needle)))
         }
         "match" => {
             let text = a0.map(|v| v.to_text()).unwrap_or_default();
-            let pat = args.get(1).and_then(|a| eval_expr(e, a)).map(|v| v.to_text()).unwrap_or_default();
-            let ok = regex::Regex::new(&pat).map(|re| re.is_match(&text)).unwrap_or(false);
+            let pat = args
+                .get(1)
+                .and_then(|a| eval_expr(e, a))
+                .map(|v| v.to_text())
+                .unwrap_or_default();
+            let ok = regex::Regex::new(&pat)
+                .map(|re| re.is_match(&text))
+                .unwrap_or(false);
             Some(FieldValue::Bool(ok))
         }
         "replace" => {
             let text = a0.map(|v| v.to_text()).unwrap_or_default();
-            let from = args.get(1).and_then(|a| eval_expr(e, a)).map(|v| v.to_text()).unwrap_or_default();
-            let to = args.get(2).and_then(|a| eval_expr(e, a)).map(|v| v.to_text()).unwrap_or_default();
+            let from = args
+                .get(1)
+                .and_then(|a| eval_expr(e, a))
+                .map(|v| v.to_text())
+                .unwrap_or_default();
+            let to = args
+                .get(2)
+                .and_then(|a| eval_expr(e, a))
+                .map(|v| v.to_text())
+                .unwrap_or_default();
             Some(FieldValue::Str(text.replace(&from, &to)))
         }
         "split" => {
             let text = a0.map(|v| v.to_text()).unwrap_or_default();
-            let delim = args.get(1).and_then(|a| eval_expr(e, a)).map(|v| v.to_text()).unwrap_or_default();
+            let delim = args
+                .get(1)
+                .and_then(|a| eval_expr(e, a))
+                .map(|v| v.to_text())
+                .unwrap_or_default();
             let parts: Vec<String> = text.split(delim.as_str()).map(|s| s.to_string()).collect();
             Some(FieldValue::Str(parts.join("|")))
         }
         "substr" => {
             let text = a0.map(|v| v.to_text()).unwrap_or_default();
-            let start = args.get(1).and_then(|a| eval_expr(e, a)).and_then(|v| v.as_f64()).unwrap_or(0.0) as usize;
-            let len = args.get(2).and_then(|a| eval_expr(e, a)).and_then(|v| v.as_f64());
+            let start = args
+                .get(1)
+                .and_then(|a| eval_expr(e, a))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as usize;
+            let len = args
+                .get(2)
+                .and_then(|a| eval_expr(e, a))
+                .and_then(|v| v.as_f64());
             let chars: Vec<char> = text.chars().collect();
             let s = start.min(chars.len());
             let e = match len {
@@ -884,11 +969,7 @@ mod tests {
 
     #[test]
     fn stats_groups_and_counts() {
-        let events = vec![
-            ev("a", "h1", &[]),
-            ev("b", "h1", &[]),
-            ev("c", "h2", &[]),
-        ];
+        let events = vec![ev("a", "h1", &[]), ev("b", "h1", &[]), ev("c", "h2", &[])];
         let aggs = vec![("count".to_string(), AggOp::Count, None)];
         let groups = compute_stats(&events, &aggs, &["host".to_string()]).unwrap();
         assert_eq!(groups.len(), 2);
@@ -901,7 +982,10 @@ mod tests {
 
     #[test]
     fn where_filters_events() {
-        let events = vec![ev("a", "h1", &[("status", "500")]), ev("b", "h2", &[("status", "200")])];
+        let events = vec![
+            ev("a", "h1", &[("status", "500")]),
+            ev("b", "h2", &[("status", "200")]),
+        ];
         let expr = Expr::Bin(
             BinOp::Eq,
             Box::new(Expr::Field("status".into())),
@@ -981,8 +1065,12 @@ mod tests {
         let mut table = KvTable::new("vendeurs");
         table.add_column("code");
         table.add_column("nom");
-        table.add_row(vec!["1".to_string(), "Alice".to_string()]).unwrap();
-        table.add_row(vec!["2".to_string(), "Bob".to_string()]).unwrap();
+        table
+            .add_row(vec!["1".to_string(), "Alice".to_string()])
+            .unwrap();
+        table
+            .add_row(vec!["2".to_string(), "Bob".to_string()])
+            .unwrap();
         let mut store = crate::kvstore::KvStore::new();
         store.put(table).unwrap();
         SplContext::new(
@@ -1068,20 +1156,19 @@ mod tests {
         let span = TimeSpan::parse("1h");
         let out = compute_tstats(&events, &aggs, &[], span);
         assert_eq!(out.len(), 2);
-        assert!(out.iter().all(|e| e.fields.get("count") == Some(&FieldValue::Num(1.0))));
+        assert!(out
+            .iter()
+            .all(|e| e.fields.get("count") == Some(&FieldValue::Num(1.0))));
     }
 
     #[test]
     fn datamodel_et_tags_ajoutent_leurs_champs() {
-        let conf = crate::config::parse_conf("[Web]\nsearch = search a\n\n[Web.fields]\nuri = uri\n");
+        let conf =
+            crate::config::parse_conf("[Web]\nsearch = search a\n\n[Web.fields]\nuri = uri\n");
         let registry = crate::datamodel::DataModelRegistry::from_conf(&conf);
         let tags_conf = crate::config::parse_conf("[eventtype]\nweb = uri\n");
         let tag_store = crate::datamodel::TagStore::from_conf(&tags_conf);
-        let ctx = SplContext::new(
-            registry,
-            tag_store,
-            crate::kvstore::KvStore::new(),
-        );
+        let ctx = SplContext::new(registry, tag_store, crate::kvstore::KvStore::new());
         let backend = AvecContexte {
             context: ctx,
             events: vec![ev("a", "h1", &[("uri", "/index.html")])],
@@ -1100,7 +1187,11 @@ mod tests {
         .unwrap();
         assert_eq!(p.commands.len(), 3);
         match &p.commands[1] {
-            Command::Lookup { table, field, output } => {
+            Command::Lookup {
+                table,
+                field,
+                output,
+            } => {
                 assert_eq!(table, "t");
                 assert_eq!(field, "c");
                 assert_eq!(output, "d");
@@ -1108,7 +1199,13 @@ mod tests {
             other => panic!("commande inattendue : {other:?}"),
         }
         match &p.commands[2] {
-            Command::TStats { from, by, span, where_terms, .. } => {
+            Command::TStats {
+                from,
+                by,
+                span,
+                where_terms,
+                ..
+            } => {
                 assert_eq!(from.as_deref(), Some("Web"));
                 assert_eq!(by, &["h".to_string()]);
                 assert_eq!(span.as_deref(), Some("1h"));
@@ -1118,4 +1215,3 @@ mod tests {
         }
     }
 }
-

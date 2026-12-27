@@ -1,0 +1,358 @@
+# Référence de l'API REST
+
+L'API d'Urbex expose le préfixe `/services`, avec des formes de réponse
+proches de celles de Splunk, pour qu'un client existant pilote Urbex sans
+adaptation. Toutes les routes sont relatives à la racine du serveur HTTP.
+
+## 1. Authentification
+
+### 1.1 Se connecter
+
+`POST /services/auth/login`, corps `application/x-www-form-urlencoded` :
+
+```bash
+curl -s -X POST http://127.0.0.1:8089/services/auth/login \
+  -d 'username=admin&password=admin'
+```
+
+Réponse `200` :
+
+```json
+{
+  "sessionKey": "00000000000000000000000000000002000001a2b6b857bc",
+  "username": "admin",
+  "capabilities": ["*"]
+}
+```
+
+La clé de session est un compteur de 32 chiffres hexadécimaux suivi de
+l'horodatage en millisecondes sur 16 chiffres.
+
+**Aucun compte déclaré = aucune connexion possible.** Si `users.conf` ne
+contient aucune stanza de compte, `POST /services/auth/login` répond
+`401 {"messages": ["aucun compte declare"]}` : le serveur refuse de s'ouvrir à
+tout le monde.
+
+### 1.2 Utiliser la session
+
+L'en-tête `Authorization` porte la clé de session. Le préfixe natif est
+`Urbex` ; le préfixe historique `Splunk` reste accepté, ainsi qu'une clé
+sans préfixe :
+
+```bash
+curl -s -H "Authorization: Urbex $SESSION" http://127.0.0.1:8089/services/data/indexes
+```
+
+### 1.3 Se déconnecter
+
+`POST /services/auth/logout` invalide la session :
+
+```bash
+curl -s -X POST -H "Authorization: Urbex $SESSION" http://127.0.0.1:8089/services/auth/logout
+# {"messages":[],"success":true}
+```
+
+Après l'invalidation, la clé renvoie `401` sur les routes protégées. Les
+sessions sont conservées **en mémoire** : elles disparaissent au redémarrage
+du serveur.
+
+## 2. Les capacités
+
+Chaque route protégée exige une capacité. Une capacité absente donne
+`403` ; le corps nomme la capacité manquante :
+
+```json
+{
+  "messages": ["capacite requise : list_users"],
+  "capability": "list_users"
+}
+```
+
+Les capacités connues du système :
+
+| Capacité | Effet |
+|---|---|
+| `search` | Exécuter des recherches SPL, lire leurs résultats |
+| `list_indexes` | Lister les index, leurs buckets et leurs champs |
+| `list_jobs` | Consulter les jobs de recherche et les recherches sauvegardées |
+| `list_users` | Lister les comptes |
+| `list_roles` | Lister les rôles et leurs capacités |
+| `list_audit` | Lire le journal d'audit et les alertes déclenchées |
+| `list_server_info` | Consulter l'état du serveur, les data models, les pairs |
+| `can_write` | Capacité prévue pour soumettre des événements |
+| `edit_user` | Capacité prévue pour créer ou modifier un compte |
+| `edit_role` | Capacité prévue pour créer ou modifier un rôle |
+| `edit_index_config` | Capacité prévue pour modifier la configuration des index |
+| `edit_server_config` | Modifier la configuration : recherches sauvegardées, réplication de cluster |
+
+La capacité `*` accorde tous les droits. Les capacités `can_write`,
+`edit_user`, `edit_role` et `edit_index_config` sont déclarées et
+reconnues, mais **aucune route REST ne les exige aujourd'hui** : elles
+préparent l'extension de l'API.
+
+Les droits effectifs d'un compte sont l'union des capacités de ses rôles. Voir
+[operations.md](operations.md) pour la déclaration des rôles et des comptes.
+
+## 3. Le tableau des endpoints
+
+| Méthode | Chemin | Capacité | Description |
+|---|---|---|---|
+| POST | `/services/auth/login` | — | Authentification ; renvoie la `sessionKey` |
+| POST | `/services/auth/logout` | — | Invalidation de la session |
+| GET | `/services/auth/users` | `list_users` | Comptes déclarés, leurs rôles et leurs capacités |
+| GET | `/services/auth/roles` | `list_roles` | Rôles et capacités accordées |
+| GET | `/services/audit/events` | `list_audit` | Entrées récentes du journal d'audit |
+| GET | `/services/datamodels` | `list_server_info` | Data models déclarés |
+| GET | `/services/datamodels/{name}` | `list_server_info` | Détail d'un data model |
+| GET | `/services/kvstore/tables` | `list_indexes` | Tables de correspondance et nombre de lignes |
+| GET | `/services/kvstore/tables/{name}` | `list_indexes` | Colonnes et lignes d'une table |
+| GET | `/services/saved/searches` | `list_jobs` | Recherches sauvegardées |
+| POST | `/services/saved/searches` | `edit_server_config` | Crée ou remplace une recherche sauvegardée |
+| GET | `/services/saved/searches/{name}` | `list_jobs` | Détail d'une recherche sauvegardée |
+| DELETE | `/services/saved/searches/{name}` | `edit_server_config` | Supprime une recherche sauvegardée |
+| GET | `/services/alerts` | `list_audit` | Alertes déclenchées au dernier tour du planificateur |
+| GET | `/services/server/info` | — | Version, nom et identifiant du serveur |
+| GET | `/services/server/status` | `list_server_info` | Durée de fonctionnement et index ouverts |
+| GET | `/services/data/indexes` | `list_indexes` | Index, nombre de buckets et état de chaque bucket |
+| GET | `/services/data/indexes/{name}/fields` | `list_indexes` | Champs observés (métadonnées + champs extraits) |
+| GET | `/services/data/indexes/{name}/buckets` | `list_indexes` | Buckets d'un index : état, bornes, nombre de documents |
+| GET | `/services/search/jobs` | `list_jobs` | Jobs de recherche, les plus récents d'abord |
+| POST | `/services/search/jobs` | `search` | Soumet une recherche ; renvoie un `sid` |
+| GET | `/services/search/jobs/{sid}` | `list_jobs` | État d'un job (`RUNNING`, `FINISHED`, `FAILED`) |
+| GET | `/services/search/jobs/{sid}/results` | `search` | Résultats, en JSON ou en CSV |
+| GET | `/services/search/jobs/{sid}/events` | `search` | Événements paginés (`_time`, `_raw`, `host`) |
+| POST | `/services/collector/event` | jeton HEC | Collecte HEC, un événement JSON |
+| POST | `/services/collector/batch` | jeton HEC | Collecte HEC, un lot d'événements JSON |
+| POST | `/services/collector/raw` | jeton HEC | Collecte HEC, du texte brut (une ligne = un événement) |
+| GET | `/services/collector/health` | — | Sonde de santé de la collecte |
+| POST | `/services/collector/ack` | — | Accusé de réception d'un lot |
+| POST | `/services/cluster/replicate/{index}/{bucket}` | `edit_server_config` | Réception d'un bucket répliqué (archive UPAK1) |
+| POST | `/services/cluster/search` | `search` | Recherche exécutée par un pair pour le master |
+| GET | `/services/cluster/peers` | `list_server_info` | Mode, site, facteurs RF/SF et liste des pairs |
+
+## 4. Les routes de recherche
+
+### 4.1 Soumettre une recherche
+
+`POST /services/search/jobs`, corps JSON :
+
+```json
+{
+  "search": "search index=main | stats count by status",
+  "earliest": "1466784665000",
+  "latest": "2016-06-24T16:11:07Z",
+  "max_count": 10000
+}
+```
+
+Seul `search` est obligatoire. `earliest` et `latest` sont analysés par le
+reconnaissanceur d'horodatage (`parse_timestamp`) : epoch en secondes ou en
+millisecondes, RFC 3339, ISO 8601, horodatage Apache. **Les temps relatifs
+(`-24h`, `now`) ne sont pas reconnus** : une valeur illisible est ignorée
+et la recherche n'est pas bornée. `max_count` vaut 10 000 par défaut et
+plafonne le nombre d'événements renvoyés.
+
+Réponse `201` :
+
+```json
+{ "sid": "0000000000000001" }
+```
+
+La recherche s'exécute en tâche de fond : l'état se consulte ensuite sur
+`/services/search/jobs/{sid}` (`RUNNING`, puis `FINISHED` ou `FAILED`).
+En cas d'erreur SPL, le job passe à `FAILED` et le champ `error` contient le
+message du parseur.
+
+### 4.2 Lire les résultats
+
+`GET /services/search/jobs/{sid}/results?offset=0&count=30&output_mode=json`.
+
+- `offset` (0) et `count` (30) pilotent la pagination.
+- `output_mode=csv` renvoie du texte `text/csv` avec quatre colonnes :
+  `_time,host,sourcetype,_raw`.
+- `output_mode=json` (défaut) renvoie `{"results": [ … ]}`. Chaque objet
+  contient `_time`, `host`, `source`, `sourcetype`, `index`, `_raw`
+  et les champs extraits.
+
+`GET /services/search/jobs/{sid}/events?offset=0&count=30` renvoie la forme
+allégée `{"results": [{"_time":…, "_raw":…, "host":…}]}`.
+
+### 4.3 Exemple complet
+
+```bash
+# 1. connexion
+SESSION=$(curl -s -X POST http://127.0.0.1:8089/services/auth/login \
+  -d 'username=admin&password=admin' | jq -r .sessionKey)
+
+# 2. soumission
+SID=$(curl -s -X POST http://127.0.0.1:8089/services/search/jobs \
+  -H "Authorization: Urbex $SESSION" -H 'Content-Type: application/json' \
+  -d '{"search":"search index=main | stats count by status"}' | jq -r .sid)
+
+# 3. état
+curl -s -H "Authorization: Urbex $SESSION" \
+  http://127.0.0.1:8089/services/search/jobs/$SID | jq .
+
+# 4. résultats
+curl -s -H "Authorization: Urbex $SESSION" \
+  "http://127.0.0.1:8089/services/search/jobs/$SID/results?count=10" | jq .
+
+# 5. export CSV
+curl -s -H "Authorization: Urbex $SESSION" \
+  "http://127.0.0.1:8089/services/search/jobs/$SID/results?output_mode=csv"
+```
+
+## 5. La collecte HEC
+
+Cinq routes constituent la collecte. Elles **ne dépendent pas d'une session** :
+elles sont ouvertes, sauf si un jeton est configuré.
+
+| Route | Corps | Réponse |
+|---|---|---|
+| `POST /services/collector/event` | un objet JSON | `{"text":"Success","code":0}` |
+| `POST /services/collector/batch` | un tableau JSON d'objets | `{"text":"Success","code":0,"accepted":N}` |
+| `POST /services/collector/raw` | texte brut, une ligne par événement | `{"text":"Success","code":0}` |
+| `GET /services/collector/health` | — | `{"text":"Success","code":0}` |
+| `POST /services/collector/ack` | `{"acks":[…]}` | `{"acks":{"status":"done","count":N}}` |
+
+### 5.1 Le format d'un événement
+
+```json
+{
+  "time": 1466784663,
+  "host": "web01",
+  "source": "access.log",
+  "sourcetype": "access_combined",
+  "index": "main",
+  "event": "127.0.0.1 - - [24/Jun/2016:18:11:03 +0200] \"GET /index.html HTTP/1.1\" 200 1234",
+  "fields": { "client_ip": "127.0.0.1", "status": 200 }
+}
+```
+
+Tous les membres sont facultatifs. `time` est en **secondes** chez Splunk : une
+valeur supérieure à 10^12 est prise pour des millisecondes. Le champ `index`
+vaut `main` par défaut.
+
+Les champs fournis dans `fields` sont indexés **tels quels** : ils ne
+passent pas par les règles d'extraction de `props.conf`, et ils priment sur
+elles (`ingest.rs`).
+
+### 5.2 Le jeton HEC
+
+Si `server.conf` déclare un jeton, la collecte l'exige :
+
+```
+[hec]
+token = jeton-secret
+```
+
+Le jeton est transmis dans l'en-tête `Authorization`, comme une clé de
+session :
+
+```bash
+curl -s -X POST http://127.0.0.1:8089/services/collector/event \
+  -H 'Authorization: Urbex jeton-secret' -H 'Content-Type: application/json' \
+  -d '{"index":"main","event":"ligne de test"}'
+```
+
+Un jeton absent ou faux donne `401 {"text":"invalid token","code":1}`.
+**Sans jeton configuré, la collecte est ouverte** : sur un réseau non sur,
+il faut protéger ces routes (pare-feu) ou définir un jeton.
+
+### 5.3 Exemples
+
+```bash
+# un événement
+curl -s -X POST http://127.0.0.1:8089/services/collector/event \
+  -H 'Content-Type: application/json' \
+  -d '{"index":"main","host":"web01","sourcetype":"app","event":"hello world"}'
+
+# un lot (c'est le format utilisé par le forwarder)
+curl -s -X POST http://127.0.0.1:8089/services/collector/batch \
+  -H 'Content-Type: application/json' \
+  -d '[{"index":"main","event":"ligne A"},{"index":"main","event":"ligne B"}]'
+
+# du texte brut
+curl -s -X POST http://127.0.0.1:8089/services/collector/raw \
+  --data-binary $'premiere ligne\nseconde ligne'
+
+# santé de la collecte
+curl -s http://127.0.0.1:8089/services/collector/health
+```
+
+## 6. Les routes de cluster
+
+Ces routes sont un **usage réseau interne** entre nœuds du cluster.
+
+| Route | Rôle | Sens |
+|---|---|---|
+| `POST /services/cluster/replicate/{index}/{bucket}` | Réception d'un bucket répliqué. Le corps est l'archive binaire UPAK1 ; la route décompresse le bucket et l'intègre à l'index. | pair |
+| `POST /services/cluster/search` | Recherche exécutée par le master sur un pair. Corps `{"search":…,"max_count":…}`, réponse `{"results":[…]}`. | pair |
+| `GET /services/cluster/peers` | État du cluster : mode, site, `replication_factor`, `search_factor`, liste des pairs. | tous |
+
+`/services/cluster/replicate/` exige `edit_server_config` ;
+`/services/cluster/search` exige `search` ; `/services/cluster/peers`
+exige `list_server_info`.
+
+La réplication utilise le client HTTP interne, qui envoie
+`Authorization: Urbex <clé>` : **le pair doit donc reconnaître cette clé**
+comme une session valide, ou shares le même jeton HEC. En pratique, la
+réplication suppose que les nœuds se font confiance : c'est une
+contrainte réseau à traiter en conséquence.
+
+## 7. Les réponses d'erreur
+
+| Code | Corps | Quand |
+|---|---|---|
+| 401 | `{"messages":["unauthorized"]}` | Session absente, invalide ou expirée |
+| 401 | `{"messages":["aucun compte declare"]}` | `users.conf` ne déclare aucun compte |
+| 401 | `{"messages":["identifiant ou mot de passe invalide"]}` | Échec d'authentification |
+| 403 | `{"messages":["capacite requise : X"],"capability":"X"}` | Capacité manquante |
+| 404 | `{"messages":["job not found"]}` | `sid` inconnu |
+| 404 | `{"messages":["data model « X » inconnu"]}` | Data model inconnu |
+| 404 | `{"messages":["table « X » inconnue"]}` | Table KV inconnue |
+| 404 | `{"messages":["recherche « X » inconnue"]}` | Recherche sauvegardée inconnue |
+| 400 | `{"messages":["cron invalide : …"]}` | Expression cron mal formée |
+| 400 | `{"messages":["nom et recherche obligatoires"]}` | Recherche sauvegardée incomplète |
+| 500 | `{"messages":["…"]}` | Erreur interne (journal d'audit illisible, écriture impossible) |
+
+Les routes de collecte utilisent un format distinct, calqué sur HEC :
+`{"text":"invalid token","code":1}`.
+
+## 8. Les recherches sauvegardées et les alertes
+
+Créer une recherche sauvegardée :
+
+```bash
+curl -s -X POST http://127.0.0.1:8089/services/saved/searches \
+  -H "Authorization: Urbex $SESSION" -H 'Content-Type: application/json' \
+  -d '{
+        "name": "erreurs_web",
+        "search": "search index=main | stats count",
+        "description": "Compte les erreurs",
+        "cron": "*/5 * * * *",
+        "enabled": true,
+        "alert": {
+          "name": "trop_erreurs",
+          "condition": "count > 10",
+          "severity": "warning",
+          "threshold": 3,
+          "actions": ["log", "email"]
+        }
+      }'
+```
+
+- `cron` : expression à **5 champs** (minute, heure, jour, mois,
+  jour-semaine). Une expression mal formée est refusée en `400`.
+- `severity` : `info`, `warning` (défaut) ou `critical`.
+- `threshold` : nombre de résultats à partir duquel l'alerte se déclenche.
+- `actions` : `log`, `email`, `webhook`, `script`. Une action inconnue
+  est ignorée.
+
+La réponse est `201 {"messages":[],"success":true}`. La liste se lit sur
+`GET /services/saved/searches`, le détail sur
+`GET /services/saved/searches/{name}`, la suppression par
+`DELETE /services/saved/searches/{name}`.
+
+Les alertes effectivement déclenchées par le planificateur sont listées par
+`GET /services/alerts` (les 100 dernières sont conservées en mémoire).

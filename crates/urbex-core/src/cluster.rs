@@ -225,10 +225,7 @@ mod tests {
         let dest = dir.join("..").join("restore");
         let _ = std::fs::remove_dir_all(&dest);
         unpack_dir(&archive, &dest).unwrap();
-        assert_eq!(
-            std::fs::read(dest.join("meta.json")).unwrap(),
-            b"schema-1"
-        );
+        assert_eq!(std::fs::read(dest.join("meta.json")).unwrap(), b"schema-1");
         assert_eq!(
             std::fs::read(dest.join("sub/segment.bin")).unwrap(),
             b"contenu"

@@ -175,7 +175,13 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(10);
         let mut watcher = FileWatcher::default();
 
-        assert_eq!(watcher.poll(&[spec.clone()], &tx).await.unwrap(), 2);
+        assert_eq!(
+            watcher
+                .poll(std::slice::from_ref(&spec), &tx)
+                .await
+                .unwrap(),
+            2
+        );
         let first = rx.recv().await.unwrap();
         assert_eq!(first["event"], json!("ligne1"));
         assert_eq!(first["sourcetype"], json!("app"));
@@ -184,10 +190,19 @@ mod tests {
         assert_eq!(second["event"], json!("ligne2"));
 
         // Rien de neuf : aucune ligne relue.
-        assert_eq!(watcher.poll(&[spec.clone()], &tx).await.unwrap(), 0);
+        assert_eq!(
+            watcher
+                .poll(std::slice::from_ref(&spec), &tx)
+                .await
+                .unwrap(),
+            0
+        );
 
         // Une ligne de plus est prise en compte.
-        let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap();
         use std::io::Write;
         writeln!(f, "ligne3").unwrap();
         drop(f);

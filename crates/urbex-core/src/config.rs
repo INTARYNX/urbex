@@ -119,7 +119,9 @@ impl ConfTree {
         paths.sort_by_key(|p| (precedence_rank(p), p.to_string_lossy().to_string()));
         let mut out = ConfFile::default();
         for path in paths {
-            let Some(file) = self.files.get(path) else { continue };
+            let Some(file) = self.files.get(path) else {
+                continue;
+            };
             for (stanza, kv) in &file.stanzas {
                 let target = out.stanzas.entry(stanza.clone()).or_default();
                 for (k, v) in kv {
@@ -160,8 +162,10 @@ impl ConfTree {
                     for entry in std::fs::read_dir(&dir)? {
                         let path = entry?.path();
                         if path.extension().and_then(|e| e.to_str()) == Some("conf") {
-                            let rel =
-                                Path::new("apps").join(&app_name).join(kind).join(path.file_name().unwrap());
+                            let rel = Path::new("apps")
+                                .join(&app_name)
+                                .join(kind)
+                                .join(path.file_name().unwrap());
                             tree.insert(rel, load_conf(&path)?);
                         }
                     }
@@ -285,7 +289,9 @@ impl ServerSettings {
         }
 
         // server.conf : [clustering] mode, peers, RF et SF.
-        let clustering = server.get("clustering", "mode").map(|m| m.trim().to_ascii_lowercase());
+        let clustering = server
+            .get("clustering", "mode")
+            .map(|m| m.trim().to_ascii_lowercase());
         if let Some(mode) = clustering {
             settings.cluster.mode = mode;
         }
@@ -347,10 +353,16 @@ impl ServerSettings {
             if let Some(cold_path) = kv.get("coldPath") {
                 cfg.cold_path = Some(resolve_path(cold_path, home, db_root));
             }
-            if let Some(v) = kv.get("maxBucketSize").and_then(|v| v.trim().parse::<u64>().ok()) {
+            if let Some(v) = kv
+                .get("maxBucketSize")
+                .and_then(|v| v.trim().parse::<u64>().ok())
+            {
                 cfg.max_bucket_bytes = v * 1024 * 1024;
             }
-            if let Some(v) = kv.get("maxBuckets").and_then(|v| v.trim().parse::<u64>().ok()) {
+            if let Some(v) = kv
+                .get("maxBuckets")
+                .and_then(|v| v.trim().parse::<u64>().ok())
+            {
                 cfg.max_buckets = Some(v);
             }
             if let Some(v) = kv.get("maxAge").and_then(|v| v.trim().parse::<i64>().ok()) {
@@ -368,7 +380,7 @@ impl ServerSettings {
         // props.conf : regles d'extraction index-time.
         let props = tree.merged("props.conf");
         settings.default_rules = ExtractionRules::from_props(&props, "");
-        for (name, _) in &props.stanzas {
+        for name in props.stanzas.keys() {
             if let Some(st) = name.strip_prefix("sourcetype::") {
                 let rules = ExtractionRules::from_props(&props, st);
                 settings.rules_by_sourcetype.insert(st.to_string(), rules);
@@ -401,9 +413,18 @@ mod tests {
     #[test]
     fn precedence_keeps_last_inserted_value() {
         let mut tree = ConfTree::default();
-        tree.insert(PathBuf::from("system/default/props.conf"), parse_conf("[a]\nk = 1\n"));
-        tree.insert(PathBuf::from("system/local/props.conf"), parse_conf("[a]\nk = 2\n"));
-        assert_eq!(tree.get(Path::new("system/local/props.conf"), "a", "k"), Some("2"));
+        tree.insert(
+            PathBuf::from("system/default/props.conf"),
+            parse_conf("[a]\nk = 1\n"),
+        );
+        tree.insert(
+            PathBuf::from("system/local/props.conf"),
+            parse_conf("[a]\nk = 2\n"),
+        );
+        assert_eq!(
+            tree.get(Path::new("system/local/props.conf"), "a", "k"),
+            Some("2")
+        );
     }
 
     #[test]
@@ -453,7 +474,8 @@ mod tests {
             "[main]\nhomePath = $SPLUNK_DB/main\nmaxBucketSize = 10\nmaxAge = 3\n",
         )
         .unwrap();
-        let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-config/db");
+        let db =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-config/db");
         let settings = ServerSettings::load(&dir, &db).unwrap();
         assert_eq!(settings.bind, "127.0.0.1:8090");
         assert_eq!(settings.indexes.len(), 1);
