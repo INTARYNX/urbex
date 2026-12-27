@@ -16,9 +16,9 @@ Le dossier `compat/` contient :
 | Fichier | Contenu |
 |---|---|
 | `donnees.jsonl` | 240 événements synthétiques, sur une journée |
-| `corpus.txt` | 978 recherches |
+| `corpus.txt` | 1011 recherches |
 | `reference.json` | la réponse de Splunk 10.9.0.3 à chacune ; **hors du dépôt**, à produire localement |
-| `ecarts.txt` | les 12 recherches dont l'écart est connu, avec la raison |
+| `ecarts.txt` | les 13 recherches dont l'écart est connu, avec la raison |
 | `enregistrer.mjs` | rejoue le corpus sur un Splunk et met `reference.json` à jour |
 
 `cargo test -p urbex-core --test comparaison_splunk` rejoue le corpus sans
@@ -26,7 +26,7 @@ Splunk, à partir de `reference.json`. Si ce fichier manque, le test passe sans
 rien comparer. Sinon il échoue si une recherche hors de `ecarts.txt` diffère, ou si un écart
 listé a disparu. `COMPAT_RAPPORT=rapport.txt` écrit le détail.
 
-966 réponses sur 978 sont identiques. Ce score est obtenu après correction :
+998 réponses sur 1011 sont identiques. Ce score est obtenu après correction :
 sur des recherches que le moteur n'avait jamais vues, le premier passage a
 donné 283 sur 316, puis 135 sur 141 après une première série de corrections.
 Une recherche courante a donc de bonnes chances d'être exacte, sans garantie.
@@ -56,7 +56,7 @@ Prises en charge : `abstract` `accum` `addcoltotals` `addinfo` `addtotals`
 `fields` `fieldsummary` `filldown` `fillnull` `foreach` `format` `gentimes`
 `head` `highlight` `iconify` `inputlookup` `join` `loadjob` `lookup` `makecontinuous`
 `makemv` `makeresults` `map` `metadata` `multikv` `multisearch` `mvcombine`
-`mvexpand` `nomv` `outlier` `outputlookup` `rangemap` `rare` `regex` `rename`
+`mvexpand` `nomv` `outlier` `outputlookup` `pivot` `rangemap` `rare` `regex` `rename`
 `replace` `rest` `return` `reverse` `rex` `savedsearch` `search` `selfjoin` `set` `sort` `spath`
 `stats` `strcat` `streamstats` `table` `tags` `tail` `timechart` `timewrap`
 `top` `transaction` `transpose` `trendline` `tstats` `union` `untable` `where`
@@ -83,6 +83,14 @@ Particularités :
   brute ; `tsidxState` vaut toujours `full` ; `corruptReason` n'est rempli que par
   `corruptonly=t`, qui vérifie les sommes de contrôle. Avec `span=`, comme chez Splunk,
   seul le premier index est montré. Au-delà de 50000 tranches, urbex refuse.
+- `pivot` est traduit en `stats`, `chart` ou `timechart`, comme chez Splunk, défauts
+  compris : `SORT` ne trie plus rien après un `SPLITCOL`, et `LIMIT` s'applique avant
+  les champs calculés du modèle. Relevé hors du corpus, sur une heure de `_audit` et le
+  modèle `internal_audit_logs` : 273 pivots identiques sur 279, refus compris. Les
+  écarts viennent des dates, qu'urbex garde à la milliseconde, de l'ordre dans lequel
+  Splunk rend ses événements, et des filtres à décimales (`FILTER duree > 0.1`), que
+  Splunk compare comme du texte. Les champs de type `ipv4` sont traités comme du texte
+  et les objets `BaseSearch` sont acceptés, sans vérification sur Splunk.
 - `tags` et les champs `tag`, `tag::<champ>` et `eventtype` suivent aussi des relevés
   hors du corpus.
 

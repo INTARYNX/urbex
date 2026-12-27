@@ -11,6 +11,7 @@ mod graphes;
 mod json;
 mod macros;
 mod modeles;
+mod pivot;
 mod recherche;
 mod serveur;
 mod temps;
@@ -137,6 +138,7 @@ const TRANSFORMANTES: &[&str] = &[
     "inputlookup",
     "dbxquery",
     "dbinspect",
+    "pivot",
     "rest",
     "loadjob",
 ];

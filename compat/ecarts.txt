@@ -23,3 +23,5 @@ index=splcompat sourcetype=compat:kv | sort 0 _time | transaction user maxspan=1
 | makeresults | eval a=1 | rename a as b, _time as t | fields b
 # Splunk rend deux fois un bucket que deux `index=` designent.
 | dbinspect index=SPLC* index=splcompat | stats count by index
+# Entre guillemets, Splunk compare la valeur comme un texte.
+| makeresults | eval a="10" | search a>"9"

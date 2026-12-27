@@ -20,18 +20,20 @@ fn est_de_base(champ: &str) -> bool {
 }
 
 impl Moteur<'_> {
-    fn modeles(&self) -> Modeles {
+    pub(super) fn modeles(&self) -> Modeles {
         self.backend
             .context()
             .map(|c| c.connaissances.modeles.clone())
             .unwrap_or_default()
     }
 
-    /// Rangs de l'objet racine, sans ses calculs.
-    fn racine(&self, o: &Objet) -> Result<Vec<Rang>> {
+    /// Rangs de l'objet racine, sans ses calculs. `filtre` : une restriction
+    /// de plus, peut-etre vide.
+    fn racine(&self, o: &Objet, filtre: &str) -> Result<Vec<Rang>> {
         let requete = match o.parent.as_str() {
-            "BaseEvent" => format!("search {}", o.filtre()),
-            "BaseSearch" => super::completer(&o.recherche),
+            "BaseEvent" => format!("search {} {filtre}", o.filtre()),
+            "BaseSearch" if filtre.is_empty() => super::completer(&o.recherche),
+            "BaseSearch" => format!("{} | search {filtre}", super::completer(&o.recherche)),
             autre => bail!("Data model objects based on '{autre}' are not supported by urbex."),
         };
         let lignes = self.sous(&requete)?.lignes.into_iter();
@@ -67,12 +69,14 @@ impl Moteur<'_> {
         }
         for (r, membre) in rangs.iter_mut().zip(membres) {
             for c in &o.champs {
-                if (c.cache && !caches) || est_de_base(&c.nom) {
+                if est_de_base(&c.nom) {
                     continue;
                 }
-                if let Some(v) = r.plat.get(&c.nom) {
-                    r.sortie
-                        .insert(format!("{}.{}", o.lignee, c.nom), v.clone());
+                let nom = format!("{}.{}", c.proprietaire, c.nom);
+                if c.cache && !caches {
+                    r.sortie.remove(&nom);
+                } else if let Some(v) = r.plat.get(&c.nom) {
+                    r.sortie.insert(nom, v.clone());
                 }
             }
             if *membre {
@@ -154,7 +158,7 @@ impl Moteur<'_> {
         if resumes && !m.acceleration {
             return Ok(Vec::new());
         }
-        let mut rangs = self.racine(racine)?;
+        let mut rangs = self.racine(racine, "")?;
         let tous = vec![true; rangs.len()];
         self.descendre(m, racine, &mut rangs, &tous)?;
         Ok(rangs
@@ -168,15 +172,16 @@ impl Moteur<'_> {
     }
 
     /// Evenements d'un objet : `Lignee.champ`, ou `champ` si `plat`.
-    fn evenements_de_l_objet(
+    pub(super) fn evenements_de_l_objet(
         &mut self,
         m: &Modele,
         o: &Objet,
         plat: bool,
         strict: bool,
+        filtre: &str,
     ) -> Result<Tab> {
         let chaine = m.chaine(o);
-        let mut rangs = self.racine(chaine[0])?;
+        let mut rangs = self.racine(chaine[0], filtre)?;
         for (i, a) in chaine.iter().enumerate() {
             if i > 0 {
                 let dedans = self.appartenance(a, &rangs)?;
@@ -195,7 +200,12 @@ impl Moteur<'_> {
         if strict {
             cols.extend(["_time", "host", "source", "sourcetype"].map(String::from));
             for a in &chaine {
-                cols.extend(a.champs.iter().map(|c| format!("{}.{}", a.lignee, c.nom)));
+                for c in &a.champs {
+                    let nom = format!("{}.{}", c.proprietaire, c.nom);
+                    if !cols.contains(&nom) {
+                        cols.push(nom);
+                    }
+                }
             }
             for f in m.enfants(o) {
                 cols.extend(["is_", "is_not_"].map(|p| format!("{}.{p}{}", o.lignee, f.nom)));
@@ -262,7 +272,7 @@ impl Moteur<'_> {
         if o.bool("summariesonly", false) && !modele.acceleration {
             return Ok(Tab::default());
         }
-        self.evenements_de_l_objet(modele, objet, plat, o.bool("strict_fields", true))
+        self.evenements_de_l_objet(modele, objet, plat, o.bool("strict_fields", true), "")
     }
 
     /// `from datamodel:"Modele.Objet"` ou `from lookup:"table"`.
