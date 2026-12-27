@@ -52,7 +52,7 @@ crates/urbex-core/           bibliotheque, sans etat
   src/spl/                   moteur SPL : lexer, AST, parser, executeur
 
 crates/urbex/                binaire : serveur et CLI
-  src/main.rs                sous-commandes serve / ingest / query / roll / config
+  src/main.rs                sous-commandes serve / ingest / query / spl / list / roll / config / hash-password
   src/api.rs                 API REST /services/... + points de collecte HEC
   src/jobs.rs                jobs de recherche asynchrones
 
@@ -88,7 +88,7 @@ compresser ou le deplacer independamment.
 | hot | `db/hot_v1_N` | oui (ecriture active) |
 | warm | `db/<debut>_<fin>_<guid>` | oui |
 | cold | `colddb/…` | oui |
-| frozen | supprime ou archive | non |
+| frozen | supprime (pas d'archive) | non |
 
 Schema tantivy :
 
@@ -110,9 +110,8 @@ Commandes implementees : `search`, `where`, `eval`, `fields`,
 (count, sum, avg, min, max, values, distinct, dc), `table`, `fillnull`,
 `lookup`, `inputlookup`, `outputlookup`, `tstats`, `datamodel`, `tags`,
 `top`, `rare`, `chart`, `bin`, `timechart`, `gentimes`, `makeresults`, `eventstats`,
-`streamstats`,
-`spath`, `transaction`, `append`, `union`, `multisearch`, `join`,
-`map`.
+`streamstats`, `spath`, `transaction`, `convert`, `append`, `union`, `multisearch`,
+`join`, `selfjoin`, `map`, `mvexpand`, `format`, `xyseries`, `crosstab`, `collect`.
 
 Fonctions d'eval : `len`, `lower`, `upper`, `trim`, `substr`,
 `coalesce`, `if`, `case`, `isnull`, `isnotnull`, `abs`, `round`,
@@ -122,8 +121,10 @@ Fonctions d'eval : `len`, `lower`, `upper`, `trim`, `substr`,
 `nullif`, `exact`, `tointeger`, `pi`.
 
 Le moteur accepte aussi la **forme SQL de SPL2** (sous-ensemble) :
-`SELECT ... FROM ... [WHERE ...] [GROUP BY ...] [ORDER BY ...] [LIMIT/OFFSET]`,
-les operateurs `LIKE` / `NOT LIKE` / `XOR` et `SPAN` dans `GROUP BY`.
+`SELECT [DISTINCT] ... FROM ... [WHERE ...] [GROUP BY ... [SPAN(...)]] [HAVING ...]
+[ORDER BY ...] [LIMIT/OFFSET]`, les predicats `LIKE` / `NOT LIKE` / `IN` /
+`NOT IN` / `BETWEEN` / `IS NULL` / `CASE WHEN`, l'operateur `XOR`, les
+expressions d'agregats dans `SELECT` et les positions dans `ORDER BY`.
 
 Le detail, avec les limites connues, est dans [docs/spl.md](docs/spl.md).
 

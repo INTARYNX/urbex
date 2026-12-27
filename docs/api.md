@@ -162,6 +162,7 @@ Les droits effectifs d'un compte sont l'union des capacités de ses rôles. Voir
 | GET | `/services/server/info` | — | Version, nom et identifiant du serveur |
 | GET | `/services/server/status` | `list_server_info` | Durée de fonctionnement et index ouverts |
 | GET | `/services/server/metrics` | `list_server_info` | Métriques : index, buckets, documents, sessions, jobs |
+| GET | `/metrics` | `list_server_info` | Métriques au format Prometheus (exposant texte) |
 | GET | `/services/tags` | `list_indexes` | Tags déclarés dans `tags.conf` |
 | GET | `/services/data/indexes` | `list_indexes` | Index, nombre de buckets et état de chaque bucket |
 | POST | `/services/data/indexes` | `edit_index_config` | Crée un index vide |

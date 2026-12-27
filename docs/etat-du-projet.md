@@ -8,7 +8,8 @@ reste à faire.
 
 Le socle fonctionnel est complet et testé : **261 tests verts** (210 core,
 14 intégration, 25 MCP, 6 forwarder, 6 binaire `urbex` dont 2 CSV), `clippy`
-sans avertissement, `fmt` propre, CI verte.
+sans avertissement, `fmt` propre ; le workflow CI (`.github/workflows/ci.yml`)
+rejoue ces vérifications.
 
 | Domaine | État |
 |---|---|

@@ -428,6 +428,20 @@ Elles acceptent les memes formes que `earliest=` et `latest=` : epoch
 Les seaux sont cales sur la grille du pas : la serie a les memes frontieres
 qu'un `timechart span=1h`. La sortie est bornee a 10 000 seaux.
 
+### `makeresults` — generer des evenements
+
+`makeresults [count=N] [<champ>=<valeur> ...]` produit `N` evenements
+synthetiques (1 par defaut) portant les champs fournis. La valeur est un
+nombre, une chaine entre guillemets ou un identifiant ; `_time` vaut
+l'instant courant. Comme `gentimes`, la commande remplace le flux courant
+et les metadonnees (`index`, `host`, `source`, `sourcetype`) sont vides.
+
+```bash
+urbex query 'search index=main | makeresults count=3 statut=ok'
+```
+
+→ trois evenements avec `statut = ok`.
+
 ### `rex` — extraire des champs par expression reguliere
 
 `rex <champ> "<motif>"` extrait les **groupes nommes** d'une expression
