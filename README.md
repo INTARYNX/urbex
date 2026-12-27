@@ -12,7 +12,7 @@ l'original.
 
 ## Etat du projet
 
-Le socle fonctionnel est en place et teste (243 tests) :
+Le socle fonctionnel est en place et teste (244 tests) :
 
 | Domaine | Etat |
 |---|---|

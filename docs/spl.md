@@ -244,6 +244,31 @@ terme `champ=valeur` correspond si **au moins une** valeur convient
 
 Exemple : `urbex query 'search index=main | eval etat = if(status >= 400, "erreur", "ok") | fields etat, status'`.
 
+### `convert` — convertir des valeurs de champs
+
+`convert [timeformat="..."] (<fonction>(<champ>) [AS <champ>])...`
+
+| Fonction | Effet |
+|---|---|
+| `auto(champ)` | Nombre si la valeur est convertible, sinon inchangé |
+| `num(champ)` | Nombre si convertible, sinon `null` |
+| `rmcomma(champ)` | Retire les virgules |
+| `rmunit(champ)` | Nombre au début de la valeur, texte final retiré |
+| `memk(champ)` | Taille (`k`, `m`, `g` ; sans lettre = Ko) en Ko |
+| `dur2sec(champ)` | Durée `[D+]HH:MM:SS` en secondes |
+| `mstime(champ)` | Durée `[MM:]SS` en secondes |
+| `ctime(champ)` | Instant (ms) formaté par `timeformat` |
+| `mktime(champ)` | Date `timeformat` en instant (ms) |
+| `none(champ)` | Inchangé |
+
+Sans `AS`, le champ est remplacé ; avec `AS`, la nouvelle valeur est
+ajoutée. Les conversions s'appliquent dans l'ordre. Contrairement à Splunk,
+les instants sont en **millisecondes** (comme `_time`) et `timeformat`
+suit les spécificateurs de `strftime` (`%m/%d/%Y %H:%M:%S` par défaut,
+en UTC). Le joker `*` n'est pas pris en charge.
+
+Exemple : `urbex query 'search index=main | convert rmcomma(bytes) AS taille | table uri, taille'`.
+
 ### `stats` — agréger
 
 `stats <agrégations> [BY champ1, champ2]`.
