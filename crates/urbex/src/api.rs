@@ -693,6 +693,11 @@ async fn submit_job(
     });
     // La tache est enregistree pour qu elle puisse etre interrompue.
     state.jobs.attach(&sid_tache, tache.abort_handle());
+    // Une annulation peut avoir ete demandee avant cet enregistrement : dans
+    // ce cas le job est deja marque annule et la tache doit etre interrompue.
+    if state.jobs.get(&sid_tache).map(|j| j.state) != Some(JobState::Running) {
+        tache.abort();
+    }
 
     (StatusCode::CREATED, Json(json!({ "sid": sid_response }))).into_response()
 }

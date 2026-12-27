@@ -89,20 +89,20 @@ impl JobManager {
     ///
     /// Renvoie false si le job est inconnu ou deja termine.
     pub fn cancel(&self, sid: &str) -> bool {
-        let en_cours = {
-            let jobs = self.jobs.lock().unwrap();
-            match jobs.get(sid) {
-                Some(job) => job.state == JobState::Running,
-                None => false,
-            }
+        // Meme ordre de verrous que finish() : handles puis jobs. Ainsi une
+        // annulation et une fin simultanees ne peuvent pas s ecraser.
+        let mut handles = self.handles.lock().unwrap();
+        let mut jobs = self.jobs.lock().unwrap();
+        let en_cours = match jobs.get(sid) {
+            Some(job) => job.state == JobState::Running,
+            None => false,
         };
         if !en_cours {
             return false;
         }
-        if let Some(handle) = self.handles.lock().unwrap().remove(sid) {
+        if let Some(handle) = handles.remove(sid) {
             handle.abort();
         }
-        let mut jobs = self.jobs.lock().unwrap();
         if let Some(job) = jobs.get(sid) {
             let mut updated = (**job).clone();
             updated.state = JobState::Cancelled;
@@ -122,10 +122,16 @@ impl JobManager {
     }
 
     /// Met a jour un job termine.
+    ///
+    /// Un job annule entre-temps conserve l etat Cancelled.
     pub fn finish(&self, sid: &str, events: Vec<Event>, error: Option<String>) {
-        self.handles.lock().unwrap().remove(sid);
+        let mut handles = self.handles.lock().unwrap();
+        handles.remove(sid);
         let mut jobs = self.jobs.lock().unwrap();
         if let Some(job) = jobs.get(sid) {
+            if job.state != JobState::Running {
+                return;
+            }
             let mut updated = (**job).clone();
             updated.events = events;
             updated.matched = updated.events.len();
@@ -145,5 +151,30 @@ impl JobManager {
         let mut v: Vec<Arc<Job>> = jobs.values().cloned().collect();
         v.sort_by_key(|a| std::cmp::Reverse(a.started));
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn un_job_annule_ne_devient_pas_termine() {
+        let mgr = JobManager::new();
+        let job = mgr.create("search index=main");
+        assert!(mgr.cancel(&job.sid));
+        mgr.finish(&job.sid, Vec::new(), None);
+        let apres = mgr.get(&job.sid).unwrap();
+        assert_eq!(apres.state, JobState::Cancelled);
+        assert!(!mgr.cancel(&job.sid));
+    }
+
+    #[test]
+    fn annuler_un_job_deja_termine_renvoie_false() {
+        let mgr = JobManager::new();
+        let job = mgr.create("search index=main");
+        mgr.finish(&job.sid, Vec::new(), None);
+        assert!(!mgr.cancel(&job.sid));
+        assert_eq!(mgr.get(&job.sid).unwrap().state, JobState::Done);
     }
 }
