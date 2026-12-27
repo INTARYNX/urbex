@@ -60,8 +60,8 @@ impl Parser {
         }
     }
 
-    /// Un identifiant de champ peut contenir des points (nom de champ Splunk)
-    /// ; le lexer les已经把 déjà avalés.
+    /// Un identifiant de champ peut contenir des points (nom de champ Splunk) ;
+    /// le lexer les a déjà avalés.
     fn field_name(&mut self) -> Option<String> {
         match self.peek().clone() {
             Tok::Ident(s) => {
