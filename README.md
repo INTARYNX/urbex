@@ -1,15 +1,30 @@
 # Urbex
 
-Clone de Splunk Enterprise écrit en Rust, avec **Tantivy** comme moteur d'index.
+Clone de Splunk Enterprise ecrit en Rust, avec **Tantivy** comme moteur d'index.
 
 Objectif : reproduire les comportements observables de Splunk — ingestion
 pipelinee avec contre-pression, index inverse par tokens, schema determine a la
-recherche, langage SPL en tubes, execution distribuee — sans reutiliser ni le
-code ni les formats binaires de l'original.
+recherche, langage SPL en tubes, execution distribuee, controle d'acces par
+roles, journal d'audit — sans reutiliser ni le code ni les formats binaires de
+l'original.
 
 ## Etat du projet
 
-Jalon 1 en cours : ingestion, index, moteur SPL minimal, API REST.
+Le socle fonctionnel est en place et teste (135 tests) :
+
+| Domaine | Etat |
+|---|---|
+| Ingestion pipelinee, contre-pression, segmentation | fait |
+| Index Tantivy par bucket, cycle hot / warm / cold | fait |
+| Moteur SPL (recherche, filtres, transformations, aggregations) | fait |
+| API REST /services/... , jobs de recherche, collecte HEC | fait |
+| RBAC (utilisateurs, roles, capacites), journal d'audit | fait |
+| Cluster d'indexeurs (replication, recherche distribuee) | fait |
+| Data models, tags, tstats, KV Store, lookups | fait |
+| Recherches sauvegardees, cron, alertes | fait |
+| Forwarder leger avec spool sur disque | fait |
+| Serveur MCP | fait |
+| Interface web | hors perimetre |
 
 ## Architecture
 
@@ -21,12 +36,27 @@ crates/urbex-core/           bibliotheque, sans etat
   src/config.rs              lecture des .conf et precedence
   src/ingest.rs              pipeline d'ingestion a files bornees
   src/index.rs               index Tantivy par bucket, cycle hot/warm/cold
+  src/http.rs                client HTTP minimal, sans dependance
+  src/cluster.rs             replication de buckets, archive UPAK1
+  src/auth.rs                utilisateurs, roles, capacites, PBKDF2
+  src/audit.rs               journal d'audit JSON
+  src/datamodel.rs           data models, tags, durees
+  src/kvstore.rs             tables de correspondance sur disque
+  src/saved.rs               recherches sauvegardees, cron, alertes
+  src/context.rs             ressources annexes du moteur SPL
   src/spl/                   moteur SPL : lexer, AST, parser, executeur
 
 crates/urbex/                binaire : serveur et CLI
-  src/main.rs                sous-commandes serve / ingest / query / roll
+  src/main.rs                sous-commandes serve / ingest / query / roll / config
   src/api.rs                 API REST /services/... + points de collecte HEC
   src/jobs.rs                jobs de recherche asynchrones
+
+crates/urbex-forwarder/      forwarder leger
+  src/spool.rs               file d'attente sur disque (source de verite)
+  src/sender.rs              envoi par lots et tentatives
+  src/inputs.rs              surveillance de fichiers et collecte HTTP
+
+crates/urbex-mcp/            serveur MCP (JSON-RPC 2.0 sur stdio)
 ```
 
 ### Chaine de traitement
@@ -50,97 +80,164 @@ compresser ou le deplacer independamment.
 
 | Etat | Repertoire | Interrogeable |
 |---|---|---|
-| hot | <code>db/hot_v1_N</code> | oui (ecriture active) |
-| warm | <code>db/&lt;debut&gt;_&lt;fin&gt;_&lt;guid&gt;</code> | oui |
-| cold | <code>colddb/…</code> | oui |
+| hot | `db/hot_v1_N` | oui (ecriture active) |
+| warm | `db/<debut>_<fin>_<guid>` | oui |
+| cold | `colddb/…` | oui |
 | frozen | supprime ou archive | non |
-| thawed | <code>thaweddb/…</code> | oui |
 
 Schema tantivy :
 
 | Champ | Type | Role |
 |---|---|---|
-| <code>_time</code> | i64 (fast + stored) | horodatage, filtre temporel |
-| <code>host</code>, <code>source</code>, <code>sourcetype</code> | texte, tokenizer "raw" | metadonnees indexees exactement |
-| <code>_all</code> | texte | tokens pretokenises par nos soins (segmentation Splunk) |
-| <code>_raw</code> | texte stored | evenement brut, relecture au post-filtrage |
-| <code>_fields</code> | texte stored (JSON) | champs extraits |
+| `_time` | i64 (fast + stored) | horodatage, filtre temporel |
+| `host`, `source`, `sourcetype` | texte, tokenizer "raw" | metadonnees indexees exactement |
+| `_all` | texte | tokens pretokenises par nos soins (segmentation Splunk) |
+| `_raw` | texte stored | evenement brut, relecture au post-filtrage |
+| `_fields` | texte stored (JSON) | champs extraits |
 
 La recherche construit un predicat « lispy » : AND des tokens de la requete,
 puis relecture des evenements et filtrage fin sur l'evenement brut.
 
 ## Langage SPL
 
-Commandes implementees : <code>search</code>, <code>where</code>,
-<code>eval</code>, <code>fields</code>, <code>rename</code>, <code>regex</code>,
-<code>dedup</code>, <code>sort</code>, <code>head</code>, <code>tail</code>,
-<code>stats</code> (count, sum, avg, min, max, values, distinct, dc),
-<code>table</code>. Fonctions : <code>len</code>, <code>lower</code>,
-<code>upper</code>, <code>trim</code>, <code>substr</code>, <code>coalesce</code>,
-<code>if</code>, <code>isnull</code>, <code>isnotnull</code>, <code>abs</code>,
-<code>round</code>, <code>tonumber</code>, <code>tostring</code>,
-<code>contains</code>, <code>startswith</code>, <code>endswith</code>,
-<code>match</code>, <code>replace</code>, <code>split</code>, <code>now</code>.
+Commandes implementees : `search`, `where`, `eval`, `fields`,
+`rename`, `regex`, `dedup`, `sort`, `head`, `tail`, `stats`
+(count, sum, avg, min, max, values, distinct, dc), `table`, `fillnull`,
+`lookup`, `inputlookup`, `outputlookup`, `tstats`, `datamodel`, `tags`.
+
+Fonctions d'eval : `len`, `lower`, `upper`, `trim`, `substr`,
+`coalesce`, `if`, `isnull`, `isnotnull`, `abs`, `round`,
+`tonumber`, `tostring`, `contains`, `startswith`, `endswith`,
+`match`, `replace`, `split`, `now`.
+
+Le detail, avec les limites connues, est dans [docs/spl.md](docs/spl.md).
 
 ## API REST
 
 | Endpoint | Role |
 |---|---|
-| <code>POST /services/auth/login</code> | renvoie une <code>sessionKey</code> |
-| <code>POST /services/auth/logout</code> | invalide la session |
-| <code>GET /services/server/info</code> | version et identifiants |
-| <code>GET /services/server/status</code> | etat du serveur |
-| <code>GET /services/data/indexes</code> | index et buckets |
-| <code>GET /services/data/indexes/{nom}/fields</code> | champs observes |
-| <code>GET /services/data/indexes/{nom}/buckets</code> | etat des buckets |
-| <code>POST /services/search/jobs</code> | soumet une recherche, renvoie un sid |
-| <code>GET /services/search/jobs</code> | liste des jobs |
-| <code>GET /services/search/jobs/{sid}</code> | etat d'un job |
-| <code>GET /services/search/jobs/{sid}/results</code> | resultats (json ou csv) |
-| <code>GET /services/search/jobs/{sid}/events</code> | evenements pagines |
-| <code>POST /services/collector/event</code> | HEC JSON |
-| <code>POST /services/collector/raw</code> | HEC brut |
-| <code>GET /services/collector/health</code> | sonde de sante |
+| `POST /services/auth/login` | renvoie une `sessionKey` |
+| `POST /services/auth/logout` | invalide la session |
+| `GET /services/auth/users` | comptes declares |
+| `GET /services/auth/roles` | roles et capacites |
+| `GET /services/server/info` | version et identifiants |
+| `GET /services/server/status` | etat du serveur |
+| `GET /services/data/indexes` | index et buckets |
+| `GET /services/data/indexes/{nom}/fields` | champs observes |
+| `GET /services/data/indexes/{nom}/buckets` | etat des buckets |
+| `POST /services/search/jobs` | soumet une recherche, renvoie un sid |
+| `GET /services/search/jobs` | liste des jobs |
+| `GET /services/search/jobs/{sid}` | etat d'un job |
+| `GET /services/search/jobs/{sid}/results` | resultats (json ou csv) |
+| `GET /services/search/jobs/{sid}/events` | evenements pagines |
+| `POST /services/collector/event` | HEC JSON |
+| `POST /services/collector/batch` | HEC lot |
+| `POST /services/collector/raw` | HEC brut |
+| `GET /services/collector/health` | sonde de sante |
+| `GET /services/audit/events` | journal d'audit |
+| `GET /services/datamodels` | data models declares |
+| `GET /services/kvstore/tables` | tables de correspondance |
+| `GET /services/saved/searches` | recherches sauvegardees |
+| `GET /services/alerts` | alertes declenchees |
 
-Les routes <code>/services/…</code> sont volontairement compatibles avec
-Splunk, pour qu'un client existant pilote Urbex sans adaptation.
+Les routes `/services/…` sont volontairement compatibles avec Splunk, pour
+qu'un client existant pilote Urbex sans adaptation.
 
-Authentification : en-tete <code>Authorization: Urbex &lt;sessionKey&gt;</code>.
-Le prefixe historique <code>Splunk</code> reste accepte.
+Authentification : en-tete `Authorization: Urbex <sessionKey>`.
+Le prefixe historique `Splunk` reste accepte. Une session sans la capacite
+requise donne 403 ; une session absente ou invalide donne 401.
+
+Le detail est dans [docs/api.md](docs/api.md).
 
 ## Configuration .conf
 
 Le lecteur de .conf applique la precedence de Splunk :
-<code>system/local</code> > <code>apps/*/local</code> > <code>apps/*/default</code> >
-<code>system/default</code>. Les regles d'extraction lues dans props.conf sont
-KV_MODE (avec FIELD_DELIMITERS) et EXTRACT-<n> (groupes nommes).
+`system/local` > `apps/*/local` > `apps/*/default` > `system/default`.
+
+| Fichier | Contenu |
+|---|---|
+| `server.conf` | `[splunkd] listen`, `[clustering]`, `[hec] token` |
+| `indexes.conf` | `homePath`, `coldPath`, `maxBucketSize`, `maxBuckets`, `maxAge` |
+| `props.conf` | `DELIMITERS`, `EXTRACT-<n>`, `TIMESTAMP` |
+| `users.conf` | comptes, roles, empreintes PBKDF2 |
+| `authorization.conf` | roles et capacites |
+| `datamodels.conf` | data models |
+| `tags.conf` | tags d'evenement et de sourcetype |
+| `forwarder.conf`, `inputs.conf` | configuration du forwarder |
+
+Un mot de passe se prepare avec `urbex hash-password <mot de passe>`.
+Le guide complet est dans [docs/configuration.md](docs/configuration.md).
 
 ## Commandes
 
 ```bash
+export CARGO_HOME=/workspace/.cargo RUSTUP_HOME=/workspace/.rustup PATH=/workspace/.cargo/bin:$PATH
 cargo build
-./target/debug/urbex --data ./data serve --bind 127.0.0.1:8089
-./target/debug/urbex --data ./data ingest --file tests/data/access.log --index main
-./target/debug/urbex --data ./data query "search index=main | stats count by host"
-./target/debug/urbex --data ./data roll --index main
+
+# serveur
+./target/debug/urbex --data ./data --etc ./etc serve --bind 127.0.0.1:8089
+
+# ingestion
+./target/debug/urbex --data ./data --etc ./etc ingest --file tests/data/access.log --index main --host web01 --sourcetype access_combined
+
+# recherche
+./target/debug/urbex --data ./data --etc ./etc query "search index=main | stats count by status"
+
+# roulement force
+./target/debug/urbex --data ./data --etc ./etc roll --index main
+
+# configuration effective
+./target/debug/urbex --data ./data --etc ./etc config
 ```
 
-## Divergences assumees (jalon 1)
+## Forwarder
+
+Le forwarder est separe et leger : il surveille des fichiers ou recoit de la
+collecte HTTP, ecrit dans un spool sur disque, puis envoie par lots vers
+l'indexeur.
+
+```bash
+./target/debug/urbex-forwarder --etc ./etc --indexer http://127.0.0.1:8089 \
+  --listen 127.0.0.1:8088 --spool ./spool --monitor ./monitored/app.log
+```
+
+Le spool est la source de verite : l'evenement est ecrit avant l'envoi et
+retire seulement apres confirmation de l'indexeur. Un indexeur indisponible
+ne perd donc rien.
+
+## Serveur MCP
+
+Le serveur MCP expose la recherche a un client MCP ou a un assistant :
+
+```bash
+./target/debug/urbex-mcp --data ./data --etc ./etc --transport stdio
+```
+
+Outils : `urbex_search`, `urbex_list_indexes`, `urbex_server_info`,
+`urbex_fields`. Le detail est dans
+[crates/urbex-mcp/README.md](crates/urbex-mcp/README.md).
+
+## Divergences assumees
 
 - Le tokenizer par defaut de tantivy met en minuscules : la recherche de
   mots-cles est insensible a la casse, alors que Splunk distingue la casse.
-- Le filtre temporel est applique cote moteur, pas via les fast fields.
-- Pas encore de cluster : un seul noeud, pas de replication RF/SF.
-- Pas encore de recherche distribuee ni de share head clustering.
+- Pas de `join`, `transaction`, `chart` ni de fenetres glissantes dans
+  le dialecte SPL.
+- L'acceleration des data models n'est pas implementee : `tstats` recalcule
+  a chaque execution au lieu de lire un resume maintenance.
+- Le cluster ne gere ni rolling upgrade ni repartition automatique des
+  buckets ; la replication est declenchee au roulement.
+- Les routes `/services/cluster/*` et la collecte HEC ne sont authentifiees
+  que si un jeton est configure : sur un reseau non sur, ces routes sont a
+  proteger (pare-feu ou jeton HEC).
 
-## Feuille de route
+## Documentation
 
-1. Jalon 1 (en cours) : ingestion, index a buckets, SPL, API REST.
-2. Jalon 2 : cluster d'indexers (replication par bucket, copie primaire),
-   rolling upgrade, recherche distribuee.
-3. Jalon 3 : data models et acceleration (resumes + tstats), lookups KV Store,
-   RBAC complet, audit.
-4. Jalon 4 : interface web, rapports, alertes, MCP server.
+- [docs/architecture.md](docs/architecture.md) — architecture, index, cluster
+- [docs/spl.md](docs/spl.md) — reference du dialecte SPL et ses limites
+- [docs/api.md](docs/api.md) — reference de l'API REST
+- [docs/configuration.md](docs/configuration.md) — guide de configuration
+- [docs/operations.md](docs/operations.md) — exploitation, deploiement, alertes
 
 ## Licences et propriete intellectuelle
 
