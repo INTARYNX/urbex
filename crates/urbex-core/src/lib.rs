@@ -5,6 +5,8 @@
 //! (indexation orientée tokens, schéma déterminé par la recherche, SPL en tubes)
 //! sans copier ni le code ni les formats binaires de l'original.
 
+pub mod audit;
+pub mod auth;
 pub mod cluster;
 pub mod config;
 pub mod event;

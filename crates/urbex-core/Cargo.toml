@@ -7,9 +7,12 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
+getrandom.workspace = true
+hmac = "0.12"
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 tantivy.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

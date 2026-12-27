@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/urbex-core", "crates/urbex", "crates/urbex-forwarder"]
+members = ["crates/urbex-core", "crates/urbex", "crates/urbex-forwarder", "crates/urbex-mcp"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ license = "Apache-2.0"
 [workspace.dependencies]
 anyhow = "1.0"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "form"] }
+getrandom = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 clap = { version = "4", features = ["derive"] }
 regex = "1"
