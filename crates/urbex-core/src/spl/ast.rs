@@ -281,6 +281,14 @@ pub enum Command {
         /// Champ de jointure.
         field: String,
     },
+    /// Convertit des valeurs de champs (fonctions de `convert`).
+    ///
+    /// `convert [timeformat="..."] (<fonction>(<champ>) [AS <champ>])...`
+    Convert {
+        timeformat: Option<String>,
+        /// (fonction, champ source, alias de sortie eventuel).
+        conversions: Vec<(String, String, Option<String>)>,
+    },
     /// Joint les resultats avec eux-memes sur un ou plusieurs champs.
     ///
     /// `selfjoin [overwrite=bool] [max=N] [keepsingle=bool] <champ>...`
@@ -378,6 +386,7 @@ impl Command {
             Command::MultiSearch { .. } => "multisearch",
             Command::Join { .. } => "join",
             Command::Selfjoin { .. } => "selfjoin",
+            Command::Convert { .. } => "convert",
             Command::Map { .. } => "map",
         }
     }

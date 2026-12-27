@@ -406,6 +406,49 @@ impl Parser {
                     field,
                 })
             }
+            "convert" => {
+                self.idx += 1;
+                let mut timeformat: Option<String> = None;
+                if matches!(self.peek(), Tok::Ident(s) if s.eq_ignore_ascii_case("timeformat")) {
+                    self.idx += 1;
+                    if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                        return self.err("« = » attendu après timeformat");
+                    }
+                    self.idx += 1;
+                    timeformat = Some(self.parse_string()?);
+                }
+                let mut conversions: Vec<(String, String, Option<String>)> = Vec::new();
+                loop {
+                    let fonction = match self.field_name() {
+                        Some(f) => f.to_ascii_lowercase(),
+                        None => break,
+                    };
+                    if !matches!(self.peek(), Tok::LParen) {
+                        return self.err("« ( » attendu après la fonction convert");
+                    }
+                    self.idx += 1;
+                    let champ = self.parse_string()?;
+                    if !matches!(self.peek(), Tok::RParen) {
+                        return self.err("« ) » attendu après le champ convert");
+                    }
+                    self.idx += 1;
+                    let mut alias = None;
+                    if self.eat_ident("as") {
+                        alias = self.field_name();
+                    }
+                    conversions.push((fonction, champ, alias));
+                    if matches!(self.peek(), Tok::Comma) {
+                        self.idx += 1;
+                    }
+                }
+                if conversions.is_empty() {
+                    return self.err("convert sans fonction");
+                }
+                Ok(Command::Convert {
+                    timeformat,
+                    conversions,
+                })
+            }
             "selfjoin" => {
                 self.idx += 1;
                 let mut overwrite = true;

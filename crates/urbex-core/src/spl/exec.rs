@@ -409,6 +409,32 @@ fn apply_command<B: Backend>(
             }
             Ok(out)
         }
+        Command::Convert {
+            timeformat,
+            conversions,
+        } => {
+            let format = timeformat.unwrap_or_else(|| "%m/%d/%Y %H:%M:%S".to_string());
+            Ok(events
+                .into_iter()
+                .map(|e| {
+                    // Les conversions sont appliquees dans l ordre : une
+                    // conversion peut utiliser le champ produit par la
+                    // precedente.
+                    let mut courant = e;
+                    for (fonction, champ, alias) in &conversions {
+                        let Some(source) = courant.field(champ) else {
+                            continue;
+                        };
+                        let cible = alias.clone().unwrap_or_else(|| champ.clone());
+                        let converti = convertir_valeur(fonction, &source, &format);
+                        let mut champs = courant.fields.clone();
+                        champs.insert(cible, converti);
+                        courant = courant.with_fields(champs);
+                    }
+                    courant
+                })
+                .collect())
+        }
         Command::Spath { field } => Ok(events
             .into_iter()
             .map(|e| {
@@ -2016,6 +2042,115 @@ pub fn truthy(v: &Option<FieldValue>) -> bool {
     }
 }
 
+/// Analyse une duree « HH:MM:SS » ou « MM:SS » en secondes.
+fn parse_duree_hms(texte: &str) -> Option<f64> {
+    let parties: Vec<&str> = texte.trim().split(':').collect();
+    let nombres: Vec<f64> = parties
+        .iter()
+        .map(|p| p.trim().parse::<f64>().ok())
+        .collect::<Option<Vec<f64>>>()?;
+    match nombres.as_slice() {
+        [s] => Some(*s),
+        [m, s] => Some(m * 60.0 + s),
+        [h, m, s] => Some(h * 3600.0 + m * 60.0 + s),
+        _ => None,
+    }
+}
+
+/// Convertit une valeur selon une fonction de la commande convert.
+///
+/// Les instants sont en millisecondes, comme _time dans Urbex.
+fn convertir_valeur(fonction: &str, valeur: &FieldValue, format: &str) -> FieldValue {
+    let texte = valeur.to_text();
+    match fonction {
+        "none" => valeur.clone(),
+        "rmcomma" => FieldValue::Str(texte.replace(',', "")),
+        "rmunit" => {
+            // Nombre au debut de la valeur, texte final retire.
+            let debut: String = texte
+                .trim()
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
+                .collect();
+            match debut.parse::<f64>() {
+                Ok(n) => FieldValue::Num(n),
+                Err(_) => FieldValue::Null,
+            }
+        }
+        "num" => match texte.trim().parse::<f64>() {
+            Ok(n) => FieldValue::Num(n),
+            Err(_) => FieldValue::Null,
+        },
+        "auto" => match texte.trim().parse::<f64>() {
+            Ok(n) => FieldValue::Num(n),
+            // Non convertible : le champ reste tel quel.
+            Err(_) => valeur.clone(),
+        },
+        "memk" => {
+            let t = texte.trim().to_ascii_lowercase();
+            let (nombre, unite) = match t.chars().last() {
+                Some(c) if c == 'k' || c == 'm' || c == 'g' => (&t[..t.len() - 1], c),
+                _ => (t.as_str(), 'k'),
+            };
+            match nombre.trim().parse::<f64>() {
+                Ok(n) => {
+                    let facteur = match unite {
+                        'm' => 1024.0,
+                        'g' => 1024.0 * 1024.0,
+                        _ => 1.0,
+                    };
+                    FieldValue::Num(n * facteur)
+                }
+                Err(_) => FieldValue::Null,
+            }
+        }
+        "dur2sec" => {
+            // « [D+]HH:MM:SS » : le jour s ecrit suivi d un signe plus.
+            let t = texte.trim();
+            let (jours, reste) = match t.find('+') {
+                Some(i) => (
+                    t[..i].trim().parse::<f64>().unwrap_or(0.0),
+                    t[i + 1..].trim(),
+                ),
+                None => (0.0, t),
+            };
+            match parse_duree_hms(reste) {
+                Some(secondes) => FieldValue::Num(jours * 86400.0 + secondes),
+                None => FieldValue::Null,
+            }
+        }
+        "mstime" => {
+            // « [MM:]SS.SSS » en secondes.
+            match parse_duree_hms(&texte) {
+                Some(secondes) => FieldValue::Num(secondes),
+                None => FieldValue::Null,
+            }
+        }
+        "ctime" => match valeur.as_f64() {
+            Some(ms) => chrono::DateTime::from_timestamp_millis(ms as i64)
+                .map(|d| FieldValue::Str(d.format(format).to_string()))
+                .unwrap_or(FieldValue::Null),
+            None => FieldValue::Null,
+        },
+        "mktime" => {
+            let millis = chrono::NaiveDateTime::parse_from_str(&texte, format)
+                .ok()
+                .map(|dt| dt.and_utc().timestamp_millis())
+                .or_else(|| {
+                    chrono::NaiveDate::parse_from_str(&texte, format)
+                        .ok()
+                        .and_then(|d| d.and_hms_opt(0, 0, 0))
+                        .map(|dt| dt.and_utc().timestamp_millis())
+                });
+            match millis {
+                Some(ms) => FieldValue::Num(ms as f64),
+                None => FieldValue::Null,
+            }
+        }
+        _ => FieldValue::Null,
+    }
+}
+
 fn eval_call(e: &Event, name: &str, args: &[Expr]) -> Option<FieldValue> {
     let a0 = args.first().and_then(|a| eval_expr(e, a));
     match name {
@@ -2644,6 +2779,23 @@ mod tests {
         assert_eq!(e.field_num("idx"), Some(1.0));
         // Le rendu texte d une liste separe par des lignes.
         assert_eq!(e.field_text("mv").as_deref(), Some("a\nb\na"));
+    }
+
+    #[test]
+    fn convert_applique_les_fonctions() {
+        let pipeline = crate::spl::parse(
+            "search x | eval a=\"1,000.5\", d=\"1+02:03:04\", h=\"2g\", u=\"12ms\", s=\"abc\", t=1700000000000 | convert timeformat=\"%Y-%m-%dT%H:%M:%S\" rmcomma(a), dur2sec(d), memk(h), rmunit(u), num(s) AS n, ctime(t) AS date, mktime(date) AS retour",
+        )
+        .unwrap();
+        let out = execute(&UnEvenement, &pipeline, 10).unwrap();
+        let e = &out[0];
+        assert_eq!(e.field_text("a").as_deref(), Some("1000.5"));
+        assert_eq!(e.field_num("d"), Some(93784.0));
+        assert_eq!(e.field_num("h"), Some(2_097_152.0));
+        assert_eq!(e.field_num("u"), Some(12.0));
+        assert_eq!(e.field("n"), Some(FieldValue::Null));
+        assert_eq!(e.field_text("date").as_deref(), Some("2023-11-14T22:13:20"));
+        assert_eq!(e.field_num("retour"), Some(1_700_000_000_000.0));
     }
 
     #[test]
