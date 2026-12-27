@@ -79,6 +79,10 @@ site = site1
 
 [hec]
 token = jeton-secret
+
+[ssl]
+cert = $SPLUNK_HOME/etc/auth/server.pem
+key = $SPLUNK_HOME/etc/auth/server.key
 ```
 
 | Clé | Section | Effet |
@@ -91,6 +95,28 @@ token = jeton-secret
 | `search_factor` | `[clustering]` | Nombre de copies lues par une recherche (SF) |
 | `site` | `[clustering]` | Site du nœud |
 | `token` | `[hec]` | Jeton exigé par la collecte |
+| `cert` | `[ssl]` | Certificat du serveur en PEM (chaîne complète si CA intermédiaire) |
+| `key` | `[ssl]` | Clé privée du serveur en PEM, non chiffrée |
+
+`cert` et `key` doivent être déclarés **ensemble** ; un seul des deux est une
+erreur au chargement. Quand ils sont présents, la sous-commande `serve` écoute
+en HTTPS (HTTP/1.1 et HTTP/2) ; `--bind` surcharge toujours l'adresse. Les
+chemins acceptent `$SPLUNK_HOME` et `$SPLUNK_DB`. Pour un essai, un certificat
+auto-signé suffit :
+
+```bash
+openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+  -subj "/CN=urbex.local" \
+  -keyout etc/auth/server.key -out etc/auth/server.pem
+```
+
+Les clients internes (réplication de buckets, recherche distribuée), le
+forwarder et le webhook des alertes acceptent `https://` et vérifient le
+certificat du serveur avec les racines webpki embarquées (celles de Mozilla) ;
+le fournisseur cryptographique est `ring` (TLS 1.2 et 1.3). En HTTPS, le port
+par défaut est 443 pour le client interne, le forwarder et le webhook. Le
+serveur ne demande pas de certificat client et aucun magasin de CA système
+n'est configurable par fichier.
 
 Les sections `[http]` et `[search]` (`maxThreads`,
 `max_concurrent_searches`) figurent dans le fichier d'exemple mais **ne sont
@@ -296,9 +322,9 @@ urbex-forwarder --indexer http://indexeur-1.lan:8089 \
 ```
 
 Les tentatives sont espacées d'une pause exponentielle (200 ms, 400 ms,
-800 ms…), plafonnée à 30 s. Les URLs doivent être en `http://` : une URL
-`https://` est refusée, le TLS n'étant pas encore implémenté (même règle pour
-les `master_uri` et `peers` du cluster).
+800 ms…), plafonnée à 30 s. Les URLs acceptent `http://` et `https://` (port
+par défaut 8089 en clair, 443 en TLS) ; en HTTPS, le certificat de l'indexeur
+est vérifié par les racines webpki embarquées.
 
 `inputs.conf` déclare les entrées surveillées :
 
@@ -421,4 +447,6 @@ indisponible) sont visibles à ce niveau.
 | Un champ n'est jamais extrait | `props.conf` absent, `KV_MODE = none`, ou sourcetype non déclaré | Vérifier la stanza `[sourcetype::<nom>]` et `EXTRACT-<n>` ; l'extraction se fait à l'indexation : **réindexer** après correction |
 | L'index ne roule jamais | `maxBucketSize` très élevé, ou peu de volume | Vérifier `maxBucketSize` en Mo ; forcer avec `urbex roll --index <nom>` |
 | Le service ne démarre pas | Port déjà utilisé, répertoire de données inaccessible | Changer `--bind` ; vérifier les droits sur `--data` |
+| `certificat TLS illisible` au démarrage | `[ssl]` incomplet (`cert` seul ou `key` seul), chemin faux, ou fichier PEM invalide | Déclarer `cert` et `key` ensemble, vérifier les chemins et le format PEM |
+| Un client refuse le certificat du serveur | Certificat auto-signé ou d'une CA non publique | Utiliser un certificat émis par une autorité figurant dans les racines webpki embarquées |
 | Les logs sont trop bruyants | Niveau de trace par défaut (`info`) | `RUST_LOG=warn` ou `RUST_LOG=error` |

@@ -6,8 +6,8 @@ reste à faire.
 
 ## 1. Où en est le projet
 
-Le socle fonctionnel est complet et testé : **245 tests verts** (197 core,
-12 intégration, 25 MCP, 5 forwarder, 6 binaire `urbex` dont 2 CSV), `clippy`
+Le socle fonctionnel est complet et testé : **251 tests verts** (201 core,
+13 intégration, 25 MCP, 6 forwarder, 6 binaire `urbex` dont 2 CSV), `clippy`
 sans avertissement, `fmt` propre, CI verte.
 
 | Domaine | État |
@@ -18,6 +18,7 @@ sans avertissement, `fmt` propre, CI verte.
 | API REST `/services/...`, jobs, export direct, collecte HEC | fait |
 | RBAC (utilisateurs, rôles, capacités), journal d'audit | fait |
 | Cluster d'indexeurs (réplication, recherche distribuée) | fait |
+| Transport TLS (serveur, forwarder, webhook, client interne) | fait |
 | Data models, tags, `tstats`, KV Store, lookups | fait |
 | Recherches sauvegardées, cron, alertes (log, webhook, script) | fait |
 | Forwarder léger avec spool sur disque | fait |
@@ -105,13 +106,13 @@ relances de compilation vues dans l'historique :
 
 Par ordre de valeur pour un clone Splunk :
 
-1. **Champs multi-valeurs** : `FieldValue` n'a pas de variante liste, donc
-   ni `mvexpand`, ni `collect`, ni `mvcount`. C'est la lacune SPL la plus
-   visible.
-2. **Commandes SPL manquantes** : `format` (tableau croisé),
+1. **Champs multi-valeurs** (fait) : `FieldValue::Multi`, `mvexpand`,
+   `collect`, fonctions `mv*`, `split` multi-valeur.
+2. **Commandes SPL manquantes** (fait) : `format` (tableau croisé),
    `selfjoin`, `convert`, `xyseries` / `crosstab`.
-3. **TLS** : serveur, forwarder et webhook des alertes en clair seulement.
-   Aucune dépendance n'a été ajoutée pour l'instant.
+3. **TLS** (fait) : serveur HTTPS (`[ssl] cert/key`), forwarder, webhook des
+   alertes et client interne en HTTPS ; racines webpki, pas de certificat
+   client ni de magasin de CA par fichier.
 4. **SPL2** : le dialecte actuel est SPL1, avec quelques formes SPL2
    tolérées (par exemple `regex <champ>="<motif>"`).
 5. **Cluster** : rolling upgrade et répartition automatique des buckets.

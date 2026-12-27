@@ -57,6 +57,26 @@ propre index. Les pairs reçoivent les buckets répliqués. Les deux rôles
 peuvent tourner sur la même machine, dans deux processus distincts, avec des
 répertoires `--data` distincts.
 
+### 1.3 Activer HTTPS
+
+Déclarez le certificat et la clé dans `server.conf` (voir
+[configuration.md](configuration.md)) :
+
+```
+[ssl]
+cert = $SPLUNK_HOME/etc/auth/server.pem
+key = $SPLUNK_HOME/etc/auth/server.key
+```
+
+Au redémarrage, le serveur écoute en HTTPS sur la même adresse ; les clients
+utilisent alors `https://`. Le forwarder, le webhook des alertes et les
+échanges entre nœuds du cluster acceptent aussi `https://` (port par défaut
+443). Les certificats sont vérifiés avec les racines webpki embarquées
+(autorités publiques reconnues par Mozilla) : un certificat auto-signé ou
+d'une autorité interne n'est **pas** accepté par ces clients en production —
+seuls les tests injectent leur propre CA via `with_ca_pem`. Le serveur ne
+demande pas de certificat client.
+
 ## 2. Le forwarder
 
 ### 2.1 Le spool est la source de vérité
@@ -352,7 +372,7 @@ action qui échoue n'interrompt pas les suivantes.
 |---|---|
 | `log` | écrit l'alerte dans le journal |
 | `email [destinataire]` | rend le message et l'écrit dans le journal — le SMTP n'est pas implémenté |
-| `webhook <url>` | envoie la charge utile JSON sur l'URL — **HTTP seul**, le TLS n'est pas implémenté |
+| `webhook <url>` | envoie la charge utile JSON sur l'URL (HTTP ou HTTPS) |
 | `script <commande>` | lance la commande dans un shell, avec les droits du serveur |
 
 Les motifs `{name}`, `{search}`, `{severity}`, `{count}` et `{message}` sont

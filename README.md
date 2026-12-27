@@ -12,7 +12,7 @@ l'original.
 
 ## Etat du projet
 
-Le socle fonctionnel est en place et teste (245 tests) :
+Le socle fonctionnel est en place et teste (251 tests) :
 
 | Domaine | Etat |
 |---|---|
@@ -22,6 +22,7 @@ Le socle fonctionnel est en place et teste (245 tests) :
 | API REST /services/... , jobs de recherche, collecte HEC | fait |
 | RBAC (utilisateurs, roles, capacites), journal d'audit | fait |
 | Cluster d'indexeurs (replication, recherche distribuee) | fait |
+| Transport TLS (serveur, forwarder, webhook, client interne) | fait |
 | Data models, tags, tstats, KV Store, lookups | fait |
 | Recherches sauvegardees, cron, alertes, actions (log, webhook, script) | fait |
 | Forwarder leger avec spool sur disque | fait |
@@ -38,7 +39,8 @@ crates/urbex-core/           bibliotheque, sans etat
   src/config.rs              lecture des .conf et precedence
   src/ingest.rs              pipeline d'ingestion a files bornees
   src/index.rs               index Tantivy par bucket, cycle hot/warm/cold
-  src/http.rs                client HTTP minimal, sans dependance
+  src/http.rs                client HTTP minimal (HTTP/HTTPS)
+  src/tls.rs                 utilitaires TLS partages (ring, racines webpki)
   src/cluster.rs             replication de buckets, archive UPAK1
   src/auth.rs                utilisateurs, roles, capacites, PBKDF2
   src/audit.rs               journal d'audit JSON
@@ -172,7 +174,7 @@ Le lecteur de .conf applique la precedence de Splunk :
 
 | Fichier | Contenu |
 |---|---|
-| `server.conf` | `[splunkd] listen`, `[clustering]`, `[hec] token` |
+| `server.conf` | `[splunkd] listen`, `[clustering]`, `[hec] token`, `[ssl] cert/key` |
 | `indexes.conf` | `homePath`, `coldPath`, `maxBucketSize`, `maxBuckets`, `maxAge` |
 | `props.conf` | `DELIMITERS`, `EXTRACT-<n>`, `TIMESTAMP` |
 | `users.conf` | comptes, roles, empreintes PBKDF2 |
@@ -261,6 +263,9 @@ detail est dans
   un index de resume par le processus d'acceleration.
 - Le cluster ne gere ni rolling upgrade ni repartition automatique des
   buckets ; la replication est declenchee au roulement.
+- TLS : le serveur ne demande pas de certificat client et les clients
+  verifient les certificats avec les racines webpki embarquees ; aucun
+  magasin de CA systeme n'est configurable par fichier.
 - Les routes `/services/cluster/*` et la collecte HEC ne sont authentifiees
   que si un jeton est configure : sur un reseau non sur, ces routes sont a
   proteger (pare-feu ou jeton HEC).

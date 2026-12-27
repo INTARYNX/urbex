@@ -485,8 +485,8 @@ Les actions sont **exécutées** par le serveur quand l'alerte se déclenche.
 `log` écrit l'alerte dans le journal, `script` lance la commande (dans un
 shell — `sh -c` hors Windows, `cmd /C` sur Windows — avec les droits du
 serveur), `webhook` envoie la charge utile JSON
-sur l'URL (HTTP seul : le TLS n'est pas implémenté) et `email` se limite au
-journal, le SMTP n'étant pas implémenté.
+sur l'URL (HTTP ou HTTPS ; le certificat est vérifié avec les racines webpki
+embarquées) et `email` se limite au journal, le SMTP n'étant pas implémenté.
 
 La réponse est `201 {"messages":[],"success":true}`. La liste se lit sur
 `GET /services/saved/searches`, le détail sur
