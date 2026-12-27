@@ -28,6 +28,8 @@ serde_json = { version = "1", features = ["raw_value"] }
 tantivy = "0.27"
 thiserror = "2"
 tower = { version = "0.5", default-features = false, features = ["util"] }
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls-webpki-roots"] }
+tokio-util = { version = "0.7", features = ["compat"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util"] }
 webpki-roots = "0.26"
 tracing = "0.1"

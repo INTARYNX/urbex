@@ -1,11 +1,14 @@
 //! La traduction s'eprouve sur un vrai PostgreSQL : chaque recherche se joue
 //! traduite, puis calculee ici sur les lignes lues, et doit rendre la meme
-//! reponse. `URBEX_TEST_POSTGRES=hote:port:compte:mot_de_passe:base` designe
-//! un serveur ou creer une table temporaire ; sans lui, ce test ne fait rien.
+//! reponse. `URBEX_TEST_POSTGRES` et `URBEX_TEST_SQLSERVER`, de la forme
+//! `hote:port:compte:mot_de_passe:base`, designent les serveurs ; sans elles,
+//! ces tests ne font rien.
 
 use super::*;
 use crate::backend::{Backend, SearchRequest};
+use crate::bases::dialecte::{Dialecte, Postgres as LanguePostgres, SqlServer as LangueSqlServer};
 use crate::bases::postgres::Postgres;
+use crate::bases::sqlserver::SqlServer;
 use crate::bases::{Colonne, Connexion};
 use crate::event::Event;
 use crate::langage::{executer, Periode, Resultat};
@@ -20,18 +23,25 @@ const TOUJOURS: Periode = Periode {
 struct Notes {
     rangees: Vec<Rangee>,
     demandes: std::sync::Arc<Mutex<Vec<String>>>,
+    sql_server: bool,
 }
 
 impl Base for Notes {
+    fn dialecte(&self) -> &'static dyn Dialecte {
+        match self.sql_server {
+            true => &LangueSqlServer,
+            false => &LanguePostgres,
+        }
+    }
+
     fn decrire(&mut self, _: &str) -> Result<Vec<Colonne>> {
-        let c = |nom: &str, classe| Colonne {
-            nom: nom.into(),
-            classe,
-        };
         Ok(vec![
-            c("ville", Classe::Texte),
-            c("montant", Classe::Decimal),
-            c("jour", Classe::Date),
+            Colonne::new("ville", Classe::Texte),
+            Colonne {
+                echelle: 2,
+                ..Colonne::new("montant", Classe::Decimal)
+            },
+            Colonne::new("jour", Classe::Date),
         ])
     }
 
@@ -43,7 +53,8 @@ impl Base for Notes {
 
 #[derive(Default)]
 struct Serveur {
-    postgres: Option<std::sync::Arc<Mutex<Postgres>>>,
+    reelle: Option<Partagee>,
+    sql_server: bool,
     traduit: bool,
     rangees: Vec<Rangee>,
     demandes: std::sync::Arc<Mutex<Vec<String>>>,
@@ -51,9 +62,14 @@ struct Serveur {
 }
 
 /// Une vraie base, dont la traduction peut etre coupee.
-struct Reelle(std::sync::Arc<Mutex<Postgres>>, bool);
+struct Reelle(Partagee, bool);
+
+type Partagee = std::sync::Arc<Mutex<Box<dyn Base + Send>>>;
 
 impl Base for Reelle {
+    fn dialecte(&self) -> &'static dyn Dialecte {
+        self.0.lock().unwrap().dialecte()
+    }
     fn decrire(&mut self, sql: &str) -> Result<Vec<Colonne>> {
         self.0.lock().unwrap().decrire(sql)
     }
@@ -65,13 +81,18 @@ impl Base for Reelle {
     }
 }
 
-fn joindre_postgres(p: &[String], delai: u64) -> Result<Postgres> {
+/// Ouvre la base decrite par `hote:port:compte:mot_de_passe:base`.
+fn joindre_base(p: &[String], sql_server: bool, delai: u64) -> Result<Box<dyn Base + Send>> {
     let mut c = Connexion::default();
     c.hote = p[0].clone();
     c.port = p[1].parse().ok();
     c.utilisateur = p[2].clone();
     c.base = p[4].clone();
-    Postgres::ouvrir(&c, &p[3], None, delai)
+    Ok(if sql_server {
+        Box::new(SqlServer::ouvrir(&c, &p[3], None, delai)?)
+    } else {
+        Box::new(Postgres::ouvrir(&c, &p[3], None, delai)?)
+    })
 }
 
 impl Backend for Serveur {
@@ -79,16 +100,17 @@ impl Backend for Serveur {
         Ok(Vec::new())
     }
     fn base(&self, _: &str, _: u64) -> Result<Box<dyn Base>> {
-        Ok(match &self.postgres {
+        Ok(match &self.reelle {
             Some(p) => Box::new(Reelle(p.clone(), self.traduit)),
             None => Box::new(Notes {
                 rangees: self.rangees.clone(),
                 demandes: self.demandes.clone(),
+                sql_server: self.sql_server,
             }),
         })
     }
     fn informer(&self, texte: String) {
-        if self.postgres.is_some() {
+        if self.reelle.is_some() {
             self.demandes.lock().unwrap().push(texte);
         }
     }
@@ -98,13 +120,32 @@ impl Backend for Serveur {
 }
 
 fn jouer(s: &Serveur, suite: &str) -> Result<Resultat> {
-    let q = format!("| dbxquery connection=c query=\"SELECT * FROM ventes\" {suite}");
+    jouer_sur(s, suite, "ventes")
+}
+
+/// `ENTIERE ` : la suite acheve d'abord le texte SQL.
+fn jouer_sur(s: &Serveur, suite: &str, table: &str) -> Result<Resultat> {
+    let q = match suite.strip_prefix("ENTIERE ") {
+        Some(suite) => format!("\"SELECT * FROM {table} {suite}"),
+        None => format!(
+            "\"SELECT * FROM {table}\" {}",
+            suite.replace("ventes", table)
+        ),
+    };
+    let q = format!("| dbxquery connection=c query={q}");
     executer(s, &q, TOUJOURS, 1_000_000)
 }
 
 /// Le SQL envoye pour une suite de commandes.
 fn sql(suite: &str) -> Vec<String> {
-    let s = Serveur::default();
+    sql_de(suite, false)
+}
+
+fn sql_de(suite: &str, sql_server: bool) -> Vec<String> {
+    let s = Serveur {
+        sql_server,
+        ..Default::default()
+    };
     jouer(&s, suite).unwrap();
     let l = s.demandes.lock().unwrap().clone();
     let source = "(SELECT * FROM ventes\n) AS q";
@@ -124,7 +165,7 @@ fn les_filtres_et_les_calculs_partent_dans_la_requete() {
         sql("| search jour>=2026-01-01 | stats count by ville"),
         [concat!(
             r#"SELECT nullif("ville"::text, ''), count(*) FROM ventes "#,
-            r#"WHERE "jour" >= '2026-01-01' GROUP BY 1"#
+            r#"WHERE "jour" >= '2026-01-01' GROUP BY nullif("ville"::text, '')"#
         )]
     );
     // `head` fige les lignes avant les commandes suivantes.
@@ -144,12 +185,56 @@ fn les_filtres_et_les_calculs_partent_dans_la_requete() {
 }
 
 #[test]
+fn sql_server_compare_octet_par_octet() {
+    let s = |suite: &str| sql_de(suite, true);
+    let ville = "NULLIF([ville] COLLATE Latin1_General_100_BIN2 + N'.', N'.')";
+    assert_eq!(
+        s("| where ville=\"L'Isle\" AND montant>10.5"),
+        [format!(
+            "SELECT * FROM ventes WHERE (([ville] = 'L''Isle' AND {ville} = 'L''Isle.') AND [montant] > 10.5)"
+        )]
+    );
+    assert_eq!(
+        s("| search NOT ville=a_b* | head 3"),
+        [format!(
+            "SELECT TOP (3) * FROM ventes WHERE CASE WHEN LOWER({ville}) LIKE 'a\\_b%.' ESCAPE '\\' THEN 0 ELSE 1 END = 1"
+        )]
+    );
+    assert_eq!(
+        s("| stats sum(montant) by ville"),
+        [format!(
+            "SELECT {ville}, COUNT_BIG(CASE WHEN [montant] IS NOT NULL THEN 1 END), \
+             COUNT_BIG([montant]), 2, SUM([montant]), count(*) FROM ventes GROUP BY {ville}"
+        )]
+    );
+    // Une requete triee garde son ordre : elle se lit sans etre entouree.
+    let triee = |suite: &str| {
+        let s = Serveur {
+            sql_server: true,
+            ..Default::default()
+        };
+        let q = "| dbxquery connection=c query=\"SELECT * FROM t ORDER BY jour\" ";
+        executer(&s, &(q.to_string() + suite), TOUJOURS, 1_000).unwrap();
+        let l = s.demandes.lock().unwrap().clone();
+        l
+    };
+    assert_eq!(
+        triee("| search montant>5"),
+        ["SELECT * FROM t ORDER BY jour"]
+    );
+    assert_eq!(
+        triee("| head 5"),
+        ["SELECT * FROM t ORDER BY jour\nOFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY"]
+    );
+}
+
+#[test]
 fn les_agregats_rendus_se_relisent() {
     let l = |v: &[&str]| v.iter().map(|v| Some(v.to_string())).collect::<Rangee>();
-    let mut nulle = l(&["", "7", "7", "2", "99.00", "7"]);
+    let mut nulle = l(&["", "7", "7", "99.00", "2", "7"]);
     nulle[0] = None;
     let s = Serveur {
-        rangees: vec![l(&["Paris", "2", "2", "2", "30.5", "2"]), nulle],
+        rangees: vec![l(&["Paris", "2", "2", "30.5", "2", "2"]), nulle],
         ..Default::default()
     };
     let r = jouer(&s, "| stats avg(montant) sum(montant) as s by ville").unwrap();
@@ -181,7 +266,12 @@ fn les_arguments_sont_verifies() {
     let v = valeurs("a,\"b, c\", d");
     assert_eq!(v, ["a", "b, c", " d"]);
     assert_eq!(
-        parametres("a=? -- ?\n AND b='?' AND c=?", &["1".into(), "l'x".into()]).unwrap(),
+        parametres(
+            "a=? -- ?\n AND b='?' AND c=?",
+            &["1".into(), "l'x".into()],
+            &LanguePostgres
+        )
+        .unwrap(),
         "a='1' -- ?\n AND b='?' AND c='l''x'"
     );
 }
@@ -193,7 +283,7 @@ CREATE TABLE ventes (id int, ville text, code text, montant numeric(10,2), libre
   actif boolean, teinte couleur, fixe char(6), extra jsonb, "Nom Etrange" text, _time float8);
 INSERT INTO ventes
 SELECT i,
-  (ARRAY['Paris','PARIS','paris','Lyon','L''Isle','100%','a_b','é','É','',NULL,'back\slash','x"y','12'])[1 + i % 14],
+  (ARRAY['Paris','PARIS','paris','Lyon','L''Isle','100%','a_b','é','É','',NULL,'back\slash','x"y','12','axb','axbc','a_bc'])[1 + i % 17],
   (ARRAY['200','200.0','2e2','abc','ABC','010',NULL,'','-5','10.0.0.1'])[1 + i % 10],
   CASE WHEN i % 11 = 0 THEN NULL ELSE (i * 37 % 1000) / 7.0 - 20 END,
   (ARRAY[1, 1.5, 2.25, NULL, 100, -3, 0.001])[1 + i % 7],
@@ -210,40 +300,112 @@ SELECT i,
 FROM generate_series(1, 700) AS i;
 "#;
 
+const DONNEES_SQL_SERVER: &str = r#"
+CREATE TABLE ventes (id int, ville nvarchar(30) COLLATE Latin1_General_CI_AS, code varchar(20),
+  montant numeric(10,2), libre money, [double] float, simple real, grand bigint, jour date,
+  heure datetime, heure_tz datetimeoffset, actif bit, teinte nvarchar(max), fixe char(6),
+  extra uniqueidentifier, [Nom Etrange] nvarchar(4000), _time float);
+INSERT INTO ventes
+SELECT i,
+  CHOOSE(1 + i % 20, N'Paris', N'PARIS', N'paris', N'Lyon', N'L''Isle', N'100%', N'a_b', N'é', N'É', N'', NULL,
+    N'back\slash', N'x"y', N'12', N'Paris ', N'[a]', N'axb', N'a_bc', N'axbc', N'a'),
+  CHOOSE(1 + i % 10, '200', '200.0', '2e2', 'abc', 'ABC', '010', NULL, '', '-5', '10.0.0.1'),
+  CASE WHEN i % 11 = 0 THEN NULL ELSE (i * 37 % 1000) / 7.0 - 20 END,
+  CHOOSE(1 + i % 7, 1, 1.5, 2.25, NULL, 100, -3, 0.001),
+  CHOOSE(1 + i % 9, 1E-1, 2.5E-1, 1E-5, 12E0, NULL, 1E20, -7E0, 0E0, 3E0),
+  CAST(CHOOSE(1 + i % 5, 1E-1, 2.5E-1, NULL, 3E0, 1.1E0) AS real),
+  9007199254740990 + i % 5,
+  CASE WHEN i % 13 = 0 THEN NULL ELSE DATEADD(day, i % 12, CAST('20251228' AS date)) END,
+  DATEADD(millisecond, 1503 * (i % 50) + 2220000 * (i % 50), CAST('20260101' AS datetime)),
+  DATEADD(hour, i % 40, CAST('2026-01-01T00:00:00+02:00' AS datetimeoffset)),
+  CHOOSE(1 + i % 3, CAST(1 AS bit), CAST(0 AS bit), NULL),
+  CHOOSE(1 + i % 3, N'Rouge', N'bleu', NULL),
+  CHOOSE(1 + i % 2, 'ab', 'cd'), CAST(CAST(i % 3 AS binary(16)) AS uniqueidentifier),
+  CONCAT('n', i % 4), 1766188800 + i * 5003.25
+FROM (SELECT TOP 700 ROW_NUMBER() OVER (ORDER BY (SELECT 1)) AS i FROM sys.all_columns) AS s;
+"#;
+
+/// Serveur d'essai donne par une variable d'environnement.
+fn acces(variable: &str) -> Option<Vec<String>> {
+    let v = std::env::var(variable).ok()?;
+    Some(v.split(':').map(String::from).collect())
+}
+
 #[test]
-fn une_recherche_traduite_rend_ce_que_rendent_les_lignes() {
-    let Ok(p) = std::env::var("URBEX_TEST_POSTGRES") else {
+fn postgres_rend_ce_que_rendent_ses_lignes() {
+    let Some(p) = acces("URBEX_TEST_POSTGRES") else {
         return;
     };
-    let p: Vec<String> = p.split(':').map(String::from).collect();
-    let mut admin = postgres::Client::connect(
-        &format!(
-            "host={} port={} user={} password={} dbname={}",
-            p[0], p[1], p[2], p[3], p[4]
-        ),
-        postgres::NoTls,
-    )
-    .unwrap();
+    let joindre = |base: &str| {
+        let acces = format!(
+            "host={} port={} user={} password={} dbname={base}",
+            p[0], p[1], p[2], p[3]
+        );
+        postgres::Client::connect(&acces, postgres::NoTls).unwrap()
+    };
     // Une base a soi : rien d'existant n'est touche.
     let base = format!("urbex_test_{}", std::process::id());
+    let mut admin = joindre(&p[4]);
     admin
         .batch_execute(&format!("CREATE DATABASE {base}"))
         .unwrap();
+    let mut c = joindre(&base);
+    c.batch_execute(DONNEES).unwrap();
     let mut ici = p.clone();
     ici[4] = base.clone();
-    let mut c = postgres::Client::connect(
-        &format!(
-            "host={} port={} user={} password={} dbname={base}",
-            p[0], p[1], p[2], p[3]
-        ),
-        postgres::NoTls,
-    )
-    .unwrap();
-    c.batch_execute(DONNEES).unwrap();
+    let faux = comparer(&ici, "ventes", false);
+    let n: i64 = c
+        .query_one("SELECT count(*) FROM ventes", &[])
+        .unwrap()
+        .get(0);
+    drop(c);
+    admin
+        .batch_execute(&format!("DROP DATABASE {base} WITH (FORCE)"))
+        .unwrap();
+    assert_eq!(n, 700);
+    juger(faux);
+}
 
+#[test]
+fn sql_server_rend_ce_que_rendent_ses_lignes() {
+    let Some(p) = acces("URBEX_TEST_SQLSERVER") else {
+        return;
+    };
+    // Une table a soi, dans la base designee.
+    let table = format!("urbex_test_{}", std::process::id());
+    let joindre = || {
+        let mut c = Connexion::default();
+        c.hote = p[0].clone();
+        c.port = p[1].parse().ok();
+        c.utilisateur = p[2].clone();
+        c.base = p[4].clone();
+        SqlServer::ouvrir(&c, &p[3], None, 60).unwrap()
+    };
+    let mut c = joindre();
+    c.lot(&DONNEES_SQL_SERVER.replace("ventes", &table))
+        .unwrap();
+    let faux = comparer(&p, &table, true);
+    let n = c.lire(&format!("SELECT count(*) FROM {table}"), 1).unwrap();
+    c.lot(&format!("DROP TABLE {table}")).unwrap();
+    assert_eq!(n[0][0].as_deref(), Some("700"));
+    juger(faux);
+}
+
+fn juger((faux, total): (Vec<String>, usize)) {
+    assert!(
+        faux.is_empty(),
+        "{} sur {total} :\n{}",
+        faux.len(),
+        faux[..faux.len().min(25)].join("\n")
+    );
+}
+
+/// Joue chaque recherche traduite, puis calculee ici. Rend celles qui
+/// different, et le nombre de recherches.
+fn comparer(ici: &[String], table: &str, sql_server: bool) -> (Vec<String>, usize) {
     let serveur = |traduit| Serveur {
-        postgres: Some(std::sync::Arc::new(Mutex::new(
-            joindre_postgres(&ici, 60).unwrap(),
+        reelle: Some(std::sync::Arc::new(Mutex::new(
+            joindre_base(ici, sql_server, 60).unwrap(),
         ))),
         traduit,
         ..Default::default()
@@ -267,6 +429,8 @@ fn une_recherche_traduite_rend_ce_que_rendent_les_lignes() {
         "rouge",
         "*",
         "a_b",
+        "a_b*",
+        "[a*",
         "100%",
         "2026-01-01*",
     ];
@@ -333,11 +497,30 @@ fn une_recherche_traduite_rend_ce_que_rendent_les_lignes() {
     ] {
         suites.push(s.to_string());
     }
+    if sql_server {
+        // Comparer une colonne longue ne la coupe pas.
+        let longue = "CROSS APPLY (SELECT CAST(REPLICATE('x', 4998) \
+                      + CHOOSE(1 + id % 3, 'ab', 'AB', 'a') AS varchar(5000)) AS longue) AS l\"";
+        for s in ["stats dc(longue)", "search longue=*b | stats count sum(id)"] {
+            suites.push(format!("ENTIERE {longue} | {s}"));
+        }
+    }
+    for q in [
+        "ORDER BY id\" | head 0 | stats count",
+        "\" | head 0",
+        "ORDER BY id DESC\" | head 7 | stats sum(id)",
+        "ORDER BY id DESC\" | search actif=true | stats first(id) sum(id)",
+        "ORDER BY montant, id\" | where montant>3 | head 4",
+        "ORDER BY id\" maxrows=30 | stats sum(id) by actif",
+        "\" maxrows=30 | stats count",
+    ] {
+        suites.push(format!("ENTIERE {q}"));
+    }
     let faire = |suites: &[String]| -> Vec<String> {
         let (a, b) = (serveur(true), serveur(false));
         let mut faux = Vec::new();
         for s in suites {
-            let rendu = |x: &Serveur| match jouer(x, s) {
+            let rendu = |x: &Serveur| match jouer_sur(x, s, table) {
                 Ok(r) => (r.champs.clone(), lignes(&r)),
                 Err(e) => (vec![format!("ERREUR {e:#}")], Vec::new()),
             };
@@ -358,33 +541,24 @@ fn une_recherche_traduite_rend_ce_que_rendent_les_lignes() {
     });
 
     // Rien ne s'ecrit, meme par une fonction ou plusieurs instructions.
-    let mut b = joindre_postgres(&ici, 2).unwrap();
+    let mut b = joindre_base(ici, sql_server, 2).unwrap();
     for q in [
         "DELETE FROM ventes",
-        "SELECT 1; DELETE FROM ventes",
+        "SELECT 1 AS a; DELETE FROM ventes",
+        "SELECT 1 AS a DELETE FROM ventes",
         "COMMIT; DELETE FROM ventes",
+        "COMMIT SELECT 1 AS a DELETE FROM ventes",
+        "SELECT * INTO urbex_copie FROM ventes",
+        "WITH d AS (SELECT * FROM ventes) DELETE FROM d",
         "WITH d AS (DELETE FROM ventes RETURNING 1) SELECT * FROM d",
-        "SELECT pg_sleep(20)",
+        "SELECT 1 AS a) AS q; DELETE FROM ventes; SELECT * FROM (SELECT 1 AS a",
     ] {
-        assert!(b.lire(q, 10).is_err(), "{q}");
+        assert!(b.lire(&q.replace("ventes", table), 10).is_err(), "{q}");
     }
-    drop(b);
-    let n: i64 = c
-        .query_one("SELECT count(*) FROM ventes", &[])
-        .unwrap()
-        .get(0);
-    assert_eq!(n, 700);
-    drop(c);
-    admin
-        .batch_execute(&format!("DROP DATABASE {base} WITH (FORCE)"))
-        .unwrap();
-    assert!(
-        faux.is_empty(),
-        "{} sur {} :\n{}",
-        faux.len(),
-        suites.len(),
-        faux[..faux.len().min(25)].join("\n")
-    );
+    if !sql_server {
+        assert!(b.lire("SELECT pg_sleep(20)", 10).is_err());
+    }
+    (faux, suites.len())
 }
 
 type Rendu = (Vec<String>, Vec<Vec<(String, String)>>);

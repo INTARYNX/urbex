@@ -1,6 +1,7 @@
 //! PostgreSQL. Chaque requete se lit dans une transaction en lecture seule, par
 //! un curseur : seule une instruction `SELECT` ou `VALUES` y passe.
 
+use super::dialecte::{self, Dialecte};
 use super::{Base, Classe, Colonne, Connexion, Rangee};
 use crate::tls::{config_client, Confiance};
 use anyhow::{anyhow, Context, Result};
@@ -39,7 +40,8 @@ fn classe(t: &Type) -> Classe {
         Type::FLOAT8 => Classe::Double,
         Type::FLOAT4 => Classe::Simple,
         Type::TEXT | Type::VARCHAR | Type::NAME => Classe::Texte,
-        Type::DATE | Type::TIMESTAMP | Type::TIMESTAMPTZ => Classe::Date,
+        Type::DATE => Classe::Date,
+        Type::TIMESTAMP | Type::TIMESTAMPTZ => Classe::Instant,
         Type::BOOL => Classe::Booleen,
         _ => Classe::Autre,
     }
@@ -90,16 +92,17 @@ impl Postgres {
 }
 
 impl Base for Postgres {
+    fn dialecte(&self) -> &'static dyn Dialecte {
+        &dialecte::Postgres
+    }
+
     fn decrire(&mut self, sql: &str) -> Result<Vec<Colonne>> {
         // La preparation refuse plusieurs instructions : aucun `COMMIT` ne peut
         // donc sortir de la transaction en lecture seule.
         let s = self.0.prepare(sql).map_err(dire)?;
         Ok(s.columns()
             .iter()
-            .map(|c| Colonne {
-                nom: c.name().to_string(),
-                classe: classe(c.type_()),
-            })
+            .map(|c| Colonne::new(c.name(), classe(c.type_())))
             .collect())
     }
 

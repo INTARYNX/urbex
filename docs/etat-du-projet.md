@@ -5,14 +5,14 @@
 Urbex vise le comportement de Splunk Enterprise 10 : mêmes fichiers, mêmes routes,
 langage compatible. Ce qui était propre à urbex a été retiré ou converti.
 
-**172 tests** : 110 dans `urbex-core` et 1 de comparaison à Splunk, 16 unitaires et 14
+**175 tests** : 113 dans `urbex-core` et 1 de comparaison à Splunk, 16 unitaires et 14
 d'intégration dans `urbex`, 8 pour le forwarder, 23 pour le serveur MCP. La CI
 (`.github/workflows/ci.yml`) rejoue tests, `clippy` et `fmt`.
 
 | Domaine | État |
 |---|---|
 | Langage UPL | 950 recherches identiques à Splunk sur 961 ([langage.md](langage.md)) |
-| Bases de données | `dbxquery` traduit en SQL, `dbxlookup` ; PostgreSQL ([langage.md](langage.md)) |
+| Bases de données | `dbxquery` traduit en SQL, `dbxlookup` ; PostgreSQL, SQL Server ([langage.md](langage.md)) |
 | Fichiers `.conf`, tags, eventtypes, data models | formats de Splunk |
 | API REST, HEC, jobs, alertes | routes et réponses de Splunk, sous-ensemble ([api.md](api.md)) |
 | Forwarder | lit des fichiers, envoie en HEC vers urbex ou Splunk |

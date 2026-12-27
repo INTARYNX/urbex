@@ -1,8 +1,10 @@
 //! Bases de donnees externes, configurees comme dans DB Connect :
 //! `db_connections.conf`, `identities.conf` et les droits de `metadata/*.meta`.
 
+pub mod dialecte;
 pub mod postgres;
 pub mod sql;
+pub mod sqlserver;
 
 use crate::config::{booleen, load_conf, ConfFile, ConfTree};
 use crate::secrets;
@@ -23,20 +25,48 @@ pub enum Classe {
     /// Flottant sur 4 octets : son ecriture ne vaut pas sa valeur sur 8.
     Simple,
     Texte,
-    /// Date, avec ou sans heure ; ecrite en ISO 8601.
+    /// Date sans heure ; ecrite en ISO 8601.
     Date,
+    /// Date et heure.
+    Instant,
     Booleen,
     Autre,
+}
+
+impl Classe {
+    pub fn numerique(self) -> bool {
+        matches!(
+            self,
+            Classe::Entier | Classe::Decimal | Classe::Double | Classe::Simple
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Colonne {
     pub nom: String,
     pub classe: Classe,
+    /// Decimales declarees, si la base les fixe par colonne.
+    pub echelle: u32,
+    /// Texte de la plus grande taille permise.
+    pub long: bool,
+}
+
+impl Colonne {
+    pub fn new(nom: &str, classe: Classe) -> Colonne {
+        Colonne {
+            nom: nom.to_string(),
+            classe,
+            echelle: 0,
+            long: false,
+        }
+    }
 }
 
 /// Une base ouverte pour une recherche. Rien ne peut y etre ecrit.
 pub trait Base {
+    fn dialecte(&self) -> &'static dyn dialecte::Dialecte;
+
     /// Colonnes d'une requete, sans l'executer. Refuse un texte qui contient
     /// plusieurs instructions.
     fn decrire(&mut self, sql: &str) -> Result<Vec<Colonne>>;
@@ -183,16 +213,20 @@ impl Bases {
         }
         let mot_de_passe = secrets::dechiffrer(&self.secret, &c.mot_de_passe)
             .map_err(|e| anyhow!("identities.conf [{}] : {e}", c.identite))?;
-        match c.genre.as_str() {
+        let ca = self.autorite.as_deref();
+        let base: Result<Box<dyn Base>> = match c.genre.as_str() {
             "postgres" => {
-                let b =
-                    postgres::Postgres::ouvrir(c, &mot_de_passe, self.autorite.as_deref(), delai);
-                Ok(Box::new(b.map_err(|e| {
-                    anyhow!("Cannot connect to '{nom}': {e:#}")
-                })?))
+                postgres::Postgres::ouvrir(c, &mot_de_passe, ca, delai).map(|b| Box::new(b) as _)
             }
-            autre => bail!("The connection type '{autre}' is not supported: use postgres."),
-        }
+            // Les pilotes de DB Connect pour SQL Server : Microsoft et jTDS.
+            "generic_mssql" | "mssql" => {
+                sqlserver::SqlServer::ouvrir(c, &mot_de_passe, ca, delai).map(|b| Box::new(b) as _)
+            }
+            autre => bail!(
+                "The connection type '{autre}' is not supported: use postgres or generic_mssql."
+            ),
+        };
+        base.map_err(|e| anyhow!("Cannot connect to '{nom}': {e:#}"))
     }
 }
 

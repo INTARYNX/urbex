@@ -147,6 +147,9 @@ dans un message `INFO`.
   Seule exception : au-delà de 2⁵³, la base compare les entiers exactement, urbex non.
 - `where ville="Paris"` respecte la casse et peut se servir d'un index de la base ;
   `search ville=paris` ne la respecte pas, et parcourt la table.
+- SQL Server : `sum`, `min`, `max`, `range` d'un `float`, tout calcul sur un `real` et les
+  conditions sur un `uniqueidentifier` se font dans urbex. Une requête terminée par
+  `ORDER BY` ne reçoit que les calculs et `head` ; mettre les conditions dans son texte.
 - Sans `maxrows`, urbex lit au plus 100 000 lignes et le signale. Un calcul traduit porte sur
   toutes ; DB Connect, lui, n'en compterait que 100 000. Avec `maxrows`, les deux se limitent à ce nombre.
 - `timeout` vaut 600 s ; `params="a,b"` remplace les `?` de la requête. `fetchsize`, `wrap` et
@@ -156,6 +159,8 @@ dans un message `INFO`.
 `… | dbxlookup connection=boutique query="SELECT * FROM clients" id AS client_id OUTPUT nom`.
 La forme `lookup=` et la commande `dbxoutput` manquent.
 
-`URBEX_TEST_POSTGRES=hôte:port:compte:mot_de_passe:base cargo test -p urbex-core --lib bases`
-joue environ 2 250 recherches traduites puis non traduites, et exige la même réponse. Le
-test crée sa propre base et la supprime ; sans cette variable, il ne fait rien.
+`cargo test -p urbex-core --lib bases` joue environ 2 390 recherches traduites puis non
+traduites, et exige la même réponse. Les serveurs se donnent dans `URBEX_TEST_POSTGRES` et
+`URBEX_TEST_SQLSERVER`, sous la forme `hôte:port:compte:mot_de_passe:base` ; sans elles, ces
+tests ne font rien. Sur PostgreSQL, le test crée sa propre base ; sur SQL Server, une table
+dans la base donnée. Il les supprime.
