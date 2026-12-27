@@ -332,6 +332,26 @@ urbex query 'search index=main | chart status'
 
 → une ligne par valeur de `status`, avec le nombre d'evenements.
 
+### `xyseries` — tableau croisé
+
+`xyseries [grouped=bool] <x> <y> <donnée>[,<donnée>…] [sep=":"]`
+pivote les résultats : une ligne par valeur de `<x>`, une colonne par valeur
+de `<y>` (nommée par la valeur de `<y>`, ou `<valeur><sep><donnée>` quand
+plusieurs champs de données sont donnés). La cellule contient la valeur du
+champ `<donnée>` (la dernière en cas de doublon) ; une combinaison absente
+vaut `0`. Les lignes suivent l'ordre d'apparition des valeurs de `<x>`
+(`grouped=` est accepté sans effet, `format=` est accepté et ignoré).
+
+Exemple : `urbex query 'search index=main | stats count by host, status | xyseries host status count'`.
+
+### `crosstab` — tableau de contingence
+
+`crosstab <champ_ligne> <champ_colonne>` compte les événements pour chaque
+paire de valeurs et produit une ligne par valeur du premier champ (triées),
+avec une colonne par valeur du second (triées, `0` si absent).
+
+Exemple : `urbex query 'search index=main | crosstab host status'`.
+
 ### `bin` — découper un champ en intervalles
 
 `bin <champ> span=<pas>` remplace la valeur du champ par le **début de
