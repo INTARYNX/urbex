@@ -22,6 +22,7 @@ pub mod segment;
 pub mod spl;
 pub mod summary;
 pub mod time;
+pub mod tls;
 
 /// Version du moteur, exposée par /services/server/info.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

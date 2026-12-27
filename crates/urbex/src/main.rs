@@ -10,7 +10,7 @@ mod api;
 mod csv;
 mod jobs;
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -210,9 +210,30 @@ async fn main() -> Result<()> {
             );
             let bg = state.clone();
             tokio::spawn(async move { api::maintenance(bg).await });
-            let listener = tokio::net::TcpListener::bind(&bind).await?;
-            tracing::info!("urbex a l'ecoute sur {bind}");
-            axum::serve(listener, api::router(state)).await?;
+            let router = api::router(state);
+            if let (Some(cert), Some(key)) = (&settings.tls_cert, &settings.tls_key) {
+                let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key)
+                    .await
+                    .map_err(|e| {
+                        anyhow!(
+                            "certificat TLS illisible ({} / {}) : {e}",
+                            cert.display(),
+                            key.display()
+                        )
+                    })?;
+                let addr = tokio::net::lookup_host(&bind)
+                    .await?
+                    .next()
+                    .ok_or_else(|| anyhow!("adresse d'ecoute invalide : {bind}"))?;
+                tracing::info!("urbex a l'ecoute sur https://{bind}");
+                axum_server::bind_rustls(addr, config)
+                    .serve(router.into_make_service())
+                    .await?;
+            } else {
+                let listener = tokio::net::TcpListener::bind(&bind).await?;
+                tracing::info!("urbex a l'ecoute sur {bind}");
+                axum::serve(listener, router).await?;
+            }
         }
         Command::Ingest {
             file,

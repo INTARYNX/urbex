@@ -230,6 +230,10 @@ pub struct ServerSettings {
     pub cluster: ClusterConfig,
     /// Jeton exige par la collecte HEC (server.conf, [hec] token).
     pub hec_token: Option<String>,
+    /// Certificat TLS du serveur (server.conf, [ssl] cert), en PEM.
+    pub tls_cert: Option<PathBuf>,
+    /// Cle privee TLS du serveur (server.conf, [ssl] key), en PEM.
+    pub tls_key: Option<PathBuf>,
     /// Duree de validite d une session (secondes). Server.conf,
     /// [auth] sessionTimeout, exprime en minutes.
     pub session_timeout_secs: i64,
@@ -254,6 +258,8 @@ impl Default for ServerSettings {
             bind: "127.0.0.1:8089".to_string(),
             cluster: ClusterConfig::default(),
             hec_token: None,
+            tls_cert: None,
+            tls_key: None,
             session_timeout_secs: 3600,
             summary_ttl_secs: 300,
             data_models: DataModelRegistry::default(),
@@ -327,6 +333,27 @@ impl ServerSettings {
         }
         if let Some(site) = server.get("clustering", "site") {
             settings.cluster.site = site.trim().to_string();
+        }
+
+        // server.conf : [ssl] cert et key, certificat et cle du serveur en
+        // PEM. Les deux sont exiges ensemble.
+        let cert = server
+            .get("ssl", "cert")
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        let key = server
+            .get("ssl", "key")
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        match (cert, key) {
+            (Some(c), Some(k)) => {
+                settings.tls_cert = Some(resolve_path(c, home, db_root));
+                settings.tls_key = Some(resolve_path(k, home, db_root));
+            }
+            (None, None) => {}
+            _ => {
+                anyhow::bail!("server.conf [ssl] : cert et key doivent etre declares ensemble");
+            }
         }
 
         // server.conf : [hec] token, exige par la collecte.
@@ -513,5 +540,38 @@ mod tests {
         assert_eq!(settings.indexes[0].max_bucket_bytes, 10 * 1024 * 1024);
         assert_eq!(settings.indexes[0].max_age_secs, 3 * 24 * 3600);
         assert_eq!(settings.indexes[0].home_path, db.join("main"));
+    }
+
+    #[test]
+    fn settings_read_ssl_certificate() {
+        let base =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-config-ssl");
+        let dir = base.join("etc");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(dir.join("system/default")).unwrap();
+        std::fs::write(
+            dir.join("system/default/server.conf"),
+            "[ssl]\ncert = $SPLUNK_HOME/etc/auth/server.pem\nkey = $SPLUNK_HOME/etc/auth/server.key\n",
+        )
+        .unwrap();
+        let db = base.join("db");
+        let settings = ServerSettings::load(&dir, &db).unwrap();
+        assert_eq!(
+            settings.tls_cert,
+            Some(base.join("etc").join("auth").join("server.pem"))
+        );
+        assert_eq!(
+            settings.tls_key,
+            Some(base.join("etc").join("auth").join("server.key"))
+        );
+
+        // Un seul des deux fichiers est refuse.
+        std::fs::write(
+            dir.join("system/default/server.conf"),
+            "[ssl]\ncert = $SPLUNK_HOME/etc/auth/server.pem\n",
+        )
+        .unwrap();
+        let err = ServerSettings::load(&dir, &db).unwrap_err();
+        assert!(err.to_string().contains("[ssl]"));
     }
 }

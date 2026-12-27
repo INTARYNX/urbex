@@ -10,6 +10,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+use urbex_core::http::HttpClient;
 
 /// Repertoire de travail d'un test, sous la cible Cargo.
 fn rep_test(nom: &str) -> PathBuf {
@@ -99,6 +100,57 @@ impl Serveur {
         let _ = enfant.kill();
         let _ = enfant.wait();
         panic!("le serveur n'a pas demarre");
+    }
+
+    /// Demarre le serveur en HTTPS avec un certificat auto-signe localhost.
+    ///
+    /// Renvoie le serveur et le certificat PEM, a passer comme CA au client.
+    fn demarrer_tls(rep: &Path) -> (Serveur, Vec<u8>) {
+        let rcgen::CertifiedKey { cert, signing_key } =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_pem = cert.pem();
+        let key_pem = signing_key.serialize_pem();
+        let cert_path = rep.join("server.crt");
+        let key_path = rep.join("server.key");
+        std::fs::write(&cert_path, &cert_pem).unwrap();
+        std::fs::write(&key_path, &key_pem).unwrap();
+        let etc = rep.join("etc/system/default");
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::write(
+            etc.join("server.conf"),
+            format!(
+                "[ssl]\ncert = {}\nkey = {}\n",
+                cert_path.display(),
+                key_path.display()
+            ),
+        )
+        .unwrap();
+        let port = port_libre();
+        let mut enfant = Command::new(binaire())
+            .args([
+                "--data",
+                rep.join("data").to_str().unwrap(),
+                "--etc",
+                rep.join("etc").to_str().unwrap(),
+                "serve",
+                "--bind",
+                &format!("127.0.0.1:{port}"),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("le serveur doit demarrer");
+
+        let debut = Instant::now();
+        while debut.elapsed() < Duration::from_secs(20) {
+            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return (Serveur { enfant, port }, cert_pem.into_bytes());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = enfant.kill();
+        let _ = enfant.wait();
+        panic!("le serveur TLS n'a pas demarre");
     }
 
     /// Envoie une requete HTTP et renvoie le code et le corps.
@@ -791,4 +843,62 @@ fn les_index_et_les_tables_se_gerent_par_l_api() {
         None,
     );
     assert_eq!(code, 200);
+}
+
+#[test]
+fn le_serveur_sert_l_api_en_https() {
+    let rep = rep_test("tls");
+    ecrire_conf(&rep);
+    let (serveur, cert_pem) = Serveur::demarrer_tls(&rep);
+
+    // Sans la CA, le certificat auto-signe est refuse.
+    let sans_ca = HttpClient::from_url(&format!("https://localhost:{}", serveur.port)).unwrap();
+    let err = sans_ca
+        .post(
+            "/services/auth/login",
+            "application/x-www-form-urlencoded",
+            b"username=admin&password=test",
+        )
+        .unwrap_err();
+    let message = format!("{err:#}").to_lowercase();
+    assert!(
+        message.contains("certificate") || message.contains("certificat"),
+        "erreur TLS attendue : {message}"
+    );
+
+    // Avec la CA, la connexion et la session fonctionnent.
+    let client = HttpClient::from_url(&format!("https://localhost:{}", serveur.port))
+        .unwrap()
+        .with_ca_pem(&cert_pem);
+    let reponse = client
+        .post(
+            "/services/auth/login",
+            "application/x-www-form-urlencoded",
+            b"username=admin&password=test",
+        )
+        .unwrap();
+    assert_eq!(
+        reponse.status,
+        200,
+        "connexion refusee : {}",
+        reponse.body_text()
+    );
+    let corps: Value = serde_json::from_str(&reponse.body_text()).unwrap();
+    let cle = corps["sessionKey"].as_str().unwrap().to_string();
+    let authentifie = client.with_token(Some(cle));
+    let reponse = authentifie
+        .post_json("/services/search/jobs", r#"{"search":"search index=main"}"#)
+        .unwrap();
+    assert_eq!(
+        reponse.status,
+        201,
+        "recherche refusee : {}",
+        reponse.body_text()
+    );
+
+    // Une requete en clair sur le port TLS ne donne pas de reponse HTTP.
+    let mut clair = HttpClient::from_url(&format!("http://127.0.0.1:{}", serveur.port)).unwrap();
+    clair.timeout = Duration::from_secs(3);
+    let err = clair.post_json("/services/auth/login", "{}").unwrap_err();
+    assert!(!err.to_string().is_empty());
 }

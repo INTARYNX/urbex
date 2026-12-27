@@ -645,7 +645,7 @@ pub enum ActionKind {
     /// Envoie un courriel. Le SMTP n'est pas implemente : le message est
     /// ecrit dans le journal.
     Email,
-    /// Envoie la charge utile sur une URL HTTP.
+    /// Envoie la charge utile sur une URL HTTP ou HTTPS.
     Webhook,
     /// Execute une commande.
     Script,
@@ -663,7 +663,7 @@ pub struct Action {
 impl Action {
     /// Analyse une action declaree dans une recherche sauvegardee.
     ///
-    /// Le format est `type` ou `type argument` : `webhook http://…`,
+    /// Le format est `type` ou `type argument` : `webhook http(s)://…`,
     /// `script /chemin/vers/script.sh`, `email admin@example.org`. Une
     /// action inconnue est ignoree.
     pub fn analyser(declaration: &str) -> Option<Action> {
@@ -729,10 +729,10 @@ fn executer_email(action: &Action, event: &AlertEvent) -> String {
     message
 }
 
-/// Envoie la charge utile de l'alerte sur une URL HTTP.
+/// Envoie la charge utile de l'alerte sur une URL HTTP ou HTTPS.
 ///
-/// Seul `http` est gere : le TLS n'est pas implemente. Les delais
-/// d'attente evitent qu'une cible muette ne bloque le planificateur.
+/// Les delais d'attente evitent qu'une cible muette ne bloque le
+/// planificateur.
 async fn executer_webhook(action: &Action, event: &AlertEvent) -> String {
     let payload = charge_webhook(event);
     match envoyer_webhook(&action.argument, &payload).await {
@@ -797,31 +797,84 @@ fn charge_webhook(event: &AlertEvent) -> String {
     payload.to_string()
 }
 
-/// Envoie une charge utile JSON sur une URL HTTP.
+/// Decoupe "hote[:port]" en (hote, port), avec un port par defaut.
+fn decouper_hote(hote_port: &str, port_defaut: u16) -> (String, u16) {
+    match hote_port.rsplit_once(':') {
+        Some((h, p)) => match p.parse::<u16>() {
+            Ok(port) => (h.trim_matches(|c| c == '[' || c == ']').to_string(), port),
+            Err(_) => (hote_port.to_string(), port_defaut),
+        },
+        None => (hote_port.to_string(), port_defaut),
+    }
+}
+
+/// Envoie une charge utile JSON sur une URL HTTP ou HTTPS.
 ///
-/// Le client est minimal : une seule requete, sans TLS, avec un delai
-/// d'attente. Il renvoie le code de reponse.
+/// Le client est minimal : une seule requete, avec un delai d'attente. En
+/// HTTPS, le certificat du serveur est verifie par les racines webpki. Il
+/// renvoie le code de reponse.
 async fn envoyer_webhook(url: &str, payload: &str) -> Result<String, String> {
-    let reste = url
-        .strip_prefix("http://")
-        .ok_or("seule une URL http:// est gerée")?;
-    let (hote, chemin) = match reste.find('/') {
+    envoyer_webhook_avec_ca(url, payload, None).await
+}
+
+/// Variante d'envoyer_webhook acceptant une CA PEM supplementaire (tests,
+/// autorite interne).
+async fn envoyer_webhook_avec_ca(
+    url: &str,
+    payload: &str,
+    ca_pem: Option<&[u8]>,
+) -> Result<String, String> {
+    let lower = url.to_ascii_lowercase();
+    let (tls, reste) = if lower.starts_with("https://") {
+        (true, &url["https://".len()..])
+    } else if lower.starts_with("http://") {
+        (false, &url["http://".len()..])
+    } else {
+        return Err("seule une URL http:// ou https:// est geree".to_string());
+    };
+    let (hote_port, chemin) = match reste.find('/') {
         Some(i) => (&reste[..i], &reste[i..]),
         None => (reste, "/"),
     };
-    if hote.is_empty() {
+    if hote_port.is_empty() {
         return Err("hote vide".to_string());
     }
+    let (hote, port) = decouper_hote(hote_port, if tls { 443 } else { 80 });
     let delai = std::time::Duration::from_secs(10);
-    let mut flux = tokio::time::timeout(delai, tokio::net::TcpStream::connect(hote))
+    let tcp = tokio::time::timeout(delai, tokio::net::TcpStream::connect((hote.as_str(), port)))
         .await
         .map_err(|_| "delai depasse")?
         .map_err(|e| e.to_string())?;
+    if tls {
+        let config = crate::tls::config_client(ca_pem).map_err(|e| e.to_string())?;
+        let connecteur = tokio_rustls::TlsConnector::from(config);
+        let nom = crate::tls::nom_serveur(&hote).map_err(|e| e.to_string())?;
+        let mut flux = tokio::time::timeout(delai, connecteur.connect(nom, tcp))
+            .await
+            .map_err(|_| "delai depasse")?
+            .map_err(|e| e.to_string())?;
+        echanger_webhook(&mut flux, chemin, hote_port, payload).await
+    } else {
+        let mut flux = tcp;
+        echanger_webhook(&mut flux, chemin, hote_port, payload).await
+    }
+}
+
+/// Ecrit la requete de webhook et renvoie le code de statut lu.
+async fn echanger_webhook<S>(
+    flux: &mut S,
+    chemin: &str,
+    hote: &str,
+    payload: &str,
+) -> Result<String, String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     let requete = format!(
         "POST {chemin} HTTP/1.1\r\nHost: {hote}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
         payload.len()
     );
-    tokio::io::AsyncWriteExt::write_all(&mut flux, requete.as_bytes())
+    tokio::io::AsyncWriteExt::write_all(flux, requete.as_bytes())
         .await
         .map_err(|e| e.to_string())?;
     let mut reponse = Vec::new();
@@ -829,7 +882,7 @@ async fn envoyer_webhook(url: &str, payload: &str) -> Result<String, String> {
     loop {
         match tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            tokio::io::AsyncReadExt::read(&mut flux, &mut tampon),
+            tokio::io::AsyncReadExt::read(flux, &mut tampon),
         )
         .await
         {
@@ -1308,6 +1361,59 @@ mod tests {
         assert!(requete.contains("POST /hook HTTP/1.1"));
         assert!(requete.contains("\"name\":\"alerte\""));
         assert!(requete.contains("\"count\":3"));
+    }
+
+    #[tokio::test]
+    async fn le_webhook_https_envoie_la_charge_utile() {
+        use std::sync::Arc;
+        let rcgen::CertifiedKey { cert, signing_key } =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_pem = cert.pem();
+        let config = crate::tls::config_serveur(
+            vec![cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into(),
+        )
+        .unwrap();
+        let accepteur = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let serveur = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = serveur.local_addr().unwrap().port();
+        let tache = tokio::spawn(async move {
+            let (flux, _) = serveur.accept().await.unwrap();
+            let mut flux = accepteur.accept(flux).await.unwrap();
+            let mut recu = Vec::new();
+            let mut tampon = [0u8; 1024];
+            loop {
+                let n = tokio::io::AsyncReadExt::read(&mut flux, &mut tampon)
+                    .await
+                    .unwrap();
+                if n == 0 {
+                    break;
+                }
+                recu.extend_from_slice(&tampon[..n]);
+                if recu.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let reponse = "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n";
+            tokio::io::AsyncWriteExt::write_all(&mut flux, reponse.as_bytes())
+                .await
+                .unwrap();
+            tokio::io::AsyncWriteExt::flush(&mut flux).await.unwrap();
+            tokio::io::AsyncWriteExt::shutdown(&mut flux).await.unwrap();
+            String::from_utf8_lossy(&recu).to_string()
+        });
+
+        let code = envoyer_webhook_avec_ca(
+            &format!("https://localhost:{port}/hook"),
+            "{\"name\":\"alerte\"}",
+            Some(cert_pem.as_bytes()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(code, "202");
+        let requete = tache.await.unwrap();
+        assert!(requete.contains("POST /hook HTTP/1.1"));
+        assert!(requete.contains("\"name\":\"alerte\""));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Client HTTP minimal, sans dependance externe.
+//! Client HTTP minimal, avec TLS optionnel.
 //!
 //! Une connexion TCP, une requete HTTP/1.1, une reponse lue en entier.
 //! Suffisant pour les echanges internes d'Urbex (replication, recherche
@@ -8,7 +8,11 @@
 //! UTF-8 n'est pas alteree. Les en-tetes Content-Length et
 //! Transfer-Encoding: chunked sont respectes ; sans eux, la reponse est lue
 //! jusqu'a la fermeture de la connexion.
+//!
+//! Une URL https:// etablit une session TLS verifiee par les racines webpki,
+//! completees eventuellement par une CA fournie en PEM (CA interne, test).
 
+use crate::tls;
 use anyhow::{anyhow, Result};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -34,34 +38,46 @@ pub struct HttpClient {
     pub port: u16,
     pub token: Option<String>,
     pub timeout: Duration,
+    pub tls: bool,
+    pub ca_pem: Option<Vec<u8>>,
 }
 
 impl HttpClient {
-    /// Construit un client a partir d'une URL (http://hote:port).
+    /// Construit un client a partir d'une URL (http://hote:port ou https://hote:port).
     ///
-    /// Une URL https:// est refusee : le client ne fait pas de TLS et ne doit
-    /// pas envoyer en clair une requete censee etre chiffree.
+    /// Sans schema, http est suppose. Le port par defaut est 8089 en clair et
+    /// 443 en TLS.
     pub fn from_url(url: &str) -> Result<HttpClient> {
-        if url.to_ascii_lowercase().starts_with("https://") {
-            return Err(anyhow!(
-                "TLS non pris en charge : seule une URL http:// est acceptee ({url})"
-            ));
+        let lower = url.to_ascii_lowercase();
+        let (reste, use_tls, port_defaut) = if lower.starts_with("https://") {
+            (&url["https://".len()..], true, 443u16)
+        } else if lower.starts_with("http://") {
+            (&url["http://".len()..], false, 8089u16)
+        } else {
+            (url, false, 8089u16)
+        };
+        if reste.contains("://") {
+            return Err(anyhow!("schema d'URL non pris en charge : {url}"));
         }
-        let rest = url.strip_prefix("http://").unwrap_or(url);
-        let rest = rest.split('/').next().unwrap_or(rest);
+        let rest = reste.split('/').next().unwrap_or(reste);
         let (host, port) = match rest.rsplit_once(':') {
             Some((h, p)) => (
                 h.to_string(),
                 p.parse::<u16>()
                     .map_err(|_| anyhow!("port invalide dans l'URL : {url}"))?,
             ),
-            None => (rest.to_string(), 8089),
+            None => (rest.to_string(), port_defaut),
         };
+        if host.is_empty() {
+            return Err(anyhow!("hote vide dans l'URL : {url}"));
+        }
         Ok(HttpClient {
             host,
             port,
             token: None,
             timeout: Duration::from_secs(30),
+            tls: use_tls,
+            ca_pem: None,
         })
     }
 
@@ -70,14 +86,40 @@ impl HttpClient {
         self
     }
 
+    /// Ajoute une autorite de certification PEM en plus des racines webpki.
+    pub fn with_ca_pem(mut self, pem: &[u8]) -> Self {
+        self.ca_pem = Some(pem.to_vec());
+        self
+    }
+
     /// Envoie une requete POST et renvoie la reponse.
     pub fn post(&self, path: &str, content_type: &str, body: &[u8]) -> Result<HttpResponse> {
         let addr = format!("{}:{}", self.host, self.port);
-        let mut stream = TcpStream::connect(&addr)
+        let stream = TcpStream::connect(&addr)
             .map_err(|e| anyhow!("connexion a {addr} impossible : {e}"))?;
         stream.set_read_timeout(Some(self.timeout))?;
         stream.set_write_timeout(Some(self.timeout))?;
+        if self.tls {
+            let config = tls::config_client(self.ca_pem.as_deref())?;
+            let nom = tls::nom_serveur(&self.host)?;
+            let conn = rustls::ClientConnection::new(config, nom)
+                .map_err(|e| anyhow!("handshake TLS impossible : {e}"))?;
+            let mut flux = rustls::StreamOwned::new(conn, stream);
+            self.envoyer(&mut flux, path, content_type, body)
+        } else {
+            let mut flux = stream;
+            self.envoyer(&mut flux, path, content_type, body)
+        }
+    }
 
+    /// Ecrit la requete et lit la reponse sur un flux deja etabli.
+    fn envoyer<S: Read + Write>(
+        &self,
+        flux: &mut S,
+        path: &str,
+        content_type: &str,
+        body: &[u8],
+    ) -> Result<HttpResponse> {
         let mut request = format!(
             "POST {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n",
             self.host,
@@ -92,10 +134,10 @@ impl HttpClient {
         // serveur peut la lire d'une traite.
         let mut payload = Vec::from(request.as_bytes());
         payload.extend_from_slice(body);
-        stream.write_all(&payload)?;
-        stream.flush()?;
+        flux.write_all(&payload)?;
+        flux.flush()?;
 
-        lire_reponse(&mut stream)
+        lire_reponse(flux)
     }
 
     /// Envoie un corps JSON.
@@ -116,7 +158,7 @@ fn trouver(tampon: &[u8], motif: &[u8]) -> Option<usize> {
 ///
 /// Le corps est renvoye brut, sans transcodage : seuls les en-tetes sont
 /// interpretes comme du texte (ASCII).
-fn lire_reponse(stream: &mut TcpStream) -> Result<HttpResponse> {
+fn lire_reponse<S: Read>(stream: &mut S) -> Result<HttpResponse> {
     let mut raw = Vec::new();
     let mut buffer = [0u8; 4096];
     // 1. En-tetes : jusqu'a la ligne vide separatrice.
@@ -186,7 +228,7 @@ fn lire_reponse(stream: &mut TcpStream) -> Result<HttpResponse> {
 ///
 /// `initial` contient les octets deja lus apres les en-tetes ; la fonction
 /// lit la suite sur la connexion au fur et a mesure.
-fn lire_chunked(initial: &mut Vec<u8>, stream: &mut TcpStream) -> Result<Vec<u8>> {
+fn lire_chunked<S: Read>(initial: &mut Vec<u8>, stream: &mut S) -> Result<Vec<u8>> {
     let mut tampon = std::mem::take(initial);
     let mut out = Vec::new();
     let mut pos = 0usize;
@@ -230,6 +272,33 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
 
+    /// Lit une requete HTTP complete sur un flux (test).
+    fn lire_requete<S: Read>(flux: &mut S) -> Vec<u8> {
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            match flux.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    request.extend_from_slice(&buffer[..n]);
+                    if let Some(pos) = trouver(&request, b"\r\n\r\n") {
+                        let entetes = String::from_utf8_lossy(&request[..pos]);
+                        let length = entetes
+                            .lines()
+                            .find_map(|l| l.strip_prefix("Content-Length: "))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if request.len() >= pos + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        request
+    }
+
     /// Demarre un serveur qui repond une seule fois avec `reponse` des que la
     /// requete complete est recue. Renvoie le port et le thread.
     fn serveur_unique(reponse: Vec<u8>) -> (u16, std::thread::JoinHandle<()>) {
@@ -240,33 +309,40 @@ mod tests {
             socket
                 .set_read_timeout(Some(std::time::Duration::from_millis(200)))
                 .unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0u8; 1024];
-            loop {
-                match socket.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        request.extend_from_slice(&buffer[..n]);
-                        if let Some(pos) = trouver(&request, b"\r\n\r\n") {
-                            let entetes = String::from_utf8_lossy(&request[..pos]);
-                            let length = entetes
-                                .lines()
-                                .find_map(|l| l.strip_prefix("Content-Length: "))
-                                .and_then(|v| v.trim().parse::<usize>().ok())
-                                .unwrap_or(0);
-                            if request.len() >= pos + 4 + length {
-                                break;
-                            }
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
+            let request = lire_requete(&mut socket);
             assert!(request.starts_with(b"POST /test HTTP/1.1"));
             socket.write_all(&reponse).unwrap();
             socket.flush().unwrap();
         });
         (port, handle)
+    }
+
+    /// Serveur HTTPS unique avec un certificat auto-signe pour localhost.
+    fn serveur_tls_unique(reponse: Vec<u8>) -> (u16, Vec<u8>, std::thread::JoinHandle<Vec<u8>>) {
+        let rcgen::CertifiedKey { cert, signing_key } =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_pem = cert.pem().into_bytes();
+        let config = tls::config_serveur(
+            vec![cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into(),
+        )
+        .unwrap();
+        let config = std::sync::Arc::new(config);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            let conn = rustls::ServerConnection::new(config).unwrap();
+            let mut flux = rustls::StreamOwned::new(conn, socket);
+            let request = lire_requete(&mut flux);
+            let _ = flux.write_all(&reponse);
+            let _ = flux.flush();
+            request
+        });
+        (port, cert_pem, handle)
     }
 
     fn client(port: u16) -> HttpClient {
@@ -278,14 +354,20 @@ mod tests {
         let c = HttpClient::from_url("http://127.0.0.1:9000").unwrap();
         assert_eq!(c.host, "127.0.0.1");
         assert_eq!(c.port, 9000);
+        assert!(!c.tls);
         let c = HttpClient::from_url("indexer.lan").unwrap();
         assert_eq!(c.port, 8089);
+        assert!(!c.tls);
+        let c = HttpClient::from_url("https://indexer.lan").unwrap();
+        assert_eq!(c.host, "indexer.lan");
+        assert_eq!(c.port, 443);
+        assert!(c.tls);
     }
 
     #[test]
-    fn refuse_une_url_https() {
-        let err = HttpClient::from_url("https://127.0.0.1:8089").unwrap_err();
-        assert!(err.to_string().contains("TLS"));
+    fn refuse_un_schema_inconnu() {
+        let err = HttpClient::from_url("ftp://127.0.0.1:21").unwrap_err();
+        assert!(err.to_string().contains("schema"));
     }
 
     #[test]
@@ -327,5 +409,35 @@ mod tests {
         let err = client(port).post_json("/test", "{}").unwrap_err();
         assert!(err.to_string().contains("tronquee"));
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn envoie_une_requete_https_avec_une_ca_personnalisee() {
+        let (port, cert_pem, handle) =
+            serveur_tls_unique(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
+        let https = HttpClient::from_url(&format!("https://localhost:{port}"))
+            .unwrap()
+            .with_ca_pem(&cert_pem);
+        let response = https.post_json("/test", "{}").unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body_text(), "ok");
+        let request = handle.join().unwrap();
+        assert!(request.starts_with(b"POST /test HTTP/1.1"));
+    }
+
+    #[test]
+    fn refuse_un_certificat_non_approuve() {
+        let (port, _cert_pem, handle) =
+            serveur_tls_unique(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
+        let https = HttpClient::from_url(&format!("https://localhost:{port}")).unwrap();
+        let err = https.post_json("/test", "{}").unwrap_err();
+        let message = format!("{err:#}").to_lowercase();
+        assert!(
+            message.contains("certificat")
+                || message.contains("certificate")
+                || message.contains("tls"),
+            "erreur TLS attendue : {message}"
+        );
+        let _ = handle.join();
     }
 }
