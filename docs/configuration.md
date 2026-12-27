@@ -296,7 +296,9 @@ urbex-forwarder --indexer http://indexeur-1.lan:8089 \
 ```
 
 Les tentatives sont espacées d'une pause exponentielle (200 ms, 400 ms,
-800 ms…), plafonnée à 30 s.
+800 ms…), plafonnée à 30 s. Les URLs doivent être en `http://` : une URL
+`https://` est refusée, le TLS n'étant pas encore implémenté (même règle pour
+les `master_uri` et `peers` du cluster).
 
 `inputs.conf` déclare les entrées surveillées :
 

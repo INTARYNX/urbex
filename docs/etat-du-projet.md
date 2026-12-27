@@ -6,8 +6,8 @@ reste à faire.
 
 ## 1. Où en est le projet
 
-Le socle fonctionnel est complet et testé : **226 tests verts** (180 core,
-12 intégration, 25 MCP, 5 forwarder, 4 binaire `urbex` dont 2 CSV), `clippy`
+Le socle fonctionnel est complet et testé : **232 tests verts** (184 core,
+12 intégration, 25 MCP, 5 forwarder, 6 binaire `urbex` dont 2 CSV), `clippy`
 sans avertissement, `fmt` propre, CI verte.
 
 | Domaine | État |
