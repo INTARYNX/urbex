@@ -17,6 +17,7 @@ mod serveur;
 mod temps;
 mod utiles;
 mod valeur;
+mod xpath;
 
 use crate::backend::Backend;
 use crate::event::{Event, FieldValue};
@@ -255,6 +256,23 @@ impl Tab {
         let mut out = self.cols.clone();
         out.extend(autres);
         out
+    }
+
+    /// Effet du passage par un script, que Splunk emploie pour certaines commandes :
+    /// l'ordre des colonnes est fixe, les textes perdent leurs blancs de bord, un
+    /// texte vide devient nul et plusieurs valeurs n'en font plus qu'une.
+    fn par_script(&mut self) {
+        self.cols = self.colonnes();
+        for l in &mut self.lignes {
+            for v in l.values_mut() {
+                match v {
+                    Val::Mv(m) => *v = Val::Txt(m.join("\n").trim().into()),
+                    Val::Txt(s) if s.trim() != s => *v = Val::txt(s.trim()),
+                    _ => {}
+                }
+            }
+            l.retain(|_, v| !matches!(v, Val::Txt(s) if s.is_empty()));
+        }
     }
 
     fn de(cols: Vec<String>, lignes: Vec<Ligne>) -> Tab {

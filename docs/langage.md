@@ -90,7 +90,7 @@ Particularités :
   `[geostats]` de `limits.conf` ne sont pas lues.
 
 Absentes, avec une erreur explicite : `cluster`, `anomalydetection`, `kmeans`,
-`predict`, `erex`, `xpath`, `sendemail`, `dbinspect`,
+`predict`, `erex`, `sendemail`, `dbinspect`,
 `mstats`, et les autres commandes rares.
 
 ## Macros et recherches réutilisées

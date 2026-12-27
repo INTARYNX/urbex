@@ -20,7 +20,7 @@ eventstats extract fieldformat fields fieldsummary filldown fillnull foreach for
 inputlookup iplocation join kv loadjob lookup makecontinuous makemv makeresults map metadata multikv multisearch mvcombine mvexpand \
 nomv outlier outputlookup rangemap rare regex rename replace rest return reverse rex savedsearch search selfjoin set sichart sirare sistats sitimechart sitop sort spath \
 stats strcat streamstats table tags tail timechart timewrap top transaction transpose trendline tstats union \
-untable where xmlkv xyseries ";
+untable where xmlkv xpath xyseries ";
 
 /// Commandes de Splunk qu'urbex n'offre pas.
 const ABSENTES: &str = " dbxoutput analyzefields anomalies anomalousvalue anomalydetection arules associate audit \
@@ -28,7 +28,7 @@ bucketdir cluster cofilter dbinspect diff dump erex findtypes folderize gauge ge
 history input kmeans localize localop mcatalog mcollect meventcollect mpreview msearch mstats \
 nearestneighbor outputcsv inputcsv outputtext overlap pivot predict rawstats redistribute relevancy reltime require \
 run script scrub searchtxn sendalert sendemail setfields \
-tscollect typeahead typelearner typer walklex x11 xpath ";
+tscollect typeahead typelearner typer walklex x11 ";
 
 pub fn connue(nom: &str) -> bool {
     !nom.is_empty()
@@ -1832,6 +1832,7 @@ impl Moteur<'_> {
             }
             "rex" => rex(args, &mut tab)?,
             "spath" => spath(args, &mut tab)?,
+            "xpath" => return super::xpath::commande(args, tab),
             "extract" | "kv" => {
                 let o = Options::lire(
                     args,
