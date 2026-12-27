@@ -706,16 +706,10 @@ async fn run_search(
         limit: max_count,
         ..Default::default()
     };
-    if let Some(ts) = earliest
-        .as_deref()
-        .and_then(urbex_core::time::parse_timestamp)
-    {
+    if let Some(ts) = earliest.as_deref().and_then(urbex_core::time::parse_borne) {
         req.earliest = Some(ts);
     }
-    if let Some(ts) = latest
-        .as_deref()
-        .and_then(urbex_core::time::parse_timestamp)
-    {
+    if let Some(ts) = latest.as_deref().and_then(urbex_core::time::parse_borne) {
         req.latest = Some(ts);
     }
     let mut events = urbex_core::spl::execute(store, &pipeline, max_count)?;

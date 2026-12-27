@@ -1274,6 +1274,22 @@ impl Parser {
                     out.push_str(&s);
                 }
             }
+            Tok::Op(ref o) if (o == "-" || o == "+") && out.is_empty() => {
+                // Un signe en tete de valeur : une duree relative
+                // (« -1h ») ou un epoch negatif.
+                out.push_str(o);
+                match self.next() {
+                    Tok::Str(s) => out.push_str(&s),
+                    Tok::Ident(s) => out.push_str(&s),
+                    Tok::Num(_, texte) => out.push_str(&texte),
+                    other => {
+                        return Err(ParseError {
+                            message: format!("valeur attendue, trouvé {other:?}"),
+                            pos: self.pos(),
+                        })
+                    }
+                }
+            }
             other => {
                 return Err(ParseError {
                     message: format!("valeur attendue, trouvé {other:?}"),

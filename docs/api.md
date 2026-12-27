@@ -198,12 +198,12 @@ Les droits effectifs d'un compte sont l'union des capacités de ses rôles. Voir
 }
 ```
 
-Seul `search` est obligatoire. `earliest` et `latest` sont analysés par le
-reconnaissanceur d'horodatage (`parse_timestamp`) : epoch en secondes ou en
-millisecondes, RFC 3339, ISO 8601, horodatage Apache. **Les temps relatifs
-(`-24h`, `now`) ne sont pas reconnus** : une valeur illisible est ignorée
-et la recherche n'est pas bornée. `max_count` vaut 10 000 par défaut et
-plafonne le nombre d'événements renvoyés.
+Seul `search` est obligatoire. `earliest` et `latest` acceptent les formats
+absolus (epoch en secondes ou en millisecondes, RFC 3339, ISO 8601,
+horodatage Apache) **et** les temps relatifs de Splunk : `now`, `-24h`,
+`+30m`, `now-1h@h`, `@d`, `@d+1h`. Une valeur illisible est ignorée et la
+recherche n'est pas bornée. `max_count` vaut 10 000 par défaut et plafonne
+le nombre d'événements renvoyés.
 
 Réponse `201` :
 

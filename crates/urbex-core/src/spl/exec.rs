@@ -93,18 +93,10 @@ fn build_request(terms: &[SearchTerm], default_limit: usize) -> (SearchRequest, 
     for t in terms {
         match (&t.field, t.op) {
             (Some(f), TermOp::Eq) if f == "earliest" => {
-                req.earliest = t
-                    .value
-                    .parse::<i64>()
-                    .ok()
-                    .or_else(|| crate::time::parse_timestamp(&t.value));
+                req.earliest = crate::time::parse_borne(&t.value);
             }
             (Some(f), TermOp::Eq) if f == "latest" => {
-                req.latest = t
-                    .value
-                    .parse::<i64>()
-                    .ok()
-                    .or_else(|| crate::time::parse_timestamp(&t.value));
+                req.latest = crate::time::parse_borne(&t.value);
             }
             // Le nom d'index selectionne les index a interroger : ce n'est
             // pas un champ indexe.
@@ -2260,6 +2252,28 @@ mod tests {
         // Un seau, une seule serie.
         assert_eq!(lignes.len(), 1);
         assert_eq!(lignes[0].host, "h1");
+    }
+
+    #[test]
+    fn les_bornes_temporelles_de_la_recherche_sont_comprises() {
+        // Un epoch en secondes : il ne doit pas etre lu en millisecondes.
+        let termes = vec![SearchTerm {
+            field: Some("earliest".into()),
+            op: TermOp::Eq,
+            value: "1466784665".into(),
+            group: 0,
+        }];
+        let (req, _) = build_request(&termes, 10);
+        assert_eq!(req.earliest, Some(1_466_784_665_000));
+        // Une borne relative.
+        let termes = vec![SearchTerm {
+            field: Some("latest".into()),
+            op: TermOp::Eq,
+            value: "-1h".into(),
+            group: 0,
+        }];
+        let (req, _) = build_request(&termes, 10);
+        assert!(req.latest.is_some());
     }
 
     #[test]

@@ -109,6 +109,18 @@ plusieurs index) et sur les valeurs de champs extraits
 | ISO 8601 | `earliest="2016-06-24 16:11:05"` |
 | Apache | `earliest="24/Jun/2016:18:11:03 +0200"` |
 
+Les bornes **relatives** de Splunk sont aussi comprises :
+
+| Forme | Sens |
+|---|---|
+| `now` | l'instant présent |
+| `-1h`, `-24h`, `-7d` | une durée avant l'instant présent |
+| `+30m` | une durée après l'instant présent |
+| `now-1h` | l'instant présent décalé |
+| `now-1h@h` | l'instant présent décalé, puis arrondi sur l'heure |
+| `@d`, `@h`, `@m`, `@w`, `@mon`, `@y` | le début de la période en cours |
+| `@d+1h` | le début de la période, décalé |
+
 Les valeurs contenant `:` doivent être **entre guillemets**, sinon
 l'analyse lexicale échoue sur le caractère `:`.
 
