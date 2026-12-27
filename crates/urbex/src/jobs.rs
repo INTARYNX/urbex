@@ -1,0 +1,94 @@
+//! Gestion des jobs de recherche.
+//!
+//! Comme Splunk, une recherche soumise devient un job : il s'execute en
+//! arriere-plan, son etat est consultable, et ses resultats sont conserves
+//! jusqu'a expiration. Le stockage est en memoire pour la version 0.
+
+use chrono::Utc;
+use urbex_core::event::Event;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum JobState {
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+pub struct Job {
+    pub sid: String,
+    pub query: String,
+    pub state: JobState,
+    pub events: Vec<Event>,
+    pub error: Option<String>,
+    pub started: i64,
+    pub finished: Option<i64>,
+    pub matched: usize,
+}
+
+impl Job {
+    pub fn elapsed_ms(&self) -> i64 {
+        let end = self.finished.unwrap_or_else(|| Utc::now().timestamp_millis());
+        end - self.started
+    }
+}
+
+/// Depot de jobs, partage entre les handlers HTTP.
+#[derive(Default)]
+pub struct JobManager {
+    jobs: Mutex<HashMap<String, Arc<Job>>>,
+    counter: Mutex<u64>,
+}
+
+impl JobManager {
+    pub fn new() -> Arc<JobManager> {
+        Arc::new(JobManager::default())
+    }
+
+    /// Enregistre un nouveau job a l'etat Running.
+    pub fn create(&self, query: &str) -> Arc<Job> {
+        let mut counter = self.counter.lock().unwrap();
+        *counter += 1;
+        let sid = format!("{:016x}", *counter);
+        let job = Arc::new(Job {
+            sid,
+            query: query.to_string(),
+            state: JobState::Running,
+            events: Vec::new(),
+            error: None,
+            started: Utc::now().timestamp_millis(),
+            finished: None,
+            matched: 0,
+        });
+        self.jobs.lock().unwrap().insert(job.sid.clone(), job.clone());
+        job
+    }
+
+    pub fn get(&self, sid: &str) -> Option<Arc<Job>> {
+        self.jobs.lock().unwrap().get(sid).cloned()
+    }
+
+    /// Met a jour un job termine.
+    pub fn finish(&self, sid: &str, events: Vec<Event>, error: Option<String>) {
+        let mut jobs = self.jobs.lock().unwrap();
+        if let Some(job) = jobs.get(sid) {
+            let mut updated = (**job).clone();
+            updated.events = events;
+            updated.matched = updated.events.len();
+            updated.state = if error.is_some() { JobState::Failed } else { JobState::Done };
+            updated.finished = Some(Utc::now().timestamp_millis());
+            jobs.insert(sid.to_string(), Arc::new(updated));
+        }
+    }
+
+    /// Liste des jobs (les plus recents d'abord).
+    pub fn list(&self) -> Vec<Arc<Job>> {
+        let jobs = self.jobs.lock().unwrap();
+        let mut v: Vec<Arc<Job>> = jobs.values().cloned().collect();
+        v.sort_by(|a, b| b.started.cmp(&a.started));
+        v
+    }
+}

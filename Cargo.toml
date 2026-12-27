@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/urbex-core"]
-exclude = ["crates/urbex"]
+members = ["crates/urbex-core", "crates/urbex"]
 
 [workspace.package]
 version = "0.1.0"
