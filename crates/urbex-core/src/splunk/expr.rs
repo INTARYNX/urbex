@@ -64,8 +64,12 @@ fn lexer(s: &str) -> Result<Vec<L>> {
             }
             out.push(if ch == '"' { L::Txt(t) } else { L::Cite(t) });
         } else if ch.is_ascii_digit()
-            || (ch == '.' && c.get(i + 1).is_some_and(|x| x.1.is_ascii_digit())
-                && !matches!(out.last(), Some(L::Nb(_) | L::Txt(_) | L::Nom(_) | L::Cite(_) | L::Op(")"))))
+            || (ch == '.'
+                && c.get(i + 1).is_some_and(|x| x.1.is_ascii_digit())
+                && !matches!(
+                    out.last(),
+                    Some(L::Nb(_) | L::Txt(_) | L::Nom(_) | L::Cite(_) | L::Op(")"))
+                ))
         {
             let d = i;
             let mut point = false;
@@ -73,7 +77,11 @@ fn lexer(s: &str) -> Result<Vec<L>> {
                 if x == '.' && !point {
                     point = true;
                 } else if matches!(x, 'e' | 'E')
-                    && c.get(i + 1).is_some_and(|n| n.1.is_ascii_digit() || (matches!(n.1, '-' | '+') && c.get(i + 2).is_some_and(|m| m.1.is_ascii_digit())))
+                    && c.get(i + 1).is_some_and(|n| {
+                        n.1.is_ascii_digit()
+                            || (matches!(n.1, '-' | '+')
+                                && c.get(i + 2).is_some_and(|m| m.1.is_ascii_digit()))
+                    })
                 {
                     i += 1;
                 } else if !x.is_ascii_digit() {
@@ -84,7 +92,9 @@ fn lexer(s: &str) -> Result<Vec<L>> {
             out.push(L::Nb(s[pos(d)..pos(i)].to_string()));
         } else if ch.is_alphabetic() || ch == '_' || ch == '$' || ch == '@' {
             let d = i;
-            while c.get(i).is_some_and(|x| x.1.is_alphanumeric() || matches!(x.1, '_' | '$' | '@' | ':' | '{' | '}')) {
+            while c.get(i).is_some_and(|x| {
+                x.1.is_alphanumeric() || matches!(x.1, '_' | '$' | '@' | ':' | '{' | '}')
+            }) {
                 i += 1;
             }
             out.push(L::Nom(s[pos(d)..pos(i)].to_string()));
@@ -92,7 +102,10 @@ fn lexer(s: &str) -> Result<Vec<L>> {
             out.push(L::Op(if *op == "=" { "==" } else { op }));
             i += op.len();
         } else {
-            bail!("The expression is malformed. An unexpected character is reached at '{}'.", &s[c[i].0..]);
+            bail!(
+                "The expression is malformed. An unexpected character is reached at '{}'.",
+                &s[c[i].0..]
+            );
         }
     }
     Ok(out)
@@ -125,7 +138,9 @@ impl A {
     }
 
     fn ou(&mut self) -> Result<E> {
-        self.suite(&["OR"], |a| a.suite(&["XOR"], |a| a.suite(&["AND"], A::non)))
+        self.suite(&["OR"], |a| {
+            a.suite(&["XOR"], |a| a.suite(&["AND"], A::non))
+        })
     }
 
     fn non(&mut self) -> Result<E> {
@@ -135,11 +150,18 @@ impl A {
         let g = self.binaire(&["+", "-", "."])?;
         for o in ["==", "!=", "<=", ">=", "<", ">"] {
             if self.op(o) {
-                return Ok(E::Bin(o, Box::new(g), Box::new(self.binaire(&["+", "-", "."])?)));
+                return Ok(E::Bin(
+                    o,
+                    Box::new(g),
+                    Box::new(self.binaire(&["+", "-", "."])?),
+                ));
             }
         }
         if self.mot("LIKE") {
-            return Ok(E::Appel("like".into(), vec![g, self.binaire(&["+", "-", "."])?]));
+            return Ok(E::Appel(
+                "like".into(),
+                vec![g, self.binaire(&["+", "-", "."])?],
+            ));
         }
         let nie = matches!((self.l.get(self.i), self.l.get(self.i + 1)),
             (Some(L::Nom(a)), Some(L::Nom(b))) if a.eq_ignore_ascii_case("NOT") && b.eq_ignore_ascii_case("IN"));
@@ -156,7 +178,13 @@ impl A {
 
     fn binaire(&mut self, ops: &[&'static str]) -> Result<E> {
         let sommes = ops[0] == "+";
-        let fils = |a: &mut A| if sommes { a.binaire(&["*", "/", "%"]) } else { a.unaire() };
+        let fils = |a: &mut A| {
+            if sommes {
+                a.binaire(&["*", "/", "%"])
+            } else {
+                a.unaire()
+            }
+        };
         let mut g = fils(self)?;
         while let Some(o) = ops.iter().find(|o| self.op(o)) {
             g = E::Bin(o, Box::new(g), Box::new(fils(self)?));
@@ -167,7 +195,11 @@ impl A {
     fn unaire(&mut self) -> Result<E> {
         if self.op("-") {
             return Ok(match self.unaire()? {
-                E::Lit(Val::Num(n)) => E::Lit(Val::Num(Nb { v: -n.v, txt: None, ..n })),
+                E::Lit(Val::Num(n)) => E::Lit(Val::Num(Nb {
+                    v: -n.v,
+                    txt: None,
+                    ..n
+                })),
                 e => E::Neg(Box::new(e)),
             });
         }
@@ -180,7 +212,8 @@ impl A {
         self.i += 1;
         Ok(match l {
             L::Nb(s) => {
-                let mut n = Nb::lire(&s).ok_or_else(|| anyhow::anyhow!("The number {s} is invalid."))?;
+                let mut n =
+                    Nb::lire(&s).ok_or_else(|| anyhow::anyhow!("The number {s} is invalid."))?;
                 n.txt = None;
                 E::Lit(Val::Num(n))
             }
@@ -297,7 +330,11 @@ pub fn typer(e: &E) -> Result<T> {
                     if melange || ta == T::Bool || tb == T::Bool {
                         bail!("Type checking failed. '+' only takes two strings or two numbers.");
                     }
-                    if ta == T::Tout { tb } else { ta }
+                    if ta == T::Tout {
+                        tb
+                    } else {
+                        ta
+                    }
                 }
                 "." => T::Txt,
                 _ => {
@@ -314,15 +351,24 @@ pub fn typer(e: &E) -> Result<T> {
                 bail!("The arguments to the '{f}' function are invalid.");
             }
             match f.as_str() {
-                "isnull" | "isnotnull" | "isnum" | "isint" | "isstr" | "isbool" | "ismv" | "like" | "match"
-                | "cidrmatch" | "searchmatch" | "in" | "json_valid" | "true" | "false" => T::Bool,
+                "isnull" | "isnotnull" | "isnum" | "isint" | "isstr" | "isbool" | "ismv"
+                | "like" | "match" | "cidrmatch" | "searchmatch" | "in" | "json_valid" | "true"
+                | "false" => T::Bool,
                 "null" => T::Nul,
-                "if" => if t[1] == t[2] { t[1] } else { T::Tout },
-                "len" | "abs" | "round" | "ceil" | "ceiling" | "floor" | "sqrt" | "pow" | "exp" | "ln" | "log"
-                | "pi" | "exact" | "sigfig" | "now" | "time" | "random" | "mvcount" | "mvfind" | "tonumber"
-                | "strptime" | "relative_time" | "sum" | "avg" => T::Nb,
-                "lower" | "upper" | "substr" | "trim" | "ltrim" | "rtrim" | "replace" | "tostring" | "strftime"
-                | "urldecode" | "md5" | "sha1" | "sha256" | "sha512" | "printf" | "typeof" => T::Txt,
+                "if" => {
+                    if t[1] == t[2] {
+                        t[1]
+                    } else {
+                        T::Tout
+                    }
+                }
+                "len" | "abs" | "round" | "ceil" | "ceiling" | "floor" | "sqrt" | "pow" | "exp"
+                | "ln" | "log" | "pi" | "exact" | "sigfig" | "now" | "time" | "random"
+                | "mvcount" | "mvfind" | "tonumber" | "strptime" | "relative_time" | "sum"
+                | "avg" => T::Nb,
+                "lower" | "upper" | "substr" | "trim" | "ltrim" | "rtrim" | "replace"
+                | "tostring" | "strftime" | "urldecode" | "md5" | "sha1" | "sha256" | "sha512"
+                | "printf" | "typeof" => T::Txt,
                 _ => T::Tout,
             }
         }
@@ -331,17 +377,26 @@ pub fn typer(e: &E) -> Result<T> {
 
 fn arguments_valides(f: &str, args: &[E], t: &[T]) -> bool {
     let n = args.len();
-    let nb = |i: usize| t.get(i).is_none_or(|t| matches!(t, T::Nb | T::Tout | T::Nul));
-    let tx = |i: usize| t.get(i).is_none_or(|t| matches!(t, T::Txt | T::Tout | T::Nul));
+    let nb = |i: usize| {
+        t.get(i)
+            .is_none_or(|t| matches!(t, T::Nb | T::Tout | T::Nul))
+    };
+    let tx = |i: usize| {
+        t.get(i)
+            .is_none_or(|t| matches!(t, T::Txt | T::Tout | T::Nul))
+    };
     let bo = |i: usize| t.get(i).is_none_or(|t| matches!(t, T::Bool | T::Tout));
     match f {
         "if" => n == 3 && bo(0),
         "case" | "validate" => n >= 2 && n % 2 == 0 && (0..n).step_by(2).all(bo),
         "now" | "time" | "random" | "pi" | "null" | "true" | "false" => n == 0,
-        "abs" | "ceil" | "ceiling" | "floor" | "sqrt" | "exp" | "ln" | "sin" | "cos" | "tan" | "asin" | "acos"
-        | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "sigfig" | "bit_not" => n == 1 && nb(0),
+        "abs" | "ceil" | "ceiling" | "floor" | "sqrt" | "exp" | "ln" | "sin" | "cos" | "tan"
+        | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh"
+        | "sigfig" | "bit_not" => n == 1 && nb(0),
         "round" | "log" => (1..=2).contains(&n) && nb(0) && nb(1),
-        "pow" | "atan2" | "hypot" | "bit_shift_left" | "bit_shift_right" => n == 2 && nb(0) && nb(1),
+        "pow" | "atan2" | "hypot" | "bit_shift_left" | "bit_shift_right" => {
+            n == 2 && nb(0) && nb(1)
+        }
         "sum" | "avg" => n >= 1 && (0..n).all(nb),
         "bit_and" | "bit_or" | "bit_xor" => n >= 2 && (0..n).all(nb),
         "lower" | "upper" | "urldecode" | "md5" | "sha1" | "sha256" | "sha512" => n == 1 && tx(0),
@@ -375,7 +430,9 @@ fn arguments_valides(f: &str, args: &[E], t: &[T]) -> bool {
         "json_object" => n % 2 == 0,
         "json_set" | "json_append" | "json_extend" => n >= 3 && n % 2 == 1,
         "json_array" => true,
-        "in" | "json_extract" | "json_extract_exact" | "printf" | "max" | "min" | "coalesce" => n >= 1,
+        "in" | "json_extract" | "json_extract_exact" | "printf" | "max" | "min" | "coalesce" => {
+            n >= 1
+        }
         "spath" => n == 2,
         _ => n == 1,
     }
@@ -443,12 +500,20 @@ impl E {
             E::Champ(n) => l.get(n).map_or(Val::Nul, Val::du_champ),
             E::Non(x) => Val::Bool(!x.vrai(l)),
             E::Neg(x) => match x.calc(l).nombre() {
-                Some(n) => Val::Num(Nb { v: -n.v, txt: None, ..n }),
+                Some(n) => Val::Num(Nb {
+                    v: -n.v,
+                    txt: None,
+                    ..n
+                }),
                 None => Val::Nul,
             },
             E::Dans(x, liste) => {
                 let v = x.calc(l);
-                Val::Bool(liste.iter().any(|y| cmp("==", &v, &y.calc(l)) == Some(true)))
+                Val::Bool(
+                    liste
+                        .iter()
+                        .any(|y| cmp("==", &v, &y.calc(l)) == Some(true)),
+                )
             }
             E::Bin("AND", a, b) => Val::Bool(a.vrai(l) && b.vrai(l)),
             E::Bin("OR", a, b) => Val::Bool(a.vrai(l) || b.vrai(l)),
@@ -512,11 +577,16 @@ fn arith(o: &str, a: Val, b: Val) -> Val {
 /// Compare deux valeurs ; `None` si l'une est nulle ou d'un autre type.
 fn cmp(o: &str, a: &Val, b: &Val) -> Option<bool> {
     if let Val::Mv(l) = a {
-        let egal = l.iter().any(|x| cmp("==", &Val::txt(x).du_champ(), b) == Some(true));
+        let egal = l
+            .iter()
+            .any(|x| cmp("==", &Val::txt(x).du_champ(), b) == Some(true));
         return match o {
             "==" => Some(egal),
             "!=" => Some(!egal),
-            _ => Some(l.iter().any(|x| cmp(o, &Val::txt(x).du_champ(), b) == Some(true))),
+            _ => Some(
+                l.iter()
+                    .any(|x| cmp(o, &Val::txt(x).du_champ(), b) == Some(true)),
+            ),
         };
     }
     if matches!(b, Val::Mv(_)) {
@@ -564,7 +634,8 @@ fn like(texte: &str, motif: &str) -> bool {
 
 pub fn cidr(bloc: &str, ip: &str) -> Option<bool> {
     let (reseau, bits) = bloc.split_once('/')?;
-    let (r, i): (std::net::IpAddr, std::net::IpAddr) = (reseau.trim().parse().ok()?, ip.trim().parse().ok()?);
+    let (r, i): (std::net::IpAddr, std::net::IpAddr) =
+        (reseau.trim().parse().ok()?, ip.trim().parse().ok()?);
     let bits: u32 = bits.trim().parse().ok()?;
     let nombre = |a: std::net::IpAddr| match a {
         std::net::IpAddr::V4(a) => (u128::from(u32::from(a)) << 96, 32),
@@ -579,7 +650,7 @@ pub fn cidr(bloc: &str, ip: &str) -> Option<bool> {
 
 fn milliers(v: f64) -> String {
     let s = court(arrondir(v.abs(), 2));
-    let (ent, frac) = s.split_once('.').map_or((s.as_str(), ""), |p| p);
+    let (ent, frac) = s.split_once('.').unwrap_or((s.as_str(), ""));
     let mut out = String::new();
     for (i, c) in ent.chars().enumerate() {
         if i > 0 && (ent.len() - i) % 3 == 0 {
@@ -590,7 +661,11 @@ fn milliers(v: f64) -> String {
     if !frac.is_empty() {
         out += &format!(".{frac}");
     }
-    if v < 0.0 { format!("-{out}") } else { out }
+    if v < 0.0 {
+        format!("-{out}")
+    } else {
+        out
+    }
 }
 
 fn duree(v: f64) -> String {
@@ -609,7 +684,9 @@ fn json_de(v: &Val) -> J {
         Val::Nul => J::Nul,
         Val::Bool(b) => J::Bool(*b),
         Val::Num(n) => J::Num(n.texte()),
-        Val::Txt(s) => J::lire(s).filter(|j| matches!(j, J::Obj(_) | J::Tab(_))).unwrap_or_else(|| J::Txt(s.clone())),
+        Val::Txt(s) => J::lire(s)
+            .filter(|j| matches!(j, J::Obj(_) | J::Tab(_)))
+            .unwrap_or_else(|| J::Txt(s.clone())),
         Val::Mv(l) => J::Tab(l.iter().map(|s| J::Txt(s.clone())).collect()),
     }
 }
@@ -653,7 +730,11 @@ fn printf(format: &str, args: &[Val]) -> Option<String> {
             n.parse().ok()
         };
         let largeur = taille(&mut it).unwrap_or(0);
-        let precision = if it.next_if_eq(&'.').is_some() { Some(taille(&mut it).unwrap_or(0)) } else { None };
+        let precision = if it.next_if_eq(&'.').is_some() {
+            Some(taille(&mut it).unwrap_or(0))
+        } else {
+            None
+        };
         while it.next_if(|c| "hlLqjzt".contains(*c)).is_some() {}
         let conv = it.next()?;
         let v = a.next().cloned().unwrap_or(Val::Nul);
@@ -666,18 +747,34 @@ fn printf(format: &str, args: &[Val]) -> Option<String> {
                 let (m, x) = s.split_once('e')?;
                 let x: i32 = x.parse().ok()?;
                 let s = format!("{m}e{}{:02}", if x < 0 { '-' } else { '+' }, x.abs());
-                if conv == 'E' { s.to_uppercase() } else { s }
+                if conv == 'E' {
+                    s.to_uppercase()
+                } else {
+                    s
+                }
             }
             'g' | 'G' => {
                 let n = n?;
                 let p = precision.unwrap_or(6).max(1) as i32;
                 court(Nb::significatif(n, Some(p)).texte().parse().unwrap_or(n))
             }
-            'x' => format!("{}{:x}", if drapeaux.contains('#') { "0x" } else { "" }, n? as i64),
-            'X' => format!("{}{:X}", if drapeaux.contains('#') { "0X" } else { "" }, n? as i64),
+            'x' => format!(
+                "{}{:x}",
+                if drapeaux.contains('#') { "0x" } else { "" },
+                n? as i64
+            ),
+            'X' => format!(
+                "{}{:X}",
+                if drapeaux.contains('#') { "0X" } else { "" },
+                n? as i64
+            ),
             'o' => format!("{:o}", n? as i64),
             'c' => v.texte().chars().take(1).collect(),
-            's' | 'z' => v.texte().chars().take(precision.unwrap_or(usize::MAX)).collect(),
+            's' | 'z' => v
+                .texte()
+                .chars()
+                .take(precision.unwrap_or(usize::MAX))
+                .collect(),
             _ => return None,
         };
         let nombre = !"csz".contains(conv);
@@ -710,16 +807,25 @@ fn completer(m: &[u8], gros: bool) -> Vec<u8> {
     while v.len() % 64 != 56 {
         v.push(0);
     }
-    v.extend(if gros { bits.to_be_bytes() } else { bits.to_le_bytes() });
+    v.extend(if gros {
+        bits.to_be_bytes()
+    } else {
+        bits.to_le_bytes()
+    });
     v
 }
 
 fn md5(m: &[u8]) -> String {
     const R: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
-    let k: Vec<u32> = (0..64).map(|i| ((f64::from(i) + 1.0).sin().abs() * 4294967296.0) as u32).collect();
+    let k: Vec<u32> = (0..64)
+        .map(|i| ((f64::from(i) + 1.0).sin().abs() * 4294967296.0) as u32)
+        .collect();
     let mut h = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
     for bloc in completer(m, false).chunks(64) {
-        let w: Vec<u32> = bloc.chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let w: Vec<u32> = bloc
+            .chunks(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
         let [mut a, mut b, mut c, mut d] = h;
         for i in 0..64 {
             let (f, g) = match i / 16 {
@@ -740,9 +846,18 @@ fn md5(m: &[u8]) -> String {
 }
 
 fn sha1(m: &[u8]) -> String {
-    let mut h = [0x67452301u32, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+    let mut h = [
+        0x67452301u32,
+        0xEFCDAB89,
+        0x98BADCFE,
+        0x10325476,
+        0xC3D2E1F0,
+    ];
     for bloc in completer(m, true).chunks(64) {
-        let mut w: Vec<u32> = bloc.chunks(4).map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let mut w: Vec<u32> = bloc
+            .chunks(4)
+            .map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
         for i in 16..80 {
             w.push((w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1));
         }
@@ -754,7 +869,12 @@ fn sha1(m: &[u8]) -> String {
                 2 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
                 _ => (b ^ c ^ d, 0xCA62C1D6u32),
             };
-            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*x);
+            let t = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(*x);
             (e, d, c, b, a) = (d, c, b.rotate_left(30), a, t);
         }
         for (x, y) in h.iter_mut().zip([a, b, c, d, e]) {
@@ -783,12 +903,24 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
     match f {
         "if" => return args[if args[0].vrai(l) { 1 } else { 2 }].calc(l),
         "case" => {
-            return args.chunks(2).find(|p| p[0].vrai(l)).map_or(Val::Nul, |p| p[1].calc(l));
+            return args
+                .chunks(2)
+                .find(|p| p[0].vrai(l))
+                .map_or(Val::Nul, |p| p[1].calc(l));
         }
         "validate" => {
-            return args.chunks(2).find(|p| !p[0].vrai(l)).map_or(Val::Nul, |p| p[1].calc(l));
+            return args
+                .chunks(2)
+                .find(|p| !p[0].vrai(l))
+                .map_or(Val::Nul, |p| p[1].calc(l));
         }
-        "coalesce" => return args.iter().map(|a| a.calc(l)).find(|v| !v.est_nul()).unwrap_or(Val::Nul),
+        "coalesce" => {
+            return args
+                .iter()
+                .map(|a| a.calc(l))
+                .find(|v| !v.est_nul())
+                .unwrap_or(Val::Nul)
+        }
         "searchmatch" => {
             if !l.contains_key("_raw") {
                 return Val::Bool(true);
@@ -801,9 +933,17 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
             let mut noms = Vec::new();
             args[0].champs(&mut noms);
             let Some(nom) = noms.first() else {
-                return if f == "mvmap" { corps.calc(l) } else { Val::Nul };
+                return if f == "mvmap" {
+                    corps.calc(l)
+                } else {
+                    Val::Nul
+                };
             };
-            let source = if f == "mvmap" { args[0].calc(l) } else { l.get(nom).cloned().unwrap_or(Val::Nul) };
+            let source = if f == "mvmap" {
+                args[0].calc(l)
+            } else {
+                l.get(nom).cloned().unwrap_or(Val::Nul)
+            };
             let mut ligne = l.clone();
             let mut out = Vec::new();
             for v in source.valeurs() {
@@ -830,14 +970,25 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
     let entier = |g: &dyn Fn(f64) -> f64| n(0).map_or(Val::Nul, |x| Val::nb(g(x)));
     let bits = |g: &dyn Fn(u64, u64) -> u64| {
         let l: Option<Vec<u64>> = v.iter().map(|x| x.f64().map(|x| x as u64)).collect();
-        l.and_then(|l| l.into_iter().reduce(g)).map_or(Val::Nul, |x| Val::nb((x & ((1 << 53) - 1)) as f64))
+        l.and_then(|l| l.into_iter().reduce(g))
+            .map_or(Val::Nul, |x| Val::nb((x & ((1 << 53) - 1)) as f64))
     };
-    let hache = |g: &dyn Fn(&[u8]) -> String| if a.est_nul() { Val::Nul } else { Val::Txt(g(a.texte().as_bytes())) };
+    let hache = |g: &dyn Fn(&[u8]) -> String| {
+        if a.est_nul() {
+            Val::Nul
+        } else {
+            Val::Txt(g(a.texte().as_bytes()))
+        }
+    };
     let modif_json = |ajouter: bool, etendre: bool| {
-        let Some(mut j) = J::lire(&a.texte()) else { return Val::Nul };
+        let Some(mut j) = J::lire(&a.texte()) else {
+            return Val::Nul;
+        };
         for p in v[1..].chunks(2) {
             match json_de(&p[1]) {
-                J::Tab(l) if etendre => l.into_iter().for_each(|x| j.affecter(&p[0].texte(), x, true)),
+                J::Tab(l) if etendre => l
+                    .into_iter()
+                    .for_each(|x| j.affecter(&p[0].texte(), x, true)),
                 x => j.affecter(&p[0].texte(), x, ajouter),
             }
         }
@@ -849,7 +1000,10 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
         "false" => Val::Bool(false),
         "null" => Val::Nul,
         "now" => Val::nb(temps::maintenant()),
-        "time" => Val::Num(Nb::avec(chrono::Utc::now().timestamp_micros() as f64 / 1e6, 6)),
+        "time" => Val::Num(Nb::avec(
+            chrono::Utc::now().timestamp_micros() as f64 / 1e6,
+            6,
+        )),
         "random" => Val::nb(aleatoire()),
         "pi" => Val::Num(Nb::avec(PI_DE_SPLUNK, 11)),
         "isnull" => Val::Bool(a.est_nul()),
@@ -871,7 +1025,13 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
             Val::Num(_) => "Number",
             Val::Mv(_) => "Multivalue",
         }),
-        "abs" => a.nombre().map_or(Val::Nul, |x| Val::Num(Nb { v: x.v.abs(), txt: None, ..x })),
+        "abs" => a.nombre().map_or(Val::Nul, |x| {
+            Val::Num(Nb {
+                v: x.v.abs(),
+                txt: None,
+                ..x
+            })
+        }),
         "ceil" | "ceiling" => entier(&f64::ceil),
         "floor" => entier(&f64::floor),
         "round" => match (a.nombre(), n(1).unwrap_or(0.0) as i32) {
@@ -880,7 +1040,10 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
             _ => Val::Nul,
         },
         "exact" => match a {
-            Val::Num(x) => Val::Num(Nb { dec: None, ..x.clone() }),
+            Val::Num(x) => Val::Num(Nb {
+                dec: None,
+                ..x.clone()
+            }),
             _ => Val::Nul,
         },
         "sigfig" => a.nombre().map_or(Val::Nul, |x| {
@@ -934,7 +1097,9 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
         "bit_xor" => bits(&|a, b| a ^ b),
         "bit_shift_left" => bits(&|a, b| a.checked_shl(b as u32).unwrap_or(0)),
         "bit_shift_right" => bits(&|a, b| a.checked_shr(b as u32).unwrap_or(0)),
-        "bit_not" => n(0).map_or(Val::Nul, |x| Val::nb((!(x as u64) & ((1 << 53) - 1)) as f64)),
+        "bit_not" => n(0).map_or(Val::Nul, |x| {
+            Val::nb((!(x as u64) & ((1 << 53) - 1)) as f64)
+        }),
         "max" | "min" => {
             let mut liste: Vec<Val> = Vec::new();
             for x in &v {
@@ -951,12 +1116,21 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
                 (_, Val::Num(_)) => std::cmp::Ordering::Greater,
                 _ => x.texte().cmp(&y.texte()),
             });
-            if f == "max" { liste.pop() } else { liste.into_iter().next() }.unwrap_or(Val::Nul)
+            if f == "max" {
+                liste.pop()
+            } else {
+                liste.into_iter().next()
+            }
+            .unwrap_or(Val::Nul)
         }
         "sum" | "avg" => {
             let l: Vec<f64> = v.iter().filter_map(Val::f64).collect();
             let s: f64 = l.iter().sum();
-            if l.is_empty() { Val::Nul } else { Val::nb(if f == "sum" { s } else { s / l.len() as f64 }) }
+            if l.is_empty() {
+                Val::Nul
+            } else {
+                Val::nb(if f == "sum" { s } else { s / l.len() as f64 })
+            }
         }
         "len" => match a {
             Val::Nul | Val::Mv(_) => Val::Nul,
@@ -969,7 +1143,11 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
             let mut out = Vec::new();
             let mut i = 0;
             while i < b.len() {
-                match (b[i], s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())) {
+                match (
+                    b[i],
+                    s.get(i + 1..i + 3)
+                        .and_then(|h| u8::from_str_radix(h, 16).ok()),
+                ) {
                     (b'%', Some(c)) => {
                         out.push(c);
                         i += 2;
@@ -984,8 +1162,17 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
         "trim" | "ltrim" | "rtrim" => {
             let jeu: Vec<char> = v.get(1).map_or(" \t".into(), Val::texte).chars().collect();
             texte_ou_nul(a.clone(), |s| {
-                let s = if f == "rtrim" { s } else { s.trim_start_matches(&jeu[..]) };
-                if f == "ltrim" { s } else { s.trim_end_matches(&jeu[..]) }.to_string()
+                let s = if f == "rtrim" {
+                    s
+                } else {
+                    s.trim_start_matches(&jeu[..])
+                };
+                if f == "ltrim" {
+                    s
+                } else {
+                    s.trim_end_matches(&jeu[..])
+                }
+                .to_string()
             })
         }
         "substr" => match (a, n(1)) {
@@ -993,7 +1180,11 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
             (_, Some(_)) if n(2).is_some_and(|x| x.fract() != 0.0) => Val::Nul,
             (a, Some(d)) => {
                 let c: Vec<char> = a.texte().chars().collect();
-                let d = if d < 0.0 { (c.len() as f64 + d).max(0.0) } else { (d - 1.0).max(0.0) } as usize;
+                let d = if d < 0.0 {
+                    (c.len() as f64 + d).max(0.0)
+                } else {
+                    (d - 1.0).max(0.0)
+                } as usize;
                 let long = n(2).map_or(usize::MAX, |x| x.max(0.0) as usize);
                 Val::Txt(c.into_iter().skip(d).take(long).collect())
             }
@@ -1010,9 +1201,19 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
             Err(_) => Val::Bool(false),
         },
         "like" => Val::Bool(a.valeurs().iter().any(|s| like(s, &v[1].texte()))),
-        "cidrmatch" => Val::Bool(v[1].valeurs().iter().any(|ip| cidr(&a.texte(), ip) == Some(true))),
+        "cidrmatch" => Val::Bool(
+            v[1].valeurs()
+                .iter()
+                .any(|ip| cidr(&a.texte(), ip) == Some(true)),
+        ),
         "in" => Val::Bool(v[1..].iter().any(|x| cmp("==", a, x) == Some(true))),
-        "nullif" => if cmp("==", a, &v[1]) == Some(true) { Val::Nul } else { a.clone() },
+        "nullif" => {
+            if cmp("==", a, &v[1]) == Some(true) {
+                Val::Nul
+            } else {
+                a.clone()
+            }
+        }
         "tostring" => match (a, v.get(1).map(|x| x.texte())) {
             (Val::Nul, _) => Val::txt("Null"),
             (a, Some(m)) => match (a.f64(), m.as_str()) {
@@ -1026,15 +1227,23 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
         },
         "tonumber" => match n(1).unwrap_or(10.0) as u32 {
             // `09` devient `9`, `1.50` garde ses decimales.
-            10 => a.nombre().map_or(Val::Nul, |x| Val::Num(if x.dec.is_none() { Nb::exact(x.v) } else { x })),
+            10 => a.nombre().map_or(Val::Nul, |x| {
+                Val::Num(if x.dec.is_none() { Nb::exact(x.v) } else { x })
+            }),
             b @ 2..=36 => {
                 let t = a.texte();
-                let t = if b == 16 { t.trim_start_matches("0x").trim_start_matches("0X") } else { &t };
+                let t = if b == 16 {
+                    t.trim_start_matches("0x").trim_start_matches("0X")
+                } else {
+                    &t
+                };
                 i64::from_str_radix(t, b).map_or(Val::Nul, |x| Val::nb(x as f64))
             }
             _ => Val::Nul,
         },
-        "strftime" => n(0).and_then(|t| temps::strftime(t, &v[1].texte())).map_or(Val::Nul, Val::Txt),
+        "strftime" => n(0)
+            .and_then(|t| temps::strftime(t, &v[1].texte()))
+            .map_or(Val::Nul, Val::Txt),
         "strptime" => temps::strptime(&a.texte(), &v[1].texte())
             .filter(|_| !a.est_nul())
             .map_or(Val::Nul, |t| Val::Num(Nb::avec(t, 6))),
@@ -1057,21 +1266,43 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
                 s.split(&d).map(String::from).collect()
             })
         }
-        "mvcount" => if a.est_nul() { Val::Nul } else { Val::nb(a.valeurs().len() as f64) },
+        "mvcount" => {
+            if a.est_nul() {
+                Val::Nul
+            } else {
+                Val::nb(a.valeurs().len() as f64)
+            }
+        }
         "mvappend" => Val::liste(v.iter().flat_map(Val::valeurs).collect()),
         "mvindex" => {
             let l = a.valeurs();
             let abs = |i: f64| if i < 0.0 { l.len() as f64 + i } else { i };
-            let Some(d) = n(1).map(abs) else { return Val::Nul };
-            let fin = if args.len() > 2 { n(2).map(abs) } else { Some(d) };
+            let Some(d) = n(1).map(abs) else {
+                return Val::Nul;
+            };
+            let fin = if args.len() > 2 {
+                n(2).map(abs)
+            } else {
+                Some(d)
+            };
             match fin {
-                Some(e) if d >= 0.0 && e >= d => {
-                    Val::liste(l.iter().skip(d as usize).take((e - d) as usize + 1).cloned().collect())
-                }
+                Some(e) if d >= 0.0 && e >= d => Val::liste(
+                    l.iter()
+                        .skip(d as usize)
+                        .take((e - d) as usize + 1)
+                        .cloned()
+                        .collect(),
+                ),
                 _ => Val::Nul,
             }
         }
-        "mvjoin" => if a.est_nul() { Val::Nul } else { Val::Txt(a.valeurs().join(&v[1].texte())) },
+        "mvjoin" => {
+            if a.est_nul() {
+                Val::Nul
+            } else {
+                Val::Txt(a.valeurs().join(&v[1].texte()))
+            }
+        }
         "mvsort" => {
             let mut l = a.valeurs();
             l.sort();
@@ -1079,21 +1310,35 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
         }
         "mvdedup" => {
             let mut vus = std::collections::HashSet::new();
-            Val::liste(a.valeurs().into_iter().filter(|x| vus.insert(x.clone())).collect())
+            Val::liste(
+                a.valeurs()
+                    .into_iter()
+                    .filter(|x| vus.insert(x.clone()))
+                    .collect(),
+            )
         }
         "mvfind" => regex(&v[1].texte())
             .ok()
-            .and_then(|re| a.valeurs().iter().position(|s| re.is_match(s).unwrap_or(false)))
+            .and_then(|re| {
+                a.valeurs()
+                    .iter()
+                    .position(|s| re.is_match(s).unwrap_or(false))
+            })
             .map_or(Val::Nul, |i| Val::nb(i as f64)),
         "mvrange" => {
             let pas = match v.get(2) {
                 None => 1.0,
-                Some(p) => match p.f64().or_else(|| temps::Pas::lire(&p.texte()).map(|p| p.secondes())) {
+                Some(p) => match p
+                    .f64()
+                    .or_else(|| temps::Pas::lire(&p.texte()).map(|p| p.secondes()))
+                {
                     Some(p) if p != 0.0 => p,
                     _ => return Val::Nul,
                 },
             };
-            let (Some(mut x), Some(fin)) = (n(0), n(1)) else { return Val::Nul };
+            let (Some(mut x), Some(fin)) = (n(0), n(1)) else {
+                return Val::Nul;
+            };
             let mut l = Vec::new();
             while (pas > 0.0 && x < fin || pas < 0.0 && x > fin) && l.len() < 100_000 {
                 l.push(court(x));
@@ -1103,7 +1348,13 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
         }
         "mvzip" => {
             let d = v.get(2).map_or(",".into(), Val::texte);
-            Val::liste(a.valeurs().iter().zip(v[1].valeurs()).map(|(x, y)| format!("{x}{d}{y}")).collect())
+            Val::liste(
+                a.valeurs()
+                    .iter()
+                    .zip(v[1].valeurs())
+                    .map(|(x, y)| format!("{x}{d}{y}"))
+                    .collect(),
+            )
         }
         "mv_to_json_array" => {
             let typer = v.get(1).is_some_and(|x| *x == Val::Bool(true));
@@ -1120,16 +1371,27 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
         },
         "json_valid" => Val::Bool(J::lire(&a.texte()).is_some()),
         "json_keys" => match J::lire(&a.texte()) {
-            Some(J::Obj(o)) => Val::Txt(J::Tab(o.into_iter().map(|(k, _)| J::Txt(k)).collect()).ecrire()),
+            Some(J::Obj(o)) => {
+                Val::Txt(J::Tab(o.into_iter().map(|(k, _)| J::Txt(k)).collect()).ecrire())
+            }
             _ => Val::Nul,
         },
-        "json_object" => Val::Txt(J::Obj(v.chunks(2).map(|p| (p[0].texte(), json_de(&p[1]))).collect()).ecrire()),
+        "json_object" => Val::Txt(
+            J::Obj(
+                v.chunks(2)
+                    .map(|p| (p[0].texte(), json_de(&p[1])))
+                    .collect(),
+            )
+            .ecrire(),
+        ),
         "json_array" => Val::Txt(J::Tab(v.iter().map(json_de).collect()).ecrire()),
         "json_set" => modif_json(false, false),
         "json_append" => modif_json(true, false),
         "json_extend" => modif_json(true, true),
         "json_extract" | "json_extract_exact" => {
-            let Some(j) = J::lire(&a.texte()) else { return Val::Nul };
+            let Some(j) = J::lire(&a.texte()) else {
+                return Val::Nul;
+            };
             if v.len() < 2 {
                 return val_de(&j);
             }
@@ -1154,7 +1416,11 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
             let (doc, chemin) = (a.texte(), v[1].texte());
             Val::liste(match J::lire(&doc) {
                 Some(j) => j.chemin(&chemin).iter().map(|j| j.texte()).collect(),
-                None => super::json::xml(&doc).into_iter().filter(|(c, _)| *c == chemin).map(|p| p.1).collect(),
+                None => super::json::xml(&doc)
+                    .into_iter()
+                    .filter(|(c, _)| *c == chemin)
+                    .map(|p| p.1)
+                    .collect(),
             })
         }
         "commands" => {

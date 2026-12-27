@@ -371,7 +371,7 @@ mod tests {
         let reponses = reponses(
             &engine,
             &[
-                r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"urbex_search","arguments":{"query":"stats"}}}"#,
+                r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"urbex_search","arguments":{"query":"| crosstab a b"}}}"#,
             ],
         );
         let resultat = resultat(&reponses[0]);

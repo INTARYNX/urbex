@@ -13,7 +13,11 @@ pub enum J {
 
 impl J {
     pub fn lire(s: &str) -> Option<J> {
-        let mut l = Lecteur { s: s.as_bytes(), src: s, i: 0 };
+        let mut l = Lecteur {
+            s: s.as_bytes(),
+            src: s,
+            i: 0,
+        };
         let v = l.valeur(0)?;
         l.blancs();
         (l.i == s.len()).then_some(v)
@@ -26,10 +30,16 @@ impl J {
             J::Bool(b) => b.to_string(),
             J::Num(n) => n.clone(),
             J::Txt(s) => q(s),
-            J::Tab(l) => format!("[{}]", l.iter().map(J::ecrire).collect::<Vec<_>>().join(",")),
+            J::Tab(l) => format!(
+                "[{}]",
+                l.iter().map(J::ecrire).collect::<Vec<_>>().join(",")
+            ),
             J::Obj(o) => format!(
                 "{{{}}}",
-                o.iter().map(|(k, v)| format!("{}:{}", q(k), v.ecrire())).collect::<Vec<_>>().join(",")
+                o.iter()
+                    .map(|(k, v)| format!("{}:{}", q(k), v.ecrire()))
+                    .collect::<Vec<_>>()
+                    .join(",")
             ),
         }
     }
@@ -49,9 +59,11 @@ impl J {
             noeuds = noeuds
                 .into_iter()
                 .flat_map(|n| match (&etape, n) {
-                    (Etape::Cle(k), J::Obj(o)) => {
-                        o.iter().filter(|(c, _)| c == k).map(|(_, v)| v).collect::<Vec<_>>()
-                    }
+                    (Etape::Cle(k), J::Obj(o)) => o
+                        .iter()
+                        .filter(|(c, _)| c == k)
+                        .map(|(_, v)| v)
+                        .collect::<Vec<_>>(),
                     (Etape::Tous, J::Tab(l)) => l.iter().collect(),
                     (Etape::Rang(i), J::Tab(l)) => l.get(*i).into_iter().collect(),
                     _ => Vec::new(),
@@ -91,7 +103,11 @@ impl J {
             match v {
                 J::Obj(o) => {
                     for (k, v) in o {
-                        let n = if nom.is_empty() { k.clone() } else { format!("{nom}.{k}") };
+                        let n = if nom.is_empty() {
+                            k.clone()
+                        } else {
+                            format!("{nom}.{k}")
+                        };
                         aller(v, n, out);
                     }
                 }
@@ -202,7 +218,11 @@ impl Lecteur<'_> {
             }
             _ => {
                 let debut = self.i;
-                while self.s.get(self.i).is_some_and(|c| c.is_ascii_alphanumeric() || b"+-.".contains(c)) {
+                while self
+                    .s
+                    .get(self.i)
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || b"+-.".contains(c))
+                {
                     self.i += 1;
                 }
                 match &self.src[debut..self.i] {
@@ -222,7 +242,11 @@ pub fn xml(s: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut pile: Vec<String> = Vec::new();
     let decode = |t: &str| {
-        t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+        t.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&")
     };
     let attribut = regex::Regex::new(r#"([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap();
     let mut r = s;

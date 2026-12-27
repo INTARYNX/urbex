@@ -1,9 +1,4 @@
-//! Moteur SPL cale sur le comportement observe de Splunk.
-//!
-//! Il sert l'API compatible Splunk (recherche v2, recherches planifiees).
-//! Le moteur `spl`, qui a son propre dialecte, reste celui des routes
-//! historiques et des commandes propres a urbex : `prise_en_charge` dit
-//! lequel choisir. Le corpus `compat/` compare les reponses a celles d'un
+//! Moteur SPL, cale sur le comportement observe de Splunk. Le corpus `compat/` compare les reponses a celles d'un
 //! vrai Splunk.
 
 mod agregats;
@@ -15,13 +10,13 @@ mod recherche;
 mod temps;
 mod valeur;
 
+use crate::backend::{Backend, SearchRequest};
 use crate::event::{Event, FieldValue};
-use crate::spl::{Backend, SearchRequest};
 use anyhow::{bail, Result};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
-pub use valeur::{Ligne, Val};
 use valeur::Nb;
+pub use valeur::{Ligne, Val};
 
 /// Lignes en cours de traitement et ordre de leurs colonnes.
 #[derive(Debug, Clone, Default)]
@@ -51,7 +46,10 @@ pub struct Resultat {
 impl Resultat {
     /// Une ligne en objet JSON, sans ses champs nuls.
     pub fn objet(&self, l: &Ligne) -> serde_json::Value {
-        l.keys().map(|c| (c.clone(), self.json(l, c))).collect::<serde_json::Map<_, _>>().into()
+        l.keys()
+            .map(|c| (c.clone(), self.json(l, c)))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
     }
 
     /// Valeur affichee : `_time` est une date ISO 8601.
@@ -63,6 +61,9 @@ impl Resultat {
         }
     }
 }
+
+/// Nombre maximal d'evenements lus par une recherche.
+pub const MAX_EVENEMENTS: usize = 500_000;
 
 /// Bornes et limites d'une recherche.
 #[derive(Debug, Clone, Copy)]
@@ -100,28 +101,28 @@ pub(crate) struct Moteur<'a> {
 }
 
 const TRANSFORMANTES: &[&str] = &[
-    "stats", "chart", "timechart", "top", "rare", "table", "tstats", "metadata", "eventcount", "transpose",
-    "xyseries", "untable", "contingency", "fieldsummary", "makeresults", "gentimes", "format", "return", "addcoltotals",
-    "correlate", "inputlookup",
+    "stats",
+    "chart",
+    "timechart",
+    "top",
+    "rare",
+    "table",
+    "tstats",
+    "metadata",
+    "eventcount",
+    "transpose",
+    "xyseries",
+    "untable",
+    "contingency",
+    "fieldsummary",
+    "makeresults",
+    "gentimes",
+    "format",
+    "return",
+    "addcoltotals",
+    "correlate",
+    "inputlookup",
 ];
-
-/// Vrai si toutes les commandes sont connues de ce moteur, ou si aucun autre
-/// ne les connait (l'erreur doit alors venir d'ici).
-pub fn prise_en_charge(requete: &str) -> bool {
-    const PROPRES: &[&str] = &["datamodel", "crosstab"];
-    let debut = requete.trim_start().to_lowercase();
-    if debut.starts_with("select ") {
-        return false;
-    }
-    match decouper(requete) {
-        Ok(c) => c.iter().all(|(nom, args)| {
-            !PROPRES.contains(&nom.as_str())
-                && !(nom == "tstats" && args.to_lowercase().contains("datamodel"))
-                && crochets(args).iter().all(|(a, b)| prise_en_charge(&args[a + 1..*b]))
-        }),
-        Err(_) => true,
-    }
-}
 
 /// Vrai si la recherche produit un tableau.
 pub fn est_transformante(requete: &str) -> bool {
@@ -137,7 +138,10 @@ pub fn verifier(requete: &str) -> Result<()> {
         let libre = crochets(&args).is_empty();
         match nom.as_str() {
             "search" if libre => drop(recherche::analyser(&args)?),
-            "where" if libre && !args.is_empty() => drop(expr::analyser(&args).map_err(|e| anyhow::anyhow!("Error in 'where' command: {e}"))?),
+            "where" if libre && !args.is_empty() => drop(
+                expr::analyser(&args)
+                    .map_err(|e| anyhow::anyhow!("Error in 'where' command: {e}"))?,
+            ),
             "eval" if libre => drop(commandes::affectations(&args)?),
             _ => {}
         }
@@ -146,9 +150,20 @@ pub fn verifier(requete: &str) -> Result<()> {
 }
 
 /// Execute une recherche complete.
-pub fn executer(backend: &dyn Backend, requete: &str, periode: Periode, limite: usize) -> Result<Resultat> {
+pub fn executer(
+    backend: &dyn Backend,
+    requete: &str,
+    periode: Periode,
+    limite: usize,
+) -> Result<Resultat> {
     let bilan = Bilan::default();
-    let mut m = Moteur { backend, bilan: &bilan, periode, limite, niveau: 0 };
+    let mut m = Moteur {
+        backend,
+        bilan: &bilan,
+        periode,
+        limite,
+        niveau: 0,
+    };
     let tab = m.pipeline(requete, None)?;
     let mut r = finir(tab);
     r.transformante = est_transformante(requete);
@@ -171,12 +186,19 @@ fn finir(tab: Tab) -> Resultat {
     if presents.is_empty() {
         return Resultat::default();
     }
-    let mut autres: Vec<String> =
-        presents.into_iter().filter(|c| !tab.cols.contains(c)).cloned().collect();
+    let mut autres: Vec<String> = presents
+        .into_iter()
+        .filter(|c| !tab.cols.contains(c))
+        .cloned()
+        .collect();
     autres.sort();
     let mut champs = tab.cols;
     champs.extend(autres);
-    Resultat { champs, lignes, ..Default::default() }
+    Resultat {
+        champs,
+        lignes,
+        ..Default::default()
+    }
 }
 
 impl Tab {
@@ -198,7 +220,11 @@ impl Tab {
     }
 
     fn de(cols: Vec<String>, lignes: Vec<Ligne>) -> Tab {
-        Tab { cols, lignes, ..Default::default() }
+        Tab {
+            cols,
+            lignes,
+            ..Default::default()
+        }
     }
 }
 
@@ -218,7 +244,10 @@ impl Moteur<'_> {
 
     /// Execute une sous-recherche, sur sa propre periode.
     fn sous(&self, requete: &str) -> Result<Tab> {
-        let mut m = Moteur { niveau: self.niveau + 1, ..*self };
+        let mut m = Moteur {
+            niveau: self.niveau + 1,
+            ..*self
+        };
         m.pipeline(requete, None)
     }
 
@@ -229,7 +258,11 @@ impl Moteur<'_> {
         for (a, b) in crochets(args) {
             out += &args[i..a];
             let tab = self.sous(&args[a + 1..b])?;
-            let direct = tab.lignes.first().and_then(|l| l.get("search")).filter(|_| tab.lignes.len() == 1);
+            let direct = tab
+                .lignes
+                .first()
+                .and_then(|l| l.get("search"))
+                .filter(|_| tab.lignes.len() == 1);
             out += &match direct {
                 Some(v) => v.texte(),
                 None => commandes::formater(&tab, &commandes::Format::default()),
@@ -248,7 +281,10 @@ impl Moteur<'_> {
         self.periode.earliest = r.earliest.or(self.periode.earliest);
         self.periode.latest = r.latest.or(self.periode.latest);
         let lignes = self.lire(&r)?;
-        Ok(Tab { lignes, ..Default::default() })
+        Ok(Tab {
+            lignes,
+            ..Default::default()
+        })
     }
 
     fn lire(&self, r: &recherche::Recherche) -> Result<Vec<Ligne>> {
@@ -288,7 +324,10 @@ pub(crate) fn evenement(l: &Ligne) -> Event {
         v => FieldValue::Str(v.texte()),
     };
     Event {
-        time: l.get("_time").and_then(Val::f64).map_or(0, |t| (t * 1000.0).round() as i64),
+        time: l
+            .get("_time")
+            .and_then(Val::f64)
+            .map_or(0, |t| (t * 1000.0).round() as i64),
         index: texte("index"),
         host: texte("host"),
         source: texte("source"),
@@ -320,8 +359,18 @@ pub fn ligne(e: &Event) -> Ligne {
         l.insert(k, v);
     }
     let t = e.time as f64 / 1000.0;
-    let dec = [(1000, 0), (100, 1), (10, 2)].iter().find(|(p, _)| e.time % p == 0).map_or(3, |p| p.1);
-    l.insert("_time".into(), Val::Num(if dec == 0 { Nb::exact(t) } else { Nb::avec(t, dec) }));
+    let dec = [(1000, 0), (100, 1), (10, 2)]
+        .iter()
+        .find(|(p, _)| e.time % p == 0)
+        .map_or(3, |p| p.1);
+    l.insert(
+        "_time".into(),
+        Val::Num(if dec == 0 {
+            Nb::exact(t)
+        } else {
+            Nb::avec(t, dec)
+        }),
+    );
     for (k, v) in [
         ("_raw", &e.raw),
         ("host", &e.host),
@@ -331,7 +380,10 @@ pub fn ligne(e: &Event) -> Ligne {
     ] {
         l.insert(k.into(), Val::txt(v));
     }
-    l.insert("linecount".into(), Val::nb(e.raw.split('\n').count() as f64));
+    l.insert(
+        "linecount".into(),
+        Val::nb(e.raw.split('\n').count() as f64),
+    );
     l.insert("splunk_server".into(), Val::txt("urbex"));
     l
 }
@@ -354,7 +406,8 @@ pub(crate) fn extraire(raw: &str) -> BTreeMap<String, Val> {
 /// Rassemble les valeurs d'un meme champ.
 pub(crate) fn regrouper(l: Vec<(String, String)>) -> BTreeMap<String, Val> {
     let mut m: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    l.into_iter().for_each(|(k, v)| m.entry(k).or_default().push(v));
+    l.into_iter()
+        .for_each(|(k, v)| m.entry(k).or_default().push(v));
     m.into_iter().map(|(k, v)| (k, Val::liste(v))).collect()
 }
 
@@ -373,7 +426,12 @@ pub(crate) fn paires(raw: &str, entre: Option<&str>, egal: Option<&str>) -> Vec<
         let cle_ok = |c: char| c.is_alphanumeric() || "_.:-".contains(c);
         let debut = match entre {
             Some(_) => avant.rfind(est_fin).map_or(0, |i| i + 1),
-            None => avant.char_indices().rev().take_while(|(_, c)| cle_ok(*c)).last().map_or(i, |(i, _)| i),
+            None => avant
+                .char_indices()
+                .rev()
+                .take_while(|(_, c)| cle_ok(*c))
+                .last()
+                .map_or(i, |(i, _)| i),
         };
         let cle = avant[debut..].trim();
         let bornee = debut == 0
@@ -391,7 +449,10 @@ pub(crate) fn paires(raw: &str, entre: Option<&str>, egal: Option<&str>) -> Vec<
                     c => echap = c == '\\' && !echap,
                 }
             }
-            (q[..fin].replace("\\\"", "\""), q.get(fin + 1..).unwrap_or(""))
+            (
+                q[..fin].replace("\\\"", "\""),
+                q.get(fin + 1..).unwrap_or(""),
+            )
         } else {
             let fin = apres.find(est_fin).unwrap_or(apres.len());
             (apres[..fin].to_string(), &apres[fin..])
@@ -455,12 +516,16 @@ fn sans_commentaires(s: &str) -> Result<String> {
     let mut r = s;
     while let Some(i) = r.find("```") {
         out += &r[..i];
-        let Some(j) = r[i + 3..].find("```") else { break };
+        let Some(j) = r[i + 3..].find("```") else {
+            break;
+        };
         r = &r[i + 3 + j + 3..];
     }
     out += r;
     while let Some(i) = out.find('`') {
-        let Some(j) = out[i + 1..].find('`') else { break };
+        let Some(j) = out[i + 1..].find('`') else {
+            break;
+        };
         let macro_ = out[i + 1..i + 1 + j].to_string();
         if !macro_.starts_with("comment(") {
             bail!("Error in 'SearchParser': The search specifies a macro '{macro_}' that cannot be found.");
@@ -497,10 +562,16 @@ pub(crate) fn decouper(requete: &str) -> Result<Vec<(String, String)>> {
     }
     let mut out = Vec::new();
     for (i, s) in segments.iter().enumerate() {
-        let fin = s.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(s.len());
+        let fin = s
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(s.len());
         let nom = s[..fin].to_lowercase();
         // La premiere recherche peut omettre « search ».
-        if i == 0 && implicite && !(commandes::connue(&nom) && s[fin..].starts_with([' ', '\n', '\t']) || nom == "search") {
+        if i == 0
+            && implicite
+            && !(commandes::connue(&nom) && s[fin..].starts_with([' ', '\n', '\t'])
+                || nom == "search")
+        {
             out.push(("search".to_string(), s.to_string()));
         } else if nom.is_empty() {
             bail!("Error in 'SearchParser': Missing a search command before '|'.");
@@ -597,12 +668,16 @@ impl Options {
     }
 
     pub fn bool(&self, nom: &str, defaut: bool) -> bool {
-        self.texte(nom).map_or(defaut, |v| matches!(v.to_lowercase().as_str(), "t" | "true" | "1" | "yes"))
+        self.texte(nom).map_or(defaut, |v| {
+            matches!(v.to_lowercase().as_str(), "t" | "true" | "1" | "yes")
+        })
     }
 
     pub fn nombre(&self, nom: &str, defaut: usize) -> Result<usize> {
         match self.texte(nom) {
-            Some(v) => v.parse().map_err(|_| anyhow::anyhow!("Invalid value '{v}' for option '{nom}'.")),
+            Some(v) => v
+                .parse()
+                .map_err(|_| anyhow::anyhow!("Invalid value '{v}' for option '{nom}'.")),
             None => Ok(defaut),
         }
     }

@@ -8,8 +8,23 @@ use anyhow::{bail, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const OPTIONS: &[&str] = &[
-    "limit", "useother", "usenull", "otherstr", "nullstr", "span", "bins", "cont", "partial", "fixedrange", "sep",
-    "format", "agg", "minspan", "aligntime", "start", "end",
+    "limit",
+    "useother",
+    "usenull",
+    "otherstr",
+    "nullstr",
+    "span",
+    "bins",
+    "cont",
+    "partial",
+    "fixedrange",
+    "sep",
+    "format",
+    "agg",
+    "minspan",
+    "aligntime",
+    "start",
+    "end",
 ];
 
 /// Decoupage d'un nombre en intervalles.
@@ -24,12 +39,16 @@ impl Intervalle {
         let invalide = || anyhow::anyhow!("The value for option span ({span}) is invalid.");
         if let Some((c, b)) = span.split_once("log") {
             let coef = if c.is_empty() { 1.0 } else { c.parse()? };
-            return Ok(Intervalle::Log { coef, base: if b.is_empty() { 10.0 } else { b.parse()? } });
+            return Ok(Intervalle::Log {
+                coef,
+                base: if b.is_empty() { 10.0 } else { b.parse()? },
+            });
         }
         match Nb::lire(span) {
-            Some(n) if !temporel && n.v > 0.0 => {
-                Ok(Intervalle::Lineaire { pas: n.v, dec: n.dec.unwrap_or(0) as usize })
-            }
+            Some(n) if !temporel && n.v > 0.0 => Ok(Intervalle::Lineaire {
+                pas: n.v,
+                dec: n.dec.unwrap_or(0) as usize,
+            }),
             _ => Pas::lire(span).map(Intervalle::Temps).ok_or_else(invalide),
         }
     }
@@ -39,7 +58,11 @@ impl Intervalle {
         let min = valeurs.iter().copied().fold(f64::INFINITY, f64::min);
         let max = valeurs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let etendue = (max - min).max(0.0);
-        let mut e = if etendue > 0.0 { etendue.log10().floor() as i32 - 2 } else { 0 };
+        let mut e = if etendue > 0.0 {
+            etendue.log10().floor() as i32 - 2
+        } else {
+            0
+        };
         // `chart` veut strictement moins d'intervalles que `bins`.
         let trop = |e: i32| {
             let n = etendue / 10f64.powi(e);
@@ -48,7 +71,10 @@ impl Intervalle {
         while trop(e) {
             e += 1;
         }
-        Intervalle::Lineaire { pas: 10f64.powi(e), dec: (-e).max(0) as usize }
+        Intervalle::Lineaire {
+            pas: 10f64.powi(e),
+            dec: (-e).max(0) as usize,
+        }
     }
 
     /// Tous les intervalles entre la plus petite et la plus grande valeur.
@@ -74,7 +100,9 @@ impl Intervalle {
 
     pub fn placer(&self, v: &Val) -> Val {
         // Les bornes se calculent sur le nombre tel qu'il s'affiche.
-        let Some(x) = Nb::lire(&v.texte()).map(|n| n.v) else { return v.clone() };
+        let Some(x) = Nb::lire(&v.texte()).map(|n| n.v) else {
+            return v.clone();
+        };
         match self {
             Intervalle::Temps(p) => Val::nb(p.plancher(x)),
             Intervalle::Lineaire { pas, dec } => {
@@ -87,7 +115,13 @@ impl Intervalle {
                 }
                 let d = coef * base.powf(((x / coef).ln() / base.ln() + 1e-12).floor());
                 let f = d * base;
-                let ecrire = |x: f64| if d.fract() == 0.0 && f.fract() == 0.0 { court(x) } else { fixe(x, 6) };
+                let ecrire = |x: f64| {
+                    if d.fract() == 0.0 && f.fract() == 0.0 {
+                        court(x)
+                    } else {
+                        fixe(x, 6)
+                    }
+                };
                 Val::Txt(format!("{}-{}", ecrire(d), ecrire(f)))
             }
         }
@@ -95,7 +129,9 @@ impl Intervalle {
 }
 
 fn minimum(o: &Options) -> f64 {
-    o.texte("minspan").and_then(Pas::lire).map_or(0.0, |p| p.secondes())
+    o.texte("minspan")
+        .and_then(Pas::lire)
+        .map_or(0.0, |p| p.secondes())
 }
 
 /// Agregat, ou expression sur des agregats : `eval(sum(x)/count) as r`.
@@ -107,6 +143,9 @@ struct Mesure {
 
 impl Mesure {
     fn liste(mots: &[String]) -> Result<Vec<Mesure>> {
+        let re = regex::Regex::new(
+            r"\b(count|c|dc|distinct_count|sum|avg|mean|min|max|median|range|stdevp?|varp?|perc\d+|p\d+|first|last|earliest|latest|mode)\b(\([^()]*\))?",
+        )?;
         let mut out: Vec<Mesure> = Vec::new();
         let mut i = 0;
         while i < mots.len() {
@@ -120,23 +159,28 @@ impl Mesure {
             i += 1;
             if !m.to_lowercase().starts_with("eval(") || !m.ends_with(')') {
                 let a = Agregat::lire(m)?;
-                out.push(Mesure { nom: a.nom.clone(), aggs: vec![a], calcul: None });
+                out.push(Mesure {
+                    nom: a.nom.clone(),
+                    aggs: vec![a],
+                    calcul: None,
+                });
                 continue;
             }
             // Chaque appel d'agregat devient un champ de l'expression.
             let corps = &m[5..m.len() - 1];
-            let re = regex::Regex::new(r"\b(count|c|dc|distinct_count|sum|avg|mean|min|max|median|range|stdevp?|varp?|perc\d+|p\d+|first|last|earliest|latest|mode)\b(\([^()]*\))?")?;
             let mut aggs = Vec::new();
-            let e = re.replace_all(corps, |c: &regex::Captures| {
-                match Agregat::lire(&c[0]) {
-                    Ok(a) => {
-                        aggs.push(a);
-                        format!("'{}'", &c[0])
-                    }
-                    Err(_) => c[0].to_string(),
+            let e = re.replace_all(corps, |c: &regex::Captures| match Agregat::lire(&c[0]) {
+                Ok(a) => {
+                    aggs.push(a);
+                    format!("'{}'", &c[0])
                 }
+                Err(_) => c[0].to_string(),
             });
-            out.push(Mesure { nom: m.clone(), calcul: Some(expr::analyser(&e)?), aggs });
+            out.push(Mesure {
+                nom: m.clone(),
+                calcul: Some(expr::analyser(&e)?),
+                aggs,
+            });
         }
         Ok(out)
     }
@@ -148,10 +192,19 @@ impl Mesure {
     /// Valeur d'une case ; `None` pour une case sans evenement.
     fn valeur(&self, a: Option<&Vec<Accu>>, pas: f64) -> Val {
         let Some(a) = a.filter(|a| a.iter().any(|x| !x.vide())) else {
-            return if self.calcul.is_none() && self.aggs[0].f.compte() { Val::nb(0.0) } else { Val::Nul };
+            return if self.calcul.is_none() && self.aggs[0].f.compte() {
+                Val::nb(0.0)
+            } else {
+                Val::Nul
+            };
         };
         if let Some(e) = &self.calcul {
-            let l: Ligne = self.aggs.iter().zip(a).map(|(g, x)| (g.nom.clone(), x.resultat())).collect();
+            let l: Ligne = self
+                .aggs
+                .iter()
+                .zip(a)
+                .map(|(g, x)| (g.nom.clone(), x.resultat()))
+                .collect();
             return e.calc(&l);
         }
         match (self.aggs[0].f, a[0].resultat()) {
@@ -174,7 +227,10 @@ enum Garde {
 }
 
 fn limite(s: &str) -> Result<Garde> {
-    let nombre = |s: &str| s.parse().map_err(|_| anyhow::anyhow!("The value for option limit ({s}) is invalid."));
+    let nombre = |s: &str| {
+        s.parse()
+            .map_err(|_| anyhow::anyhow!("The value for option limit ({s}) is invalid."))
+    };
     Ok(match (s.strip_prefix("top"), s.strip_prefix("bottom")) {
         (_, Some(n)) => Garde::Bas(nombre(n)?),
         (Some(n), _) => Garde::Haut(nombre(n)?),
@@ -206,7 +262,9 @@ impl Demande {
 
     /// Series d'une ligne ; vide si elle est ecartee.
     fn series(&self, l: &Ligne) -> Vec<String> {
-        let Some(by) = &self.by else { return vec![String::new()] };
+        let Some(by) = &self.by else {
+            return vec![String::new()];
+        };
         match l.get(by).map(Val::valeurs).filter(|v| !v.is_empty()) {
             Some(v) => v,
             None if self.usenull => vec![self.nullstr.clone()],
@@ -215,7 +273,11 @@ impl Demande {
     }
 
     /// Construit le tableau : `lignes` associe chaque ligne a ses abscisses.
-    fn tableau(&self, lignes: &[(Vec<String>, &Ligne)], pas: f64) -> (Vec<String>, HashMap<String, Ligne>) {
+    fn tableau(
+        &self,
+        lignes: &[(Vec<String>, &Ligne)],
+        pas: f64,
+    ) -> (Vec<String>, HashMap<String, Ligne>) {
         type Cases = HashMap<(String, String), Vec<Vec<Accu>>>;
         let remplir = |renommer: &dyn Fn(String) -> Option<String>| {
             let mut c: Cases = HashMap::new();
@@ -236,7 +298,12 @@ impl Demande {
         };
         let mut cases = remplir(&Some);
         let null = |s: &String| self.usenull && *s == self.nullstr;
-        let mut series: Vec<String> = cases.keys().map(|k| k.1.clone()).collect::<HashSet<_>>().into_iter().collect();
+        let mut series: Vec<String> = cases
+            .keys()
+            .map(|k| k.1.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
         trier_series(&mut series);
         if self.by.is_some() {
             // Score d'une serie : cumul de ses cases pour la premiere mesure.
@@ -332,9 +399,11 @@ impl Demande {
         // Une case sans evenement vaut 0 pour un comptage.
         cols.iter()
             .map(|c| {
-                let m = self.mesures.iter().find(|m| m.nom == *c).or_else(|| match self.mesures.len() {
-                    1 => self.mesures.first(),
-                    _ => self.mesures.iter().find(|m| c.contains(&m.nom)),
+                let m = self.mesures.iter().find(|m| m.nom == *c).or_else(|| {
+                    match self.mesures.len() {
+                        1 => self.mesures.first(),
+                        _ => self.mesures.iter().find(|m| c.contains(&m.nom)),
+                    }
                 });
                 (c.clone(), m.map_or(Val::Nul, |m| m.valeur(None, pas)))
             })
@@ -348,8 +417,14 @@ fn demande(args: &str) -> Result<(Demande, Vec<String>, Options)> {
     let m = &o.reste;
     let pos = |mot: &str| m.iter().position(|x| x.eq_ignore_ascii_case(mot));
     let fin_ou = pos("where").unwrap_or(m.len());
-    let (over, by) = (pos("over").filter(|i| *i < fin_ou), pos("by").filter(|i| *i < fin_ou));
-    let fin = over.unwrap_or(m.len()).min(by.unwrap_or(m.len())).min(fin_ou);
+    let (over, by) = (
+        pos("over").filter(|i| *i < fin_ou),
+        pos("by").filter(|i| *i < fin_ou),
+    );
+    let fin = over
+        .unwrap_or(m.len())
+        .min(by.unwrap_or(m.len()))
+        .min(fin_ou);
     let mut mesures = Mesure::liste(&m[..fin])?;
     let par_defaut = mesures.is_empty();
     if par_defaut {
@@ -357,21 +432,35 @@ fn demande(args: &str) -> Result<(Demande, Vec<String>, Options)> {
     }
     let mut axes = Vec::new();
     if let Some(i) = over {
-        axes.extend(m[i + 1..by.filter(|b| *b > i).unwrap_or(fin_ou)].iter().map(|s| nu(s)));
+        axes.extend(
+            m[i + 1..by.filter(|b| *b > i).unwrap_or(fin_ou)]
+                .iter()
+                .map(|s| nu(s)),
+        );
     }
     if let Some(i) = by {
         axes.extend(m[i + 1..fin_ou].iter().map(|s| nu(s)));
     }
-    let mut choix = Choix { f: "sum".into(), garder: limite(&o.ou("limit", "10"))? };
+    let mut choix = Choix {
+        f: "sum".into(),
+        garder: limite(&o.ou("limit", "10"))?,
+    };
     if let Some(f) = o.texte("agg") {
         choix.f = f.to_string();
     }
     if fin_ou < m.len() {
         let c = m[fin_ou + 1..].join(" ");
-        let re = regex::Regex::new(r"^(\w+)\s*(?:\([^)]*\))?\s*(in|notin|>=|<=|!=|=|>|<)\s*(\S+)$")?;
-        let Some(c) = re.captures(&c) else { bail!("Invalid where clause: {c}") };
+        let re =
+            regex::Regex::new(r"^(\w+)\s*(?:\([^)]*\))?\s*(in|notin|>=|<=|!=|=|>|<)\s*(\S+)$")?;
+        let Some(c) = re.captures(&c) else {
+            bail!("Invalid where clause: {c}")
+        };
         choix.f = c[1].to_string();
-        choix.garder = if &c[2] == "in" { limite(&c[3])? } else { Garde::Si(c[2].into(), c[3].parse()?) };
+        choix.garder = if &c[2] == "in" {
+            limite(&c[3])?
+        } else {
+            Garde::Si(c[2].into(), c[3].parse()?)
+        };
     }
     Ok((
         Demande {
@@ -415,7 +504,14 @@ pub fn chart(args: &str, tab: Tab) -> Result<Tab> {
     }
     let abscisses: Vec<(Vec<String>, &Ligne)> = lignes
         .iter()
-        .map(|l| (x.as_ref().map_or(vec![String::new()], |x| l.get(x).map(Val::valeurs).unwrap_or_default()), l))
+        .map(|l| {
+            (
+                x.as_ref().map_or(vec![String::new()], |x| {
+                    l.get(x).map(Val::valeurs).unwrap_or_default()
+                }),
+                l,
+            )
+        })
         .collect();
     let (cols, cases) = d.tableau(&abscisses, 1.0);
     let mut out: Vec<(String, Ligne)> = cases.into_iter().collect();
@@ -449,7 +545,11 @@ impl Moteur<'_> {
             bail!("The argument '{c}' is invalid.");
         }
         d.by = axes.into_iter().next();
-        let instants: Vec<f64> = tab.lignes.iter().filter_map(|l| l.get("_time")?.f64()).collect();
+        let instants: Vec<f64> = tab
+            .lignes
+            .iter()
+            .filter_map(|l| l.get("_time")?.f64())
+            .collect();
         if instants.is_empty() {
             return Ok(Tab::default());
         }
@@ -467,7 +567,8 @@ impl Moteur<'_> {
             .split_once(" by ")
             .is_some_and(|(avant, apres)| apres.contains("span=") && !avant.contains("span="));
         let pas = match o.texte("span").filter(|_| !apres_by) {
-            Some(s) => Pas::lire(s).ok_or_else(|| anyhow::anyhow!("The value for option span ({s}) is invalid."))?,
+            Some(s) => Pas::lire(s)
+                .ok_or_else(|| anyhow::anyhow!("The value for option span ({s}) is invalid."))?,
             None => Pas::automatique(fin - debut, o.nombre("bins", 100)?, minimum(&o)),
         };
         let secondes = pas.secondes();
@@ -486,7 +587,9 @@ impl Moteur<'_> {
                 if out.len() >= 50_000 {
                     bail!("The specified span would result in too many (>50000) rows.");
                 }
-                let mut l = cases.remove(&court(t)).unwrap_or_else(|| d.vide(&cols, secondes));
+                let mut l = cases
+                    .remove(&court(t))
+                    .unwrap_or_else(|| d.vide(&cols, secondes));
                 l.insert("_time".into(), Val::nb(t));
                 let suivant = pas.suivant(t);
                 if suivant > debut && t < fin {
@@ -512,19 +615,33 @@ impl Moteur<'_> {
 }
 
 /// Remplace les valeurs d'un champ par leur intervalle, dans `sortie`.
-fn decouper(lignes: &mut [Ligne], champ: &str, sortie: &str, o: &Options, strict: bool) -> Result<Option<Intervalle>> {
+fn decouper(
+    lignes: &mut [Ligne],
+    champ: &str,
+    sortie: &str,
+    o: &Options,
+    strict: bool,
+) -> Result<Option<Intervalle>> {
     let mut valeurs: Vec<f64> = lignes.iter().filter_map(|l| l.get(champ)?.f64()).collect();
     if valeurs.is_empty() {
         return Ok(None);
     }
     // `start` et `end` ne font qu'elargir l'etendue.
-    valeurs.extend(["start", "end"].iter().filter_map(|n| o.texte(n)?.parse::<f64>().ok()));
+    valeurs.extend(
+        ["start", "end"]
+            .iter()
+            .filter_map(|n| o.texte(n)?.parse::<f64>().ok()),
+    );
     let i = match o.texte("span") {
         Some(s) => Intervalle::lire(s, champ == "_time")?,
         None if champ == "_time" => {
             let min = valeurs.iter().copied().fold(f64::INFINITY, f64::min);
             let max = valeurs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            Intervalle::Temps(Pas::automatique(max - min, o.nombre("bins", 100)?, minimum(o)))
+            Intervalle::Temps(Pas::automatique(
+                max - min,
+                o.nombre("bins", 100)?,
+                minimum(o),
+            ))
         }
         None => Intervalle::automatique(&valeurs, o.nombre("bins", 10)?, strict),
     };
@@ -553,7 +670,11 @@ pub fn makecontinuous(args: &str, tab: Tab) -> Result<Tab> {
     let o = Options::lire(args, OPTIONS);
     let champ = o.reste.first().map_or("_time".to_string(), |s| nu(s));
     let mut presents: BTreeMap<String, Vec<Ligne>> = BTreeMap::new();
-    let valeurs: Vec<f64> = tab.lignes.iter().filter_map(|l| l.get(&champ)?.f64()).collect();
+    let valeurs: Vec<f64> = tab
+        .lignes
+        .iter()
+        .filter_map(|l| l.get(&champ)?.f64())
+        .collect();
     let (Some(min), Some(max)) = (
         valeurs.iter().copied().reduce(f64::min),
         valeurs.iter().copied().reduce(f64::max),
@@ -561,7 +682,8 @@ pub fn makecontinuous(args: &str, tab: Tab) -> Result<Tab> {
         return Ok(tab);
     };
     let pas = match o.texte("span") {
-        Some(s) => Pas::lire(s).ok_or_else(|| anyhow::anyhow!("The value for option span ({s}) is invalid."))?,
+        Some(s) => Pas::lire(s)
+            .ok_or_else(|| anyhow::anyhow!("The value for option span ({s}) is invalid."))?,
         None => Pas::automatique(max - min, o.nombre("bins", 100)?, minimum(&o)),
     };
     for l in tab.lignes {
@@ -571,7 +693,10 @@ pub fn makecontinuous(args: &str, tab: Tab) -> Result<Tab> {
     }
     let (mut t, mut out) = (pas.plancher(min), Vec::new());
     while t <= max && out.len() < 50_000 {
-        for mut l in presents.remove(&court(t)).unwrap_or_else(|| vec![Ligne::new()]) {
+        for mut l in presents
+            .remove(&court(t))
+            .unwrap_or_else(|| vec![Ligne::new()])
+        {
             l.insert(champ.clone(), Val::nb(t));
             if champ == "_time" {
                 l.insert("_span".into(), Val::nb(pas.secondes()));
@@ -580,7 +705,10 @@ pub fn makecontinuous(args: &str, tab: Tab) -> Result<Tab> {
         }
         t = pas.suivant(t);
     }
-    Ok(Tab { lignes: out, ..tab_vide(tab.cols) })
+    Ok(Tab {
+        lignes: out,
+        ..tab_vide(tab.cols)
+    })
 }
 
 fn tab_vide(cols: Vec<String>) -> Tab {
@@ -594,9 +722,9 @@ pub fn timewrap(args: &str, tab: Tab) -> Result<Tab> {
         bail!("The timewrap span is invalid.");
     };
     let unite = match pas.unite {
-        Unite::Fixe(u) if u == 1.0 => "second",
-        Unite::Fixe(u) if u == 60.0 => "minute",
-        Unite::Fixe(u) if u == 3600.0 => "hour",
+        Unite::Fixe(1.0) => "second",
+        Unite::Fixe(60.0) => "minute",
+        Unite::Fixe(3600.0) => "hour",
         Unite::Fixe(_) => "day",
         Unite::Semaine => "week",
         Unite::Mois(1) => "month",
@@ -604,25 +732,50 @@ pub fn timewrap(args: &str, tab: Tab) -> Result<Tab> {
         Unite::Mois(_) => "year",
     };
     let largeur = pas.secondes();
-    let temps: Vec<f64> = tab.lignes.iter().filter_map(|l| l.get("_time")?.f64()).collect();
-    let (Some(&premier), Some(&dernier)) = (temps.first(), temps.last()) else { return Ok(tab) };
-    let ecart = if temps.len() > 1 { temps[1] - temps[0] } else { largeur };
+    let temps: Vec<f64> = tab
+        .lignes
+        .iter()
+        .filter_map(|l| l.get("_time")?.f64())
+        .collect();
+    let (Some(&premier), Some(&dernier)) = (temps.first(), temps.last()) else {
+        return Ok(tab);
+    };
+    let ecart = if temps.len() > 1 {
+        temps[1] - temps[0]
+    } else {
+        largeur
+    };
     let fin = dernier + ecart;
     let periodes = ((fin - premier) / largeur).ceil() as usize;
-    let mesures: Vec<String> = tab.cols.iter().filter(|c| !c.starts_with('_')).cloned().collect();
+    let mesures: Vec<String> = tab
+        .cols
+        .iter()
+        .filter(|c| !c.starts_with('_'))
+        .cloned()
+        .collect();
     let nom = |c: &str, k: usize| {
         let n = pas.n as usize;
         let s = if k == 0 {
-            if n == 1 { format!("latest_{unite}") } else { format!("latest_{n}{unite}s") }
+            if n == 1 {
+                format!("latest_{unite}")
+            } else {
+                format!("latest_{n}{unite}s")
+            }
         } else {
             let n = n * k;
             format!("{n}{unite}{}_before", if n > 1 { "s" } else { "" })
         };
-        if mesures.len() == 1 { s } else { format!("{c}_{s}") }
+        if mesures.len() == 1 {
+            s
+        } else {
+            format!("{c}_{s}")
+        }
     };
     let mut out: BTreeMap<i64, Ligne> = BTreeMap::new();
     for l in &tab.lignes {
-        let Some(t) = l.get("_time").and_then(Val::f64) else { continue };
+        let Some(t) = l.get("_time").and_then(Val::f64) else {
+            continue;
+        };
         let k = ((fin - t - 1e-6) / largeur).floor().max(0.0) as usize;
         let place = t + k as f64 * largeur;
         let r = out.entry(place as i64).or_default();

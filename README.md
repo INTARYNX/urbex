@@ -12,13 +12,13 @@ l'original.
 
 ## Etat du projet
 
-Le socle fonctionnel est en place et teste (261 tests) :
+Le socle fonctionnel est en place et teste (172 tests) :
 
 | Domaine | Etat |
 |---|---|
 | Ingestion pipelinee, contre-pression, segmentation | fait |
 | Index Tantivy par bucket, cycle hot / warm / cold | fait |
-| Moteur SPL (recherche, filtres, transformations, aggregations, forme SQL SPL2) | fait |
+| Moteur SPL (recherche, filtres, transformations, aggregations), cale sur Splunk | fait |
 | API REST /services/... , jobs de recherche, collecte HEC | fait |
 | RBAC (utilisateurs, roles, capacites), journal d'audit | fait |
 | Cluster d'indexeurs (repartition RF, reprise apres redemarrage, recherche distribuee) | fait |
@@ -44,16 +44,19 @@ crates/urbex-core/           bibliotheque, sans etat
   src/cluster.rs             replication, repartition RF, rebalancement, archive UPAK1
   src/auth.rs                utilisateurs, roles, capacites, PBKDF2
   src/audit.rs               journal d'audit JSON
-  src/datamodel.rs           data models, tags, durees
+  src/datamodel.rs           data models, tags
   src/kvstore.rs             tables de correspondance sur disque
   src/saved.rs               recherches sauvegardees, cron, alertes
   src/context.rs             ressources annexes du moteur SPL
-  src/summary.rs             resumes tstats memorises
-  src/spl/                   moteur SPL : lexer, AST, parser, executeur
+  src/backend.rs             ce que le moteur attend d'un magasin d'evenements
+  src/splunk/                moteur SPL, cale sur les reponses de Splunk
 
 crates/urbex/                binaire : serveur et CLI
   src/main.rs                sous-commandes serve / ingest / query / spl / list / roll / config / hash-password
   src/api.rs                 API REST /services/... + points de collecte HEC
+  src/recherche.rs           API de recherche : jobs, resultats, export
+  src/rendu.rs               resultats en CSV, XML et JSON
+  src/splunk.rs              espace /servicesNS : vues, recherches planifiees
   src/jobs.rs                jobs de recherche asynchrones
 
 crates/urbex-forwarder/      forwarder leger
@@ -105,28 +108,9 @@ puis relecture des evenements et filtrage fin sur l'evenement brut.
 
 ## Langage SPL
 
-Commandes implementees : `search`, `where`, `eval`, `fields`,
-`rename`, `regex`, `rex`, `dedup`, `sort`, `head`, `tail`, `stats`
-(count, sum, avg, min, max, values, distinct, dc), `table`, `fillnull`,
-`lookup`, `inputlookup`, `outputlookup`, `tstats`, `datamodel`, `tags`,
-`top`, `rare`, `chart`, `bin`, `timechart`, `gentimes`, `makeresults`, `eventstats`,
-`streamstats`, `spath`, `transaction`, `convert`, `append`, `union`, `multisearch`,
-`join`, `selfjoin`, `map`, `mvexpand`, `format`, `xyseries`, `crosstab`, `collect`.
-
-Fonctions d'eval : `len`, `lower`, `upper`, `trim`, `substr`,
-`coalesce`, `if`, `case`, `isnull`, `isnotnull`, `abs`, `round`,
-`floor`, `ceil`, `sqrt`, `pow`, `like`, `tonumber`, `tostring`,
-`contains`, `startswith`, `endswith`, `match`, `replace`, `split`,
-`strftime`, `strptime`, `relative_time`, `sha256`, `printf`, `now`,
-`nullif`, `exact`, `tointeger`, `pi`.
-
-Le moteur accepte aussi la **forme SQL de SPL2** (sous-ensemble) :
-`SELECT [DISTINCT] ... FROM ... [WHERE ...] [GROUP BY ... [SPAN(...)]] [HAVING ...]
-[ORDER BY ...] [LIMIT/OFFSET]`, les predicats `LIKE` / `NOT LIKE` / `IN` /
-`NOT IN` / `BETWEEN` / `IS NULL` / `CASE WHEN`, l'operateur `XOR`, les
-expressions d'agregats dans `SELECT` et les positions dans `ORDER BY`.
-
-Le detail, avec les limites connues, est dans [docs/spl.md](docs/spl.md).
+Urbex parle le SPL de Splunk. Sur un corpus de 961 recherches jouees sur un vrai
+Splunk 10.9, 950 reponses sont identiques. Les commandes prises en charge, les
+ecarts connus et la methode de mesure sont dans [docs/spl.md](docs/spl.md).
 
 ## API REST
 
@@ -146,9 +130,9 @@ Le detail, avec les limites connues, est dans [docs/spl.md](docs/spl.md).
 | `POST /services/search/jobs` | soumet une recherche, renvoie un sid |
 | `GET /services/search/jobs` | liste des jobs |
 | `GET /services/search/jobs/{sid}` | etat d'un job |
-| `GET /services/search/jobs/{sid}/results` | resultats (json ou csv) |
+| `GET /services/search/jobs/{sid}/results` | resultats (json, csv ou xml) |
 | `GET /services/search/jobs/{sid}/events` | evenements pagines |
-| `GET /services/search/jobs/export` | export direct des resultats, sans job |
+| `POST /services/search/jobs/export` | export direct des resultats, sans job |
 | `POST /services/collector/event` | HEC JSON |
 | `POST /services/collector/batch` | HEC lot |
 | `POST /services/collector/raw` | HEC brut |
@@ -211,7 +195,7 @@ cargo build
 
 # verifier une requete sans l'executer
 ./target/debug/urbex --data ./data --etc ./etc spl "search index=main | stats count by status"
-# -> requete valide : search | stats
+# -> requete valide
 
 # lister les index, les data models ou les tags
 ./target/debug/urbex --data ./data --etc ./etc list indexes
@@ -257,15 +241,7 @@ detail est dans
 
 - Le tokenizer par defaut de tantivy met en minuscules : la recherche de
   mots-cles est insensible a la casse, alors que Splunk distingue la casse.
-- La fenetre glissante de `streamstats` inclut toujours l evenement courant ;
-  Splunk l exclut par defaut et attend `current=1` pour l inclure.
-- Les jokers (`*`, `?`) portent sur un mot, pas sur une phrase, et ne sont
-  pas pousses tels quels dans l index : le moteur applique un motif large
-  pour reduire les candidats, la correspondance exacte est verifiee sur
-  l evenement.
-- L'acceleration des data models est approchee : `tstats` memorise le resultat
-  d une requete sur un data model pendant cinq minutes, la ou Splunk maintient
-  un index de resume par le processus d'acceleration.
+- Les data models ne sont pas acceleres : `tstats` relit les evenements.
 - Le cluster repartit les buckets par placement stable (FNV-1a, RF copies
   sur les pairs) et rattrape les pairs apres un redemarrage par
   rebalancement ; il n'y a pas de manager dedie ni de consensus, et un pair
@@ -273,11 +249,6 @@ detail est dans
 - TLS : le serveur ne demande pas de certificat client et les clients
   verifient les certificats avec les racines webpki embarquees ; aucun
   magasin de CA systeme n'est configurable par fichier.
-- SPL2 : seule la forme SQL `SELECT ... FROM ...` est reconnue, avec un
-  sous-ensemble de clauses (WHERE, GROUP BY, HAVING, ORDER BY, LIMIT/OFFSET,
-  predicats IN/BETWEEN/LIKE/IS NULL/CASE WHEN, expressions d'agregats) ;
-  pas de JOIN, de sous-requete, de `let`, `import`, `function` ni de types
-  explicites.
 - Les routes `/services/cluster/*` s'authentifient par capacite ou par le
   secret partage `pass4SymmKey` ; la collecte HEC n'est authentifiee que si
   `[hec] token` est configure : sur un reseau non sur, proteger le port HEC.
@@ -285,7 +256,7 @@ detail est dans
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md) — architecture, index, cluster
-- [docs/spl.md](docs/spl.md) — reference du dialecte SPL et ses limites
+- [docs/spl.md](docs/spl.md) — le SPL : commandes, mesure contre Splunk, ecarts
 - [docs/api.md](docs/api.md) — reference de l'API REST
 - [docs/configuration.md](docs/configuration.md) — guide de configuration
 - [docs/operations.md](docs/operations.md) — exploitation, deploiement, alertes

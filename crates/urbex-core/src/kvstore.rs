@@ -11,7 +11,6 @@
 //! un répertoire où chaque table est un fichier CSV nommé d'après la table
 //! (nom de la table suivi de l'extension .csv).
 
-use crate::event::{Event, FieldValue};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
@@ -19,12 +18,6 @@ use std::path::{Path, PathBuf};
 
 /// Extension des fichiers CSV qui portent une table.
 const CSV_EXTENSION: &str = "csv";
-
-/// Nom de la colonne portant la clé dans une table à deux colonnes.
-const COLONNE_CLE: &str = "key";
-
-/// Nom de la colonne portant la valeur dans une table à deux colonnes.
-const COLONNE_VALEUR: &str = "value";
 
 /// Une table de correspondance : un nom, des colonnes, des lignes de chaînes.
 ///
@@ -150,38 +143,6 @@ impl KvTable {
             table.rows.push(ligne.clone());
         }
         Ok(table)
-    }
-
-    /// Valeur associée à key dans la colonne value_field.
-    ///
-    /// La recherche est exacte (sensible à la casse) et porte sur la première
-    /// ligne qui correspond. None si la table, l'une des colonnes ou la
-    /// correspondance est absente.
-    pub fn lookup(&self, key_field: &str, value_field: &str, key: &str) -> Option<String> {
-        let i_cle = self.index_of(key_field)?;
-        let i_valeur = self.index_of(value_field)?;
-        self.rows
-            .iter()
-            .find(|ligne| ligne.get(i_cle).map(|s| s.as_str()) == Some(key))
-            .and_then(|ligne| ligne.get(i_valeur).cloned())
-    }
-
-    /// Détermine les colonnes de clé et de valeur utilisées par une recherche.
-    ///
-    /// La colonne de clé est celle nommée key_field si elle existe, sinon la
-    /// première colonne. La colonne de valeur est celle nommée value si elle
-    /// existe, sinon la première colonne qui n'est pas la colonne de clé.
-    pub fn resolve_columns(&self, key_field: &str) -> Option<(usize, usize)> {
-        if self.columns.is_empty() {
-            return None;
-        }
-        let i_cle = self.index_of(key_field).unwrap_or(0);
-        let i_valeur = self
-            .index_of(COLONNE_VALEUR)
-            .filter(|i| *i != i_cle)
-            .or_else(|| (0..self.columns.len()).find(|i| *i != i_cle))
-            .unwrap_or(i_cle);
-        Some((i_cle, i_valeur))
     }
 }
 
@@ -343,146 +304,6 @@ impl KvStore {
         }
         Ok(())
     }
-
-    /// Valeur associée à key dans la table table.
-    ///
-    /// None si la table n'existe pas, si les colonnes sont absentes ou si
-    /// aucune ligne ne correspond.
-    pub fn lookup(
-        &self,
-        table: &str,
-        key_field: &str,
-        value_field: &str,
-        key: &str,
-    ) -> Option<String> {
-        self.get(table)?.lookup(key_field, value_field, key)
-    }
-}
-
-/// Enrichit des événements avec une table de correspondance.
-///
-/// Pour chaque événement, la valeur du champ key_field est recherchée dans
-/// la table ; le résultat est écrit dans output_field. Si le champ de
-/// recherche est absent de l'événement, ou si aucune ligne ne correspond, la
-/// valeur default_value est écrite à la place ; à défaut de valeur par
-/// défaut, le champ de sortie n'est pas créé.
-pub fn apply_lookup(
-    table: &KvTable,
-    key_field: &str,
-    output_field: &str,
-    events: Vec<Event>,
-    default_value: Option<String>,
-) -> Vec<Event> {
-    let colonnes = table.resolve_columns(key_field);
-    events
-        .into_iter()
-        .map(|evenement| {
-            let trouve = colonnes.and_then(|(i_cle, i_valeur)| {
-                let cle = evenement.field_text(key_field)?;
-                table
-                    .rows
-                    .iter()
-                    .find(|ligne| ligne.get(i_cle).map(|s| s.as_str()) == Some(cle.as_str()))
-                    .and_then(|ligne| ligne.get(i_valeur).cloned())
-            });
-            match trouve {
-                Some(valeur) => poser_champ(evenement, output_field, Some(valeur)),
-                None => poser_champ(evenement, output_field, default_value.clone()),
-            }
-        })
-        .collect()
-}
-
-/// Écrit (ou remplace) un champ d'un événement.
-fn poser_champ(evenement: Event, nom: &str, valeur: Option<String>) -> Event {
-    match valeur {
-        Some(valeur) => {
-            let mut champs = evenement.fields.clone();
-            champs.insert(nom.to_string(), FieldValue::Str(valeur));
-            evenement.with_fields(champs)
-        }
-        None => evenement,
-    }
-}
-
-/// Analyse une définition « inline lookup » : table,champ1=valeur1,champ2=valeur2.
-///
-/// La première paire champ=valeur définit la clé de l'entrée inline : sa
-/// valeur est placée dans la colonne key. Les paires suivantes sont des
-/// attributs : la première alimente la colonne value, les suivantes créent
-/// chacune une colonne supplémentaire nommée d'après le champ.
-///
-/// Le nom d'un champ peut être encadré par des guillemets doubles s'il
-/// contient un espace (table,"champ avec espace"=valeur) ; les valeurs
-/// peuvent contenir des espaces et des virgules.
-///
-/// Erreur explicite si le nom de la table est absent ou si aucune paire
-/// champ=valeur n'est fournie.
-pub fn parse_inline_lookup(spec: &str) -> Result<KvTable> {
-    let segments = separer_spec(spec);
-    let nom = segments
-        .first()
-        .map(|s| decocher(s.trim()))
-        .unwrap_or_default();
-    if nom.is_empty() {
-        bail!(
-            "définition de lookup inline « {} » : le nom de la table est absent",
-            spec
-        );
-    }
-    let mut paires: Vec<(String, String)> = Vec::new();
-    for segment in segments.iter().skip(1) {
-        let segment = segment.trim();
-        if segment.is_empty() {
-            continue;
-        }
-        let Some(position) = trouver_egal_non_guilleme(segment) else {
-            bail!(
-                "définition de lookup inline « {} » : segment invalide « {} », le format attendu est « champ=valeur »",
-                spec,
-                segment
-            );
-        };
-        let champ = decocher(segment[..position].trim());
-        if champ.is_empty() {
-            bail!(
-                "définition de lookup inline « {} » : segment invalide « {} », le nom du champ est vide",
-                spec,
-                segment
-            );
-        }
-        let valeur = decocher(segment[position + 1..].trim());
-        paires.push((champ, valeur));
-    }
-    if paires.is_empty() {
-        bail!(
-            "définition de lookup inline « {} » : aucune paire « champ=valeur » fournie",
-            spec
-        );
-    }
-
-    let mut table = KvTable::new(nom);
-    table.add_column(COLONNE_CLE);
-    table.add_column(COLONNE_VALEUR);
-    let cle = paires[0].1.clone();
-    // Sans valeur associée, la clé se mappe sur elle-même.
-    let valeur = paires
-        .get(1)
-        .map(|p| p.1.clone())
-        .unwrap_or_else(|| cle.clone());
-    let mut ligne = vec![cle, valeur];
-    for (champ, valeur) in paires.iter().skip(2) {
-        let mut nom_colonne = champ.clone();
-        let mut suffixe = 2;
-        while table.columns.iter().any(|c| c == &nom_colonne) {
-            nom_colonne = format!("{}_{}", champ, suffixe);
-            suffixe += 1;
-        }
-        table.columns.push(nom_colonne);
-        ligne.push(valeur.clone());
-    }
-    table.rows.push(ligne);
-    Ok(table)
 }
 
 /// Écrit une table dans le répertoire du magasin (nom de table plus .csv).
@@ -672,62 +493,6 @@ pub(crate) fn parse_csv(contenu: &str) -> Result<Vec<Vec<String>>> {
     Ok(enregistrements)
 }
 
-/// Découpe une spécification « inline lookup » sur les virgules, en
-/// respectant les guillemets doubles.
-fn separer_spec(spec: &str) -> Vec<String> {
-    let mut segments = Vec::new();
-    let mut courant = String::new();
-    let mut entre_guillemets = false;
-    for c in spec.chars() {
-        match c {
-            '"' => {
-                entre_guillemets = !entre_guillemets;
-                courant.push(c);
-            }
-            ',' if !entre_guillemets => segments.push(std::mem::take(&mut courant)),
-            _ => courant.push(c),
-        }
-    }
-    segments.push(courant);
-    segments
-}
-
-/// Position du premier signe égal situé hors guillemets.
-fn trouver_egal_non_guilleme(segment: &str) -> Option<usize> {
-    let mut entre_guillemets = false;
-    for (i, c) in segment.char_indices() {
-        match c {
-            '"' => entre_guillemets = !entre_guillemets,
-            '=' if !entre_guillemets => return Some(i),
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Retire les guillemets doubles encadrants et dédouble les guillemets
-/// internes.
-fn decocher(texte: &str) -> String {
-    let texte = texte.trim();
-    if texte.len() >= 2 && texte.starts_with('"') && texte.ends_with('"') {
-        let interieur = &texte[1..texte.len() - 1];
-        let mut out = String::with_capacity(interieur.len());
-        let mut caracteres = interieur.chars().peekable();
-        while let Some(c) = caracteres.next() {
-            if c == '"' {
-                if caracteres.peek() == Some(&'"') {
-                    caracteres.next();
-                }
-                out.push('"');
-            } else {
-                out.push(c);
-            }
-        }
-        return out;
-    }
-    texte.to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -753,22 +518,6 @@ mod tests {
             .add_row(vec!["10.0.0.2".to_string(), "web02".to_string()])
             .expect("ligne valide");
         table
-    }
-
-    fn evenement(champs: &[(&str, &str)]) -> Event {
-        let mut fields = BTreeMap::new();
-        for (cle, valeur) in champs {
-            fields.insert(cle.to_string(), FieldValue::Str(valeur.to_string()));
-        }
-        Event {
-            time: 1_700_000_000_000,
-            index: "main".to_string(),
-            host: "hote-source".to_string(),
-            source: "src".to_string(),
-            sourcetype: "st".to_string(),
-            raw: "ligne brute".to_string(),
-            fields,
-        }
     }
 
     #[test]
@@ -852,31 +601,6 @@ mod tests {
     }
 
     #[test]
-    fn lookup_trouve_et_absent() {
-        let table = table_de_test();
-        assert_eq!(
-            table.lookup("ip", "hote", "10.0.0.2"),
-            Some("web02".to_string())
-        );
-        assert_eq!(table.lookup("ip", "hote", "10.0.0.9"), None);
-        assert_eq!(table.lookup("ip", "absent", "10.0.0.1"), None);
-    }
-
-    #[test]
-    fn lookup_store_table_inexistante() {
-        let store = KvStore::new();
-        assert_eq!(store.lookup("serveurs", "ip", "hote", "10.0.0.1"), None);
-        let mut store = KvStore::new();
-        store.put(table_de_test()).expect("insertion");
-        assert_eq!(
-            store.lookup("serveurs", "ip", "hote", "10.0.0.1"),
-            Some("web01".to_string())
-        );
-        assert_eq!(store.lookup("autre", "ip", "hote", "10.0.0.1"), None);
-        assert_eq!(store.names(), vec!["serveurs".to_string()]);
-    }
-
-    #[test]
     fn store_enregistrement_et_rechargement_depuis_le_disque() {
         let dir = rep_test("rechargement");
         {
@@ -889,10 +613,7 @@ mod tests {
         let table = store.get("serveurs").expect("table absente");
         assert_eq!(table.len(), 2);
         assert_eq!(table.columns, vec!["ip".to_string(), "hote".to_string()]);
-        assert_eq!(
-            table.lookup("ip", "hote", "10.0.0.1"),
-            Some("web01".to_string())
-        );
+        assert_eq!(table.rows[0], ["10.0.0.1", "web01"]);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -944,109 +665,5 @@ mod tests {
             "contenu inattendu : {contenu}"
         );
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn apply_lookup_correspondance() {
-        let table = table_de_test();
-        let events = vec![
-            evenement(&[("ip", "10.0.0.1")]),
-            evenement(&[("ip", "10.0.0.2")]),
-        ];
-        let resultat = apply_lookup(&table, "ip", "hote", events, None);
-        assert_eq!(resultat.len(), 2);
-        assert_eq!(resultat[0].field_text("hote"), Some("web01".to_string()));
-        assert_eq!(resultat[1].field_text("hote"), Some("web02".to_string()));
-    }
-
-    #[test]
-    fn apply_lookup_sans_correspondance_et_valeur_par_defaut() {
-        let table = table_de_test();
-        let events = vec![evenement(&[("ip", "10.0.0.9")])];
-        let resultat = apply_lookup(&table, "ip", "hote", events, Some("inconnu".to_string()));
-        assert_eq!(resultat[0].field_text("hote"), Some("inconnu".to_string()));
-    }
-
-    #[test]
-    fn apply_lookup_sans_correspondance_laisse_le_champ_absent() {
-        let table = table_de_test();
-        let events = vec![evenement(&[("ip", "10.0.0.9")])];
-        let resultat = apply_lookup(&table, "ip", "hote", events, None);
-        assert_eq!(resultat[0].field_text("hote"), None);
-    }
-
-    #[test]
-    fn apply_lookup_champ_de_recherche_absent_de_l_evenement() {
-        let table = table_de_test();
-        let events = vec![evenement(&[("autre", "valeur")])];
-        let resultat = apply_lookup(&table, "ip", "hote", events, Some("defaut".to_string()));
-        assert_eq!(resultat[0].field_text("hote"), Some("defaut".to_string()));
-        let events = vec![evenement(&[("autre", "valeur")])];
-        let resultat = apply_lookup(&table, "ip", "hote", events, None);
-        assert_eq!(resultat[0].field_text("hote"), None);
-    }
-
-    #[test]
-    fn apply_lookup_utilise_la_table_inline_deux_colonnes() {
-        let table = parse_inline_lookup("inline,ip=10.0.0.1,hote=web01").expect("lookup inline");
-        let events = vec![evenement(&[("ip", "10.0.0.1")])];
-        let resultat = apply_lookup(&table, "ip", "nom_hote", events, None);
-        assert_eq!(
-            resultat[0].field_text("nom_hote"),
-            Some("web01".to_string())
-        );
-    }
-
-    #[test]
-    fn inline_lookup_forme_simple() {
-        let table = parse_inline_lookup("table,cle=valeur").expect("lookup inline");
-        assert_eq!(table.name, "table");
-        assert_eq!(table.columns, vec!["key".to_string(), "value".to_string()]);
-        assert_eq!(table.rows.len(), 1);
-        assert_eq!(table.rows[0][0], "valeur");
-        assert_eq!(table.rows[0][1], "valeur");
-    }
-
-    #[test]
-    fn inline_lookup_avec_valeurs_espacées_et_attributs() {
-        let table = parse_inline_lookup("table,cle=une valeur,attribut=autre chose,zone=paris")
-            .expect("lookup inline");
-        assert_eq!(table.columns.len(), 3);
-        assert_eq!(table.columns[2], "zone");
-        assert_eq!(table.rows[0][0], "une valeur");
-        assert_eq!(table.rows[0][1], "autre chose");
-        assert_eq!(table.rows[0][2], "paris");
-    }
-
-    #[test]
-    fn inline_lookup_nom_de_champ_entre_guillemets() {
-        let table =
-            parse_inline_lookup("table,\"champ avec espace\"=valeur").expect("lookup inline");
-        assert_eq!(table.columns.len(), 2);
-        assert_eq!(table.rows[0][0], "valeur");
-        assert_eq!(table.rows[0][1], "valeur");
-    }
-
-    #[test]
-    fn inline_lookup_sans_paire_erreur() {
-        let err = parse_inline_lookup("table").expect_err("doit échouer");
-        assert!(
-            err.to_string().contains("champ=valeur"),
-            "message inattendu : {err}"
-        );
-        let err = parse_inline_lookup("").expect_err("doit échouer");
-        assert!(
-            err.to_string().contains("nom de la table"),
-            "message inattendu : {err}"
-        );
-    }
-
-    #[test]
-    fn inline_lookup_segment_invalide_erreur() {
-        let err = parse_inline_lookup("table,sansEgal").expect_err("doit échouer");
-        assert!(
-            err.to_string().contains("segment invalide"),
-            "message inattendu : {err}"
-        );
     }
 }

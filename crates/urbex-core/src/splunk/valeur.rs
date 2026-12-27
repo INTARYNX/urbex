@@ -63,11 +63,19 @@ pub fn fixe(v: f64, dec: usize) -> String {
 
 impl Nb {
     pub fn exact(v: f64) -> Nb {
-        Nb { v, dec: None, txt: None }
+        Nb {
+            v,
+            dec: None,
+            txt: None,
+        }
     }
 
     pub fn avec(v: f64, dec: i32) -> Nb {
-        Nb { v, dec: Some(dec.max(0)), txt: None }
+        Nb {
+            v,
+            dec: Some(dec.max(0)),
+            txt: None,
+        }
     }
 
     /// Lit un nombre ecrit en entier (`12`, `-1.50`, `1e3`), sans espace.
@@ -85,7 +93,11 @@ impl Nb {
         let v: f64 = s.parse().ok()?;
         let virgule = mantisse.contains('.') || corps.len() != mantisse.len();
         let dec = virgule.then(|| (frac.len() as i32 - exposant).max(0));
-        Some(Nb { v, dec, txt: Some(s.to_string()) })
+        Some(Nb {
+            v,
+            dec,
+            txt: Some(s.to_string()),
+        })
     }
 
     pub fn texte(&self) -> String {
@@ -106,7 +118,11 @@ impl Nb {
     /// Resultat `v` d'un calcul limite a `chiffres` chiffres significatifs.
     pub fn significatif(v: f64, chiffres: Option<i32>) -> Nb {
         match chiffres {
-            Some(c) => Nb { v, dec: Some(c - 1 - rang(v)), txt: None },
+            Some(c) => Nb {
+                v,
+                dec: Some(c - 1 - rang(v)),
+                txt: None,
+            },
             None => Nb::exact(v),
         }
     }
@@ -255,5 +271,11 @@ pub fn captures_joker(motif: &str, nom: &str) -> Option<Vec<String>> {
     let expr = format!("^{}$", regex::escape(motif).replace("\\*", "(.*)"));
     let re = regex::Regex::new(&expr).ok()?;
     let c = re.captures(nom)?;
-    Some(c.iter().skip(1).flatten().map(|m| m.as_str().to_string()).collect())
+    Some(
+        c.iter()
+            .skip(1)
+            .flatten()
+            .map(|m| m.as_str().to_string())
+            .collect(),
+    )
 }

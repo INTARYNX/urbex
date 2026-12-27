@@ -1,7 +1,9 @@
 //! Dates : `strftime`, `strptime`, decalages (`-1d@d`) et largeurs de seau.
 //! Tous les calculs sont en UTC, en secondes.
 
-use chrono::{DateTime, Datelike, Duration, Months, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
+use chrono::{
+    DateTime, Datelike, Duration, Months, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc,
+};
 
 pub fn date(t: f64) -> Option<DateTime<Utc>> {
     let s = t.floor();
@@ -18,7 +20,11 @@ pub fn iso(t: f64) -> String {
     let ms = (t * 1000.0).floor() as i64;
     // 1797806767.1 n'est pas representable : l'arrondi au dix-millieme de
     // milliseconde evite d'afficher .099.
-    let ms = if (t * 1000.0 - ms as f64) > 0.999 { ms + 1 } else { ms };
+    let ms = if (t * 1000.0 - ms as f64) > 0.999 {
+        ms + 1
+    } else {
+        ms
+    };
     DateTime::from_timestamp_millis(ms)
         .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, false))
         .unwrap_or_default()
@@ -90,11 +96,27 @@ pub fn strftime(t: f64, format: &str) -> Option<String> {
 }
 
 const MOIS: [&str; 12] = [
-    "january", "february", "march", "april", "may", "june", "july", "august", "september",
-    "october", "november", "december",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
 ];
 const JOURS: [&str; 7] = [
-    "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
+    "sunday",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
 ];
 
 /// Lit une date ; ce qui suit la fin du format est ignore.
@@ -130,9 +152,23 @@ pub fn strptime(texte: &str, format: &str) -> Option<f64> {
         None
     }
     fn zone(r: &mut &str) -> Option<i32> {
-        for (n, v) in [("Z", 0), ("UTC", 0), ("GMT", 0), ("EST", -300), ("EDT", -240), ("CST", -360),
-            ("CDT", -300), ("MST", -420), ("MDT", -360), ("PST", -480), ("PDT", -420), ("CET", 60),
-            ("CEST", 120)].iter().rev()
+        for (n, v) in [
+            ("Z", 0),
+            ("UTC", 0),
+            ("GMT", 0),
+            ("EST", -300),
+            ("EDT", -240),
+            ("CST", -360),
+            ("CDT", -300),
+            ("MST", -420),
+            ("MDT", -360),
+            ("PST", -480),
+            ("PDT", -420),
+            ("CET", 60),
+            ("CEST", 120),
+        ]
+        .iter()
+        .rev()
         {
             if r.starts_with(n) {
                 *r = &r[n.len()..];
@@ -204,7 +240,9 @@ pub fn strptime(texte: &str, format: &str) -> Option<f64> {
                 r = &r[2..];
             }
             's' => {
-                let n = r.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(r.len());
+                let n = r
+                    .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                    .unwrap_or(r.len());
                 return r[..n].parse().ok();
             }
             'z' | 'Z' => decalage = zone(&mut r)?,
@@ -218,7 +256,11 @@ pub fn strptime(texte: &str, format: &str) -> Option<f64> {
     let d = NaiveDate::from_ymd_opt(an, mois, j)?.and_hms_opt(h, mi, se.min(59))?;
     let t = d.and_utc().timestamp() as f64 - f64::from(decalage) * 60.0 + frac;
     // Une heure sans date est la derniere passee.
-    Some(if !date_lue && t > maintenant() { t - 86400.0 } else { t })
+    Some(if !date_lue && t > maintenant() {
+        t - 86400.0
+    } else {
+        t
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -258,22 +300,33 @@ impl Pas {
         let i = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
         let n = if i == 0 { 1.0 } else { s[..i].parse().ok()? };
         (n > 0.0).then_some(())?;
-        Some(Pas { n, unite: unite(&s[i..].to_lowercase())? })
+        Some(Pas {
+            n,
+            unite: unite(&s[i..].to_lowercase())?,
+        })
     }
 
     pub fn fixe(secondes: f64) -> Pas {
-        Pas { n: secondes, unite: Unite::Fixe(1.0) }
+        Pas {
+            n: secondes,
+            unite: Unite::Fixe(1.0),
+        }
     }
 
     /// Pas choisi pour couvrir `etendue` en `bins` seaux au plus.
     pub fn automatique(etendue: f64, bins: usize, min: f64) -> Pas {
-        const PAS: [f64; 10] = [1.0, 5.0, 10.0, 30.0, 60.0, 300.0, 600.0, 1800.0, 3600.0, 86400.0];
+        const PAS: [f64; 10] = [
+            1.0, 5.0, 10.0, 30.0, 60.0, 300.0, 600.0, 1800.0, 3600.0, 86400.0,
+        ];
         for p in PAS.into_iter().filter(|p| *p >= min) {
             if etendue / p <= bins as f64 {
                 return Pas::fixe(p);
             }
         }
-        Pas { n: 1.0, unite: Unite::Mois(1) }
+        Pas {
+            n: 1.0,
+            unite: Unite::Mois(1),
+        }
     }
 
     /// Debut du seau qui contient `t`.
@@ -325,7 +378,11 @@ fn debut_mois(rang: i32) -> f64 {
 fn decaler_mois(t: f64, n: i64) -> f64 {
     let Some(d) = date(t) else { return t };
     let m = Months::new(n.unsigned_abs() as u32);
-    let r = if n >= 0 { d.checked_add_months(m) } else { d.checked_sub_months(m) };
+    let r = if n >= 0 {
+        d.checked_add_months(m)
+    } else {
+        d.checked_sub_months(m)
+    };
     r.map_or(t, |r| r.timestamp() as f64 + (t - t.floor()))
 }
 
@@ -351,11 +408,21 @@ pub fn decaler(t: f64, modif: &str) -> Option<f64> {
                 let minuit = d.date_naive().and_hms_opt(0, 0, 0)?.and_utc();
                 t = (minuit - Duration::days(i64::from(ecart))).timestamp() as f64;
             } else {
-                t = Pas { n: 1.0, unite: unite(&u)? }.plancher(t);
+                t = Pas {
+                    n: 1.0,
+                    unite: unite(&u)?,
+                }
+                .plancher(t);
             }
         } else if c == '+' || c == '-' {
-            let i = partie.find(|c: char| !c.is_ascii_digit()).unwrap_or(partie.len());
-            let n: f64 = if i == 0 { 1.0 } else { partie[..i].parse().ok()? };
+            let i = partie
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(partie.len());
+            let n: f64 = if i == 0 {
+                1.0
+            } else {
+                partie[..i].parse().ok()?
+            };
             let n = if c == '-' { -n } else { n };
             t = match unite(&partie[i..].to_lowercase())? {
                 Unite::Fixe(u) => t + n * u,

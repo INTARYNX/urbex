@@ -2,21 +2,24 @@
 //!
 //! Comme Splunk, une recherche soumise devient un job : il s'execute en
 //! arriere-plan, son etat est consultable, et ses resultats sont conserves
-//! jusqu'a expiration. Le stockage est en memoire pour la version 0.
+//! en memoire jusqu'a expiration.
 
 use chrono::Utc;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use urbex_core::event::Event;
+use urbex_core::splunk::Resultat;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "UPPERCASE")]
+/// Duree de vie d'un job apres son dernier usage, comme le `ttl` par defaut
+/// de Splunk.
+pub const TTL_MS: i64 = 10 * 60 * 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobState {
     Running,
     Done,
     Failed,
-    /// Recherche interrompue a la demande.
-    Cancelled,
+    /// Recherche arretee a la demande (`finalize`).
+    Finalized,
 }
 
 #[derive(Debug, Clone)]
@@ -24,29 +27,51 @@ pub struct Job {
     pub sid: String,
     pub query: String,
     pub state: JobState,
-    pub events: Vec<Event>,
+    /// Present quand la recherche est terminee sans erreur.
+    pub resultat: Option<Arc<Resultat>>,
     pub error: Option<String>,
     pub started: i64,
     pub finished: Option<i64>,
-    pub matched: usize,
+    /// Dernier usage, pour l'expiration.
+    pub touche: i64,
 }
 
 impl Job {
     pub fn elapsed_ms(&self) -> i64 {
-        let end = self
-            .finished
-            .unwrap_or_else(|| Utc::now().timestamp_millis());
-        end - self.started
+        self.finished.unwrap_or_else(maintenant) - self.started
+    }
+}
+
+fn maintenant() -> i64 {
+    Utc::now().timestamp_millis()
+}
+
+#[derive(Default)]
+struct Depot {
+    jobs: HashMap<String, Arc<Job>>,
+    /// Taches d'execution, pour pouvoir interrompre une recherche en cours.
+    taches: HashMap<String, tokio::task::AbortHandle>,
+    compteur: u64,
+}
+
+impl Depot {
+    fn modifier(&mut self, sid: &str, f: impl FnOnce(&mut Job)) -> bool {
+        let job = self.jobs.get_mut(sid).map(Arc::make_mut);
+        job.map(f).is_some()
+    }
+
+    fn supprimer(&mut self, sid: &str) -> bool {
+        if let Some(t) = self.taches.remove(sid) {
+            t.abort();
+        }
+        self.jobs.remove(sid).is_some()
     }
 }
 
 /// Depot de jobs, partage entre les handlers HTTP.
 #[derive(Default)]
 pub struct JobManager {
-    jobs: Mutex<HashMap<String, Arc<Job>>>,
-    counter: Mutex<u64>,
-    /// Taches d execution, pour pouvoir interrompre une recherche en cours.
-    handles: Mutex<HashMap<String, tokio::task::AbortHandle>>,
+    depot: Mutex<Depot>,
 }
 
 impl JobManager {
@@ -54,102 +79,94 @@ impl JobManager {
         Arc::new(JobManager::default())
     }
 
-    /// Enregistre un nouveau job a l'etat Running.
+    /// Enregistre un nouveau job a l'etat Running, et oublie les jobs expires.
     pub fn create(&self, query: &str) -> Arc<Job> {
-        let mut counter = self.counter.lock().unwrap();
-        *counter += 1;
-        let sid = format!("{:016x}", *counter);
+        let mut d = self.depot.lock().unwrap();
+        let t = maintenant();
+        let expires: Vec<String> = d
+            .jobs
+            .values()
+            .filter(|j| j.state != JobState::Running && j.touche < t - TTL_MS)
+            .map(|j| j.sid.clone())
+            .collect();
+        for sid in &expires {
+            d.supprimer(sid);
+        }
+        d.compteur += 1;
         let job = Arc::new(Job {
-            sid,
+            sid: format!("{:016x}", d.compteur),
             query: query.to_string(),
             state: JobState::Running,
-            events: Vec::new(),
+            resultat: None,
             error: None,
-            started: Utc::now().timestamp_millis(),
+            started: t,
             finished: None,
-            matched: 0,
+            touche: t,
         });
-        self.jobs
-            .lock()
-            .unwrap()
-            .insert(job.sid.clone(), job.clone());
+        d.jobs.insert(job.sid.clone(), job.clone());
         job
     }
 
+    /// Lit un job, ce qui prolonge sa vie.
     pub fn get(&self, sid: &str) -> Option<Arc<Job>> {
-        self.jobs.lock().unwrap().get(sid).cloned()
+        let mut d = self.depot.lock().unwrap();
+        d.modifier(sid, |j| j.touche = maintenant());
+        d.jobs.get(sid).cloned()
     }
 
-    /// Enregistre la tache d execution d un job, pour pouvoir l interrompre.
-    pub fn attach(&self, sid: &str, handle: tokio::task::AbortHandle) {
-        self.handles.lock().unwrap().insert(sid.to_string(), handle);
+    /// Enregistre la tache d'execution d'un job encore en cours.
+    pub fn attach(&self, sid: &str, tache: tokio::task::AbortHandle) {
+        let mut d = self.depot.lock().unwrap();
+        if d.jobs
+            .get(sid)
+            .is_some_and(|j| j.state == JobState::Running)
+        {
+            d.taches.insert(sid.to_string(), tache);
+        }
     }
 
-    /// Interrompt une recherche en cours.
-    ///
-    /// Renvoie false si le job est inconnu ou deja termine.
-    pub fn cancel(&self, sid: &str) -> bool {
-        // Meme ordre de verrous que finish() : handles puis jobs. Ainsi une
-        // annulation et une fin simultanees ne peuvent pas s ecraser.
-        let mut handles = self.handles.lock().unwrap();
-        let mut jobs = self.jobs.lock().unwrap();
-        let en_cours = match jobs.get(sid) {
-            Some(job) => job.state == JobState::Running,
-            None => false,
-        };
-        if !en_cours {
-            return false;
+    /// Arrete une recherche en cours ; le job reste consultable, sans
+    /// resultat. Sans effet sur un job termine. Faux si le job est inconnu.
+    pub fn finalize(&self, sid: &str) -> bool {
+        let mut d = self.depot.lock().unwrap();
+        if let Some(t) = d.taches.remove(sid) {
+            t.abort();
         }
-        if let Some(handle) = handles.remove(sid) {
-            handle.abort();
-        }
-        if let Some(job) = jobs.get(sid) {
-            let mut updated = (**job).clone();
-            updated.state = JobState::Cancelled;
-            updated.finished = Some(Utc::now().timestamp_millis());
-            jobs.insert(sid.to_string(), Arc::new(updated));
-        }
-        true
+        d.modifier(sid, |j| {
+            if j.state == JobState::Running {
+                j.state = JobState::Finalized;
+                j.finished = Some(maintenant());
+            }
+        })
     }
 
-    /// Supprime un job ; une recherche en cours est d abord interrompue.
-    ///
-    /// Renvoie false si le job est inconnu.
+    /// Supprime un job, en interrompant sa recherche. Faux si le job est
+    /// inconnu.
     pub fn delete(&self, sid: &str) -> bool {
-        self.cancel(sid);
-        self.handles.lock().unwrap().remove(sid);
-        self.jobs.lock().unwrap().remove(sid).is_some()
+        self.depot.lock().unwrap().supprimer(sid)
     }
 
-    /// Met a jour un job termine.
-    ///
-    /// Un job annule entre-temps conserve l etat Cancelled.
-    pub fn finish(&self, sid: &str, events: Vec<Event>, error: Option<String>) {
-        let mut handles = self.handles.lock().unwrap();
-        handles.remove(sid);
-        let mut jobs = self.jobs.lock().unwrap();
-        if let Some(job) = jobs.get(sid) {
-            if job.state != JobState::Running {
+    /// Termine un job. Un job arrete entre-temps garde son etat.
+    pub fn finish(&self, sid: &str, issue: Result<Resultat, String>) {
+        let mut d = self.depot.lock().unwrap();
+        d.taches.remove(sid);
+        d.modifier(sid, |j| {
+            if j.state != JobState::Running {
                 return;
             }
-            let mut updated = (**job).clone();
-            updated.events = events;
-            updated.matched = updated.events.len();
-            updated.state = if error.is_some() {
-                JobState::Failed
-            } else {
-                JobState::Done
-            };
-            updated.finished = Some(Utc::now().timestamp_millis());
-            jobs.insert(sid.to_string(), Arc::new(updated));
-        }
+            j.finished = Some(maintenant());
+            j.touche = maintenant();
+            match issue {
+                Ok(r) => (j.state, j.resultat) = (JobState::Done, Some(Arc::new(r))),
+                Err(e) => (j.state, j.error) = (JobState::Failed, Some(e)),
+            }
+        });
     }
 
     /// Liste des jobs (les plus recents d'abord).
     pub fn list(&self) -> Vec<Arc<Job>> {
-        let jobs = self.jobs.lock().unwrap();
-        let mut v: Vec<Arc<Job>> = jobs.values().cloned().collect();
-        v.sort_by_key(|a| std::cmp::Reverse(a.started));
+        let mut v: Vec<Arc<Job>> = self.depot.lock().unwrap().jobs.values().cloned().collect();
+        v.sort_by(|a, b| b.sid.cmp(&a.sid));
         v
     }
 }
@@ -159,22 +176,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn un_job_annule_ne_devient_pas_termine() {
+    fn un_job_arrete_ne_devient_pas_termine() {
         let mgr = JobManager::new();
         let job = mgr.create("search index=main");
-        assert!(mgr.cancel(&job.sid));
-        mgr.finish(&job.sid, Vec::new(), None);
+        assert!(mgr.finalize(&job.sid));
+        mgr.finish(&job.sid, Ok(Resultat::default()));
         let apres = mgr.get(&job.sid).unwrap();
-        assert_eq!(apres.state, JobState::Cancelled);
-        assert!(!mgr.cancel(&job.sid));
+        assert_eq!(apres.state, JobState::Finalized);
+        assert!(apres.resultat.is_none());
     }
 
     #[test]
-    fn annuler_un_job_deja_termine_renvoie_false() {
+    fn arreter_un_job_termine_ne_change_rien() {
         let mgr = JobManager::new();
         let job = mgr.create("search index=main");
-        mgr.finish(&job.sid, Vec::new(), None);
-        assert!(!mgr.cancel(&job.sid));
+        mgr.finish(&job.sid, Ok(Resultat::default()));
+        assert!(mgr.finalize(&job.sid));
         assert_eq!(mgr.get(&job.sid).unwrap().state, JobState::Done);
+        assert!(!mgr.finalize("inconnu"));
+        assert!(mgr.delete(&job.sid));
+        assert!(!mgr.delete(&job.sid));
+    }
+
+    #[test]
+    fn un_job_inutilise_expire() {
+        let mgr = JobManager::new();
+        let vieux = mgr.create("a").sid.clone();
+        mgr.finish(&vieux, Ok(Resultat::default()));
+        mgr.depot
+            .lock()
+            .unwrap()
+            .modifier(&vieux, |j| j.touche -= TTL_MS + 1);
+        let recent = mgr.create("b").sid.clone();
+        let sids: Vec<String> = mgr.list().iter().map(|j| j.sid.clone()).collect();
+        assert_eq!(sids, [recent]);
     }
 }

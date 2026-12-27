@@ -10,13 +10,13 @@
 //! index par repertoire, ce qui permet de router, comprimer ou deplacer les
 //! buckets independamment l'un de l'autre.
 
+use crate::backend::{Backend, SearchRequest};
 use crate::cluster::ClusterConfig;
 use crate::config::IndexConfig;
 use crate::context::SplContext;
 use crate::event::{Event, FieldValue};
 use crate::ingest::EventSink;
 use crate::segment;
-use crate::spl::{Backend, SearchRequest};
 use anyhow::{bail, Context, Result};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -1582,11 +1582,11 @@ mod tests {
         store.write_event("main", &sample_event()).unwrap();
         store.commit().unwrap();
 
-        let pipeline =
-            crate::spl::parse("search index=main | eval total=42 | collect index=resume").unwrap();
-        let out = crate::spl::execute(&store, &pipeline, 10).unwrap();
+        let jouer =
+            |q: &str| crate::splunk::executer(&store, q, crate::splunk::Periode::lire("", ""), 10);
+        let out = jouer("search index=main | eval total=42 | collect index=resume").unwrap();
         // Le flux traverse collect inchange.
-        assert_eq!(out.len(), 1);
+        assert_eq!(out.lignes.len(), 1);
 
         let req = SearchRequest {
             indexes: vec!["resume".into()],
@@ -1601,12 +1601,7 @@ mod tests {
         assert_eq!(resume[0].raw, sample_event().raw);
 
         // Un nom d index dangereux est refuse.
-        let err = crate::spl::execute(
-            &store,
-            &crate::spl::parse("search index=main | collect index=\"../evade\"").unwrap(),
-            10,
-        )
-        .unwrap_err();
+        let err = jouer("search index=main | collect index=\"../evade\"").unwrap_err();
         assert!(err.to_string().contains("invalide"));
         let _ = std::fs::remove_dir_all(&dir);
     }

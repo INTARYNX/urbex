@@ -480,14 +480,14 @@ sert les requêtes jusqu'à la fermeture de stdin.
 
 | Outil | Paramètres | Résultat |
 |---|---|---|
-| `urbex_search` | `query` (obligatoire), `max_count` (défaut 100, max 10 000) | Événements trouvés, au format JSON |
+| `urbex_search` | `query` (obligatoire), `max_count` (défaut 100, max 10 000) | Lignes trouvées, au format JSON ; `max_count` borne les lignes rendues, pas les événements lus |
 | `urbex_list_indexes` | — | Index ouverts, nombre de buckets et d'événements |
 | `urbex_server_info` | — | Version, nombre d'index, instant de démarrage |
 | `urbex_fields` | — | Champs disponibles par index (échantillon de 200 événements) |
 
 `urbex_search` attend une requête SPL ; une suite de mots simples qui ne
-commence pas par une commande connue est traitée comme une recherche plein
-texte.
+commence pas par une commande suivie d'arguments est traitée comme une recherche
+plein texte.
 
 ### 7.3 Le lancer
 
@@ -561,9 +561,9 @@ SPL invalide) est renvoyée dans le contenu, avec `isError: true`.
 - **N'augmentez pas `maxBucketSize` sans surveiller la mémoire** : la
   mémoire d'indexation d'un bucket vaut 50 Mo par writer, plus la mémoire du
   processus de recherche.
-- **`max_count` protège le serveur** : une recherche large est plafonnée à
-  10 000 événements par défaut. Restreignez les requêtes avec `earliest` et
-  `latest` plutôt qu'avec des filtres applicatifs.
+- **Une recherche lit au plus 500 000 événements** ; au-delà, le job porte un
+  avertissement. Restreignez les recherches avec `earliest_time` et
+  `latest_time`.
 - **Le temps de réponse croît avec le nombre de buckets** : une recherche
   interroge chaque répertoire de l'index. Un index.old et non roulé est
   costly : roulez plus souvent.

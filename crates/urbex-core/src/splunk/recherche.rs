@@ -13,8 +13,15 @@ pub enum R {
     Ou(Vec<R>),
     Non(Box<R>),
     /// Mot ou phrase cherches dans le texte brut.
-    Mot { motif: String, casse: bool },
-    Champ { nom: String, op: &'static str, val: String },
+    Mot {
+        motif: String,
+        casse: bool,
+    },
+    Champ {
+        nom: String,
+        op: &'static str,
+        val: String,
+    },
 }
 
 /// Recherche analysee, avec ses bornes de temps eventuelles.
@@ -86,7 +93,10 @@ fn lexer(s: &str) -> Result<Vec<L>> {
                         // Un mot entre guillemets s'arrete a son guillemet.
                         break;
                     }
-                    if c[i].is_whitespace() || "(),=<>".contains(c[i]) || (c[i] == '!' && c.get(i + 1) == Some(&'=')) {
+                    if c[i].is_whitespace()
+                        || "(),=<>".contains(c[i])
+                        || (c[i] == '!' && c.get(i + 1) == Some(&'='))
+                    {
                         break;
                     }
                     mot.push(c[i]);
@@ -133,7 +143,11 @@ impl A {
             self.i += 1;
             v.push(self.non()?);
         }
-        Ok(if v.len() == 1 { v.pop().unwrap() } else { R::Ou(v) })
+        Ok(if v.len() == 1 {
+            v.pop().unwrap()
+        } else {
+            R::Ou(v)
+        })
     }
 
     fn non(&mut self) -> Result<R> {
@@ -193,9 +207,14 @@ impl A {
             self.i += 1;
             let val = self.valeur()?;
             if mot == "earliest" || mot == "latest" {
-                let t = temps::borne(&val, temps::maintenant())
-                    .ok_or_else(|| anyhow::anyhow!("Invalid value \"{val}\" for time term '{mot}'"))?;
-                *(if mot == "earliest" { &mut self.earliest } else { &mut self.latest }) = Some(t);
+                let t = temps::borne(&val, temps::maintenant()).ok_or_else(|| {
+                    anyhow::anyhow!("Invalid value \"{val}\" for time term '{mot}'")
+                })?;
+                *(if mot == "earliest" {
+                    &mut self.earliest
+                } else {
+                    &mut self.latest
+                }) = Some(t);
                 return Ok(R::Tout);
             }
             return Ok(R::Champ { nom: mot, op, val });
@@ -203,26 +222,51 @@ impl A {
         if self.l.get(self.i) == Some(&L::Ouvre) && !cite {
             if mot == "TERM" || mot == "CASE" {
                 let v = self.liste()?.join(" ");
-                return Ok(R::Mot { motif: v, casse: mot == "CASE" });
+                return Ok(R::Mot {
+                    motif: v,
+                    casse: mot == "CASE",
+                });
             }
         } else if self.mot_cle("IN") && self.l.get(self.i + 1) == Some(&L::Ouvre) {
             self.i += 1;
             let v = self.liste()?;
             return Ok(R::Ou(
-                v.into_iter().map(|val| R::Champ { nom: mot.clone(), op: "=", val }).collect(),
+                v.into_iter()
+                    .map(|val| R::Champ {
+                        nom: mot.clone(),
+                        op: "=",
+                        val,
+                    })
+                    .collect(),
             ));
         }
-        Ok(if mot == "*" { R::Tout } else { R::Mot { motif: mot, casse: false } })
+        Ok(if mot == "*" {
+            R::Tout
+        } else {
+            R::Mot {
+                motif: mot,
+                casse: false,
+            }
+        })
     }
 }
 
 pub fn analyser(s: &str) -> Result<Recherche> {
-    let mut a = A { l: lexer(s)?, i: 0, earliest: None, latest: None };
+    let mut a = A {
+        l: lexer(s)?,
+        i: 0,
+        earliest: None,
+        latest: None,
+    };
     let r = a.et()?;
     if a.i < a.l.len() {
         bail!("Unbalanced parentheses.");
     }
-    Ok(Recherche { r, earliest: a.earliest, latest: a.latest })
+    Ok(Recherche {
+        r,
+        earliest: a.earliest,
+        latest: a.latest,
+    })
 }
 
 /// Regex qui trouve un mot ou une phrase, bornes par des separateurs.
@@ -232,8 +276,16 @@ fn motif_brut(motif: &str, casse: bool) -> String {
     format!(
         "{}{}{corps}{}",
         if casse { "" } else { "(?i)" },
-        if borne(motif.chars().next()) { r"(?<![^\W_])" } else { "" },
-        if borne(motif.chars().last()) { r"(?![^\W_])" } else { "" },
+        if borne(motif.chars().next()) {
+            r"(?<![^\W_])"
+        } else {
+            ""
+        },
+        if borne(motif.chars().last()) {
+            r"(?![^\W_])"
+        } else {
+            ""
+        },
     )
 }
 
@@ -269,7 +321,8 @@ impl R {
             R::Ou(v) => v.iter().any(|r| r.accepte(l)),
             R::Non(r) => !r.accepte(l),
             R::Mot { motif, casse } => l.get("_raw").is_some_and(|raw| {
-                regex(&motif_brut(motif, *casse)).is_ok_and(|re| re.is_match(&raw.texte()).unwrap_or(false))
+                regex(&motif_brut(motif, *casse))
+                    .is_ok_and(|re| re.is_match(&raw.texte()).unwrap_or(false))
             }),
             R::Champ { nom, op, val } => match l.get(nom) {
                 None | Some(Val::Nul) => false,
@@ -296,7 +349,9 @@ impl R {
     pub fn mots_imposes(&self, out: &mut Vec<String>) {
         match self {
             R::Et(v) => v.iter().for_each(|r| r.mots_imposes(out)),
-            R::Mot { motif, .. } if !motif.is_empty() && motif.bytes().all(|c| c.is_ascii_alphanumeric()) => {
+            R::Mot { motif, .. }
+                if !motif.is_empty() && motif.bytes().all(|c| c.is_ascii_alphanumeric()) =>
+            {
                 out.push(motif.clone());
             }
             _ => {}

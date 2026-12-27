@@ -7,7 +7,6 @@
 
 use crate::datamodel::{DataModelRegistry, TagStore};
 use crate::kvstore::{KvStore, KvTable};
-use crate::summary::SummaryCache;
 use anyhow::Result;
 use std::sync::{Arc, Mutex};
 
@@ -20,9 +19,6 @@ pub struct SplContext {
     pub tags: TagStore,
     /// Tables de correspondance.
     pub kvstore: Mutex<KvStore>,
-    /// Resumes tstats memorises : la commande tstats s en sert au lieu de
-    /// relire l index a chaque execution.
-    pub summaries: SummaryCache,
 }
 
 impl SplContext {
@@ -32,7 +28,6 @@ impl SplContext {
             models: DataModelRegistry::default(),
             tags: TagStore::default(),
             kvstore: Mutex::new(KvStore::new()),
-            summaries: SummaryCache::default(),
         })
     }
 
@@ -42,7 +37,6 @@ impl SplContext {
             models,
             tags,
             kvstore: Mutex::new(kvstore),
-            summaries: SummaryCache::default(),
         })
     }
 

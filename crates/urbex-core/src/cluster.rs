@@ -361,11 +361,14 @@ pub fn demander_rebalance(master: &str, token: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Demande a un pair les evenements correspondant a une recherche.
-/// Renvoie le corps JSON de la reponse.
-pub fn search_peer(peer: &str, body: &str, token: Option<String>) -> Result<String> {
+/// Demande a un pair ses evenements pour une recherche.
+pub fn search_peer(
+    peer: &str,
+    req: &crate::backend::SearchRequest,
+    token: Option<String>,
+) -> Result<Vec<crate::event::Event>> {
     let client = HttpClient::from_url(peer)?.with_token(token);
-    let response = client.post_json("/services/cluster/search", body)?;
+    let response = client.post_json("/services/cluster/search", &serde_json::to_string(req)?)?;
     if !(200..300).contains(&response.status) {
         bail!(
             "la recherche sur le pair {peer} a echoue ({}): {}",
@@ -373,7 +376,7 @@ pub fn search_peer(peer: &str, body: &str, token: Option<String>) -> Result<Stri
             response.body_text()
         );
     }
-    Ok(response.body_text())
+    Ok(serde_json::from_str(&response.body_text())?)
 }
 
 /// Liste les pairs du cluster.

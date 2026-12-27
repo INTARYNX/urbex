@@ -212,45 +212,66 @@ impl Serveur {
         reponse["sessionKey"].as_str().unwrap().to_string()
     }
 
-    /// Soumet une recherche et renvoie le nombre de resultats.
-    fn rechercher(&self, cle: &str, requete: &str) -> usize {
-        let (code, corps) = self.requete(
+    /// Appelle l'API de recherche en formulaire, comme un client de Splunk.
+    fn formulaire(&self, cle: &str, chemin: &str, corps: &str) -> (u16, String) {
+        self.requete(
             "POST",
-            "/services/search/jobs",
+            chemin,
             &[
-                ("Authorization", &format!("Urbex {cle}")),
-                ("Content-Type", "application/json"),
+                ("Authorization", &format!("Splunk {cle}")),
+                ("Content-Type", "application/x-www-form-urlencoded"),
             ],
-            Some(&json!({ "search": requete }).to_string()),
-        );
+            Some(corps),
+        )
+    }
+
+    fn lire(&self, cle: &str, chemin: &str) -> (u16, String) {
+        self.requete(
+            "GET",
+            chemin,
+            &[("Authorization", &format!("Splunk {cle}"))],
+            None,
+        )
+    }
+
+    /// Soumet une recherche et renvoie ses lignes.
+    fn lignes(&self, cle: &str, requete: &str) -> Vec<Value> {
+        let corps = format!("output_mode=json&search={}", encoder(requete));
+        let (code, corps) = self.formulaire(cle, "/services/search/jobs", &corps);
         assert_eq!(code, 201, "recherche refusee : {corps}");
         let sid: Value = serde_json::from_str(&corps).unwrap();
-        let sid = sid["sid"].as_str().unwrap();
+        let job = format!("/services/search/jobs/{}", sid["sid"].as_str().unwrap());
 
         // Le job est asynchrone : on attend son achèvement.
         for _ in 0..100 {
-            let (code, corps) = self.requete(
-                "GET",
-                &format!("/services/search/jobs/{sid}"),
-                &[("Authorization", &format!("Urbex {cle}"))],
-                None,
-            );
+            let (code, corps) = self.lire(cle, &job);
             assert_eq!(code, 200, "job introuvable : {corps}");
             let reponse: Value = serde_json::from_str(&corps).unwrap();
-            if reponse["entry"][0]["status"] == "FINISHED" {
+            if reponse["entry"][0]["content"]["isDone"] == true {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        let (_, corps) = self.requete(
-            "GET",
-            &format!("/services/search/jobs/{sid}/results"),
-            &[("Authorization", &format!("Urbex {cle}"))],
-            None,
-        );
+        let (code, corps) = self.lire(cle, &format!("{job}/results?output_mode=json&count=0"));
+        assert_eq!(code, 200, "resultats refuses : {corps}");
         let reponse: Value = serde_json::from_str(&corps).unwrap();
-        reponse["results"].as_array().map(|r| r.len()).unwrap_or(0)
+        reponse["results"].as_array().unwrap().clone()
     }
+
+    fn rechercher(&self, cle: &str, requete: &str) -> usize {
+        self.lignes(cle, requete).len()
+    }
+}
+
+/// Encode une valeur de formulaire.
+fn encoder(texte: &str) -> String {
+    texte
+        .bytes()
+        .map(|c| match c {
+            c if c.is_ascii_alphanumeric() => (c as char).to_string(),
+            c => format!("%{c:02X}"),
+        })
+        .collect()
 }
 
 impl Drop for Serveur {
@@ -523,7 +544,7 @@ fn le_cli_ingere_et_recherche() {
     );
     let sortie = String::from_utf8_lossy(&recherche.stdout);
     assert!(
-        sortie.contains('1'),
+        sortie.trim() == r#"{"count":"1"}"#,
         "la sortie doit contenir le compte : {sortie}"
     );
 }
@@ -559,55 +580,65 @@ fn les_jobs_se_controlent_et_les_metriques_sont_exposees() {
     ecrire_conf(&rep);
     let serveur = Serveur::demarrer(&rep);
     let cle = serveur.connecter("admin", "test");
-    let entete = format!("Urbex {cle}");
 
-    // Un job soumis renvoie un sid.
-    let (code, corps) = serveur.requete(
-        "POST",
+    // Les deux adresses de Splunk servent les memes jobs.
+    for base in ["/services/search/jobs", "/services/search/v2/jobs"] {
+        let (code, corps) = serveur.formulaire(
+            &cle,
+            base,
+            "output_mode=json&exec_mode=blocking&search=%7C%20makeresults",
+        );
+        assert_eq!(code, 201, "soumission refusee : {corps}");
+        let sid = serde_json::from_str::<Value>(&corps).unwrap()["sid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let job = format!("{base}/{sid}");
+        // « blocking » ne repond qu'une fois la recherche finie.
+        let (_, corps) = serveur.lire(&cle, &job);
+        let etat = serde_json::from_str::<Value>(&corps).unwrap()["entry"][0]["content"].clone();
+        assert_eq!(etat["dispatchState"], "DONE", "{corps}");
+        assert_eq!(etat["resultCount"], 1, "{corps}");
+
+        for (action, attendu, texte) in [
+            ("touch", 200, "Search job touched."),
+            ("finalize", 200, "Search job finalized."),
+            ("voler", 400, "Unknown action."),
+            ("cancel", 200, "Search job cancelled."),
+            ("cancel", 404, "Unknown sid."),
+        ] {
+            let (code, corps) = serveur.formulaire(
+                &cle,
+                &format!("{job}/control"),
+                &format!("output_mode=json&action={action}"),
+            );
+            assert_eq!(
+                (code, corps.contains(texte)),
+                (attendu, true),
+                "{action} : {corps}"
+            );
+        }
+        assert_eq!(serveur.lire(&cle, &job).0, 404);
+    }
+
+    // Sans output_mode, Splunk repond en XML.
+    let (code, corps) =
+        serveur.formulaire(&cle, "/services/search/jobs", "search=%7C%20makeresults");
+    assert_eq!(code, 201);
+    assert!(corps.contains("<sid>"), "{corps}");
+    let (code, corps) = serveur.formulaire(
+        &cle,
         "/services/search/jobs",
-        &[
-            ("Authorization", entete.as_str()),
-            ("Content-Type", "application/json"),
-        ],
-        Some(r#"{"search":"search index=main"}"#),
+        "search=%7C%20crosstab%20a%20b",
     );
-    assert_eq!(code, 201, "soumission refusee : {corps}");
-    let sid = serde_json::from_str::<serde_json::Value>(&corps).unwrap()["sid"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    // Le job est supprime.
-    let (code, corps) = serveur.requete(
-        "POST",
-        &format!("/services/search/jobs/{sid}/control"),
-        &[
-            ("Authorization", entete.as_str()),
-            ("Content-Type", "application/json"),
-        ],
-        Some(r#"{"action":"delete"}"#),
+    assert_eq!(code, 400);
+    assert!(
+        corps.contains("<msg type=\"FATAL\">Unknown search command 'crosstab'.</msg>"),
+        "{corps}"
     );
-    assert_eq!(code, 200, "suppression refusee : {corps}");
-
-    // Une action inconnue est refusee.
-    let (code, _) = serveur.requete(
-        "POST",
-        &format!("/services/search/jobs/{sid}/control"),
-        &[
-            ("Authorization", entete.as_str()),
-            ("Content-Type", "application/json"),
-        ],
-        Some(r#"{"action":"voler"}"#),
-    );
-    assert_eq!(code, 400, "une action inconnue doit etre refusee");
 
     // Les metriques Prometheus sont exposees.
-    let (code, corps) = serveur.requete(
-        "GET",
-        "/metrics",
-        &[("Authorization", entete.as_str())],
-        None,
-    );
+    let (code, corps) = serveur.lire(&cle, "/metrics");
     assert_eq!(code, 200);
     assert!(
         corps.contains("urbex_uptime_seconds"),
@@ -623,54 +654,112 @@ fn l_export_renvoie_les_resultats_sans_job() {
 
     collecter(&serveur, 3);
     let cle = serveur.connecter("admin", "test");
-    let entete = format!("Urbex {cle}");
+    let exporter = |corps: &str| serveur.formulaire(&cle, "/services/search/jobs/export", corps);
 
-    // L'export renvoie du CSV par defaut, comme chez Splunk.
-    let (code, corps) = serveur.requete(
-        "GET",
-        "/services/search/jobs/export?search=search%20index%3Dmain",
-        &[("Authorization", entete.as_str())],
-        None,
-    );
+    let (code, corps) = exporter("search=search%20index%3Dmain&output_mode=csv");
     assert_eq!(code, 200, "export refuse : {corps}");
-    assert!(corps.starts_with("_time,"), "en-tete CSV absent : {corps}");
+    assert!(
+        corps.starts_with("\"_serial\",\"_time\",source,"),
+        "en-tete CSV inattendu : {corps}"
+    );
     assert_eq!(
         corps.lines().count(),
         4,
         "trois evenements attendus : {corps}"
     );
 
-    // Le format JSON est demandable.
-    let (code, corps) = serveur.requete(
+    // En JSON, un objet par ligne.
+    let (code, corps) = exporter("search=search%20index%3Dmain&output_mode=json");
+    assert_eq!(code, 200, "export refuse : {corps}");
+    let lignes: Vec<Value> = corps
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lignes.len(), 3);
+    assert_eq!(lignes[2]["lastrow"], true);
+    assert_eq!(lignes[0]["result"]["index"], "main");
+
+    // Sans output_mode, du XML.
+    let (_, corps) = exporter("search=search%20index%3Dmain%20%7C%20stats%20count");
+    assert!(corps.contains("<value><text>3</text></value>"), "{corps}");
+
+    // Sans session, sans requete ou avec un GET, l'export est refuse.
+    let (code, _) = serveur.requete(
         "POST",
         "/services/search/jobs/export",
-        &[
-            ("Authorization", entete.as_str()),
-            ("Content-Type", "application/json"),
-        ],
-        Some(r#"{"search":"search index=main","output_mode":"json"}"#),
-    );
-    assert_eq!(code, 200, "export refuse : {corps}");
-    let reponse: Value = serde_json::from_str(&corps).unwrap();
-    assert_eq!(reponse["results"].as_array().unwrap().len(), 3);
-
-    // Sans session, l'export est refuse.
-    let (code, _) = serveur.requete(
-        "GET",
-        "/services/search/jobs/export?search=search%20index%3Dmain",
-        &[],
-        None,
+        &[("Content-Type", "application/x-www-form-urlencoded")],
+        Some("search=search%20index%3Dmain"),
     );
     assert_eq!(code, 401, "un export sans session doit etre refuse");
-
-    // Sans requete, l'export est refuse.
-    let (code, _) = serveur.requete(
-        "GET",
-        "/services/search/jobs/export",
-        &[("Authorization", entete.as_str())],
-        None,
+    assert_eq!(exporter("output_mode=json").0, 400);
+    assert_eq!(
+        serveur
+            .lire(&cle, "/services/search/jobs/export?search=x")
+            .0,
+        405
     );
-    assert_eq!(code, 400, "un export sans requete doit etre refuse");
+}
+
+#[test]
+fn le_master_complete_ses_resultats_par_ceux_des_pairs() {
+    let rep = rep_test("cluster-recherche");
+    let (rep_pair, rep_master) = (rep.join("pair"), rep.join("master"));
+    let (port_pair, port_master) = (port_libre(), port_libre());
+    ecrire_conf(&rep_pair);
+    ecrire_conf(&rep_master);
+    let clustering = |rep: &Path, texte: String| {
+        std::fs::write(
+            rep.join("etc/system/default/server.conf"),
+            format!("[clustering]\npass4SymmKey = secret\n{texte}\n"),
+        )
+        .unwrap();
+    };
+    clustering(
+        &rep_pair,
+        format!("mode = peer\nmaster_uri = http://127.0.0.1:{port_master}"),
+    );
+    clustering(
+        &rep_master,
+        format!("mode = master\npeers = http://127.0.0.1:{port_pair}\nreplication_factor = 1\nsearch_factor = 2"),
+    );
+    let master = Serveur::demarrer_sur(&rep_master, port_master);
+    let pair = Serveur::demarrer_sur(&rep_pair, port_pair);
+    // Un evenement commun, deux propres au pair, un propre au master.
+    let commun = r#"{"time":1700000000,"index":"main","event":"code=200 commun"}"#;
+    let envoyer = |s: &Serveur, corps: String| {
+        let (code, corps) = s.requete(
+            "POST",
+            "/services/collector/event",
+            &[("Content-Type", "application/json")],
+            Some(&corps),
+        );
+        assert_eq!(code, 200, "{corps}");
+    };
+    envoyer(
+        &master,
+        format!(
+            "{commun}{}",
+            r#"{"time":1700000001,"index":"main","event":"code=200 m"}"#
+        ),
+    );
+    envoyer(
+        &pair,
+        format!(
+            "{commun}{}{}",
+            r#"{"time":1700000002,"index":"main","event":"code=500 p1"}"#,
+            r#"{"time":1700000003,"index":"main","event":"code=200 p2"}"#
+        ),
+    );
+    let cle = master.connecter("admin", "test");
+    assert!(
+        attendre(20, || master.rechercher(&cle, "search index=main") == 4),
+        "quatre evenements distincts attendus"
+    );
+    let lignes = master.lignes(&cle, "search index=main | stats count by code");
+    assert_eq!(
+        Value::Array(lignes),
+        json!([{ "code": "200", "count": "3" }, { "code": "500", "count": "1" }])
+    );
 }
 
 #[test]
@@ -699,8 +788,8 @@ fn le_cli_verifie_une_requete_et_liste_les_index() {
     );
     let sortie = String::from_utf8_lossy(&verification.stdout);
     assert!(
-        sortie.contains("search | stats"),
-        "plan inattendu : {sortie}"
+        sortie.contains("requete valide"),
+        "sortie inattendue : {sortie}"
     );
 
     // Une requete invalide est refusee.
@@ -948,7 +1037,11 @@ fn le_serveur_sert_l_api_en_https() {
     let cle = corps["sessionKey"].as_str().unwrap().to_string();
     let authentifie = client.with_token(Some(cle));
     let reponse = authentifie
-        .post_json("/services/search/jobs", r#"{"search":"search index=main"}"#)
+        .post(
+            "/services/search/jobs",
+            "application/x-www-form-urlencoded",
+            b"search=search%20index%3Dmain",
+        )
         .unwrap();
     assert_eq!(
         reponse.status,

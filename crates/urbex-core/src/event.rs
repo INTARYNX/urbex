@@ -143,13 +143,6 @@ impl Event {
     pub fn field_num(&self, name: &str) -> Option<f64> {
         self.field(name).and_then(|v| v.as_f64())
     }
-
-    /// Copie l'événement en CHANGEANT ses champs extraits (commande eval).
-    pub fn with_fields(&self, new_fields: BTreeMap<String, FieldValue>) -> Event {
-        let mut e = self.clone();
-        e.fields = new_fields;
-        e
-    }
 }
 
 #[cfg(test)]

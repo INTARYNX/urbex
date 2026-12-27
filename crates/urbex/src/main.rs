@@ -7,8 +7,9 @@
 //!   roll    force le roulement des buckets d'un index
 
 mod api;
-mod csv;
 mod jobs;
+mod recherche;
+mod rendu;
 mod splunk;
 
 use anyhow::{anyhow, Result};
@@ -67,9 +68,6 @@ enum Command {
         output: String,
     },
     /// Verifie une requete SPL sans l executer.
-    ///
-    /// La commande analyse la requete et affiche le plan : c est l outil de
-    /// mise au point du dialecte.
     Spl { query: String },
     /// Liste les ressources du serveur.
     List {
@@ -186,10 +184,6 @@ async fn main() -> Result<()> {
             settings.tags.clone(),
             kvstore,
         );
-        // Duree de validite des resumes tstats.
-        spl_context
-            .summaries
-            .set_ttl(std::time::Duration::from_secs(settings.summary_ttl_secs));
         let mut store = IndexStore::open_clustered(
             &data_dir,
             BucketConfig::default(),
@@ -261,7 +255,9 @@ async fn main() -> Result<()> {
             // Vues, recherches planifiees et recherche v2 des clients Splunk.
             let compat = splunk::Compat::open(cli.data.join("splunk-compat.json"));
             tokio::spawn(splunk::planificateur(state.clone(), compat.clone()));
-            let router = api::router(state.clone()).merge(splunk::router(state, compat));
+            let router = api::router(state.clone())
+                .merge(recherche::router(state.clone()))
+                .merge(splunk::router(state, compat));
             if let (Some(cert), Some(key)) = (&settings.tls_cert, &settings.tls_key) {
                 let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key)
                     .await
@@ -335,33 +331,20 @@ async fn main() -> Result<()> {
         }
         Command::Query { query, max, output } => {
             let (store, _) = ouvrir_magasin()?;
-            let pipeline = urbex_core::spl::parse(&query)?;
-            let events = urbex_core::spl::execute(store.as_ref(), &pipeline, max)?;
+            let periode = urbex_core::splunk::Periode::lire("", "");
+            let limite = urbex_core::splunk::MAX_EVENEMENTS;
+            let r = urbex_core::splunk::executer(store.as_ref(), &query, periode, limite)?;
             if output == "csv" {
-                // Les colonnes sont l union des champs ports par les
-                // resultats, apres les metadonnees.
-                let refs: Vec<&urbex_core::event::Event> = events.iter().collect();
-                print!("{}", csv::evenements_csv(&refs));
+                print!("{}", rendu::Rendu::tranche(&r, 0, max).csv());
             } else {
-                for e in events {
-                    let mut line = serde_json::Map::new();
-                    line.insert("_time".into(), serde_json::json!(e.time));
-                    line.insert("host".into(), serde_json::json!(e.host));
-                    line.insert("sourcetype".into(), serde_json::json!(e.sourcetype));
-                    line.insert("_raw".into(), serde_json::json!(e.raw));
-                    for (k, v) in &e.fields {
-                        line.insert(k.clone(), v.to_json());
-                    }
-                    println!("{}", serde_json::Value::Object(line));
+                for l in r.lignes.iter().take(max) {
+                    println!("{}", r.objet(l));
                 }
             }
         }
         Command::Spl { query } => {
-            // La requete est analysee et son plan affiche : aucune lecture
-            // d index n a lieu.
-            let pipeline = urbex_core::spl::parse(&query)?;
-            let plan: Vec<&str> = pipeline.commands.iter().map(|c| c.name()).collect();
-            println!("requete valide : {}", plan.join(" | "));
+            urbex_core::splunk::verifier(&query)?;
+            println!("requete valide");
         }
         Command::List { what } => match what.as_str() {
             "indexes" => {
