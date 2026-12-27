@@ -96,6 +96,7 @@ impl AuthStore {
 
         // authorization.conf : [role_<nom>] pour les capacites,
         // [user_<nom>] pour le rattachement des comptes aux roles.
+        let mut affectations: Vec<(String, Vec<String>)> = Vec::new();
         for (stanza, kv) in &authorization.stanzas {
             if let Some(name) = stanza.strip_prefix("role_") {
                 let caps: BTreeSet<String> = kv
@@ -111,13 +112,10 @@ impl AuthStore {
                     },
                 );
             } else if let Some(name) = stanza.strip_prefix("user_") {
-                if let Some(user) = store.users.get_mut(name) {
-                    for role in kv.keys() {
-                        if !user.roles.contains(role) {
-                            user.roles.push(role.clone());
-                        }
-                    }
-                }
+                // Les comptes ne sont pas encore lus (ils viennent de
+                // users.conf) : on memorise le rattachement pour l'appliquer
+                // une fois les comptes charges.
+                affectations.push((name.to_string(), kv.keys().cloned().collect()));
             }
         }
 
@@ -147,6 +145,18 @@ impl AuthStore {
                     disabled: kv.get("disabled").map(|v| !is_enabled(v)).unwrap_or(false),
                 },
             );
+        }
+
+        // Rattachements [user_<nom>] de authorization.conf : appliques
+        // maintenant que les comptes sont connus.
+        for (name, roles) in affectations {
+            if let Some(user) = store.users.get_mut(&name) {
+                for role in roles {
+                    if !user.roles.contains(&role) {
+                        user.roles.push(role);
+                    }
+                }
+            }
         }
 
         // Les roles utilises mais non declares recoivent le role "user".
@@ -445,6 +455,16 @@ mod tests {
         assert!(id.can("search"));
         assert!(id.can("can_write"));
         assert!(!id.can("edit_user"));
+    }
+
+    #[test]
+    fn le_rattachement_user_dans_authorization_est_applique() {
+        let users = conf("[bob]\npassword = x\n");
+        let authz = conf("[role_lecteur]\nsearch = enabled\n\n[user_bob]\nlecteur = enabled\n");
+        let store = AuthStore::from_conf(&users, &authz);
+        assert_eq!(store.users["bob"].roles, vec!["lecteur".to_string()]);
+        let id = store.identity_of("bob").unwrap();
+        assert!(id.can("search"));
     }
 
     #[test]
