@@ -843,7 +843,7 @@ fn streamstats(args: &str, mut tab: Tab) -> Result<Tab> {
         ],
     );
     let (a, by) = agregats::aggs_by(&o.reste.join(" "));
-    let aggs = Agregat::developper(Agregat::liste(&a)?, &tab.colonnes());
+    let aggs = Agregat::developper(Agregat::liste_stats(&a)?, &tab.colonnes());
     let fenetre = o.nombre("window", 0)?;
     let duree = o
         .texte("time_window")
@@ -1727,7 +1727,7 @@ fn sur_champ(tab: &mut Tab, champ: &str, f: impl Fn(&Val) -> Val) {
 pub(super) fn arguments_de_stats(args: &str) -> Result<(Vec<Agregat>, Vec<String>)> {
     let o = Options::lire(args, &["allnum", "delim", "partitions", "dedup_splitvals"]);
     let (a, by) = agregats::aggs_by(&o.reste.join(" "));
-    let aggs = Agregat::liste(&a)?;
+    let aggs = Agregat::liste_stats(&a)?;
     nommes(&aggs)?;
     if by.is_empty() && o.reste.last().is_some_and(|s| s.eq_ignore_ascii_case("by")) {
         bail!("You must specify at least one field after 'by'.");
@@ -1973,7 +1973,7 @@ impl Moteur<'_> {
             "eventstats" => {
                 let o = Options::lire(args, &["allnum"]);
                 let (a, by) = agregats::aggs_by(&o.reste.join(" "));
-                let aggs = Agregat::developper(Agregat::liste(&a)?, &tab.colonnes());
+                let aggs = Agregat::developper(Agregat::liste_stats(&a)?, &tab.colonnes());
                 let g: HashMap<Vec<String>, Vec<Accu>> = agregats::stats(&tab.lignes, &aggs, &by)
                     .into_iter()
                     .collect();

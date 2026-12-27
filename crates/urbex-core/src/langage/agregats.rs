@@ -184,6 +184,35 @@ impl Agregat {
         Ok(out)
     }
 
+    /// Agregats de `stats` : `values` et `values()` y valent `values(*)`.
+    pub fn liste_stats(mots: &[String]) -> Result<Vec<Agregat>> {
+        let entiers = mots.iter().enumerate().map(|(i, m)| {
+            let nom = m.strip_suffix("()").unwrap_or(m);
+            let apres_as = i > 0 && mots[i - 1].eq_ignore_ascii_case("as");
+            match F::lire(nom) {
+                Some(F::Sparkline) => m.clone(),
+                Some(F::Count) if nom == m => m.clone(),
+                Some(_) if !apres_as => format!("{nom}(*)"),
+                _ => m.clone(),
+            }
+        });
+        let l = Agregat::liste(&entiers.collect::<Vec<_>>())?;
+        for a in l.iter().filter(|a| !a.par_defaut) {
+            let jokers = |t: &str| t.matches('*').count();
+            let de = match &a.arg {
+                Arg::Champ(de) => Some(de.as_str()),
+                Arg::Rien if a.f == F::Count => Some(""),
+                _ => None,
+            };
+            if let Some(de) = de {
+                if jokers(de) != jokers(&a.nom) {
+                    bail!("The number of wildcards between field specifier '{de}' and rename specifier '{}' do not match. Note: empty field specifiers implies all fields, e.g. sum() == sum(*).", a.nom);
+                }
+            }
+        }
+        Ok(l)
+    }
+
     /// Remplace un agregat a joker par un agregat par champ existant.
     pub fn developper(liste: Vec<Agregat>, champs: &[String]) -> Vec<Agregat> {
         let mut out = Vec::new();

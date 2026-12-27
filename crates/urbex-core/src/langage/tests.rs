@@ -326,6 +326,35 @@ fn datamodel_rend_les_evenements_d_un_objet() {
 }
 
 #[test]
+fn une_fonction_de_stats_sans_champ_les_prend_tous() {
+    let b = faux();
+    let jouer = |suite: &str| {
+        let q = format!("| makeresults | eval a=2, b=3 | {suite}");
+        let r = executer(&b, &q, Periode::lire("", ""), 100)?;
+        let l = r.lignes.iter().map(|l| r.objet(l).to_string());
+        Ok::<_, anyhow::Error>(l.collect::<Vec<_>>().join(" "))
+    };
+    assert_eq!(
+        jouer("stats values as * by b").unwrap(),
+        r#"{"a":"2","b":"3"}"#
+    );
+    assert_eq!(
+        jouer("stats sum() as t* by b").unwrap(),
+        r#"{"b":"3","ta":"2"}"#
+    );
+    assert_eq!(jouer("stats dc").unwrap(), r#"{"dc(a)":"1","dc(b)":"1"}"#);
+    for (suite, de, a) in [
+        ("sum as t", "*", "t"),
+        ("sum(a) as t*", "a", "t*"),
+        ("count as c*", "", "c*"),
+    ] {
+        let e = jouer(&format!("stats {suite}")).unwrap_err().to_string();
+        let attendu = format!("field specifier '{de}' and rename specifier '{a}' do not match.");
+        assert!(e.contains(&attendu), "{e}");
+    }
+}
+
+#[test]
 fn tstats_lit_un_datamodel() {
     let b = avec_modele();
     for (q, attendu) in [
