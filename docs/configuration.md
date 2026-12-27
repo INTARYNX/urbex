@@ -34,7 +34,7 @@ Chaque réglage appartient à un rôle. Un nœud seul les cumule.
 |---|---|
 | Forwarder | `inputs.conf` (`[monitor://]`), `outputs.conf` |
 | Indexeur | `indexes.conf`, `inputs.conf` (`[http]`), `props.conf` et `transforms.conf` (découpage, horodatage, routage) |
-| Search head | `props.conf` et `transforms.conf` (extractions), `eventtypes.conf`, `tags.conf`, `macros.conf`, data models, `savedsearches.conf`, `distsearch.conf`, `authorize.conf` |
+| Search head | `props.conf` et `transforms.conf` (extractions), `eventtypes.conf`, `tags.conf`, `macros.conf`, data models, `savedsearches.conf`, `limits.conf`, `distsearch.conf`, `authorize.conf` |
 | Tous | `server.conf`, `web.conf` |
 
 Les extractions se font à la recherche : les corriger ne demande pas de réindexer.
@@ -273,6 +273,22 @@ access = read : [ compta ], write : [ admin ]
 [identities/lecteur]
 access = read : [ compta ], write : [ admin ]
 ```
+
+### Adresses IP : `limits.conf`
+
+`iplocation` lit une base de géolocalisation au format MMDB. Urbex n'en livre aucune : en
+télécharger une (DB-IP City Lite, GeoLite2 City…) et respecter sa licence.
+
+```
+# limits.conf
+[iplocation]
+db_path = /opt/bases/ville.mmdb
+```
+
+Comme chez Splunk, `db_path` est un chemin absolu, sans variable. Sans lui, urbex lit
+`$SPLUNK_HOME/share/dbip-city-lite.mmdb`. La base est chargée en mémoire au premier
+`iplocation` et y reste ; la remplacer demande un redémarrage. Si elle manque, la commande
+échoue et le message donne le chemin attendu.
 
 ## 10. Recherches et tableaux de bord
 

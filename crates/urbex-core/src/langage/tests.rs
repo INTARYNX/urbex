@@ -4,6 +4,7 @@
 use super::*;
 use crate::backend::{Mots, SearchRequest};
 use crate::context::Contexte;
+use crate::geoip::{tests::base_d_essai, Geoip};
 use crate::kvstore::KvTable;
 use std::sync::{Arc, Mutex};
 
@@ -216,7 +217,12 @@ fn sachant(etc: &[(&str, &str)], modeles: &[(&str, &str)]) -> Faux {
     }
     let c = crate::connaissances::Connaissances::lire(&arbre);
     Faux {
-        contexte: Contexte::new(c, Default::default(), Default::default()),
+        contexte: Contexte::new(
+            c,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        ),
         ..faux()
     }
 }
@@ -817,4 +823,71 @@ fn l_index_ne_verifie_que_les_valeurs_ecrites_dans_l_evenement() {
     ] {
         assert_eq!(mots(q), Mots::Tout, "{q}");
     }
+}
+
+#[test]
+fn geostats_accepte_un_agregat_du_nom_de_la_serie() {
+    let q = "| makeresults | eval lat=1, lon=2, g=\"a\" | geostats maxzoomlevel=0 count max(x) as g by g";
+    assert_eq!(jouer(&faux(), q).len(), 1);
+}
+
+#[test]
+fn iplocation_situe_les_adresses() {
+    let geoip = Geoip::new(base_d_essai("urbex-iplocation"));
+    let b = Faux {
+        contexte: Contexte::new(
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            geoip,
+        ),
+        ..faux()
+    };
+    let depuis = |ip: &str, suite: &str| {
+        jouer(
+            &b,
+            &format!("| makeresults | eval ip={ip} | table ip | iplocation {suite}"),
+        )
+    };
+    let ip = "\"203.0.113.7\"";
+    assert_eq!(
+        depuis(ip, "ip"),
+        ["203.0.113.7|Testville|Testland|North|48.50000|-2.25000"]
+    );
+    assert_eq!(
+        depuis(ip, "allfields=t lang=FR prefix=x_ ip | table x_*"),
+        ["Testville|Europe|Pays d'essai|807|Nord|Europe/Paris|48.50000|-2.25000"]
+    );
+    assert_eq!(
+        depuis(
+            ip,
+            "ip lang=code allfields=t | table City Continent Country Region"
+        ),
+        ["Testville|EU|XX|R1"]
+    );
+    assert_eq!(depuis(ip, "lang=xx ip | table Country"), ["Testland"]);
+    assert_eq!(
+        depuis("\"::ffff:203.0.113.7\"", "ip | table City"),
+        Vec::<String>::new()
+    );
+    // Adresse privee, invalide ou multivaluee : les colonnes restent vides.
+    for ip in [
+        "\"10.0.0.1\"",
+        "\"x\"",
+        "split(\"203.0.113.7,203.0.113.8\",\",\")",
+    ] {
+        assert!(depuis(ip, "ip")[0].ends_with("|-|-|-|-|-"), "{ip}");
+    }
+    // Une option inconnue est prise pour le champ, absent des lignes.
+    assert_eq!(depuis(ip, "userdb=t ip"), ["203.0.113.7"]);
+    assert_eq!(
+        jouer(
+            &b,
+            "| makeresults | eval ip=\"10.0.0.1\", City=\"a\" | iplocation ip | table City"
+        ),
+        ["a"]
+    );
+    assert!(refus(&b, "| makeresults | iplocation").contains("IP Address field"));
+    assert!(refus(&b, "| makeresults | iplocation allfields=x ip").contains("boolean"));
+    assert!(refus(&faux(), "| makeresults | iplocation ip").contains("db_path"));
 }

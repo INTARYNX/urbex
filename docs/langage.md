@@ -16,9 +16,9 @@ Le dossier `compat/` contient :
 | Fichier | Contenu |
 |---|---|
 | `donnees.jsonl` | 240 événements synthétiques, sur une journée |
-| `corpus.txt` | 961 recherches |
+| `corpus.txt` | 1 211 recherches |
 | `reference.json` | la réponse de Splunk 10.9.0.3 à chacune ; **hors du dépôt**, à produire localement |
-| `ecarts.txt` | les 11 recherches dont l'écart est connu, avec la raison |
+| `ecarts.txt` | les 13 recherches dont l'écart est connu, avec la raison |
 | `enregistrer.mjs` | rejoue le corpus sur un Splunk et met `reference.json` à jour |
 
 `cargo test -p urbex-core --test comparaison_splunk` rejoue le corpus sans
@@ -26,7 +26,7 @@ Splunk, à partir de `reference.json`. Si ce fichier manque, le test passe sans
 rien comparer. Sinon il échoue si une recherche hors de `ecarts.txt` diffère, ou si un écart
 listé a disparu. `COMPAT_RAPPORT=rapport.txt` écrit le détail.
 
-950 réponses sur 961 sont identiques. Ce score est obtenu après correction :
+1 198 réponses sur 1 211 sont identiques. Ce score est obtenu après correction :
 sur des recherches que le moteur n'avait jamais vues, le premier passage a
 donné 283 sur 316, puis 135 sur 141 après une première série de corrections.
 Une recherche courante a donc de bonnes chances d'être exacte, sans garantie.
@@ -53,8 +53,8 @@ Prises en charge : `abstract` `accum` `addcoltotals` `addinfo` `addtotals`
 `append` `appendcols` `appendpipe` `autoregress` `bin` (`bucket`,
 `discretize`) `chart` `collect` `contingency` `convert` `correlate` `datamodel` `dbxlookup` `dbxquery` `dedup`
 `delta` `eval` `eventcount` `eventstats` `extract` (`kv`) `fieldformat`
-`fields` `fieldsummary` `filldown` `fillnull` `foreach` `format` `gentimes`
-`head` `highlight` `iconify` `inputlookup` `join` `loadjob` `lookup` `makecontinuous`
+`fields` `fieldsummary` `filldown` `fillnull` `foreach` `format` `gentimes` `geostats`
+`head` `highlight` `iconify` `inputlookup` `iplocation` `join` `loadjob` `lookup` `makecontinuous`
 `makemv` `makeresults` `map` `metadata` `multikv` `multisearch` `mvcombine`
 `mvexpand` `nomv` `outlier` `outputlookup` `rangemap` `rare` `regex` `rename`
 `replace` `rest` `return` `reverse` `rex` `savedsearch` `search` `selfjoin` `set` `sort` `spath`
@@ -78,9 +78,19 @@ Particularités :
   sur Splunk avec deux modèles d'essai, hors du corpus. Il n'y a pas d'accélération.
 - `tags` et les champs `tag`, `tag::<champ>` et `eventtype` suivent aussi des relevés
   hors du corpus.
+- `iplocation` lit une base MMDB qu'urbex ne livre pas
+  ([configuration.md](configuration.md)). Comparée à Splunk hors du corpus, avec la même
+  base. Une adresse inconnue, invalide ou multivaluée ne reçoit aucun champ ; les colonnes
+  restées vides n'apparaissent que si l'ordre des colonnes est déjà fixé, par exemple après
+  `table`, alors que Splunk les montre toujours. `userdb=` n'existe pas dans Splunk 10.9 :
+  il le prend pour le nom du champ, et urbex aussi.
+- `geostats` reproduit deux singularités de Splunk : `locallimit` est sans effet, et
+  `OTHER` contient la valeur de la dernière série écartée, pas leur total. Avec `by`, un
+  alias qui n'est pas un nom de fonction peut être refusé (`count as total by x`). Les clés
+  `[geostats]` de `limits.conf` ne sont pas lues.
 
 Absentes, avec une erreur explicite : `cluster`, `anomalydetection`, `kmeans`,
-`predict`, `iplocation`, `geostats`, `erex`, `xpath`, `sendemail`, `dbinspect`,
+`predict`, `erex`, `xpath`, `sendemail`, `dbinspect`,
 `mstats`, et les autres commandes rares.
 
 ## Macros et recherches réutilisées
@@ -110,7 +120,7 @@ demandent le serveur, et `savedsearch` n'existe pas dans le serveur MCP.
 - L'extraction automatique respecte les blocs : `[a=1, b=2]` donne `b=2`, et
   `k=[x y]` donne `k=[x y]`.
 - Les dates sont calculées en UTC.
-- `stats`, `chart`, `timechart`, `top`, `rare`, `tstats`, `head`, `tail`, `dedup` et `sort`
+- `stats`, `chart`, `timechart`, `geostats`, `top`, `rare`, `tstats`, `head`, `tail`, `dedup` et `sort`
   juste après la recherche, ou après des commandes qui traitent une ligne à la fois,
   n'ont pas de limite de volume. Les autres (`eventstats`, `transaction`, `join`,
   `sort 0`…) reçoivent au plus les 500 000 lignes les plus récentes ; au-delà, le job

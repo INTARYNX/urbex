@@ -453,6 +453,8 @@ pub struct ServerSettings {
     pub connaissances: Connaissances,
     /// Bases externes (db_connections.conf, identities.conf).
     pub bases: Bases,
+    /// Base d'adresses IP (limits.conf, [iplocation] db_path).
+    pub geoip: PathBuf,
     /// Index declares dans indexes.conf.
     pub indexes: Vec<IndexConfig>,
     /// Decoupage et horodatage de l'indexeur (props.conf, transforms.conf).
@@ -474,6 +476,7 @@ impl Default for ServerSettings {
             session_timeout_secs: 3600,
             connaissances: Connaissances::default(),
             bases: Bases::default(),
+            geoip: PathBuf::new(),
             indexes: Vec::new(),
             analyse: Analyse::default(),
         }
@@ -594,6 +597,12 @@ impl ServerSettings {
         settings.connaissances = Connaissances::lire(&tree);
         settings.bases = Bases::charger(etc, &tree)?;
         settings.bases.autorite = settings.autorite.clone();
+        // Comme chez Splunk, `db_path` ne developpe pas $SPLUNK_HOME.
+        settings.geoip = tree
+            .merged("limits.conf")
+            .get("iplocation", "db_path")
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| home.join("share/dbip-city-lite.mmdb"), PathBuf::from);
         settings.analyse = Analyse::new(tree.merged("props.conf"), tree.merged("transforms.conf"));
 
         let indexes = tree.merged("indexes.conf");
@@ -709,6 +718,7 @@ mod tests {
                     "system/local/server.conf",
                     "[general]\nserverName = idx1\nsessionTimeout = 30m\n[sslConfig]\nserverCert = $SPLUNK_HOME/etc/auth/server.pem\n[clustering]\nmode = peer\nmanager_uri = https://cm:8089\npass4SymmKey = s\n",
                 ),
+                ("system/local/limits.conf", "[iplocation]\ndb_path = /bases/ville.mmdb\n"),
                 ("system/local/distsearch.conf", "[distributedSearch]\nservers = https://a:8089, https://b:8089\n"),
                 (
                     "apps/x/local/inputs.conf",
@@ -721,6 +731,7 @@ mod tests {
         assert_eq!(s.session_timeout_secs, 1800);
         assert!(s.tls && s.verifier && s.certificat.ends_with("etc/auth/server.pem"));
         assert_eq!(s.pairs_recherche.len(), 2);
+        assert_eq!(s.geoip, Path::new("/bases/ville.mmdb"));
         assert_eq!(s.cluster.mode, crate::cluster::Mode::Peer);
         let hec = s.hec.unwrap();
         assert_eq!((hec.port, hec.tls, hec.jetons.len()), (8088, false, 1));
@@ -732,6 +743,11 @@ mod tests {
         let s = charger("vide", &[]).unwrap();
         assert!(s.hec.is_none() && s.tls);
         assert!(s.certificat.ends_with("etc/auth/server.pem"));
+        assert!(
+            s.geoip.ends_with("vide/share/dbip-city-lite.mmdb"),
+            "{:?}",
+            s.geoip
+        );
         assert_eq!(s.indexes, [IndexConfig::defaut("main", Path::new("/db"))]);
     }
 

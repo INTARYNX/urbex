@@ -29,3 +29,4 @@ tokio-util.workspace = true
 tokio-postgres-rustls.workspace = true
 tracing.workspace = true
 webpki-roots.workspace = true
+maxminddb = "0.34.1"
