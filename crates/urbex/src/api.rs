@@ -19,7 +19,8 @@ use urbex_core::event::{Event, FieldValue};
 use urbex_core::index::IndexStore;
 use urbex_core::ingest::{EventMeta, IngestPipeline, RawLine};
 use urbex_core::kvstore::KvTable;
-use urbex_core::spl::{Backend, SearchRequest};
+use urbex_core::spl::ast::TermOp;
+use urbex_core::spl::{Backend, Command, SearchRequest, SearchTerm};
 
 use crate::jobs::{JobManager, JobState};
 
@@ -705,24 +706,21 @@ async fn run_search(
     latest: Option<String>,
     max_count: usize,
 ) -> anyhow::Result<Vec<Event>> {
-    let pipeline = urbex_core::spl::parse(query).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let mut req = SearchRequest {
-        limit: max_count,
-        ..Default::default()
-    };
-    if let Some(ts) = earliest.as_deref().and_then(urbex_core::time::parse_borne) {
-        req.earliest = Some(ts);
-    }
-    if let Some(ts) = latest.as_deref().and_then(urbex_core::time::parse_borne) {
-        req.latest = Some(ts);
-    }
+    let mut pipeline = urbex_core::spl::parse(query).map_err(|e| anyhow::anyhow!("{e}"))?;
+    appliquer_bornes(&mut pipeline, earliest.as_deref(), latest.as_deref());
     let mut events = urbex_core::spl::execute(store, &pipeline, max_count)?;
 
     // Recherche distribuee : le master interroge aussi ses pairs, selon le
     // facteur de recherche (SF). Les copies sont identiques, on deduplique.
     if let Some(cluster) = cluster {
         if cluster.is_master() && cluster.search_factor > 1 {
-            let body = json!({ "search": query, "max_count": max_count }).to_string();
+            let body = json!({
+                "search": query,
+                "max_count": max_count,
+                "earliest": earliest,
+                "latest": latest
+            })
+            .to_string();
             let wanted = cluster.search_factor.saturating_sub(1) as usize;
             for peer in cluster.peers.iter().take(wanted) {
                 match urbex_core::cluster::search_peer(peer, &body, None) {
@@ -747,7 +745,45 @@ async fn run_search(
     Ok(events)
 }
 
-/// Reconstruit un evenement a partir de sa forme JSON.
+/// Ajoute les bornes temporelles (earliest / latest) a la recherche de
+/// tete du pipeline.
+///
+/// Le moteur SPL lit les bornes comme des termes de la commande `search`
+/// (`earliest=<epoch>`), appliques sur le champ `_time` par l'index. Un
+/// pipeline qui ne commence pas par `search` (par exemple `| inputlookup`)
+/// n'est pas temporel et reste inchange.
+fn appliquer_bornes(
+    pipeline: &mut urbex_core::spl::Pipeline,
+    earliest: Option<&str>,
+    latest: Option<&str>,
+) {
+    let mut termes: Vec<SearchTerm> = Vec::new();
+    if let Some(ts) = earliest.and_then(urbex_core::time::parse_borne) {
+        termes.push(SearchTerm {
+            field: Some("earliest".into()),
+            op: TermOp::Eq,
+            value: ts.to_string(),
+            group: 0,
+        });
+    }
+    if let Some(ts) = latest.and_then(urbex_core::time::parse_borne) {
+        termes.push(SearchTerm {
+            field: Some("latest".into()),
+            op: TermOp::Eq,
+            value: ts.to_string(),
+            group: 0,
+        });
+    }
+    if termes.is_empty() {
+        return;
+    }
+    if let Some(Command::Search { terms }) = pipeline.commands.first_mut() {
+        terms.extend(termes);
+    }
+}
+
+/// Reconstruit un evenement a partir de sa forme JSON plate (celle que
+/// produit l'export JSON : `_time`, `_raw`, metadonnees puis champs).
 fn event_from_json(value: &Value) -> Option<Event> {
     let obj = value.as_object()?;
     let mut fields = std::collections::BTreeMap::new();
@@ -944,31 +980,35 @@ fn render_events(events: &[&Event], output_mode: Option<&str>) -> Response {
             ([(axum::http::header::CONTENT_TYPE, "text/xml")], out).into_response()
         }
         _ => {
-            let rows: Vec<Value> = events
-                .iter()
-                .map(|e| {
-                    let mut fields = serde_json::Map::new();
-                    fields.insert("_time".into(), json!(e.time));
-                    fields.insert("host".into(), json!(e.host));
-                    fields.insert("source".into(), json!(e.source));
-                    fields.insert("sourcetype".into(), json!(e.sourcetype));
-                    fields.insert("index".into(), json!(e.index));
-                    fields.insert("_raw".into(), json!(e.raw));
-                    for (k, v) in &e.fields {
-                        let value = match v {
-                            FieldValue::Str(s) => json!(s),
-                            FieldValue::Num(n) => json!(n),
-                            FieldValue::Bool(b) => json!(b),
-                            FieldValue::Null => Value::Null,
-                        };
-                        fields.insert(k.clone(), value);
-                    }
-                    Value::Object(fields)
-                })
-                .collect();
+            let rows: Vec<Value> = events.iter().map(|e| evenement_vers_json(e)).collect();
             Json(json!({ "results": rows })).into_response()
         }
     }
+}
+
+/// Rend un evenement en objet JSON plat : les metadonnees (`_time`, `host`,
+/// `source`, `sourcetype`, `index`, `_raw`) puis les champs extraits.
+///
+/// C'est la forme lue par `event_from_json` : la recherche distribuee et
+/// l'export JSON partagent ainsi exactement le meme contrat.
+fn evenement_vers_json(e: &Event) -> Value {
+    let mut fields = serde_json::Map::new();
+    fields.insert("_time".into(), json!(e.time));
+    fields.insert("host".into(), json!(e.host));
+    fields.insert("source".into(), json!(e.source));
+    fields.insert("sourcetype".into(), json!(e.sourcetype));
+    fields.insert("index".into(), json!(e.index));
+    fields.insert("_raw".into(), json!(e.raw));
+    for (k, v) in &e.fields {
+        let value = match v {
+            FieldValue::Str(s) => json!(s),
+            FieldValue::Num(n) => json!(n),
+            FieldValue::Bool(b) => json!(b),
+            FieldValue::Null => Value::Null,
+        };
+        fields.insert(k.clone(), value);
+    }
+    Value::Object(fields)
 }
 
 /// Parametres d'une requete d'export.
@@ -1276,6 +1316,24 @@ async fn hec_batch(
             accepted += 1;
         }
     }
+    if accepted != body.len() {
+        // Un lot partiellement accepte ne doit pas etre acquitte : le
+        // forwarder garde le lot dans son spool et le rejoue.
+        state.audit(
+            AuditEvent::new("anonymous", "ingest", "failure")
+                .with_target("hec/batch")
+                .with_detail(format!("{accepted}/{} evenement(s)", body.len())),
+        );
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "text": "pipeline unavailable",
+                "code": 1,
+                "accepted": accepted
+            })),
+        )
+            .into_response();
+    }
     state.audit(
         AuditEvent::new("anonymous", "ingest", "success")
             .with_target("hec/batch")
@@ -1294,14 +1352,22 @@ async fn hec_raw(State(state): State<Arc<AppState>>, headers: HeaderMap, body: S
         if line.is_empty() {
             continue;
         }
-        let _ = state
+        if state
             .pipeline
             .submit(RawLine {
                 text: line.to_string(),
                 meta: meta.clone(),
                 fields: BTreeMap::new(),
             })
-            .await;
+            .await
+            .is_err()
+        {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "text": "pipeline unavailable", "code": 1 })),
+            )
+                .into_response();
+        }
         count += 1;
     }
     state.audit(
@@ -1360,7 +1426,7 @@ async fn cluster_search(
     if let Err(response) = require(&state, &headers, "search") {
         return response;
     }
-    let pipeline = match urbex_core::spl::parse(&body.search) {
+    let mut pipeline = match urbex_core::spl::parse(&body.search) {
         Ok(p) => p,
         Err(e) => {
             return (
@@ -1370,12 +1436,22 @@ async fn cluster_search(
                 .into_response()
         }
     };
+    appliquer_bornes(
+        &mut pipeline,
+        body.earliest.as_deref(),
+        body.latest.as_deref(),
+    );
     match urbex_core::spl::execute(
         state.store.as_ref(),
         &pipeline,
         body.max_count.unwrap_or(10_000),
     ) {
-        Ok(events) => Json(json!({ "results": events })).into_response(),
+        // Meme forme plate que l'export JSON : le master sait relire ces
+        // lignes avec event_from_json.
+        Ok(events) => {
+            let rows: Vec<Value> = events.iter().map(evenement_vers_json).collect();
+            Json(json!({ "results": rows })).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "text": e.to_string(), "code": 1 })),
@@ -1407,6 +1483,11 @@ struct ClusterSearch {
     search: String,
     #[serde(default)]
     max_count: Option<usize>,
+    /// Bornes temporelles transmises par le master.
+    #[serde(default)]
+    earliest: Option<String>,
+    #[serde(default)]
+    latest: Option<String>,
 }
 
 /// Corps de la creation d un jeton d API.
@@ -2156,5 +2237,57 @@ pub async fn maintenance(state: Arc<AppState>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn les_bornes_temporelles_entrent_dans_la_recherche_de_tete() {
+        let mut p = urbex_core::spl::parse("search index=main | head 5").unwrap();
+        appliquer_bornes(&mut p, Some("1700000000"), Some("now"));
+        match &p.commands[0] {
+            Command::Search { terms } => {
+                assert!(terms
+                    .iter()
+                    .any(|t| t.field.as_deref() == Some("earliest") && t.value == "1700000000000"));
+                assert!(terms.iter().any(|t| t.field.as_deref() == Some("latest")));
+            }
+            autre => panic!("commande de tete inattendue : {autre:?}"),
+        }
+        // Un pipeline qui ne commence pas par une recherche n'est pas
+        // temporel : il reste inchange.
+        let mut p = urbex_core::spl::parse("| stats count").unwrap();
+        let avant = p.commands.len();
+        appliquer_bornes(&mut p, Some("1700000000"), None);
+        assert_eq!(p.commands.len(), avant);
+        assert!(matches!(p.commands[0], Command::Stats { .. }));
+    }
+
+    #[test]
+    fn un_evenement_fait_un_aller_retour_json_plat() {
+        let mut champs = BTreeMap::new();
+        champs.insert("status".to_string(), FieldValue::Num(200.0));
+        champs.insert("uri".to_string(), FieldValue::Str("/index.html".into()));
+        let e = Event {
+            time: 1_700_000_000_000,
+            index: "main".into(),
+            host: "web01".into(),
+            source: "access.log".into(),
+            sourcetype: "access".into(),
+            raw: "GET /index.html 200".into(),
+            fields: champs,
+        };
+        let v = evenement_vers_json(&e);
+        let relu = event_from_json(&v).expect("relecture");
+        assert_eq!(relu.time, e.time);
+        assert_eq!(relu.index, "main");
+        assert_eq!(relu.host, "web01");
+        assert_eq!(relu.raw, e.raw);
+        assert_eq!(relu.field_num("status"), Some(200.0));
+        assert_eq!(relu.field_text("uri").as_deref(), Some("/index.html"));
     }
 }
