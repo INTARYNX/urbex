@@ -60,6 +60,9 @@ pub struct SearchTerm {
     pub field: Option<String>,
     pub op: TermOp,
     pub value: String,
+    /// Numero de groupe : les termes d'un meme groupe sont cumules (ET), les
+    /// groupes sont cumules entre eux (OU). Le AND lie plus fort que le OR.
+    pub group: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +112,11 @@ pub enum Command {
         keep_last: bool,
     },
     Table {
+        fields: Vec<String>,
+    },
+    /// Remplit les champs absents d'une valeur.
+    FillNull {
+        value: Expr,
         fields: Vec<String>,
     },
 }

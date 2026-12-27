@@ -14,8 +14,9 @@ pub struct SearchRequest {
     pub latest: Option<i64>,
     /// (champ, valeur, négation) sur les métadonnées indexées.
     pub field_filters: Vec<(String, String, bool)>,
-    /// Termes plein texte, combinés en ET.
-    pub terms: Vec<String>,
+    /// Termes plein texte : (groupe, terme). Les termes d'un meme groupe sont
+    /// cumules (ET), les groupes sont cumules entre eux (OU).
+    pub terms: Vec<(usize, String)>,
     pub limit: usize,
 }
 
@@ -92,7 +93,7 @@ fn build_request(terms: &[SearchTerm], default_limit: usize) -> (SearchRequest, 
                 req.field_filters.push((f.clone(), t.value.clone(), true));
             }
             (None, TermOp::Keyword) => {
-                req.terms.push(t.value.clone());
+                req.terms.push((t.group, t.value.clone()));
             }
             _ => residual.push(t.clone()),
         }
@@ -241,6 +242,23 @@ fn apply_command(events: Vec<Event>, cmd: Command) -> Result<Vec<Event>> {
             let groups = compute_stats(&events, &aggs, &by)?;
             Ok(groups)
         }
+        Command::FillNull { value, fields } => Ok(events
+            .into_iter()
+            .map(|e| {
+                let mut new_fields = e.fields.clone();
+                let fill = eval_expr(&e, &value).unwrap_or(FieldValue::Null);
+                for name in fields.iter() {
+                    let missing = new_fields
+                        .get(name)
+                        .map(|v| matches!(v, FieldValue::Null))
+                        .unwrap_or(true);
+                    if missing {
+                        new_fields.insert(name.clone(), fill.clone());
+                    }
+                }
+                e.with_fields(new_fields)
+            })
+            .collect()),
     }
 }
 
@@ -635,6 +653,37 @@ mod tests {
         let out = apply_command(events, Command::Where(expr)).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].host, "h2");
+    }
+
+    #[test]
+    fn fillnull_comble_les_champs_absents() {
+        let events = vec![ev("a", "h1", &[("status", "200")])];
+        let out = apply_command(
+            events,
+            Command::FillNull {
+                value: Expr::Num(0.0),
+                fields: vec!["status".to_string(), "code".to_string()],
+            },
+        )
+        .unwrap();
+        assert_eq!(out[0].field_text("status").as_deref(), Some("200"));
+        assert_eq!(out[0].field_text("code").as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn les_groupes_ou_sont_distingues_dans_les_termes() {
+        let p = crate::spl::parse("search alpha OR beta gamma").unwrap();
+        match &p.commands[0] {
+            Command::Search { terms } => {
+                assert_eq!(terms.len(), 3);
+                assert_eq!(terms[0].group, 0);
+                assert_eq!(terms[1].group, 1);
+                // Le AND lie plus fort que le OR : gamma reste dans le
+                // groupe de beta.
+                assert_eq!(terms[2].group, 1);
+            }
+            _ => panic!(),
+        }
     }
 
     #[test]

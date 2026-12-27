@@ -20,8 +20,9 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::ops::Bound;
 use tantivy::collector::TopDocs;
-use tantivy::query::{AllQuery, BooleanQuery, Occur, Query, TermQuery};
+use tantivy::query::{AllQuery, BooleanQuery, FastFieldRangeQuery, Occur, Query, TermQuery};
 use tantivy::schema::{
     IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions,
     Value as TantivyValue,
@@ -706,15 +707,54 @@ fn build_query(schema: &Schema, req: &SearchRequest) -> Box<dyn Query> {
         ));
     }
 
-    for term in &req.terms {
-        // AND de tokens : c'est le predicat « lispy » de Splunk.
+    // Bornes temporelles : appliquees par l'index, sur le fast field _time.
+    // C'est ce que fait Splunk : le filtre temporel ne parcourt pas les
+    // evenements qui ne peuvent pas correspondre.
+    if let Ok(f) = schema.get_field(F_TIME) {
+        let lower = req
+            .earliest
+            .map(|t| Bound::Included(Term::from_field_i64(f, t)))
+            .unwrap_or(Bound::Unbounded);
+        let upper = req
+            .latest
+            .map(|t| Bound::Included(Term::from_field_i64(f, t)))
+            .unwrap_or(Bound::Unbounded);
+        clauses.push((
+            Occur::Must,
+            Box::new(FastFieldRangeQuery::new(lower, upper)) as Box<dyn Query>,
+        ));
+    }
+
+    // Termes plein texte : groupes separes par OR. Dans un groupe, les termes
+    // sont cumules (ET) ; les groupes sont cumules entre eux (OU).
+    let mut groups: BTreeMap<usize, Vec<Box<dyn Query>>> = BTreeMap::new();
+    for (group, term) in &req.terms {
         for token in segment::tokenize(term) {
             let Ok(f) = schema.get_field(F_ALL) else { continue };
             let t = Term::from_field_text(f, &token.to_lowercase());
-            clauses.push((
-                Occur::Must,
+            groups.entry(*group).or_default().push(
                 Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>,
-            ));
+            );
+        }
+    }
+    if !groups.is_empty() {
+        let mut group_queries: Vec<(Occur, Box<dyn Query>)> = Vec::new();
+        for (_, mut group) in groups.into_iter() {
+            let q: Box<dyn Query> = if group.len() == 1 {
+                group.pop().unwrap()
+            } else {
+                let subs: Vec<(Occur, Box<dyn Query>)> =
+                    group.into_iter().map(|q| (Occur::Must, q)).collect();
+                Box::new(BooleanQuery::new(subs))
+            };
+            group_queries.push((Occur::Should, q));
+        }
+        if group_queries.len() == 1 {
+            clauses.push((Occur::Must, group_queries.pop().unwrap().1));
+        } else {
+            // Les groupes sont cumules entre eux : il suffit qu'un groupe
+            // corresponde.
+            clauses.push((Occur::Must, Box::new(BooleanQuery::new(group_queries))));
         }
     }
 
@@ -818,7 +858,7 @@ mod tests {
 
         let req = SearchRequest {
             indexes: vec!["main".into()],
-            terms: vec!["index".into()],
+            terms: vec![(0, "index".to_string())],
             limit: 10,
             ..Default::default()
         };
@@ -851,6 +891,68 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(store.search(&req).unwrap().len(), 0);
+    }
+
+    fn event_at(raw: &str, time: i64) -> Event {
+        Event {
+            time,
+            index: "main".into(),
+            host: "web01".into(),
+            source: "src".into(),
+            sourcetype: "st".into(),
+            raw: raw.into(),
+            fields: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn le_or_elargit_la_recherche() {
+        let dir = test_dir("or");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        store.write_event("main", &event_at("alpha", 1_000)).unwrap();
+        store.write_event("main", &event_at("beta", 2_000)).unwrap();
+        store.write_event("main", &event_at("gamma", 3_000)).unwrap();
+        store.commit().unwrap();
+
+        // Deux groupes : l'un OU l'autre.
+        let req = SearchRequest {
+            indexes: vec!["main".into()],
+            terms: vec![(0, "alpha".to_string()), (1, "beta".to_string())],
+            limit: 10,
+            ..Default::default()
+        };
+        let out = store.search(&req).unwrap();
+        assert_eq!(out.len(), 2, "alpha ou beta");
+
+        // Un seul groupe : les deux termes sont cumules.
+        let req = SearchRequest {
+            indexes: vec!["main".into()],
+            terms: vec![(0, "alpha".to_string()), (0, "beta".to_string())],
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(store.search(&req).unwrap().len(), 0, "alpha ET beta");
+    }
+
+    #[test]
+    fn le_filtre_temporel_ecarte_les_evenements_hors_bornes() {
+        let dir = test_dir("temps");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        store.write_event("main", &event_at("ancien", 1_000)).unwrap();
+        store.write_event("main", &event_at("recent", 9_000)).unwrap();
+        store.commit().unwrap();
+
+        let req = SearchRequest {
+            indexes: vec!["main".into()],
+            earliest: Some(5_000),
+            limit: 10,
+            ..Default::default()
+        };
+        let out = store.search(&req).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].raw, "recent");
     }
 
     #[test]

@@ -171,6 +171,30 @@ impl Parser {
                 self.idx += 1;
                 Ok(Command::Table { fields: self.parse_field_list()? })
             }
+            "fillnull" => {
+                self.idx += 1;
+                // fillnull value=<valeur> <champ>...
+                let mut value = Expr::Null;
+                let mut fields = Vec::new();
+                loop {
+                    if let Some(name) = self.field_name() {
+                        if name.eq_ignore_ascii_case("value") {
+                            if matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                                self.idx += 1;
+                                value = self.parse_expr()?;
+                                continue;
+                            }
+                        }
+                        fields.push(name);
+                        continue;
+                    }
+                    break;
+                }
+                if fields.is_empty() {
+                    return self.err("fillnull sans champ");
+                }
+                Ok(Command::FillNull { value, fields })
+            }
             _ => self.err(&format!("commande inconnue « {name} »")),
         }
     }
@@ -367,14 +391,16 @@ impl Parser {
 
     fn parse_search_terms(&mut self) -> Result<Vec<SearchTerm>, ParseError> {
         let mut terms = Vec::new();
-        let mut pending_or = false;
+        // Un OR ouvre un nouveau groupe : dans un groupe les termes sont
+        // cumules (ET), les groupes sont cumules entre eux (OU).
+        let mut group = 0usize;
         loop {
             // connective booléen
             if let Tok::Ident(s) = self.peek().clone() {
                 let low = s.to_ascii_lowercase();
                 if low == "or" {
                     self.idx += 1;
-                    pending_or = true;
+                    group += 1;
                     continue;
                 }
                 if low == "and" {
@@ -383,13 +409,15 @@ impl Parser {
                 }
             }
             let (field, op, value) = self.parse_term()?;
-            terms.push(SearchTerm { field, op, value });
-            if pending_or {
-                // Le OR n'est pas encore implémenté : les termes sont concaténés (ET).
-                pending_or = false;
-            }
-            // Un terme suivant sans connective marque la fin des termes.
-            let is_next_term = matches!(self.peek(), Tok::Ident(ref s) if !["or", "and"].contains(&s.to_ascii_lowercase().as_str()));
+            terms.push(SearchTerm {
+                field,
+                op,
+                value,
+                group,
+            });
+            // Un terme suivant (eventuellement precede d'un connective) marque
+            // la suite de la recherche ; seul un autre type de jeton l'arrete.
+            let is_next_term = matches!(self.peek(), Tok::Ident(_) | Tok::Num(_) | Tok::Str(_));
             if !is_next_term {
                 break;
             }
@@ -623,6 +651,20 @@ mod tests {
         }
         match &p.commands[1] {
             Command::Stats { by, .. } => assert_eq!(by, &vec!["host".to_string()]),
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn un_terme_numerique_suit_un_filtre() {
+        let p = parse("search index=main 401").unwrap();
+        match &p.commands[0] {
+            Command::Search { terms } => {
+                assert_eq!(terms.len(), 2, "le filtre et le terme sont lus");
+                assert_eq!(terms[0].field.as_deref(), Some("index"));
+                assert_eq!(terms[1].value, "401");
+                assert!(terms[1].field.is_none());
+            }
             _ => panic!(),
         }
     }
