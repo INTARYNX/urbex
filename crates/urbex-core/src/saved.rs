@@ -755,10 +755,19 @@ async fn executer_script(action: &Action, event: &AlertEvent) -> String {
         return "script sans commande".to_string();
     }
     let tache = tokio::task::spawn_blocking(move || {
-        std::process::Command::new("sh")
-            .arg("-c")
-            .arg(&commande)
-            .output()
+        // Le shell depend de la plateforme : « sh » n'existe pas sur
+        // Windows, ou une commande interne comme « echo » passe par cmd /C.
+        if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .arg("/C")
+                .arg(&commande)
+                .output()
+        } else {
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg(&commande)
+                .output()
+        }
     });
     match tokio::time::timeout(std::time::Duration::from_secs(60), tache).await {
         Ok(Ok(Ok(sortie))) => {

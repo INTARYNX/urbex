@@ -147,8 +147,14 @@ pub fn read_recent(path: &Path, limit: usize) -> Result<Vec<AuditEvent>> {
     let len = file.metadata()?.len();
     let start = len.saturating_sub(1024 * 1024);
     file.seek(SeekFrom::Start(start))?;
-    let mut buffer = String::new();
-    file.read_to_string(&mut buffer)?;
+    // Lecture en octets puis decodage tolerant : la fenetre d'un megaoctet
+    // peut commencer au milieu d'un caractere multioctet, et une entree
+    // ecrite par une autre version ne doit pas faire echouer la lecture.
+    // La premiere ligne, eventuellement tronquee, ne s'analyse pas et est
+    // ignoree par le filtre ci-dessous.
+    let mut brut = Vec::new();
+    file.read_to_end(&mut brut)?;
+    let buffer = String::from_utf8_lossy(&brut);
     let mut events: Vec<AuditEvent> = buffer
         .lines()
         .filter(|l| !l.trim().is_empty())
@@ -204,6 +210,24 @@ mod tests {
         rotate_if_needed(&path, 1024).unwrap();
         assert!(!path.exists());
         assert!(dir.join("audit.log.1").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn la_lecture_recente_supporte_une_fenetre_coupee_en_plein_caractere() {
+        let dir = temp_dir("multioctet");
+        let path = dir.join("audit.log");
+        // Plus d'un megaoctet de caracteres multioctets, puis une entree
+        // valide : la fenetre de lecture commence au milieu d'un caractere.
+        let mut contenu = "é".repeat(600_000);
+        contenu.push('\n');
+        let entree = AuditEvent::new("alice", "search", "success");
+        contenu.push_str(&serde_json::to_string(&entree).unwrap());
+        contenu.push('\n');
+        std::fs::write(&path, contenu).unwrap();
+        let events = read_recent(&path, 10).expect("la lecture ne doit pas echouer");
+        assert!(!events.is_empty());
+        assert_eq!(events[0].action, "search");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
