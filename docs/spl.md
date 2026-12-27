@@ -548,6 +548,20 @@ Exemple : `urbex query 'inputlookup sites'` → pour la table `uri,nom,zone` :
 renvoie rien. Le fichier produit est `data/kvstore/<table>.csv`.
 Exemple : `urbex query 'search index=main | outputlookup mon_resultat uri'`.
 
+### `collect` — écrire dans un index de résumé
+
+`collect index=<index>` ajoute les résultats courants à l'index indiqué (créé
+s'il n'existe pas encore) et laisse le flux traverser la commande inchangé.
+Chaque événement conserve son horodatage, ses métadonnées et ses champs
+(y compris les champs multi-valeurs) ; un résultat d'agrégation sans brut
+reçoit un texte `nom=valeur …` pour la recherche plein texte. Un nom
+d'index invalide (contenant `/` ou `..`) est refusé.
+
+```bash
+urbex query 'search index=main | stats count BY host | collect index=resume'
+urbex query 'search index=resume | table host, count'
+```
+
 ### `datamodel` — restreindre à un data model
 
 `datamodel <Nom>` ne conserve que les événements qui portent **tous** les
@@ -677,8 +691,9 @@ fait pas**.
 - **`gentimes` remplace le flux courant**, comme toute commande
   génératrice : le flux produit ne porte que `_time`.
 - **Les champs multi-valeurs viennent du pipeline** (`split`,
-  `mvappend`, `stats values`, …) : ils ne sont pas extraits à l'indexation,
-  et `collect` n'existe pas. `mvfilter` n'est pas implémenté.
+  `mvappend`, `stats values`, …) : ils ne sont pas extraits à l'indexation.
+  `mvfilter` n'est pas implémenté. `collect` n'accepte que `index=`
+  (pas de `output_format=hec` ni de `marker=`).
 
 ## 6. Exemples complets
 
