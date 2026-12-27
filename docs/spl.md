@@ -248,6 +248,28 @@ urbex query 'search index=main | bin _time span=1h | stats count by _time'
 Un champ absent ou non numérique est une **erreur** : la découpe n'a pas de
 sens sur du texte.
 
+### `timechart` — histogramme temporel
+
+`timechart span=<duree> [<agreg>(<champ>)] [by <champ>]`. Comme `chart`, mais
+les evenements sont regroupes par **seaux de temps**.
+
+Comme chez Splunk, toutes les combinaisons *seau x serie* sont produites :
+une serie absente d'un seau y vaut **zero**.
+
+```bash
+urbex query 'search index=main | timechart span=1h count by host'
+```
+
+→ une ligne par seau et par hote, avec le nombre d'evenements.
+
+Le nom de la colonne reprend celui de Splunk (`count`, `sum(bytes)`, ...) ;
+un alias explicite (`AS total`) prime. `limit=N` conserve les N series les
+plus peuplees ; sans `limit`, toutes les series sont conservees — Splunk en
+garde dix par defaut.
+
+La sortie est bornee : au-dela de 10 000 seaux ou de 100 000 lignes, la
+commande est refusee plutot que de saturer la memoire.
+
 ### `rex` — extraire des champs par expression reguliere
 
 `rex <champ> "<motif>"` extrait les **groupes nommes** d'une expression
@@ -441,8 +463,8 @@ de résumé par le processus d'accélération.
 Cette section est volontairement exacte : elle décrit ce que le moteur **ne
 fait pas**.
 
-- **Pas de `timechart`**, pas de fenêtre glissante (`streamstats window=`), pas
-  d'accumulation par fenêtre.
+- **Pas de fenêtre glissante** (`streamstats window=`) ni d'accumulation par
+  fenêtre.
 - **Pas de sous-requête par `sid`** : une sous-recherche s'écrit entre
   crochets et ne peut pas référencer une autre recherche par son `sid`.
 - **Pas de jokers dans les termes de recherche** : `*` et `?` ne sont pas

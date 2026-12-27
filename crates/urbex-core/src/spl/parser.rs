@@ -415,6 +415,10 @@ impl Parser {
                 self.idx += 1;
                 self.parse_bin()
             }
+            "timechart" => {
+                self.idx += 1;
+                self.parse_timechart()
+            }
             "rex" => {
                 self.idx += 1;
                 let field = self.field_name().ok_or_else(|| ParseError {
@@ -442,6 +446,145 @@ impl Parser {
             }
             _ => self.err(&format!("commande inconnue « {name} »")),
         }
+    }
+
+    /// Analyse `timechart [span=1h] [<agreg>(<champ>)] [by <champ>]`.
+    ///
+    /// Les options `span=` et `limit=` peuvent preceder ou suivre le
+    /// regroupement. Le pas de temps est obligatoire : sans lui, la
+    /// commande n'a pas de sens.
+    fn parse_timechart(&mut self) -> Result<Command, ParseError> {
+        let mut span: Option<String> = None;
+        let mut limit: Option<usize> = None;
+        self.parse_timechart_options(&mut span, &mut limit)?;
+
+        // L agregation est facultative : `timechart span=1h by host` compte
+        // les evenements.
+        let aggs = if self.mange_ident("by") {
+            vec![("count".to_string(), AggOp::Count, None)]
+        } else {
+            self.parse_timechart_aggs()?
+        };
+
+        let mut by = Vec::new();
+        if self.eat_ident("by") {
+            loop {
+                match self.field_name() {
+                    Some(f) => by.push(f),
+                    None => break,
+                }
+                if matches!(self.peek(), Tok::Comma) {
+                    self.idx += 1;
+                    continue;
+                }
+                break;
+            }
+        }
+        self.parse_timechart_options(&mut span, &mut limit)?;
+
+        let span = span.ok_or_else(|| ParseError {
+            message: "« span=... » attendu après timechart".into(),
+            pos: self.pos(),
+        })?;
+        Ok(Command::TimeChart {
+            aggs,
+            by,
+            span,
+            limit,
+        })
+    }
+
+    /// Vrai si le jeton courant est le mot cle « by ».
+    fn mange_ident(&self, mot: &str) -> bool {
+        matches!(self.peek(), Tok::Ident(s) if s.eq_ignore_ascii_case(mot))
+    }
+
+    /// Lit les options `span=` et `limit=` d'un `timechart`.
+    fn parse_timechart_options(
+        &mut self,
+        span: &mut Option<String>,
+        limit: &mut Option<usize>,
+    ) -> Result<(), ParseError> {
+        loop {
+            if self.eat_ident("span") {
+                if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                    return self.err("« = » attendu après span");
+                }
+                self.idx += 1;
+                *span = Some(self.parse_param()?);
+                continue;
+            }
+            if self.eat_ident("limit") {
+                if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                    return self.err("« = » attendu après limit");
+                }
+                self.idx += 1;
+                *limit = Some(self.parse_usize()?);
+                continue;
+            }
+            break;
+        }
+        Ok(())
+    }
+
+    /// Analyse les agregations d'un `timechart`.
+    ///
+    /// Le nom de colonne par defaut reprend celui de Splunk : `count` pour
+    /// un comptage, `sum(bytes)` pour une somme. Un alias explicite
+    /// (`AS total`) prime.
+    fn parse_timechart_aggs(&mut self) -> Result<Vec<(String, AggOp, Option<String>)>, ParseError> {
+        let mut aggs = Vec::new();
+        loop {
+            let fname = match self.field_name() {
+                Some(f) => f.to_ascii_lowercase(),
+                None => break,
+            };
+            let (op, champ, defaut) = match fname.as_str() {
+                "count" => {
+                    let champ = if matches!(self.peek(), Tok::LParen) {
+                        Some(self.parse_agg_field()?)
+                    } else {
+                        None
+                    };
+                    let defaut = match &champ {
+                        Some(c) => format!("count({c})"),
+                        None => "count".to_string(),
+                    };
+                    (AggOp::Count, champ, defaut)
+                }
+                "sum" | "avg" | "min" | "max" | "values" | "distinct" | "dc" => {
+                    let arg = self.parse_agg_field()?;
+                    let op = match fname.as_str() {
+                        "sum" => AggOp::Sum,
+                        "avg" => AggOp::Avg,
+                        "min" => AggOp::Min,
+                        "max" => AggOp::Max,
+                        "values" => AggOp::Values,
+                        "distinct" => AggOp::Distinct,
+                        _ => AggOp::Dc,
+                    };
+                    (op, Some(arg.clone()), format!("{fname}({arg})"))
+                }
+                _ => return self.err(&format!("agrégation inconnue « {fname} »")),
+            };
+            let mut alias = defaut;
+            if self.eat_ident("as") {
+                alias = self.field_name().ok_or_else(|| ParseError {
+                    message: "alias attendu".into(),
+                    pos: self.pos(),
+                })?;
+            }
+            aggs.push((alias, op, champ));
+            if matches!(self.peek(), Tok::Comma) {
+                self.idx += 1;
+                continue;
+            }
+            break;
+        }
+        if aggs.is_empty() {
+            aggs.push(("count".to_string(), AggOp::Count, None));
+        }
+        Ok(aggs)
     }
 
     /// Analyse `bin <champ> span=<x>` ou `bin span=<x> <champ>`.
@@ -1323,6 +1466,42 @@ mod tests {
         assert!(matches!(p.commands[1], Command::Bin { .. }));
         // Sans span, la commande est incomplete.
         assert!(parse("search index=main | bin taille").is_err());
+    }
+
+    #[test]
+    fn parses_timechart() {
+        let p = parse("search index=main | timechart span=1h count by host").unwrap();
+        match &p.commands[1] {
+            Command::TimeChart {
+                aggs,
+                by,
+                span,
+                limit,
+            } => {
+                assert_eq!(aggs[0].0, "count");
+                assert_eq!(by, &["host".to_string()]);
+                assert_eq!(span, "1h");
+                assert!(limit.is_none());
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // Le nom de colonne reprend celui de Splunk.
+        let p = parse("search index=main | timechart span=5m sum(bytes)").unwrap();
+        match &p.commands[1] {
+            Command::TimeChart { aggs, .. } => assert_eq!(aggs[0].0, "sum(bytes)"),
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // L agregation est facultative.
+        let p = parse("search index=main | timechart span=1h by host").unwrap();
+        match &p.commands[1] {
+            Command::TimeChart { aggs, by, .. } => {
+                assert_eq!(aggs[0].0, "count");
+                assert_eq!(by, &["host".to_string()]);
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // Sans span, la commande est incomplete.
+        assert!(parse("search index=main | timechart count by host").is_err());
     }
 
     #[test]

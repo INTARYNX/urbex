@@ -438,6 +438,18 @@ fn apply_command<B: Backend>(
             }
             Ok(out)
         }
+        Command::TimeChart {
+            aggs,
+            by,
+            span,
+            limit,
+        } => {
+            let pas = match TimeSpan::parse(&span) {
+                Some(s) => s,
+                None => return Err(anyhow::anyhow!("durée « {span} » invalide")),
+            };
+            compute_timechart(&events, &aggs, &by, pas, limit)
+        }
         Command::Dedup { fields, keep_last } => {
             let mut seen: Vec<String> = Vec::new();
             let mut kept = Vec::new();
@@ -968,6 +980,151 @@ fn parse_bin_number(texte: &str) -> Option<f64> {
     Some(valeur * facteur)
 }
 
+/// Nombre maximal de seaux de temps produits par un `timechart`.
+const MAX_SEAUX_TIMECHART: usize = 10_000;
+/// Nombre maximal de lignes produites par un `timechart`.
+const MAX_LIGNES_TIMECHART: usize = 100_000;
+
+/// Produit un histogramme temporel.
+///
+/// Les evenements sont regroupes par seau de temps puis par valeurs des
+/// champs de regroupement. Comme chez Splunk, toutes les combinaisons
+/// seau x serie sont produites : une serie absente d'un seau y vaut zero.
+fn compute_timechart(
+    events: &[Event],
+    aggs: &[(String, AggOp, Option<String>)],
+    by: &[String],
+    span: TimeSpan,
+    limit: Option<usize>,
+) -> Result<Vec<Event>> {
+    if events.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Les evenements groupes par seau et par serie.
+    let mut groupes: BTreeMap<(i64, Vec<String>), Vec<Event>> = BTreeMap::new();
+    for e in events {
+        let cle = (span.bucket(e.time), cle_serie(e, by));
+        groupes.entry(cle).or_default().push(e.clone());
+    }
+
+    let premier = groupes
+        .keys()
+        .next()
+        .map(|(t, _)| *t)
+        .expect("au moins un seau");
+    let dernier = groupes
+        .keys()
+        .next_back()
+        .map(|(t, _)| *t)
+        .expect("au moins un seau");
+    let nombre_seaux = ((dernier - premier) / span.millis + 1) as usize;
+    if nombre_seaux > MAX_SEAUX_TIMECHART {
+        anyhow::bail!(
+            "« timechart » produirait {nombre_seaux} seaux : la fenêtre est trop large pour le pas demandé"
+        );
+    }
+
+    // Les series : les combinaisons de valeurs des champs regroupes.
+    let mut poids: BTreeMap<Vec<String>, usize> = BTreeMap::new();
+    for ((_, serie), lignes) in &groupes {
+        *poids.entry(serie.clone()).or_default() += lignes.len();
+    }
+    let mut series: Vec<Vec<String>> = poids.keys().cloned().collect();
+    if let Some(n) = limit {
+        if series.len() > n {
+            // Les series les plus peuplees sont conservees.
+            series.sort_by(|a, b| poids[b].cmp(&poids[a]).then(a.cmp(b)));
+            series.truncate(n);
+        }
+    }
+    series.sort();
+
+    let nombre_lignes = nombre_seaux * series.len();
+    if nombre_lignes > MAX_LIGNES_TIMECHART {
+        anyhow::bail!(
+            "« timechart » produirait {nombre_lignes} lignes : la fenêtre est trop large pour le pas demandé"
+        );
+    }
+
+    // Une ligne par combinaison seau x serie.
+    let mut out = Vec::with_capacity(nombre_lignes);
+    let mut instant = premier;
+    while instant <= dernier {
+        for serie in &series {
+            let lignes = groupes
+                .get(&(instant, serie.clone()))
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
+            let mut ligne = if lignes.is_empty() {
+                ligne_vide(aggs, by, serie)
+            } else {
+                compute_stats(lignes, aggs, by)?
+                    .into_iter()
+                    .next()
+                    .expect("une ligne par groupe")
+            };
+            ligne.time = instant;
+            out.push(ligne);
+        }
+        instant += span.millis;
+    }
+    Ok(out)
+}
+
+/// Cle de regroupement d'un evenement : les valeurs des champs regroupes.
+fn cle_serie(e: &Event, by: &[String]) -> Vec<String> {
+    by.iter()
+        .map(|f| e.field_text(f).unwrap_or_default())
+        .collect()
+}
+
+/// Ligne d'un `timechart` pour une serie absente d'un seau : les
+/// aggregations y valent zero.
+fn ligne_vide(aggs: &[(String, AggOp, Option<String>)], by: &[String], serie: &[String]) -> Event {
+    let mut ligne = evenement_groupe(serie, by);
+    for (alias, op, _) in aggs {
+        let valeur = match op {
+            AggOp::Values => FieldValue::Str(String::new()),
+            _ => FieldValue::Num(0.0),
+        };
+        ligne.fields.insert(alias.clone(), valeur);
+    }
+    ligne
+}
+
+/// Construit l'evenement d'un groupe : les metadonnees groupees portent la
+/// valeur du groupe, les autres champs de regroupement deviennent des
+/// champs extraits.
+fn evenement_groupe(serie: &[String], by: &[String]) -> Event {
+    let mut fields: BTreeMap<String, FieldValue> = BTreeMap::new();
+    let mut host = String::new();
+    let mut source = String::new();
+    let mut sourcetype = String::new();
+    let mut index = String::new();
+    for (i, nom) in by.iter().enumerate() {
+        let Some(valeur) = serie.get(i) else { continue };
+        match nom.as_str() {
+            "host" => host = valeur.clone(),
+            "source" => source = valeur.clone(),
+            "sourcetype" => sourcetype = valeur.clone(),
+            "index" => index = valeur.clone(),
+            _ => {
+                fields.insert(nom.clone(), FieldValue::Str(valeur.clone()));
+            }
+        }
+    }
+    Event {
+        time: 0,
+        index,
+        host,
+        source,
+        sourcetype,
+        raw: String::new(),
+        fields,
+    }
+}
+
 fn compute_stats(
     events: &[Event],
     aggs: &[(String, AggOp, Option<String>)],
@@ -986,26 +1143,10 @@ fn compute_stats(
     }
     let mut out = Vec::new();
     for (key, rows) in groups {
-        let mut fields: BTreeMap<String, FieldValue> = BTreeMap::new();
         // Un regroupement sur une metadonnee (host, source, ...) porte la
         // metadonnee elle-meme : sinon la valeur du groupe serait masquee
         // par la metadonnee vide du nouvel evenement.
-        let mut host = String::new();
-        let mut source = String::new();
-        let mut sourcetype = String::new();
-        let mut index = String::new();
-        for (i, name) in by.iter().enumerate() {
-            let value = FieldValue::Str(key[i].clone());
-            match name.as_str() {
-                "host" => host = key[i].clone(),
-                "source" => source = key[i].clone(),
-                "sourcetype" => sourcetype = key[i].clone(),
-                "index" => index = key[i].clone(),
-                _ => {
-                    fields.insert(name.clone(), value);
-                }
-            }
-        }
+        let mut ligne = evenement_groupe(&key, by);
         for (alias, op, arg) in aggs {
             let value = match op {
                 AggOp::Count => match arg.as_deref() {
@@ -1067,21 +1208,13 @@ fn compute_stats(
                     FieldValue::Num(vals.len() as f64)
                 }
             };
-            fields.insert(alias.clone(), value);
+            ligne.fields.insert(alias.clone(), value);
         }
-        out.push(Event {
-            time: rows.first().map(|r| r.time).unwrap_or(0),
-            index: if index.is_empty() {
-                rows.first().map(|r| r.index.clone()).unwrap_or_default()
-            } else {
-                index
-            },
-            host,
-            source,
-            sourcetype,
-            raw: String::new(),
-            fields,
-        });
+        ligne.time = rows.first().map(|r| r.time).unwrap_or(0);
+        if ligne.index.is_empty() {
+            ligne.index = rows.first().map(|r| r.index.clone()).unwrap_or_default();
+        }
+        out.push(ligne);
     }
     Ok(out)
 }
@@ -1860,6 +1993,60 @@ mod tests {
             100,
         );
         assert!(out.is_err());
+    }
+
+    #[test]
+    fn timechart_decoupe_le_temps_en_seaux() {
+        let depart = 1_704_067_200_000; // 2024-01-01T00:00:00Z
+        let mut e1 = ev("a", "h1", &[]);
+        e1.time = depart;
+        let mut e2 = ev("b", "h1", &[]);
+        e2.time = depart + 3_600_000;
+        let mut e3 = ev("c", "h2", &[]);
+        e3.time = depart + 7_200_000;
+        let aggs = vec![("count".to_string(), AggOp::Count, None)];
+        let lignes = compute_timechart(
+            &[e1, e2, e3],
+            &aggs,
+            &["host".to_string()],
+            TimeSpan { millis: 3_600_000 },
+            None,
+        )
+        .unwrap();
+        // Deux series sur trois seaux : toutes les combinaisons sont
+        // produites, comme chez Splunk.
+        assert_eq!(lignes.len(), 6);
+        assert_eq!(lignes[0].time, depart);
+        assert_eq!(lignes[0].host, "h1");
+        assert_eq!(lignes[0].field_num("count"), Some(1.0));
+        // h2 est absent du premier seau : la ligne vaut zero.
+        assert_eq!(lignes[1].host, "h2");
+        assert_eq!(lignes[1].field_num("count"), Some(0.0));
+        // Le dernier seau ne contient que h2.
+        assert_eq!(lignes[5].time, depart + 7_200_000);
+        assert_eq!(lignes[5].host, "h2");
+        assert_eq!(lignes[5].field_num("count"), Some(1.0));
+    }
+
+    #[test]
+    fn timechart_limite_le_nombre_de_series() {
+        let depart = 1_704_067_200_000;
+        let mut e1 = ev("a", "h1", &[]);
+        e1.time = depart;
+        let mut e2 = ev("b", "h2", &[]);
+        e2.time = depart;
+        let aggs = vec![("count".to_string(), AggOp::Count, None)];
+        let lignes = compute_timechart(
+            &[e1, e2],
+            &aggs,
+            &["host".to_string()],
+            TimeSpan { millis: 3_600_000 },
+            Some(1),
+        )
+        .unwrap();
+        // Un seau, une seule serie.
+        assert_eq!(lignes.len(), 1);
+        assert_eq!(lignes[0].host, "h1");
     }
 
     #[test]

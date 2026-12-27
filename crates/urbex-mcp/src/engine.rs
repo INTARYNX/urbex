@@ -49,6 +49,7 @@ const COMMANDES_SPL: &[&str] = &[
     "rare",
     "chart",
     "bin",
+    "timechart",
     "makeresults",
     "eventstats",
     "streamstats",

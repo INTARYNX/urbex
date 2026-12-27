@@ -181,6 +181,19 @@ pub enum Command {
         /// Largeur de l'intervalle : une duree (`1h`) ou un nombre (`100`).
         span: String,
     },
+    /// Histogramme temporel : `timechart span=1h count by host`.
+    ///
+    /// Comme `chart`, mais les evenements sont regroupes par seaux de
+    /// temps. Toutes les combinaisons seau x serie sont produites : une
+    /// serie absente d'un seau y vaut zero.
+    TimeChart {
+        aggs: Vec<(String, AggOp, Option<String>)>,
+        by: Vec<String>,
+        /// Largeur des seaux de temps (`span=1h`).
+        span: String,
+        /// Nombre de series conservees (`limit=10`).
+        limit: Option<usize>,
+    },
     /// Extrait des champs d'un evenement grace aux groupes nommes d'une
     /// expression reguliere : `rex _raw "(?<utilisateur>\w+)@(?<domaine>\w+)"`.
     Rex {
@@ -273,6 +286,7 @@ impl Command {
             Command::Top { .. } => "top",
             Command::Chart { .. } => "chart",
             Command::Bin { .. } => "bin",
+            Command::TimeChart { .. } => "timechart",
             Command::MakeResults { .. } => "makeresults",
             Command::EventStats { .. } => "eventstats",
             Command::StreamStats { .. } => "streamstats",
