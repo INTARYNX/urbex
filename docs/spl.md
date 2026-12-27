@@ -179,10 +179,13 @@ Exemple : `urbex query 'search index=main | eval etat = if(status >= 400, "erreu
 | `distinct <champ>` | Nombre de valeurs distinctes |
 | `dc <champ>` | Idem `distinct` |
 
-Point de syntaxe important : **le champ est donné sans parenthèses**.
-`stats sum(bytes)` est refusé par l'analyseur ; on écrit `stats sum bytes`.
-Un alias peut être donné avec `AS` ; par défaut le nom du champ de résultat
-est celui de la fonction.
+Le champ d'une agrégation peut être donné **avec ou sans parenthèses** :
+`stats sum bytes` et `stats sum(bytes)` sont acceptés — la seconde forme est
+celle de Splunk. Un alias peut être donné avec `AS` ; par défaut le nom du
+champ de résultat est celui de la fonction.
+
+`count` compte tous les événements du groupe ; `count(champ)` ne compte que
+ceux dont le champ est renseigné.
 
 ```bash
 urbex query 'search index=main | stats count by status'
@@ -190,6 +193,40 @@ urbex query 'search index=main | stats count by status'
 
 → `200 → 2.0`, `403 → 1.0`, `401 → 1.0` (les nombres sont des flottants).
 Variante : `stats sum bytes AS total, dc uri AS pages by status`.
+
+### `top` / `rare` — classer les valeurs les plus frequentes
+
+`top <champ> [by <champ2>] [limit N]` compte les occurrences d'un champ et
+classe les valeurs par ordre decroissant. `rare` fait l'inverse : les
+valeurs les moins frequentes d'abord. La limite par defaut est 10 ; elle
+s'ecrit `limit=N` et peut aussi preceder le champ (`top limit=5 status`).
+
+```bash
+urbex query 'search index=main | top status limit=3'
+```
+
+→ `200 → 2.0`, `403 → 1.0`, `401 → 1.0`.
+
+### `chart` — histogramme
+
+`chart [<agreg>(<champ>)] [by <champ>]`. Le rendu graphique n'est pas dans le
+perimetre : `chart` produit les memes lignes que `stats`.
+
+```bash
+urbex query 'search index=main | chart status'
+```
+
+→ une ligne par valeur de `status`, avec le nombre d'evenements.
+
+### `rex` — extraire des champs par expression reguliere
+
+`rex <champ> "<motif>"` extrait les **groupes nommes** d'une expression
+reguliere (`(?<nom>...)`) dans des champs du meme nom. Les evenements qui ne
+correspondent pas sont conserves, sans champ extrait.
+
+```bash
+urbex query 'search index=main | rex _raw "(?<chemin>/[^ ]*)" | table chemin'
+```
 
 ### `sort` — trier
 

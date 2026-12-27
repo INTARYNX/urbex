@@ -7,6 +7,7 @@
 
 use super::ast::*;
 use super::lexer::{lex, Tok, Token};
+use crate::event::FieldValue;
 use std::fmt;
 
 #[derive(Debug)]
@@ -261,6 +262,88 @@ impl Parser {
                 self.idx += 1;
                 self.parse_tstats()
             }
+            "makeresults" => {
+                self.idx += 1;
+                let mut count = 1usize;
+                let mut fields: Vec<(String, FieldValue)> = Vec::new();
+                loop {
+                    let nom = match self.field_name() {
+                        Some(f) => f,
+                        None => break,
+                    };
+                    if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                        return self.err("« = » attendu dans makeresults");
+                    }
+                    self.idx += 1;
+                    let valeur = match self.next() {
+                        Tok::Num(n, _) => FieldValue::Num(n),
+                        Tok::Str(s) => FieldValue::Str(s),
+                        Tok::Ident(s) => FieldValue::Str(s),
+                        other => {
+                            return Err(ParseError {
+                                message: format!("valeur attendue, trouvé {other:?}"),
+                                pos: self.pos(),
+                            })
+                        }
+                    };
+                    if nom.eq_ignore_ascii_case("count") {
+                        count = valeur.as_f64().unwrap_or(1.0).max(0.0) as usize;
+                    } else {
+                        fields.push((nom, valeur));
+                    }
+                    if matches!(self.peek(), Tok::Comma) {
+                        self.idx += 1;
+                    }
+                }
+                Ok(Command::MakeResults { count, fields })
+            }
+            "eventstats" => {
+                self.idx += 1;
+                let aggs = self.parse_agg_list()?;
+                if aggs.is_empty() {
+                    return self.err("eventstats sans agrégation");
+                }
+                Ok(Command::EventStats { aggs })
+            }
+            "streamstats" => {
+                self.idx += 1;
+                let aggs = self.parse_agg_list()?;
+                if aggs.is_empty() {
+                    return self.err("streamstats sans agrégation");
+                }
+                let mut by = Vec::new();
+                if self.eat_ident("by") {
+                    loop {
+                        match self.field_name() {
+                            Some(f) => by.push(f),
+                            None => break,
+                        }
+                        if matches!(self.peek(), Tok::Comma) {
+                            self.idx += 1;
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                Ok(Command::StreamStats { aggs, by })
+            }
+            "chart" => {
+                self.idx += 1;
+                self.parse_chart()
+            }
+            "rex" => {
+                self.idx += 1;
+                let field = self.field_name().ok_or_else(|| ParseError {
+                    message: "champ attendu".into(),
+                    pos: self.pos(),
+                })?;
+                let pattern = self.parse_string()?;
+                Ok(Command::Rex { field, pattern })
+            }
+            "top" | "rare" => {
+                self.idx += 1;
+                self.parse_top(name == "rare")
+            }
             "datamodel" => {
                 self.idx += 1;
                 let name = self.field_name().ok_or_else(|| ParseError {
@@ -277,54 +360,109 @@ impl Parser {
         }
     }
 
+    /// Analyse `top` et `rare` : un champ, un regroupement optionnel et une
+    /// limite. La limite s'ecrit `limit=N` ; un nombre suivi d'un champ est
+    /// aussi accepte (`top 5 status`).
+    fn parse_top(&mut self, rare: bool) -> Result<Command, ParseError> {
+        let mut limit = 10usize;
+        if self.is_limit_kv() {
+            self.idx += 2;
+            limit = self.parse_usize()?;
+        }
+        if matches!(self.peek(), Tok::Num(_, _))
+            && matches!(
+                self.toks.get(self.idx + 1).map(|t| &t.tok),
+                Some(Tok::Ident(_))
+            )
+        {
+            limit = self.parse_usize()?;
+        }
+        let field = self.field_name().ok_or_else(|| ParseError {
+            message: "champ attendu".into(),
+            pos: self.pos(),
+        })?;
+        let mut by = None;
+        if self.eat_ident("by") {
+            by = Some(self.field_name().ok_or_else(|| ParseError {
+                message: "champ attendu apres by".into(),
+                pos: self.pos(),
+            })?);
+        }
+        if self.is_limit_kv() {
+            self.idx += 2;
+            limit = self.parse_usize()?;
+        }
+        Ok(Command::Top {
+            field,
+            by,
+            limit,
+            rare,
+        })
+    }
+
+    /// Vrai si les deux prochains jetons forment `limit=`.
+    fn is_limit_kv(&self) -> bool {
+        matches!(self.peek(), Tok::Ident(s) if s.eq_ignore_ascii_case("limit"))
+            && matches!(
+                self.toks.get(self.idx + 1).map(|t| &t.tok),
+                Some(Tok::Op(o)) if o == "="
+            )
+    }
+
+    /// Analyse `chart [<agg>(<champ>)] [by <champ>]` ou `chart <champ> [by <champ>]`.
+    ///
+    /// Le rendu graphique n'etant pas dans le perimetre, `chart` produit les
+    /// memes lignes que `stats`.
+    fn parse_chart(&mut self) -> Result<Command, ParseError> {
+        let mut aggs: Vec<(String, AggOp, Option<String>)> = Vec::new();
+
+        let nom = match self.peek().clone() {
+            Tok::Ident(s) => s.to_ascii_lowercase(),
+            _ => String::new(),
+        };
+        let est_agregat = matches!(
+            nom.as_str(),
+            "count" | "sum" | "avg" | "min" | "max" | "dc" | "distinct" | "values"
+        );
+        if est_agregat {
+            // L analyseur d agregations commun est reutilise :
+            // `chart avg(duree) by status` comme `stats avg duree`.
+            aggs = self.parse_agg_list()?;
+        }
+
+        // Regroupement : le premier champ est l axe, « by » en ajoute un autre.
+        let mut by: Vec<String> = Vec::new();
+        if !est_agregat {
+            by.push(self.field_name().ok_or_else(|| ParseError {
+                message: "champ attendu".into(),
+                pos: self.pos(),
+            })?);
+        }
+        if self.eat_ident("by") {
+            loop {
+                match self.field_name() {
+                    Some(f) => by.push(f),
+                    None => break,
+                }
+                if matches!(self.peek(), Tok::Comma) {
+                    self.idx += 1;
+                    continue;
+                }
+                break;
+            }
+        }
+        if aggs.is_empty() {
+            aggs.push(("count".to_string(), AggOp::Count, None));
+        }
+        if by.is_empty() {
+            return self.err("chart sans regroupement");
+        }
+        Ok(Command::Chart { aggs, by })
+    }
+
     /// Analyse `tstats <aggs> FROM datamodel=X [WHERE ...] BY ... [span=1h]`.
     fn parse_tstats(&mut self) -> Result<Command, ParseError> {
-        let mut aggs = Vec::new();
-        loop {
-            let fname = match self.field_name() {
-                Some(f) => f.to_ascii_lowercase(),
-                None => break,
-            };
-            let (op, field) = match fname.as_str() {
-                "count" => (AggOp::Count, None),
-                "sum" | "avg" | "min" | "max" | "values" | "distinct" | "dc" => {
-                    let arg = match self.next() {
-                        Tok::Ident(s) => s,
-                        Tok::Str(s) => s,
-                        other => {
-                            return Err(ParseError {
-                                message: format!("champ attendu, trouvé {other:?}"),
-                                pos: self.pos(),
-                            })
-                        }
-                    };
-                    let op = match fname.as_str() {
-                        "sum" => AggOp::Sum,
-                        "avg" => AggOp::Avg,
-                        "min" => AggOp::Min,
-                        "max" => AggOp::Max,
-                        "values" => AggOp::Values,
-                        "distinct" => AggOp::Distinct,
-                        _ => AggOp::Dc,
-                    };
-                    (op, Some(arg))
-                }
-                _ => return self.err(&format!("agrégation inconnue « {fname} »")),
-            };
-            let mut alias = fname.clone();
-            if self.eat_ident("as") {
-                alias = self.field_name().ok_or_else(|| ParseError {
-                    message: "alias attendu".into(),
-                    pos: self.pos(),
-                })?;
-            }
-            aggs.push((alias, op, field));
-            if matches!(self.peek(), Tok::Comma) {
-                self.idx += 1;
-                continue;
-            }
-            break;
-        }
+        let aggs = self.parse_agg_list()?;
         if aggs.is_empty() {
             return self.err("tstats sans agrégation");
         }
@@ -468,9 +606,13 @@ impl Parser {
         Ok(out)
     }
 
-    fn parse_stats(&mut self) -> Result<Command, ParseError> {
+    /// Analyse une liste d agregations separees par des virgules.
+    ///
+    /// Le champ d une agregation peut etre donne sans parentheses
+    /// (`stats sum bytes`, dialecte d origine) ou avec (`stats sum(bytes)`,
+    /// syntaxe de Splunk).
+    fn parse_agg_list(&mut self) -> Result<Vec<(String, AggOp, Option<String>)>, ParseError> {
         let mut aggs = Vec::new();
-        let mut by = Vec::new();
         loop {
             // stats count BY x  |  stats avg(y) AS z BY x
             let fname = match self.field_name() {
@@ -478,18 +620,18 @@ impl Parser {
                 None => break,
             };
             let (op, field) = match fname.as_str() {
-                "count" => (AggOp::Count, None),
-                "sum" | "avg" | "min" | "max" | "values" | "distinct" | "dc" => {
-                    let arg = match self.next() {
-                        Tok::Ident(s) => s,
-                        Tok::Str(s) => s,
-                        other => {
-                            return Err(ParseError {
-                                message: format!("champ attendu, trouvé {other:?}"),
-                                pos: self.pos(),
-                            })
-                        }
+                "count" => {
+                    // `count` compte les evenements ; `count(champ)` ne compte
+                    // que ceux dont le champ est renseigne.
+                    let champ = if matches!(self.peek(), Tok::LParen) {
+                        Some(self.parse_agg_field()?)
+                    } else {
+                        None
                     };
+                    (AggOp::Count, champ)
+                }
+                "sum" | "avg" | "min" | "max" | "values" | "distinct" | "dc" => {
+                    let arg = self.parse_agg_field()?;
                     let op = match fname.as_str() {
                         "sum" => AggOp::Sum,
                         "avg" => AggOp::Avg,
@@ -515,8 +657,55 @@ impl Parser {
                 self.idx += 1;
                 continue;
             }
+            // Une agregation suivante peut etre donnee sans virgule, comme
+            // dans `streamstats count sum(duree)`.
+            if let Tok::Ident(s) = self.peek() {
+                let suivant = s.to_ascii_lowercase();
+                if matches!(
+                    suivant.as_str(),
+                    "count" | "sum" | "avg" | "min" | "max" | "values" | "distinct" | "dc"
+                ) {
+                    continue;
+                }
+            }
             break;
         }
+        Ok(aggs)
+    }
+
+    /// Champ d une agregation : `bytes` ou `(bytes)`.
+    fn parse_agg_field(&mut self) -> Result<String, ParseError> {
+        if matches!(self.peek(), Tok::LParen) {
+            self.idx += 1;
+            let champ = match self.next() {
+                Tok::Ident(s) => s,
+                Tok::Str(s) => s,
+                other => {
+                    return Err(ParseError {
+                        message: format!("champ attendu, trouvé {other:?}"),
+                        pos: self.pos(),
+                    })
+                }
+            };
+            if !matches!(self.peek(), Tok::RParen) {
+                return self.err("« ) » attendu");
+            }
+            self.idx += 1;
+            return Ok(champ);
+        }
+        match self.next() {
+            Tok::Ident(s) => Ok(s),
+            Tok::Str(s) => Ok(s),
+            other => Err(ParseError {
+                message: format!("champ attendu, trouvé {other:?}"),
+                pos: self.pos(),
+            }),
+        }
+    }
+
+    fn parse_stats(&mut self) -> Result<Command, ParseError> {
+        let aggs = self.parse_agg_list()?;
+        let mut by = Vec::new();
         if self.eat_ident("by") {
             loop {
                 match self.field_name() {

@@ -7,7 +7,7 @@ use crate::kvstore::{apply_lookup, KvTable};
 use anyhow::Result;
 use regex::Regex;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// Contraintes indexables transmises au moteur de recherche.
@@ -185,6 +185,105 @@ fn apply_command<B: Backend>(
                 })
                 .collect())
         }
+        Command::Rex { field, pattern } => {
+            let re = Regex::new(&pattern)?;
+            Ok(events
+                .into_iter()
+                .map(|e| {
+                    let mut fields = e.fields.clone();
+                    if let Some(texte) = e.field_text(&field) {
+                        if let Some(captures) = re.captures(&texte) {
+                            // Les groupes nommes deviennent des champs.
+                            for nom in re.capture_names().flatten() {
+                                if let Some(m) = captures.name(nom) {
+                                    fields.insert(
+                                        nom.to_string(),
+                                        FieldValue::Str(m.as_str().to_string()),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    e.with_fields(fields)
+                })
+                .collect())
+        }
+        Command::MakeResults { count, fields } => {
+            let mut out = Vec::new();
+            for _ in 0..count {
+                let mut map = BTreeMap::new();
+                for (nom, valeur) in &fields {
+                    map.insert(nom.clone(), valeur.clone());
+                }
+                out.push(Event {
+                    time: crate::time::now_millis(),
+                    index: String::new(),
+                    host: String::new(),
+                    source: String::new(),
+                    sourcetype: String::new(),
+                    raw: String::new(),
+                    fields: map,
+                });
+            }
+            Ok(out)
+        }
+        Command::EventStats { aggs } => {
+            // Les statistiques portent sur l'ensemble du resultat, puis sont
+            // reportees sur chaque evenement.
+            let groupes = compute_stats(&events, &aggs, &[])?;
+            let mut report: BTreeMap<String, FieldValue> = BTreeMap::new();
+            if let Some(groupe) = groupes.first() {
+                for (alias, _, _) in aggs {
+                    if let Some(valeur) = groupe.fields.get(&alias) {
+                        report.insert(alias.clone(), valeur.clone());
+                    }
+                }
+            }
+            Ok(events
+                .into_iter()
+                .map(|e| {
+                    let mut fields = e.fields.clone();
+                    for (nom, valeur) in &report {
+                        fields.insert(nom.clone(), valeur.clone());
+                    }
+                    e.with_fields(fields)
+                })
+                .collect())
+        }
+        Command::StreamStats { aggs, by } => {
+            let mut groupes: Vec<(Vec<String>, Cumul)> = Vec::new();
+            let mut out = Vec::new();
+            for e in events {
+                let cle: Vec<String> = by
+                    .iter()
+                    .map(|f| e.field_text(f).unwrap_or_default())
+                    .collect();
+                let position = match groupes.iter().position(|(k, _)| *k == cle) {
+                    Some(i) => i,
+                    None => {
+                        groupes.push((cle.clone(), Cumul::default()));
+                        groupes.len() - 1
+                    }
+                };
+                let cumul = &mut groupes[position].1;
+                cumul.ajouter(&e);
+                for (_, _, champ) in aggs.iter() {
+                    if let Some(f) = champ {
+                        cumul.champ(&e, f);
+                    }
+                }
+                let mut fields = e.fields.clone();
+                for (alias, op, champ) in &aggs {
+                    fields.insert(alias.clone(), cumul.valeur(op, champ.as_deref()));
+                }
+                out.push(e.with_fields(fields));
+            }
+            Ok(out)
+        }
+        Command::Chart { aggs, by } => {
+            let groupes = compute_stats(&events, &aggs, &by)?;
+            Ok(groupes)
+        }
         Command::Dedup { fields, keep_last } => {
             let mut seen: Vec<String> = Vec::new();
             let mut kept = Vec::new();
@@ -274,6 +373,35 @@ fn apply_command<B: Backend>(
         Command::Stats { aggs, by } => {
             let groups = compute_stats(&events, &aggs, &by)?;
             Ok(groups)
+        }
+        Command::Top {
+            field,
+            by,
+            limit,
+            rare,
+        } => {
+            let mut regroupement = vec![field.clone()];
+            if let Some(second) = by {
+                regroupement.push(second.clone());
+            }
+            let mut lignes = compute_stats(
+                &events,
+                &[("count".to_string(), AggOp::Count, None)],
+                &regroupement,
+            )?;
+            // `top` classe par ordre decroissant, `rare` par ordre croissant.
+            lignes.sort_by(|a, b| {
+                let ca = a.field_num("count").unwrap_or(0.0);
+                let cb = b.field_num("count").unwrap_or(0.0);
+                let ordre = ca.partial_cmp(&cb).unwrap_or(Ordering::Equal);
+                if rare {
+                    ordre
+                } else {
+                    ordre.reverse()
+                }
+            });
+            lignes.truncate(limit);
+            Ok(lignes)
         }
         Command::FillNull { value, fields } => Ok(events
             .into_iter()
@@ -579,12 +707,37 @@ fn compute_stats(
     let mut out = Vec::new();
     for (key, rows) in groups {
         let mut fields: BTreeMap<String, FieldValue> = BTreeMap::new();
+        // Un regroupement sur une metadonnee (host, source, ...) porte la
+        // metadonnee elle-meme : sinon la valeur du groupe serait masquee
+        // par la metadonnee vide du nouvel evenement.
+        let mut host = String::new();
+        let mut source = String::new();
+        let mut sourcetype = String::new();
+        let mut index = String::new();
         for (i, name) in by.iter().enumerate() {
-            fields.insert(name.clone(), FieldValue::Str(key[i].clone()));
+            let value = FieldValue::Str(key[i].clone());
+            match name.as_str() {
+                "host" => host = key[i].clone(),
+                "source" => source = key[i].clone(),
+                "sourcetype" => sourcetype = key[i].clone(),
+                "index" => index = key[i].clone(),
+                _ => {
+                    fields.insert(name.clone(), value);
+                }
+            }
         }
         for (alias, op, arg) in aggs {
             let value = match op {
-                AggOp::Count => FieldValue::Num(rows.len() as f64),
+                AggOp::Count => match arg.as_deref() {
+                    // `count(champ)` ne compte que les evenements dont le
+                    // champ est renseigne.
+                    Some(f) => FieldValue::Num(
+                        rows.iter()
+                            .filter(|r| !matches!(r.field(f), None | Some(FieldValue::Null)))
+                            .count() as f64,
+                    ),
+                    None => FieldValue::Num(rows.len() as f64),
+                },
                 AggOp::Sum => {
                     let f = arg.as_deref().unwrap_or("_raw");
                     let s: f64 = rows.iter().filter_map(|r| r.field_num(f)).sum();
@@ -638,15 +791,106 @@ fn compute_stats(
         }
         out.push(Event {
             time: rows.first().map(|r| r.time).unwrap_or(0),
-            index: rows.first().map(|r| r.index.clone()).unwrap_or_default(),
-            host: String::new(),
-            source: String::new(),
-            sourcetype: String::new(),
+            index: if index.is_empty() {
+                rows.first().map(|r| r.index.clone()).unwrap_or_default()
+            } else {
+                index
+            },
+            host,
+            source,
+            sourcetype,
             raw: String::new(),
             fields,
         });
     }
     Ok(out)
+}
+
+/// Etat cumulatif d'un groupe pour `streamstats`.
+///
+/// Les valeurs sont portees champ par champ : une meme commande peut
+/// cumuler `sum(duree)` et `dc(uri)` sur des champs differents.
+#[derive(Debug, Default)]
+struct Cumul {
+    /// Nombre d'evenements vus.
+    count: f64,
+    /// Somme et nombre de valeurs numeriques, par champ.
+    sommes: BTreeMap<String, (f64, f64)>,
+    /// Minimum et maximum, par champ.
+    extremes: BTreeMap<String, (Option<f64>, Option<f64>)>,
+    /// Valeurs distinctes, par champ.
+    distinctes: BTreeMap<String, BTreeSet<String>>,
+    /// Nombre d'evenements dont le champ est renseigne, par champ.
+    renseignes: BTreeMap<String, f64>,
+}
+
+impl Cumul {
+    /// Enregistre un nouvel evenement.
+    fn ajouter(&mut self, _e: &Event) {
+        self.count += 1.0;
+    }
+
+    /// Enregistre la valeur d'un champ pour les agregations qui le citent.
+    fn champ(&mut self, e: &Event, nom: &str) {
+        let present = !matches!(e.field(nom), None | Some(FieldValue::Null));
+        *self.renseignes.entry(nom.to_string()).or_insert(0.0) += if present { 1.0 } else { 0.0 };
+        if let Some(v) = e.field_num(nom) {
+            let entree = self.sommes.entry(nom.to_string()).or_insert((0.0, 0.0));
+            entree.0 += v;
+            entree.1 += 1.0;
+            let extr = self.extremes.entry(nom.to_string()).or_insert((None, None));
+            extr.0 = Some(extr.0.map_or(v, |m| m.min(v)));
+            extr.1 = Some(extr.1.map_or(v, |m| m.max(v)));
+        }
+        if let Some(texte) = e.field_text(nom) {
+            self.distinctes
+                .entry(nom.to_string())
+                .or_default()
+                .insert(texte);
+        }
+    }
+
+    /// Valeur cumulee d'une agregation.
+    fn valeur(&self, op: &AggOp, champ: Option<&str>) -> FieldValue {
+        match op {
+            AggOp::Count => FieldValue::Num(match champ {
+                Some(f) => self.renseignes.get(f).copied().unwrap_or(0.0),
+                None => self.count,
+            }),
+            AggOp::Sum => champ
+                .and_then(|f| self.sommes.get(f))
+                .map(|(somme, _)| FieldValue::Num(*somme))
+                .unwrap_or(FieldValue::Null),
+            AggOp::Avg => champ
+                .and_then(|f| self.sommes.get(f))
+                .map(|(somme, n)| {
+                    if *n > 0.0 {
+                        FieldValue::Num(somme / n)
+                    } else {
+                        FieldValue::Null
+                    }
+                })
+                .unwrap_or(FieldValue::Null),
+            AggOp::Min => champ
+                .and_then(|f| self.extremes.get(f))
+                .and_then(|(min, _)| *min)
+                .map(FieldValue::Num)
+                .unwrap_or(FieldValue::Null),
+            AggOp::Max => champ
+                .and_then(|f| self.extremes.get(f))
+                .and_then(|(_, max)| *max)
+                .map(FieldValue::Num)
+                .unwrap_or(FieldValue::Null),
+            AggOp::Distinct | AggOp::Dc => champ
+                .and_then(|f| self.distinctes.get(f))
+                .map(|d| FieldValue::Num(d.len() as f64))
+                .unwrap_or(FieldValue::Null),
+            AggOp::Values => champ
+                .and_then(|f| self.distinctes.get(f))
+                .map(|d| FieldValue::Str(d.iter().cloned().collect::<Vec<_>>().join(",")))
+                .unwrap_or(FieldValue::Null),
+        }
+    }
 }
 
 /// Prédicat de terme (search) évalué sur l'événement brut.
@@ -973,11 +1217,10 @@ mod tests {
         let aggs = vec![("count".to_string(), AggOp::Count, None)];
         let groups = compute_stats(&events, &aggs, &["host".to_string()]).unwrap();
         assert_eq!(groups.len(), 2);
-        let h1 = groups
-            .iter()
-            .find(|g| g.fields.get("host").map(|v| v.to_text()) == Some("h1".into()))
-            .unwrap();
+        let h1 = groups.iter().find(|g| g.host == "h1").unwrap();
         assert_eq!(h1.fields.get("count"), Some(&FieldValue::Num(2.0)));
+        // Le champ regroupe est porte par la metadonnee, lisible sous son nom.
+        assert_eq!(h1.field_text("host").as_deref(), Some("h1"));
     }
 
     #[test]
@@ -1177,6 +1420,212 @@ mod tests {
         let out = execute(&backend, &p, 100).unwrap();
         assert_eq!(out[0].field_text("datamodel").as_deref(), Some("Web"));
         assert_eq!(out[0].field_text("tags").as_deref(), Some("web"));
+    }
+
+    #[test]
+    fn chart_produit_les_memes_lignes_que_stats() {
+        struct Fake;
+        impl Backend for Fake {
+            fn search(&self, _req: &SearchRequest) -> Result<Vec<Event>> {
+                Ok(vec![
+                    ev("a", "h1", &[("status", "200"), ("duree", "10")]),
+                    ev("b", "h2", &[("status", "200"), ("duree", "30")]),
+                ])
+            }
+        }
+        let p = crate::spl::parse("search x | chart status").unwrap();
+        let out = execute(&Fake, &p, 100).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].field_text("status").as_deref(), Some("200"));
+        assert_eq!(out[0].fields.get("count"), Some(&FieldValue::Num(2.0)));
+
+        // Une fonction d agregation est acceptee.
+        let p = crate::spl::parse("search x | chart avg(duree) by status").unwrap();
+        let out = execute(&Fake, &p, 100).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].fields.get("avg"), Some(&FieldValue::Num(20.0)));
+
+        // Un regroupement sans fonction d agregation est refuse.
+        assert!(crate::spl::parse("search x | chart count").is_err());
+    }
+
+    #[test]
+    fn rex_extrait_les_groupes_nommes() {
+        struct Fake;
+        impl Backend for Fake {
+            fn search(&self, _req: &SearchRequest) -> Result<Vec<Event>> {
+                Ok(vec![ev("alice@exemple.fr", "h1", &[])])
+            }
+        }
+        let p =
+            crate::spl::parse(r#"search x | rex _raw "(?<utilisateur>\w+)@(?<domaine>[\w.]+)""#)
+                .unwrap();
+        let out = execute(&Fake, &p, 100).unwrap();
+        assert_eq!(out[0].field_text("utilisateur").as_deref(), Some("alice"));
+        assert_eq!(out[0].field_text("domaine").as_deref(), Some("exemple.fr"));
+    }
+
+    #[test]
+    fn les_agregations_acceptent_les_parentheses() {
+        let events = vec![
+            ev("a", "h1", &[("duree", "10")]),
+            ev("b", "h1", &[("duree", "30")]),
+        ];
+        let aggs = vec![("total".to_string(), AggOp::Sum, Some("duree".to_string()))];
+        let groupes = compute_stats(&events, &aggs, &[]).unwrap();
+        assert_eq!(groupes[0].fields.get("total"), Some(&FieldValue::Num(40.0)));
+
+        // `count(champ)` ne compte que les evenements dont le champ est
+        // renseigne.
+        let events = vec![ev("a", "h1", &[("duree", "10")]), ev("b", "h1", &[])];
+        let aggs = vec![("count".to_string(), AggOp::Count, Some("duree".to_string()))];
+        let groupes = compute_stats(&events, &aggs, &[]).unwrap();
+        assert_eq!(groupes[0].fields.get("count"), Some(&FieldValue::Num(1.0)));
+    }
+
+    #[test]
+    fn stats_conserve_la_metadonnee_regroupee() {
+        let events = vec![ev("a", "h1", &[]), ev("b", "h2", &[])];
+        let aggs = vec![("count".to_string(), AggOp::Count, None)];
+        let groupes = compute_stats(&events, &aggs, &["host".to_string()]).unwrap();
+        assert_eq!(groupes.len(), 2);
+        assert_eq!(groupes[0].host, "h1");
+        assert_eq!(groupes[0].field_text("host").as_deref(), Some("h1"));
+    }
+
+    #[test]
+    fn parse_les_agregations_avec_parentheses() {
+        let p = crate::spl::parse("search x | stats sum(bytes) AS total by status").unwrap();
+        match &p.commands[1] {
+            Command::Stats { aggs, by } => {
+                assert_eq!(aggs.len(), 1);
+                assert_eq!(aggs[0].0, "total");
+                assert_eq!(aggs[0].1, AggOp::Sum);
+                assert_eq!(aggs[0].2.as_deref(), Some("bytes"));
+                assert_eq!(by, &["status".to_string()]);
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+    }
+
+    #[test]
+    fn makeresults_genere_des_evenements() {
+        struct Fake;
+        impl Backend for Fake {
+            fn search(&self, _req: &SearchRequest) -> Result<Vec<Event>> {
+                Ok(Vec::new())
+            }
+        }
+        let p = crate::spl::parse("search x | makeresults count=3 statut=ok").unwrap();
+        let out = execute(&Fake, &p, 100).unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].field_text("statut").as_deref(), Some("ok"));
+    }
+
+    #[test]
+    fn eventstats_reporte_les_statistiques_sur_chaque_evenement() {
+        struct Fake;
+        impl Backend for Fake {
+            fn search(&self, _req: &SearchRequest) -> Result<Vec<Event>> {
+                Ok(vec![
+                    ev("a", "h1", &[("duree", "10")]),
+                    ev("b", "h1", &[("duree", "30")]),
+                ])
+            }
+        }
+        let p = crate::spl::parse("search x | eventstats avg(duree)").unwrap();
+        let out = execute(&Fake, &p, 100).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].field_num("avg"), Some(20.0));
+        assert_eq!(out[1].field_num("avg"), Some(20.0));
+    }
+
+    #[test]
+    fn streamstats_cumule_le_long_du_flux() {
+        struct Fake;
+        impl Backend for Fake {
+            fn search(&self, _req: &SearchRequest) -> Result<Vec<Event>> {
+                Ok(vec![
+                    ev("a", "h1", &[("duree", "10"), ("uri", "/a")]),
+                    ev("b", "h2", &[("duree", "30"), ("uri", "/b")]),
+                    ev("c", "h2", &[("duree", "20"), ("uri", "/a")]),
+                ])
+            }
+        }
+        let p =
+            crate::spl::parse("search x | streamstats count sum(duree) dc(uri) by host").unwrap();
+        let out = execute(&Fake, &p, 100).unwrap();
+        assert_eq!(out.len(), 3);
+        // Premier evenement : son propre groupe.
+        assert_eq!(out[0].field_num("count"), Some(1.0));
+        assert_eq!(out[0].field_num("sum"), Some(10.0));
+        assert_eq!(out[0].field_num("dc"), Some(1.0));
+        // Troisieme evenement : deuxieme du groupe h2, deux uri distinctes.
+        assert_eq!(out[2].field_num("count"), Some(2.0));
+        assert_eq!(out[2].field_num("sum"), Some(50.0));
+        assert_eq!(out[2].field_num("dc"), Some(2.0));
+    }
+
+    #[test]
+    fn top_classe_les_valeurs_frequentes() {
+        struct Fake;
+        impl Backend for Fake {
+            fn search(&self, _req: &SearchRequest) -> Result<Vec<Event>> {
+                Ok(vec![
+                    ev("a", "h1", &[("status", "200")]),
+                    ev("b", "h1", &[("status", "200")]),
+                    ev("c", "h2", &[("status", "404")]),
+                ])
+            }
+        }
+        let p = crate::spl::parse("search x | top status").unwrap();
+        let out = execute(&Fake, &p, 100).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].field_text("status").as_deref(), Some("200"));
+        assert_eq!(out[0].fields.get("count"), Some(&FieldValue::Num(2.0)));
+        assert_eq!(out[1].field_text("status").as_deref(), Some("404"));
+
+        // `rare` classe a l inverse.
+        let p = crate::spl::parse("search x | rare status limit=1").unwrap();
+        let out = execute(&Fake, &p, 100).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].field_text("status").as_deref(), Some("404"));
+
+        // Un second niveau de regroupement est possible.
+        let p = crate::spl::parse("search x | top status by host limit=1").unwrap();
+        let out = execute(&Fake, &p, 100).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].field_text("host").as_deref(), Some("h1"));
+    }
+
+    #[test]
+    fn top_parse_ses_options() {
+        let p = crate::spl::parse("search x | top status by host limit=5").unwrap();
+        match &p.commands[1] {
+            Command::Top {
+                field,
+                by,
+                limit,
+                rare,
+            } => {
+                assert_eq!(field, "status");
+                assert_eq!(by.as_deref(), Some("host"));
+                assert_eq!(*limit, 5);
+                assert!(!rare);
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // La limite peut preceder le champ.
+        let p = crate::spl::parse("search x | top limit=3 status").unwrap();
+        match &p.commands[1] {
+            Command::Top { field, limit, .. } => {
+                assert_eq!(field, "status");
+                assert_eq!(*limit, 3);
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // Un champ est obligatoire.
+        assert!(crate::spl::parse("search x | top").is_err());
     }
 
     #[test]

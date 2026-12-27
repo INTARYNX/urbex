@@ -1,5 +1,7 @@
 //! Arbre syntaxique de SPL.
 
+use crate::event::FieldValue;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinOp {
     Add,
@@ -149,6 +151,48 @@ pub enum Command {
         by: Vec<String>,
         /// Largeur des seaux de temps (`span=1h`).
         span: Option<String>,
+    },
+    /// Classement des valeurs les plus frequentes.
+    ///
+    /// `top status` compte les occurrences de `status` et les classe par
+    /// ordre decroissant ; `rare status` les classe par ordre croissant.
+    Top {
+        field: String,
+        /// Second niveau de regroupement (`top status by host`).
+        by: Option<String>,
+        /// Nombre de lignes conservees.
+        limit: usize,
+        /// true pour `rare` : les valeurs les moins frequentes d'abord.
+        rare: bool,
+    },
+    /// Histogramme : `chart status by host`.
+    ///
+    /// Les lignes produites sont celles de `stats` ; le rendu graphique
+    /// n'est pas dans le perimetre.
+    Chart {
+        aggs: Vec<(String, AggOp, Option<String>)>,
+        by: Vec<String>,
+    },
+    /// Extrait des champs d'un evenement grace aux groupes nommes d'une
+    /// expression reguliere : `rex _raw "(?<utilisateur>\w+)@(?<domaine>\w+)"`.
+    Rex {
+        field: String,
+        pattern: String,
+    },
+    /// Genere des evenements synthetiques : `makeresults count=5 statut=ok`.
+    MakeResults {
+        count: usize,
+        fields: Vec<(String, FieldValue)>,
+    },
+    /// Statistiques calculees sur l'ensemble du resultat et reportees sur
+    /// chaque evenement : `eventstats avg(duree)`.
+    EventStats {
+        aggs: Vec<(String, AggOp, Option<String>)>,
+    },
+    /// Statistiques cumulatives le long du flux : `streamstats count by host`.
+    StreamStats {
+        aggs: Vec<(String, AggOp, Option<String>)>,
+        by: Vec<String>,
     },
     /// Restreint le flux aux evenements d'un data model.
     DataModel {
