@@ -72,7 +72,7 @@ impl Serveur {
     /// Demarre le serveur et attend qu'il reponde.
     fn demarrer(rep: &Path) -> Serveur {
         let port = port_libre();
-        let enfant = Command::new(binaire())
+        let mut enfant = Command::new(binaire())
             .args([
                 "--data",
                 rep.join("data").to_str().unwrap(),
@@ -94,6 +94,10 @@ impl Serveur {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+        // Le serveur n a pas repondu : on l arrete et on le recolte avant de
+        // paniquer, sans quoi le processus fils resterait zombie.
+        let _ = enfant.kill();
+        let _ = enfant.wait();
         panic!("le serveur n'a pas demarre");
     }
 

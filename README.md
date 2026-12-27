@@ -1,5 +1,7 @@
 # Urbex
 
+[![CI](https://github.com/INTARYNX/urbex/actions/workflows/ci.yml/badge.svg)](https://github.com/INTARYNX/urbex/actions/workflows/ci.yml)
+
 Clone de Splunk Enterprise ecrit en Rust, avec **Tantivy** comme moteur d'index.
 
 Objectif : reproduire les comportements observables de Splunk — ingestion
@@ -10,7 +12,7 @@ l'original.
 
 ## Etat du projet
 
-Le socle fonctionnel est en place et teste (135 tests) :
+Le socle fonctionnel est en place et teste (145 tests) :
 
 | Domaine | Etat |
 |---|---|
