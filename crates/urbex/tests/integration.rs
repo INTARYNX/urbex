@@ -416,6 +416,31 @@ fn le_cli_ingere_et_recherche() {
 }
 
 #[test]
+fn hash_password_ne_touche_pas_au_repertoire_de_donnees() {
+    let rep = rep_test("hash");
+    let data = rep.join("data");
+    let etc = rep.join("etc");
+    std::fs::create_dir_all(&etc).unwrap();
+    let sortie = Command::new(binaire())
+        .args([
+            "--data",
+            data.to_str().unwrap(),
+            "--etc",
+            etc.to_str().unwrap(),
+            "hash-password",
+            "secret",
+        ])
+        .output()
+        .expect("hash-password doit s'executer");
+    assert!(sortie.status.success());
+    assert!(String::from_utf8_lossy(&sortie.stdout).starts_with("pbkdf2-sha256$"));
+    assert!(
+        !data.exists(),
+        "hash-password ne doit creer ni ouvrir le repertoire de donnees"
+    );
+}
+
+#[test]
 fn les_jobs_se_controlent_et_les_metriques_sont_exposees() {
     let rep = rep_test("jobs");
     ecrire_conf(&rep);
@@ -537,7 +562,7 @@ fn l_export_renvoie_les_resultats_sans_job() {
 
 #[test]
 fn le_cli_verifie_une_requete_et_liste_les_index() {
-    let rep = rep_test("cli");
+    let rep = rep_test("cli-spl");
     ecrire_conf(&rep);
     let data = rep.join("data");
     let etc = rep.join("etc");
