@@ -392,6 +392,25 @@ compatibilité, seul le type interne existe.
 urbex query 'search index=main | join host [search index=autre | stats count by host]'
 ```
 
+### `map` — rejouer la recherche pour chaque valeur
+
+`map <champ> over [sous-recherche]` rejoue la recherche de tête une fois par
+valeur du champ. La sous-recherche fournit les valeurs : elle doit renvoyer
+le champ sous le même nom.
+
+```bash
+urbex query 'search index=main | map host over [search index=main | stats count by host] | stats count by host'
+```
+
+→ une ligne par hôte, avec le nombre d'événements de cet hôte.
+
+Le champ peut être indexé (`host`, `source`, `sourcetype`, `index`) :
+le filtre est alors poussé dans l'index. Sinon il est appliqué après coup,
+sur les événements ramenés.
+
+**`map` doit suivre directement la recherche** : le placer plus loin est
+refusé. Limite : 1 000 valeurs maximum, issues de la sous-recherche.
+
 ### `spath` — extraire les segments d'un chemin
 
 `spath <champ>` découpe la valeur du champ en segments et les place dans des

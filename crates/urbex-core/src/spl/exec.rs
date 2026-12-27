@@ -77,10 +77,81 @@ pub fn execute<B: Backend>(
 
     // 4. Commandes suivantes.
     let context = backend.context();
-    for cmd in commands {
+    for (position, cmd) in commands.into_iter().enumerate() {
+        // Le `map` rejoue la recherche de tete : il lui faut la requete
+        // d origine, pas seulement le flux courant.
+        if let Command::Map { field, pipeline } = &cmd {
+            if position != 0 {
+                anyhow::bail!("« map » doit suivre directement la recherche");
+            }
+            events = map_search(backend, &req, &residual, field, pipeline, default_limit)?;
+            continue;
+        }
         events = apply_command(backend, context.as_deref(), events, cmd, default_limit)?;
     }
     Ok(events)
+}
+
+/// Rejoue la recherche de tete pour chaque valeur d'un champ.
+///
+/// C'est la commande `map` de Splunk : la sous-recherche fournit les
+/// valeurs, puis la recherche de tete est reexecutee avec le champ force
+/// sur chaque valeur ; les resultats sont concatenes.
+fn map_search<B: Backend>(
+    backend: &B,
+    req: &SearchRequest,
+    residual: &[SearchTerm],
+    field: &str,
+    pipeline: &Pipeline,
+    default_limit: usize,
+) -> Result<Vec<Event>> {
+    // La sous-recherche fournit les valeurs a essayer.
+    let valeurs = execute(backend, pipeline, default_limit)?;
+    let mut cibles: Vec<String> = Vec::new();
+    for e in &valeurs {
+        if let Some(v) = e.field_text(field) {
+            if !v.is_empty() && !cibles.contains(&v) {
+                cibles.push(v);
+            }
+        }
+    }
+    if cibles.is_empty() {
+        return Ok(Vec::new());
+    }
+    if cibles.len() > MAX_VALEURS_MAP {
+        anyhow::bail!(
+            "« map » exploiterait {} valeurs : la sous-recherche en rend trop",
+            cibles.len()
+        );
+    }
+
+    let mut out = Vec::new();
+    for v in cibles {
+        let mut evenements = if METADATA_FIELDS.contains(&field) {
+            // Le champ est indexe : le filtre est pousse dans l'index et
+            // remplace l eventuel filtre du meme champ.
+            let mut requete = req.clone();
+            requete.field_filters.retain(|(f, _, _)| f != field);
+            requete
+                .field_filters
+                .push((field.to_string(), v.clone(), false));
+            backend.search(&requete)?
+        } else {
+            // Le champ n est pas indexe : le filtre est applique apres coup.
+            let mut evenements = backend.search(req)?;
+            evenements.retain(|e| e.field_text(field).as_deref() == Some(v.as_str()));
+            evenements
+        };
+        for pred in residual {
+            evenements.retain(|e| eval_term(e, pred));
+        }
+        out.extend(evenements);
+        if req.limit > 0 && out.len() >= req.limit {
+            out.truncate(req.limit);
+            break;
+        }
+    }
+    Ok(out)
 }
 
 /// Transforme les termes de recherche en contraintes indexables + prédicats.
@@ -255,6 +326,10 @@ fn apply_command<B: Backend>(
             }
             Ok(out)
         }
+        // Le `map` est traite dans `execute` : il rejoue la recherche.
+        Command::Map { .. } => Err(anyhow::anyhow!(
+            "« map » doit suivre directement la recherche"
+        )),
         Command::Join { pipeline, field } => {
             let droite = execute(backend, &pipeline, default_limit)?;
             let mut out = Vec::new();
@@ -1167,6 +1242,8 @@ const MAX_SEAUX_TIMECHART: usize = 10_000;
 const MAX_LIGNES_TIMECHART: usize = 100_000;
 /// Nombre maximal de seaux produits par un `gentimes`.
 const MAX_SEAUX_GENTIMES: usize = 10_000;
+/// Nombre maximal de valeurs exploitees par un `map`.
+const MAX_VALEURS_MAP: usize = 1_000;
 
 /// Produit un histogramme temporel.
 ///
@@ -2859,6 +2936,54 @@ mod tests {
         let out = execute(&UnEvenement, &p, 100).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].time, 1_699_999_200_000);
+    }
+
+    /// Backend de test qui honore les metadonnees poussees a l index.
+    struct BackendHote;
+
+    impl Backend for BackendHote {
+        fn search(&self, req: &SearchRequest) -> Result<Vec<Event>> {
+            let mut evenements = vec![
+                ev("a", "h1", &[("uri", "/a")]),
+                ev("b", "h2", &[("uri", "/b")]),
+                ev("c", "h1", &[("uri", "/c")]),
+            ];
+            for (champ, valeur, negation) in &req.field_filters {
+                evenements.retain(|e| {
+                    let v = e.field_text(champ).unwrap_or_default();
+                    if *negation {
+                        v != *valeur
+                    } else {
+                        v == *valeur
+                    }
+                });
+            }
+            Ok(evenements)
+        }
+    }
+
+    #[test]
+    fn map_rejoue_la_recherche_pour_chaque_valeur() {
+        // La sous-recherche fournit les valeurs, la recherche de tete est
+        // rejouee pour chacune d elles.
+        let p =
+            crate::spl::parse("search x | map host over [search y | stats count by host]").unwrap();
+        let out = execute(&BackendHote, &p, 100).unwrap();
+        // h1 puis h2 : trois evenements au total.
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].host, "h1");
+        assert_eq!(out[1].host, "h1");
+        assert_eq!(out[2].host, "h2");
+    }
+
+    #[test]
+    fn map_exige_de_suivre_la_recherche() {
+        let p = crate::spl::parse(
+            "search x | stats count | map host over [search y | stats count by host]",
+        )
+        .unwrap();
+        let err = execute(&BackendHote, &p, 100).unwrap_err();
+        assert!(err.to_string().contains("map"), "erreur inattendue : {err}");
     }
 
     /// Backend de test qui filtre les evenements sur le premier terme recherche.

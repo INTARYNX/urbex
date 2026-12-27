@@ -298,6 +298,21 @@ impl Parser {
                     field,
                 })
             }
+            "map" => {
+                self.idx += 1;
+                let field = self.field_name().ok_or_else(|| ParseError {
+                    message: "champ attendu après map".into(),
+                    pos: self.pos(),
+                })?;
+                if !self.eat_ident("over") {
+                    return self.err("« over » attendu après le champ de map");
+                }
+                let pipeline = self.parse_sub_pipeline()?;
+                Ok(Command::Map {
+                    field,
+                    pipeline: Box::new(pipeline),
+                })
+            }
             "spath" => {
                 self.idx += 1;
                 let field = self.field_name().ok_or_else(|| ParseError {
@@ -1882,6 +1897,20 @@ mod tests {
         // La multiplication de `eval` n'est pas un joker.
         let p = parse("search index=main | eval x = 2 * 3").unwrap();
         assert!(matches!(p.commands[1], Command::Eval { .. }));
+    }
+
+    #[test]
+    fn parses_map() {
+        let p = parse("search x | map host over [search y | stats count by host]").unwrap();
+        match &p.commands[1] {
+            Command::Map { field, pipeline } => {
+                assert_eq!(field, "host");
+                assert_eq!(pipeline.commands.len(), 2);
+            }
+            autre => panic!("commande inattendue : {autre:?}"),
+        }
+        // « over » est obligatoire.
+        assert!(parse("search x | map host [search y]").is_err());
     }
 
     #[test]

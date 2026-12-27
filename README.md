@@ -109,7 +109,8 @@ Commandes implementees : `search`, `where`, `eval`, `fields`,
 `lookup`, `inputlookup`, `outputlookup`, `tstats`, `datamodel`, `tags`,
 `top`, `rare`, `chart`, `bin`, `timechart`, `gentimes`, `makeresults`, `eventstats`,
 `streamstats`,
-`spath`, `transaction`, `append`, `union`, `multisearch`, `join`.
+`spath`, `transaction`, `append`, `union`, `multisearch`, `join`,
+`map`.
 
 Fonctions d'eval : `len`, `lower`, `upper`, `trim`, `substr`,
 `coalesce`, `if`, `case`, `isnull`, `isnotnull`, `abs`, `round`,

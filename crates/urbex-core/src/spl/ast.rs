@@ -227,6 +227,14 @@ pub enum Command {
         field: String,
         pattern: String,
     },
+    /// Rejoue la recherche pour chaque valeur d'un champ :
+    /// `map host over [search ... | stats values(host) AS host]`.
+    Map {
+        /// Champ sur lequel la recherche est rejouee.
+        field: String,
+        /// Sous-recherche qui fournit les valeurs.
+        pipeline: Box<Pipeline>,
+    },
     /// Ajoute les resultats d'une sous-recherche au flux courant.
     Append {
         pipeline: Box<Pipeline>,
@@ -329,6 +337,7 @@ impl Command {
             Command::Union { .. } => "union",
             Command::MultiSearch { .. } => "multisearch",
             Command::Join { .. } => "join",
+            Command::Map { .. } => "map",
         }
     }
 }

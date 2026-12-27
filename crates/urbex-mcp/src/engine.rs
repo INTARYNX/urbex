@@ -60,6 +60,7 @@ const COMMANDES_SPL: &[&str] = &[
     "union",
     "multisearch",
     "join",
+    "map",
 ];
 
 /// Le moteur d'index, ouvert une fois pour toute la duree du serveur.
