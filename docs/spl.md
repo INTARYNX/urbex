@@ -230,6 +230,24 @@ urbex query 'search index=main | chart status'
 
 → une ligne par valeur de `status`, avec le nombre d'evenements.
 
+### `bin` — découper un champ en intervalles
+
+`bin <champ> span=<pas>` remplace la valeur du champ par le **début de
+l'intervalle** qui la contient. Le pas peut preceder le champ :
+`bin span=1h _time`.
+
+- Sur `_time`, le pas est une **durée** (`1h`, `30m`, `1d`) ; à défaut de
+  durée lisible, un nombre de millisecondes.
+- Sur un champ ordinaire, le pas est un **nombre** (`100`, `10k`). Les
+  intervalles sont alignés sur zéro : `250` avec `span=100` devient `200`.
+
+```bash
+urbex query 'search index=main | bin _time span=1h | stats count by _time'
+```
+
+Un champ absent ou non numérique est une **erreur** : la découpe n'a pas de
+sens sur du texte.
+
 ### `rex` — extraire des champs par expression reguliere
 
 `rex <champ> "<motif>"` extrait les **groupes nommes** d'une expression

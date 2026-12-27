@@ -408,6 +408,36 @@ fn apply_command<B: Backend>(
             let groupes = compute_stats(&events, &aggs, &by)?;
             Ok(groupes)
         }
+        Command::Bin { field, span } => {
+            // Le pas depend du champ : une duree pour le temps, un nombre
+            // pour un champ ordinaire.
+            let pas = bin_pas(&field, &span)?;
+            let mut out = Vec::with_capacity(events.len());
+            for e in events {
+                if field == "_time" {
+                    let mut ev = e.clone();
+                    ev.time = pas.seau_temps(e.time);
+                    out.push(ev);
+                    continue;
+                }
+                let valeur = match e.field(field.as_str()) {
+                    None => {
+                        return Err(anyhow::anyhow!(
+                            "champ « {field} » absent de l'evenement : la decoupe est impossible"
+                        ))
+                    }
+                    Some(v) => v.as_f64().ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "champ « {field} » non numerique : la decoupe est impossible"
+                        )
+                    })?,
+                };
+                let mut fields = e.fields.clone();
+                fields.insert(field.clone(), FieldValue::Num(pas.seau_nombre(valeur)));
+                out.push(e.with_fields(fields));
+            }
+            Ok(out)
+        }
         Command::Dedup { fields, keep_last } => {
             let mut seen: Vec<String> = Vec::new();
             let mut kept = Vec::new();
@@ -865,6 +895,79 @@ fn compare_values(a: Option<&FieldValue>, b: Option<&FieldValue>) -> Ordering {
 }
 
 /// Agrégation : regroupement par champs, puis calcul des fonctions.
+/// Pas de decoupe : une duree pour le temps, un nombre pour un champ.
+///
+/// Le temps se lit en millisecondes depuis l'epoque Unix, comme le reste
+/// du moteur.
+#[derive(Debug, Clone)]
+enum BinPas {
+    /// Seaux temporels.
+    Temps(TimeSpan),
+    /// Seaux numeriques.
+    Nombre(f64),
+}
+
+impl BinPas {
+    /// Seau temporel contenant un instant.
+    fn seau_temps(&self, instant: i64) -> i64 {
+        match self {
+            BinPas::Temps(s) => s.bucket(instant),
+            BinPas::Nombre(p) => ((instant as f64 / p).floor() * p) as i64,
+        }
+    }
+
+    /// Seau numerique contenant une valeur.
+    fn seau_nombre(&self, valeur: f64) -> f64 {
+        match self {
+            BinPas::Nombre(p) => (valeur / p).floor() * p,
+            BinPas::Temps(_) => valeur,
+        }
+    }
+}
+
+/// Determine le pas de decoupe d'un champ.
+///
+/// Le temps se decoupe par duree (`1h`) ou, a defaut de duree lisible, par
+/// nombre de millisecondes ; un champ ordinaire se decoupe par nombre.
+fn bin_pas(field: &str, span: &str) -> Result<BinPas> {
+    let texte = span.trim();
+    if field == "_time" {
+        if let Some(duree) = TimeSpan::parse(texte) {
+            return Ok(BinPas::Temps(duree));
+        }
+    }
+    match parse_bin_number(texte) {
+        Some(valeur) => Ok(BinPas::Nombre(valeur)),
+        None => {
+            if field == "_time" {
+                anyhow::bail!("duree « {texte} » invalide");
+            }
+            anyhow::bail!("pas de decoupe « {texte} » invalide : un nombre est attendu");
+        }
+    }
+}
+
+/// Analyse une largeur numerique : `100`, `10k`, `2m`, `1g`.
+fn parse_bin_number(texte: &str) -> Option<f64> {
+    let t = texte.trim();
+    let (base, suffixe) = match t.chars().last() {
+        Some(c) if c.is_ascii_alphabetic() => (&t[..t.len() - 1], &t[t.len() - 1..]),
+        _ => (t, ""),
+    };
+    let valeur: f64 = base.parse().ok()?;
+    let facteur = match suffixe {
+        "" => 1.0,
+        "k" => 1_000.0,
+        "m" => 1_000_000.0,
+        "g" => 1_000_000_000.0,
+        _ => return None,
+    };
+    if valeur <= 0.0 {
+        return None;
+    }
+    Some(valeur * facteur)
+}
+
 fn compute_stats(
     events: &[Event],
     aggs: &[(String, AggOp, Option<String>)],
@@ -1703,6 +1806,60 @@ mod tests {
         assert_eq!(h1.fields.get("count"), Some(&FieldValue::Num(2.0)));
         // Le champ regroupe est porte par la metadonnee, lisible sous son nom.
         assert_eq!(h1.field_text("host").as_deref(), Some("h1"));
+    }
+
+    #[test]
+    fn bin_decoupe_un_champ_numerique() {
+        let events = vec![ev("a", "h1", &[("taille", "250")])];
+        let out = apply_command(
+            &EmptyBackend,
+            None,
+            events,
+            Command::Bin {
+                field: "taille".into(),
+                span: "100".into(),
+            },
+            100,
+        )
+        .unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].field_num("taille"), Some(200.0));
+    }
+
+    #[test]
+    fn bin_decoupe_le_temps_par_duree() {
+        let mut e = ev("a", "h1", &[]);
+        // 2024-01-01T00:07:00Z
+        e.time = 1_704_067_620_000;
+        let out = apply_command(
+            &EmptyBackend,
+            None,
+            vec![e],
+            Command::Bin {
+                field: "_time".into(),
+                span: "1h".into(),
+            },
+            100,
+        )
+        .unwrap();
+        // Le seau contient l'instant : 2024-01-01T00:00:00Z.
+        assert_eq!(out[0].time, 1_704_067_200_000);
+    }
+
+    #[test]
+    fn bin_refuse_un_champ_non_numerique() {
+        let events = vec![ev("a", "h1", &[("taille", "grand")])];
+        let out = apply_command(
+            &EmptyBackend,
+            None,
+            events,
+            Command::Bin {
+                field: "taille".into(),
+                span: "100".into(),
+            },
+            100,
+        );
+        assert!(out.is_err());
     }
 
     #[test]

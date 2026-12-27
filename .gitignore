@@ -8,3 +8,6 @@
 
 # le jeu de donnees de reference est versionne
 !tests/data/*.log
+
+# donnees de test local
+/.smoke

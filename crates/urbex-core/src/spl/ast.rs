@@ -173,6 +173,14 @@ pub enum Command {
         aggs: Vec<(String, AggOp, Option<String>)>,
         by: Vec<String>,
     },
+    /// Decoupe les valeurs d'un champ en intervalles de largeur fixee :
+    /// `bin _time span=1h`, `bin taille span=100`.
+    Bin {
+        /// Champ a decouper.
+        field: String,
+        /// Largeur de l'intervalle : une duree (`1h`) ou un nombre (`100`).
+        span: String,
+    },
     /// Extrait des champs d'un evenement grace aux groupes nommes d'une
     /// expression reguliere : `rex _raw "(?<utilisateur>\w+)@(?<domaine>\w+)"`.
     Rex {
@@ -264,6 +272,7 @@ impl Command {
             Command::Tags => "tags",
             Command::Top { .. } => "top",
             Command::Chart { .. } => "chart",
+            Command::Bin { .. } => "bin",
             Command::MakeResults { .. } => "makeresults",
             Command::EventStats { .. } => "eventstats",
             Command::StreamStats { .. } => "streamstats",

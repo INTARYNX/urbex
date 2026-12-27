@@ -411,6 +411,10 @@ impl Parser {
                 self.idx += 1;
                 self.parse_chart()
             }
+            "bin" => {
+                self.idx += 1;
+                self.parse_bin()
+            }
             "rex" => {
                 self.idx += 1;
                 let field = self.field_name().ok_or_else(|| ParseError {
@@ -438,6 +442,43 @@ impl Parser {
             }
             _ => self.err(&format!("commande inconnue « {name} »")),
         }
+    }
+
+    /// Analyse `bin <champ> span=<x>` ou `bin span=<x> <champ>`.
+    ///
+    /// Le pas est une duree (`1h`) pour le temps, un nombre (`100`) pour un
+    /// champ ordinaire.
+    fn parse_bin(&mut self) -> Result<Command, ParseError> {
+        let mut field: Option<String> = None;
+        let mut span: Option<String> = None;
+        loop {
+            if self.eat_ident("span") {
+                if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                    return self.err("« = » attendu après span");
+                }
+                self.idx += 1;
+                span = Some(self.parse_param()?);
+                continue;
+            }
+            match self.field_name() {
+                Some(f) => {
+                    if field.is_some() {
+                        return self.err("« bin » ne découpe qu'un seul champ");
+                    }
+                    field = Some(f);
+                }
+                None => break,
+            }
+        }
+        let field = field.ok_or_else(|| ParseError {
+            message: "champ attendu après bin".into(),
+            pos: self.pos(),
+        })?;
+        let span = span.ok_or_else(|| ParseError {
+            message: "« span=... » attendu après bin".into(),
+            pos: self.pos(),
+        })?;
+        Ok(Command::Bin { field, span })
     }
 
     /// Analyse `top` et `rare` : un champ, un regroupement optionnel et une
@@ -661,6 +702,22 @@ impl Parser {
         match self.next() {
             Tok::Str(s) => Ok(s),
             Tok::Ident(s) => Ok(s),
+            other => Err(ParseError {
+                message: format!("valeur attendue, trouvé {other:?}"),
+                pos: self.pos(),
+            }),
+        }
+    }
+
+    /// Valeur d'un parametre : chaine, identifiant ou nombre.
+    ///
+    /// Le texte d'origine est conserve pour les nombres : « 100 » reste
+    /// « 100 » et ne devient pas « 100.0 ».
+    fn parse_param(&mut self) -> Result<String, ParseError> {
+        match self.next() {
+            Tok::Str(s) => Ok(s),
+            Tok::Ident(s) => Ok(s),
+            Tok::Num(_, s) => Ok(s),
             other => Err(ParseError {
                 message: format!("valeur attendue, trouvé {other:?}"),
                 pos: self.pos(),
@@ -1240,6 +1297,32 @@ mod tests {
             }
             other => panic!("commande inattendue : {other:?}"),
         }
+    }
+
+    #[test]
+    fn parses_bin() {
+        let p = parse("search index=main | bin _time span=1h").unwrap();
+        match &p.commands[1] {
+            Command::Bin { field, span } => {
+                assert_eq!(field, "_time");
+                assert_eq!(span, "1h");
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // Le pas numerique est conserve dans son texte d'origine.
+        let p = parse("search index=main | bin taille span=100").unwrap();
+        match &p.commands[1] {
+            Command::Bin { field, span } => {
+                assert_eq!(field, "taille");
+                assert_eq!(span, "100");
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // Le pas peut preceder le champ.
+        let p = parse("search index=main | bin span=1h _time").unwrap();
+        assert!(matches!(p.commands[1], Command::Bin { .. }));
+        // Sans span, la commande est incomplete.
+        assert!(parse("search index=main | bin taille").is_err());
     }
 
     #[test]
