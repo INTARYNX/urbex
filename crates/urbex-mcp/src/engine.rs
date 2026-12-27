@@ -50,6 +50,7 @@ const COMMANDES_SPL: &[&str] = &[
     "chart",
     "bin",
     "timechart",
+    "gentimes",
     "makeresults",
     "eventstats",
     "streamstats",

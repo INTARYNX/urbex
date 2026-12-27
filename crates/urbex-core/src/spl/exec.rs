@@ -451,6 +451,64 @@ fn apply_command<B: Backend>(
             };
             compute_timechart(&events, &aggs, &by, pas, limit)
         }
+        Command::GenTimes { start, end, span } => {
+            // Commande generatrice : le flux courant est remplace par la
+            // serie produite, comme chez Splunk.
+            let pas = match span {
+                Some(s) => TimeSpan::parse(&s).ok_or_else(|| {
+                    anyhow::anyhow!("durée de seau « {s} » invalide pour gentimes")
+                })?,
+                // Splunk avance d'une minute par defaut.
+                None => TimeSpan { millis: 60_000 },
+            };
+            let debut = match start {
+                Some(s) => crate::time::parse_borne(&s).ok_or_else(|| {
+                    anyhow::anyhow!("borne de début « {s} » illisible pour gentimes")
+                })?,
+                None => events
+                    .iter()
+                    .map(|e| e.time)
+                    .min()
+                    .ok_or_else(|| anyhow::anyhow!("« gentimes » sans aucun événement"))?,
+            };
+            let fin = match end {
+                Some(s) => crate::time::parse_borne(&s).ok_or_else(|| {
+                    anyhow::anyhow!("borne de fin « {s} » illisible pour gentimes")
+                })?,
+                None => events
+                    .iter()
+                    .map(|e| e.time)
+                    .max()
+                    .ok_or_else(|| anyhow::anyhow!("« gentimes » sans aucun événement"))?,
+            };
+            // Les seaux sont cales sur la grille du pas : une serie
+            // produite par gentimes a les memes frontiers qu'un timechart.
+            let debut = pas.bucket(debut);
+            if fin < debut {
+                return Ok(Vec::new());
+            }
+            let nombre = ((fin - debut) / pas.millis + 1) as usize;
+            if nombre > MAX_SEAUX_GENTIMES {
+                anyhow::bail!(
+                    "« gentimes » produirait {nombre} seaux : la fenêtre est trop large pour le pas demandé"
+                );
+            }
+            let mut out = Vec::with_capacity(nombre);
+            let mut instant = debut;
+            while instant <= fin {
+                out.push(Event {
+                    time: instant,
+                    index: String::new(),
+                    host: String::new(),
+                    source: String::new(),
+                    sourcetype: String::new(),
+                    raw: String::new(),
+                    fields: BTreeMap::new(),
+                });
+                instant += pas.millis;
+            }
+            Ok(out)
+        }
         Command::Dedup { fields, keep_last } => {
             let mut seen: Vec<String> = Vec::new();
             let mut kept = Vec::new();
@@ -1107,6 +1165,8 @@ fn parse_bin_number(texte: &str) -> Option<f64> {
 const MAX_SEAUX_TIMECHART: usize = 10_000;
 /// Nombre maximal de lignes produites par un `timechart`.
 const MAX_LIGNES_TIMECHART: usize = 100_000;
+/// Nombre maximal de seaux produits par un `gentimes`.
+const MAX_SEAUX_GENTIMES: usize = 10_000;
 
 /// Produit un histogramme temporel.
 ///
@@ -2061,6 +2121,15 @@ mod tests {
         }
     }
 
+    /// Backend de test qui renvoie un seul evenement.
+    struct UnEvenement;
+
+    impl Backend for UnEvenement {
+        fn search(&self, _req: &SearchRequest) -> Result<Vec<Event>> {
+            Ok(vec![ev("hello world", "h1", &[])])
+        }
+    }
+
     fn ev(raw: &str, host: &str, extra: &[(&str, &str)]) -> Event {
         let mut fields = BTreeMap::new();
         for (k, v) in extra {
@@ -2768,6 +2837,28 @@ mod tests {
         assert_eq!(out[2].field_num("count"), Some(2.0));
         assert_eq!(out[2].field_num("sum"), Some(50.0));
         assert_eq!(out[2].field_num("dc"), Some(2.0));
+    }
+
+    #[test]
+    fn gentimes_produit_une_serie_de_temps() {
+        // `gentimes` est une commande generatrice : elle remplace le flux
+        // courant par la serie produite.
+        let p = crate::spl::parse("search x | gentimes start=0 end=7200 span=1h").unwrap();
+        let out = execute(&UnEvenement, &p, 100).unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].time, 0);
+        assert_eq!(out[1].time, 3_600_000);
+        assert_eq!(out[2].time, 7_200_000);
+    }
+
+    #[test]
+    fn gentimes_sans_borne_derive_du_flux() {
+        // Sans `start` ni `end`, la fenetre va du premier au dernier
+        // evenement du flux.
+        let p = crate::spl::parse("search x | gentimes span=1h").unwrap();
+        let out = execute(&UnEvenement, &p, 100).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].time, 1_699_999_200_000);
     }
 
     /// Backend de test qui filtre les evenements sur le premier terme recherche.

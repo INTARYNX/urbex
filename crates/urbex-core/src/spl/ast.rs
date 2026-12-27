@@ -209,6 +209,18 @@ pub enum Command {
         /// Nombre de series conservees (`limit=10`).
         limit: Option<usize>,
     },
+    /// Serie de temps synthetique : `gentimes start=... end=... span=1h`.
+    ///
+    /// Comme chez Splunk, c'est une commande generatrice : le flux courant
+    /// est remplace par la serie produite.
+    GenTimes {
+        /// Borne basse (`start=`). Par defaut, le premier instant du flux.
+        start: Option<String>,
+        /// Borne haute (`end=`). Par defaut, le dernier instant du flux.
+        end: Option<String>,
+        /// Largeur des seaux (`span=` ou `increment=`).
+        span: Option<String>,
+    },
     /// Extrait des champs d'un evenement grace aux groupes nommes d'une
     /// expression reguliere : `rex _raw "(?<utilisateur>\w+)@(?<domaine>\w+)"`.
     Rex {
@@ -307,6 +319,7 @@ impl Command {
             Command::Chart { .. } => "chart",
             Command::Bin { .. } => "bin",
             Command::TimeChart { .. } => "timechart",
+            Command::GenTimes { .. } => "gentimes",
             Command::MakeResults { .. } => "makeresults",
             Command::EventStats { .. } => "eventstats",
             Command::StreamStats { .. } => "streamstats",

@@ -330,6 +330,28 @@ garde dix par defaut.
 La sortie est bornee : au-dela de 10 000 seaux ou de 100 000 lignes, la
 commande est refusee plutot que de saturer la memoire.
 
+### `gentimes` — serie de temps synthetique
+
+`gentimes [start=<instant>] [end=<instant>] [span=<duree>]` produit une serie
+de temps synthetique : un evenement par seau, avec `_time` egale au debut du
+seau. `increment=` est accepte comme synonyme de `span=`.
+
+Comme chez Splunk, c'est une **commande generatrice** : le flux courant est
+remplace par la serie produite.
+
+```bash
+urbex query 'search index=main | gentimes start=1466784665 end=1466788265 span=1h'
+```
+
+→ un evenement par heure entre les deux bornes.
+
+Les bornes par defaut sont le premier et le dernier instant du flux courant.
+Elles acceptent les memes formes que `earliest=` et `latest=` : epoch
+(secondes ou millisecondes), ISO 8601, ou relatives (`-1h`, `@d`).
+
+Les seaux sont cales sur la grille du pas : la serie a les memes frontieres
+qu'un `timechart span=1h`. La sortie est bornee a 10 000 seaux.
+
 ### `rex` — extraire des champs par expression reguliere
 
 `rex <champ> "<motif>"` extrait les **groupes nommes** d'une expression

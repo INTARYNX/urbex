@@ -393,6 +393,10 @@ impl Parser {
                 self.idx += 1;
                 self.parse_timechart()
             }
+            "gentimes" => {
+                self.idx += 1;
+                self.parse_gentimes()
+            }
             "rex" => {
                 self.idx += 1;
                 let field = self.field_name().ok_or_else(|| ParseError {
@@ -522,6 +526,42 @@ impl Parser {
             span,
             limit,
         })
+    }
+
+    /// Analyse `gentimes start=... end=... [span=...]`.
+    ///
+    /// `increment=` est accepte comme synonyme de `span=`, comme chez
+    /// Splunk. Les bornes sont des instants : epoch, ISO ou relatives
+    /// (`-1h`).
+    fn parse_gentimes(&mut self) -> Result<Command, ParseError> {
+        let mut start = None;
+        let mut end = None;
+        let mut span = None;
+        loop {
+            if self.eat_ident("start") {
+                start = Some(self.parse_gentimes_value("start")?);
+                continue;
+            }
+            if self.eat_ident("end") {
+                end = Some(self.parse_gentimes_value("end")?);
+                continue;
+            }
+            if self.eat_ident("span") || self.eat_ident("increment") {
+                span = Some(self.parse_gentimes_value("span")?);
+                continue;
+            }
+            break;
+        }
+        Ok(Command::GenTimes { start, end, span })
+    }
+
+    /// Analyse la valeur d'une option de `gentimes`.
+    fn parse_gentimes_value(&mut self, nom: &str) -> Result<String, ParseError> {
+        if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+            return self.err(&format!("« = » attendu après {nom}"));
+        }
+        self.idx += 1;
+        self.parse_term_value()
     }
 
     /// Vrai si le jeton courant est le mot cle « by ».
@@ -1842,6 +1882,25 @@ mod tests {
         // La multiplication de `eval` n'est pas un joker.
         let p = parse("search index=main | eval x = 2 * 3").unwrap();
         assert!(matches!(p.commands[1], Command::Eval { .. }));
+    }
+
+    #[test]
+    fn parses_gentimes() {
+        let p = parse("search x | gentimes start=0 end=7200 span=1h").unwrap();
+        match &p.commands[1] {
+            Command::GenTimes { start, end, span } => {
+                assert_eq!(start.as_deref(), Some("0"));
+                assert_eq!(end.as_deref(), Some("7200"));
+                assert_eq!(span.as_deref(), Some("1h"));
+            }
+            autre => panic!("commande inattendue : {autre:?}"),
+        }
+        // « increment » est un synonyme de « span ».
+        let p = parse("search x | gentimes increment=30m").unwrap();
+        match &p.commands[1] {
+            Command::GenTimes { span, .. } => assert_eq!(span.as_deref(), Some("30m")),
+            autre => panic!("commande inattendue : {autre:?}"),
+        }
     }
 
     #[test]

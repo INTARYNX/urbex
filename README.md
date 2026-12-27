@@ -107,7 +107,7 @@ Commandes implementees : `search`, `where`, `eval`, `fields`,
 `rename`, `regex`, `rex`, `dedup`, `sort`, `head`, `tail`, `stats`
 (count, sum, avg, min, max, values, distinct, dc), `table`, `fillnull`,
 `lookup`, `inputlookup`, `outputlookup`, `tstats`, `datamodel`, `tags`,
-`top`, `rare`, `chart`, `bin`, `timechart`, `makeresults`, `eventstats`,
+`top`, `rare`, `chart`, `bin`, `timechart`, `gentimes`, `makeresults`, `eventstats`,
 `streamstats`,
 `spath`, `transaction`, `append`, `union`, `multisearch`, `join`.
 
