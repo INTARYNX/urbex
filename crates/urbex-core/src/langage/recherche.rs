@@ -9,7 +9,7 @@ use crate::connaissances::Tags;
 use crate::joker::suit_joker;
 use crate::segment::jetons;
 use anyhow::{bail, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 #[derive(Debug, Clone)]
 pub enum R {
@@ -458,14 +458,14 @@ impl R {
         }
     }
 
-    /// Vrai si `f` accepte tous les champs lus, et que le texte ne l'est pas.
-    pub fn champs_lus(&self, f: &dyn Fn(&str) -> bool) -> bool {
+    /// Ajoute a `lus` les champs lus ; un mot cherche lit `_raw`.
+    pub fn lus(&self, lus: &mut HashSet<String>) {
         match self {
-            R::Tout => true,
-            R::Et(l) | R::Ou(l) => l.iter().all(|r| r.champs_lus(f)),
-            R::Non(r) => r.champs_lus(f),
-            R::Mot { .. } => false,
-            R::Champ { nom, .. } => f(nom),
+            R::Tout => {}
+            R::Et(l) | R::Ou(l) => l.iter().for_each(|r| r.lus(lus)),
+            R::Non(r) => r.lus(lus),
+            R::Mot { .. } => drop(lus.replace("_raw".into())),
+            R::Champ { nom, .. } => drop(lus.replace(nom.clone())),
         }
     }
 }

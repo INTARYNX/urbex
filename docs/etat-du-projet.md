@@ -77,6 +77,20 @@ identiques, sauf que `head 50` rend en plus les champs extraits des mêmes évé
 Restent plus lents : la collecte, et `tstats`, qui parcourt les événements un par un
 là où Splunk lit un compte tout fait.
 
+Une recherche ne calcule que les champs qu'elle lit (`langage/utiles.rs`) : extractions,
+champs calculés, correspondances, eventtypes et tags inutiles ne coûtent rien. Mesuré avec
+39 apps installées (88 eventtypes, 544 champs calculés), sur les mêmes 2 millions
+d'événements, démarrage de la commande compris :
+
+| Recherche | Avant | Après |
+|---|---|---|
+| `stats count` | 26,2 s | 2,2 s |
+| `timechart` par sourcetype | 25,4 s | 2,7 s |
+| `stats` par champ extrait | 26,4 s | 4,4 s |
+| `champ=valeur`, puis `stats` | 3,7 s | 1,0 s |
+
+Une recherche qui rend les événements entiers, sans `fields` ni `table`, calcule tout.
+
 Les calculs n'ont pas de limite de volume. Les commandes qui veulent toutes les lignes
 à la fois (`eventstats`, `transaction`, `join`, `sort 0`…) et les data models n'en
 gardent que les 500 000 plus récentes, avec un avertissement dans le job.

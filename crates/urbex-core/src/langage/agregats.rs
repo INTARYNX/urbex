@@ -6,7 +6,7 @@ use super::temps::Pas;
 use super::valeur::{arrondir, comparer, court, fixe, Ligne, Nb, Val};
 use super::{mots, nu};
 use anyhow::{bail, Result};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum F {
@@ -760,25 +760,26 @@ impl Plan {
         }
     }
 
-    /// Vrai si `f` accepte tous les champs lus.
-    pub fn champs_lus(&self, f: impl Fn(&str) -> bool) -> bool {
-        let cle = match &self.cle {
-            Cle::Champs(by) => by.iter().all(|c| f(c)),
+    /// Ajoute a `lus` les champs lus. Faux s'il les lui faut tous.
+    pub fn lus(&self, lus: &mut HashSet<String>) -> bool {
+        match &self.cle {
+            Cle::Champs(by) => lus.extend(by.iter().cloned()),
             Cle::Case { x, serie } => {
-                let x = match x {
-                    Axe::Aucun => true,
-                    Axe::Champ(c) | Axe::Decoupe(c, _) => f(c),
-                    Axe::Temps(_) => f("_time"),
-                };
-                x && serie.champ.iter().all(|c| f(c))
+                if let Axe::Champ(c) | Axe::Decoupe(c, _) = x {
+                    lus.insert(c.clone());
+                }
+                lus.extend(serie.champ.clone());
             }
-        };
-        cle && !self.colonnes
-            && self.etendue.iter().all(|c| f(c))
+        }
+        lus.extend(self.etendue.clone());
+        !self.colonnes
             && self.aggs.iter().all(|a| match &a.arg {
                 Arg::Rien => true,
-                Arg::Champ(c) => f(c),
-                Arg::Eval(_) => false,
+                Arg::Champ(c) => {
+                    lus.insert(c.clone());
+                    !c.contains('*')
+                }
+                Arg::Eval(e) => e.lus(lus),
             })
     }
 

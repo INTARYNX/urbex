@@ -6,7 +6,8 @@ use super::temps;
 use super::valeur::{arrondir, court, joker, min_opt, Ligne, Nb, Val};
 use anyhow::{bail, Result};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum E {
@@ -456,9 +457,9 @@ fn fonction_connue(f: &str) -> bool {
 }
 
 /// Expression reguliere (syntaxe PCRE), compilee une seule fois.
-pub fn regex(motif: &str) -> Result<fancy_regex::Regex> {
+pub fn regex(motif: &str) -> Result<Rc<fancy_regex::Regex>> {
     thread_local! {
-        static CACHE: RefCell<HashMap<String, fancy_regex::Regex>> = RefCell::new(HashMap::new());
+        static CACHE: RefCell<HashMap<String, Rc<fancy_regex::Regex>>> = RefCell::new(HashMap::new());
     }
     CACHE.with(|c| {
         if let Some(r) = c.borrow().get(motif) {
@@ -466,6 +467,8 @@ pub fn regex(motif: &str) -> Result<fancy_regex::Regex> {
         }
         let r = fancy_regex::Regex::new(motif)
             .map_err(|e| anyhow::anyhow!("The regex '{motif}' is invalid. {e}"))?;
+        // Un clone d'expression perdrait sa memoire de travail.
+        let r = Rc::new(r);
         c.borrow_mut().insert(motif.to_string(), r.clone());
         Ok(r)
     })
@@ -489,6 +492,22 @@ pub fn remplacement(s: &str) -> String {
 }
 
 impl E {
+    /// Ajoute a `lus` les champs lus. Faux si l'expression peut tous les lire.
+    pub fn lus(&self, lus: &mut HashSet<String>) -> bool {
+        let mut tous = |l: &[E]| l.iter().all(|e| e.lus(lus));
+        match self {
+            E::Lit(_) => true,
+            E::Champ(c) => {
+                lus.insert(c.clone());
+                true
+            }
+            E::Non(e) | E::Neg(e) => e.lus(lus),
+            E::Bin(_, a, b) => a.lus(lus) && b.lus(lus),
+            E::Dans(e, l) => tous(l) && e.lus(lus),
+            E::Appel(f, l) => f != "searchmatch" && tous(l),
+        }
+    }
+
     /// Valeur de verite : une valeur nulle est fausse.
     pub fn vrai(&self, l: &Ligne) -> bool {
         matches!(self.calc(l), Val::Bool(true))

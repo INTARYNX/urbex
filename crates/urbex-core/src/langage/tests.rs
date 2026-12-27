@@ -818,3 +818,125 @@ fn l_index_ne_verifie_que_les_valeurs_ecrites_dans_l_evenement() {
         assert_eq!(mots(q), Mots::Tout, "{q}");
     }
 }
+
+/// Des regles de chaque sorte, qui s'enchainent.
+fn savant() -> Faux {
+    let b = sachant(
+        &[
+            (
+                "props.conf",
+                "[st]\nEXTRACT-a = status=(?<classe>\\d)\nEXTRACT-b = (?<tete>.) in source\nREPORT-c = paires\nFIELDALIAS-d = classe AS rang\nEVAL-gros = rang*10\nLOOKUP-e = codes code AS status OUTPUT sens\nLOOKUP-f = noms sens OUTPUT nom\n[source::s]\nLOOKUP-e = codes code AS status OUTPUT sens\n",
+            ),
+            (
+                "transforms.conf",
+                "[paires]\nREGEX = (\\w)=(\\w)\nFORMAT = p_$1::$2\n[codes]\nfilename = codes.csv\n[noms]\nfilename = noms.csv\n",
+            ),
+            (
+                "eventtypes.conf",
+                "[bon]\nsearch = sens=ok\n[cinq]\nsearch = gros=50\n",
+            ),
+            (
+                "tags.conf",
+                "[eventtype=cinq]\ngrave = enabled\n[u=a]\npremier = enabled\n",
+            ),
+        ],
+        &[],
+    );
+    for (nom, csv) in [
+        ("codes", "code,sens\n200,ok\n500,panne\n"),
+        ("noms", "sens,nom\nok,Bien\npanne,Mal\n"),
+    ] {
+        let t = KvTable::from_csv(nom, csv).unwrap();
+        b.contexte.write_table(t).unwrap();
+    }
+    b
+}
+
+#[test]
+fn ne_calculer_que_les_champs_utiles_ne_change_rien() {
+    let b = savant();
+    assert_eq!(
+        jouer(
+            &b,
+            "index=web | sort u | table u tete classe gros p_u sens nom eventtype tag"
+        ),
+        [
+            "a|s|2|20|a|ok|Bien|bon|premier",
+            "b|s|5|50|b|panne|Mal|cinq|grave",
+            "c|s|4|40|c|-|-|-|-"
+        ]
+    );
+    for suite in [
+        "stats count by nom",
+        "stats count by tag",
+        "stats count by tag::u",
+        "stats count by eventtype",
+        "stats count by p_u",
+        "stats values(tete) values(gros)",
+        "stats count(eval(gros>30)) as n sum(rang)",
+        "stats sum(*)",
+        "chart count over classe by sens",
+        "timechart span=1s count by nom",
+        "top nom",
+        "where gros>30 | stats count by u",
+        "eval x=nom.\"-\".tete | dedup x | table x",
+        "eval nom=u, y=nom.gros | stats count by nom y",
+        "eval x=if(searchmatch(\"panne\"),1,0) | stats sum(x)",
+        "rename nom as n | search n=B* | sort - n | table n",
+        "convert num(gros) as g | stats sum(g)",
+        "rex field=nom \"(?<i>.)\" | stats count by i",
+        "regex nom=\"^M\" | stats count",
+        "replace Mal with Rien in nom | stats count by nom",
+        "fillnull value=rien nom | stats count by nom",
+        "bin gros span=20 | stats count by gros",
+        "lookup codes sens OUTPUT code | table code",
+        "strcat u \"/\" nom z | sort z | table z",
+        "eventstats sum(gros) as t | table t",
+        "fields nom eventtype | head 2",
+        "fields - nom | sort u | head 1",
+        "sort - nom | head 1 | table nom",
+    ] {
+        // `highlight` ne fait rien, mais demande tous les champs.
+        assert_eq!(
+            jouer(&b, &format!("index=web | {suite}")),
+            jouer(&b, &format!("index=web | highlight x | {suite}")),
+            "{suite}"
+        );
+    }
+    // Comme Splunk, la couleur ne vient qu'avec l'eventtype.
+    let couleur = |q: &str| champs(&b, q).contains(&"_eventtype_color".to_string());
+    assert!(couleur("index=web | fields nom eventtype"));
+    assert!(!couleur("index=web | fields nom"));
+    assert_eq!(jouer(&b, "index=web tag=grave | stats count"), ["1"]);
+    assert_eq!(jouer(&b, "index=web nom=Mal | stats count by u"), ["b|1"]);
+}
+
+#[test]
+fn le_texte_n_est_lu_que_s_il_sert() {
+    let sans_texte = |b: &Faux, q: &str| {
+        b.demandes.lock().unwrap().clear();
+        jouer(b, q);
+        b.demandes.lock().unwrap().iter().all(|d| d.leger)
+    };
+    let b = savant();
+    assert!(sans_texte(&b, "index=web | stats count by host"));
+    assert!(sans_texte(
+        &b,
+        "index=web | eval h=upper(host) | stats count by h"
+    ));
+    assert!(!sans_texte(&b, "index=web | stats count by nom"));
+    assert!(!sans_texte(&b, "index=web panne | stats count by host"));
+    // Une regle tire l'hote du texte.
+    let props = |sourcetype: &str| {
+        let regle = format!("[{sourcetype}]\nFIELDALIAS-h = u AS host\n");
+        sachant(&[("props.conf", regle.as_str())], &[])
+    };
+    assert_eq!(
+        jouer(&props("st"), "index=web | stats count by host"),
+        ["a|1", "b|1", "c|1"]
+    );
+    assert!(sans_texte(
+        &props("autre"),
+        "index=web | stats count by host"
+    ));
+}

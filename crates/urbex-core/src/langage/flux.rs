@@ -5,13 +5,14 @@
 
 use super::agregats::{Plan, Reduit};
 use super::commandes::{self, sur_erreur};
-use super::enrichir::{produits, Produits};
+use super::enrichir::{produits, Prets, Produits};
 use super::graphes::Intervalle;
 use super::recherche::{self, Recherche, R};
-use super::valeur::{Ligne, Val};
+use super::utiles::{de_l_index, Noms};
+use super::valeur::Ligne;
 use super::{crochets, graphes, mots, Moteur, Options, Tab};
 use crate::backend::SearchRequest;
-use crate::event::Event;
+use crate::connaissances::Connaissances;
 use crate::parallele::sur_les_lots;
 use anyhow::{bail, Result};
 use std::sync::atomic::Ordering;
@@ -22,9 +23,6 @@ const PAGE: usize = if cfg!(test) { 7 } else { 200_000 };
 
 /// En dessous, un lot ne vaut pas un fil d'execution.
 const LOT: usize = if cfg!(test) { 3 } else { 500 };
-
-/// Champs que l'index connait sans lire le texte des evenements.
-const METADONNEES: &[&str] = &["_time", "index", "host", "source", "sourcetype"];
 
 /// Ce qu'une premiere lecture a appris des donnees.
 #[derive(Default)]
@@ -168,17 +166,6 @@ fn ligne_a_ligne(nom: &str, args: &str) -> bool {
     }
 }
 
-/// Ligne d'un evenement dont seules les metadonnees servent.
-fn ligne_legere(e: &Event) -> Ligne {
-    Ligne::from([
-        ("_time".to_string(), Val::nb(e.time as f64 / 1000.0)),
-        ("host".into(), Val::txt(&e.host)),
-        ("index".into(), Val::txt(&e.index)),
-        ("source".into(), Val::txt(&e.source)),
-        ("sourcetype".into(), Val::txt(&e.sourcetype)),
-    ])
-}
-
 impl Moteur<'_> {
     /// Execute la recherche de tete et les commandes qui peuvent la suivre au
     /// fil de la lecture. Rend le resultat et le nombre de commandes faites.
@@ -227,12 +214,12 @@ impl Moteur<'_> {
                         ))
                     },
                     |plan, _| {
-                        let leger = suite.is_empty() && self.suffit_de_metadonnees(&r, plan);
+                        let utiles = self.utiles_au_plan(&suite, plan);
                         let mut total = Reduit::default();
                         lus = self.parcourir(
                             &r,
                             Lecture::default(),
-                            leger,
+                            utiles,
                             |m, lignes| Ok(plan.reduire(&appliquer(m, lignes)?.lignes)),
                             |x| {
                                 total.fusionner(x);
@@ -259,7 +246,15 @@ impl Moteur<'_> {
             page,
             ..Default::default()
         };
-        let tab = self.garder(&r, lecture, &tri, appliquer)?;
+        let apres = commandes[faites..].iter().map(|(n, a)| (n.as_str(), a));
+        let utiles = self.utiles(
+            suite
+                .iter()
+                .map(|(n, a)| (*n, a))
+                .chain(apres)
+                .map(|(n, a)| (n, a.as_str())),
+        );
+        let tab = self.garder(&r, lecture, utiles, &tri, appliquer)?;
         Ok((tab, faites))
     }
 
@@ -267,7 +262,7 @@ impl Moteur<'_> {
     pub(super) fn lire(&self, r: &Recherche) -> Result<Vec<Ligne>> {
         let traiter = |_: &mut Moteur, l| Ok(Tab::de(Vec::new(), l));
         Ok(self
-            .garder(r, Lecture::default(), &Tri::Rien, traiter)?
+            .garder(r, Lecture::default(), None, &Tri::Rien, traiter)?
             .lignes)
     }
 
@@ -275,6 +270,7 @@ impl Moteur<'_> {
         &self,
         r: &Recherche,
         lecture: Lecture,
+        utiles: Option<Noms>,
         tri: &Tri,
         traiter: impl Fn(&mut Moteur, Vec<Ligne>) -> Result<Tab> + Sync,
     ) -> Result<Tab> {
@@ -284,7 +280,7 @@ impl Moteur<'_> {
         let lus = self.parcourir(
             r,
             lecture,
-            false,
+            utiles,
             |m, lignes| {
                 let mut tab = traiter(m, lignes)?;
                 tri.appliquer(m, &mut tab)?;
@@ -358,7 +354,7 @@ impl Moteur<'_> {
             lus = self.parcourir(
                 r,
                 lecture,
-                self.suffit_de_metadonnees(r, plan),
+                self.utiles_au_plan(&[], plan),
                 |_, mut lignes| {
                     ajuster(&mut lignes, i);
                     Ok(plan.reduire(&lignes))
@@ -377,15 +373,6 @@ impl Moteur<'_> {
     fn produits(&self) -> Produits {
         let c = self.backend.context();
         c.map_or_else(Default::default, |c| produits(&c.connaissances))
-    }
-
-    /// Vrai si l'index repond sans relire le texte des evenements.
-    fn suffit_de_metadonnees(&self, r: &Recherche, plan: &Plan) -> bool {
-        let meta = |c: &str| METADONNEES.contains(&c);
-        let intactes = |p: Produits| {
-            p.partout.is_empty() && !METADONNEES.iter().any(|c| p.par_champ.contains_key(*c))
-        };
-        plan.champs_lus(meta) && r.r.champs_lus(&meta) && intactes(self.produits())
     }
 
     /// Joint a la recherche le filtre des roles du compte.
@@ -415,7 +402,7 @@ impl Moteur<'_> {
         &self,
         r: &Recherche,
         lecture: Lecture,
-        leger: bool,
+        utiles: Option<Noms>,
         traiter: impl Fn(&mut Moteur, Vec<Ligne>) -> Result<T> + Sync,
         mut recevoir: impl FnMut(T) -> Result<bool>,
     ) -> Result<usize> {
@@ -424,8 +411,17 @@ impl Moteur<'_> {
         } else {
             self.avec_filtre(r)?
         };
-        // Le filtre peut lire plus que des metadonnees.
-        let leger = leger && r.r.champs_lus(&|c| METADONNEES.contains(&c));
+        let utiles = utiles.map(|mut l| {
+            r.r.lus(&mut l);
+            l
+        });
+        let leger = utiles
+            .as_ref()
+            .is_some_and(|l| l.iter().all(|c| de_l_index(c)));
+        let contexte = self.backend.context();
+        let vide = Connaissances::default();
+        let c = contexte.as_ref().map_or(&vide, |c| &c.connaissances);
+        let prets = Prets::new(c, utiles);
         let ms = |t: f64| (t * 1000.0).round() as i64;
         let mut req = SearchRequest {
             indexes: r.r.valeurs_imposees("index").unwrap_or_default(),
@@ -438,7 +434,7 @@ impl Moteur<'_> {
         let produits = self.produits();
         req.mots = r.r.mots(&|c| {
             const AJOUTES: &[&str] = &["linecount", "splunk_server", "eventtype", "tag"];
-            let ajoute = METADONNEES.contains(&c)
+            let ajoute = de_l_index(c)
                 || AJOUTES.contains(&c)
                 || c.starts_with('_')
                 || c.starts_with("tag::");
@@ -454,14 +450,15 @@ impl Moteur<'_> {
         }
         let mut lus = 0;
         loop {
-            let events = self.backend.search(&req)?;
+            let mut events = self.backend.search(&req)?;
+            // Une regle peut tirer ces champs du texte.
+            if req.leger && !prets.sans_texte(&events) {
+                req.leger = false;
+                events = self.backend.search(&req)?;
+            }
             let lots = sur_les_lots(&events, LOT, |lot| -> Result<(usize, T)> {
                 let mut m = Moteur { ..*self };
-                let mut lignes = if leger {
-                    lot.iter().map(ligne_legere).collect()
-                } else {
-                    m.enrichir(lot)?
-                };
+                let mut lignes = m.enrichir(&prets, lot)?;
                 lignes.retain(|l| r.accepte(l));
                 Ok((lignes.len(), traiter(&mut m, lignes)?))
             });

@@ -14,6 +14,7 @@ mod modeles;
 mod recherche;
 mod serveur;
 mod temps;
+mod utiles;
 mod valeur;
 
 use crate::backend::Backend;
@@ -343,9 +344,9 @@ pub(crate) fn evenement(l: &Ligne) -> Event {
 }
 
 /// Champs indexes et metadonnees d'un evenement.
-fn ligne_de_base(e: &Event) -> Ligne {
+fn ligne_de_base(e: &Event, garde: impl Fn(&str) -> bool) -> Ligne {
     let mut l = Ligne::new();
-    for (k, v) in &e.fields {
+    for (k, v) in e.fields.iter().filter(|(k, _)| garde(k)) {
         let v = match v {
             FieldValue::Null => continue,
             FieldValue::Multi(m) => Val::liste(m.iter().map(FieldValue::to_text).collect()),
@@ -373,13 +374,17 @@ fn ligne_de_base(e: &Event) -> Ligne {
         ("sourcetype", &e.sourcetype),
         ("index", &e.index),
     ] {
-        l.insert(k.into(), Val::txt(v));
+        if garde(k) {
+            l.insert(k.into(), Val::txt(v));
+        }
     }
-    l.insert(
-        "linecount".into(),
-        Val::nb(e.raw.split('\n').count() as f64),
-    );
-    l.insert("splunk_server".into(), Val::txt("urbex"));
+    if garde("linecount") {
+        let n = e.raw.split('\n').count();
+        l.insert("linecount".into(), Val::nb(n as f64));
+    }
+    if garde("splunk_server") {
+        l.insert("splunk_server".into(), Val::txt("urbex"));
+    }
     l
 }
 
