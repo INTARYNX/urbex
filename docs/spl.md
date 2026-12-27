@@ -505,6 +505,22 @@ valeurs ; les valeurs au-delà de la limite sont abandonnées.
 urbex query 'search index=main | eval tags=split(uri, "/") | mvexpand tags | table tags'
 ```
 
+### `format` — condenser les résultats en une condition
+
+`format [mvsep="OR"] [maxresults=N] [préfixe_ligne préfixe_colonne séparateur_colonne fin_colonne séparateur_ligne fin_ligne] [emptystr="..."]`
+transforme le flux en **un seul** événement portant le champ `search`,
+utilisable dans une sous-recherche. Chaque résultat devient une ligne
+`( champ="valeur" AND … )` ; les lignes sont jointes par `OR` et encadrées
+par les préfixes/suffixes (défauts : `(` `(` `AND` `)` `OR` `)`, espacés).
+Un champ multi-valeur donne une condition par valeur, jointes par `mvsep`.
+`maxresults=0` (défaut) garde tous les résultats ; sans résultat, `search`
+vaut `emptystr` (vide par défaut).
+
+```bash
+urbex query 'search index=main | fields host | format'
+# search = ( ( host="web01" ) OR ( host="web02" ) )
+```
+
 ### `table` — ne montrer que des colonnes
 
 Syntaxe identique à `fields` ; `table` est l'alias utilisé pour un résultat
