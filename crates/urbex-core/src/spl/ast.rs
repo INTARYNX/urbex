@@ -227,6 +227,13 @@ pub enum Command {
         field: String,
         pattern: String,
     },
+    /// Developpe un champ multi-valeur : un evenement par valeur.
+    ///
+    /// `mvexpand <champ> [limit=N]` ; limit=0 (defaut) signifie sans limite.
+    Mvexpand {
+        field: String,
+        limit: Option<usize>,
+    },
     /// Rejoue la recherche pour chaque valeur d'un champ :
     /// `map host over [search ... | stats values(host) AS host]`.
     Map {
@@ -315,6 +322,7 @@ impl Command {
             Command::Regex { .. } => "regex",
             Command::Rex { .. } => "rex",
             Command::Dedup { .. } => "dedup",
+            Command::Mvexpand { .. } => "mvexpand",
             Command::Table { .. } => "table",
             Command::FillNull { .. } => "fillnull",
             Command::Lookup { .. } => "lookup",

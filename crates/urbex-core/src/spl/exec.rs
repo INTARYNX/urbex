@@ -629,6 +629,29 @@ fn apply_command<B: Backend>(
                 Ok(kept)
             }
         }
+        Command::Mvexpand { field, limit } => {
+            // Un evenement par valeur du champ. Un champ absent ou nul est
+            // ecarte ; un champ simple passe tel quel. limit=0 (defaut)
+            // developpe toutes les valeurs.
+            let borne = match limit {
+                Some(n) if n > 0 => Some(n),
+                _ => None,
+            };
+            let mut out = Vec::new();
+            for e in events {
+                let valeurs = match e.fields.get(&field) {
+                    None | Some(FieldValue::Null) => continue,
+                    Some(v) => v.as_list(),
+                };
+                let n = borne.map(|b| b.min(valeurs.len())).unwrap_or(valeurs.len());
+                for valeur in valeurs.into_iter().take(n) {
+                    let mut champs = e.fields.clone();
+                    champs.insert(field.clone(), valeur);
+                    out.push(e.with_fields(champs));
+                }
+            }
+            Ok(out)
+        }
         Command::Head(n) => {
             let mut events = events;
             events.truncate(n);
@@ -1004,15 +1027,15 @@ fn compute_tstats(
                 AggOp::Values => {
                     let f = arg.as_deref().unwrap_or("_raw");
                     let mut vals: Vec<String> =
-                        rows.iter().filter_map(|r| r.field_text(f)).collect();
+                        rows.iter().flat_map(|r| textes_du_champ(r, f)).collect();
                     vals.sort();
                     vals.dedup();
-                    FieldValue::Str(vals.join(","))
+                    FieldValue::Multi(vals.into_iter().map(FieldValue::Str).collect())
                 }
                 AggOp::Distinct | AggOp::Dc => {
                     let f = arg.as_deref().unwrap_or("_raw");
                     let mut vals: Vec<String> =
-                        rows.iter().filter_map(|r| r.field_text(f)).collect();
+                        rows.iter().flat_map(|r| textes_du_champ(r, f)).collect();
                     vals.sort();
                     vals.dedup();
                     FieldValue::Num(vals.len() as f64)
@@ -1348,7 +1371,7 @@ fn ligne_vide(aggs: &[(String, AggOp, Option<String>)], by: &[String], serie: &[
     let mut ligne = evenement_groupe(serie, by);
     for (alias, op, _) in aggs {
         let valeur = match op {
-            AggOp::Values => FieldValue::Str(String::new()),
+            AggOp::Values => FieldValue::Multi(Vec::new()),
             _ => FieldValue::Num(0.0),
         };
         ligne.fields.insert(alias.clone(), valeur);
@@ -1457,15 +1480,15 @@ fn compute_stats(
                 AggOp::Values => {
                     let f = arg.as_deref().unwrap_or("_raw");
                     let mut vals: Vec<String> =
-                        rows.iter().filter_map(|r| r.field_text(f)).collect();
+                        rows.iter().flat_map(|r| textes_du_champ(r, f)).collect();
                     vals.sort();
                     vals.dedup();
-                    FieldValue::Str(vals.join(","))
+                    FieldValue::Multi(vals.into_iter().map(FieldValue::Str).collect())
                 }
                 AggOp::Distinct | AggOp::Dc => {
                     let f = arg.as_deref().unwrap_or("_raw");
                     let mut vals: Vec<String> =
-                        rows.iter().filter_map(|r| r.field_text(f)).collect();
+                        rows.iter().flat_map(|r| textes_du_champ(r, f)).collect();
                     vals.sort();
                     vals.dedup();
                     FieldValue::Num(vals.len() as f64)
@@ -1548,6 +1571,15 @@ fn decouper_transaction(lignes: Vec<Event>, span: Option<i64>) -> Vec<Vec<Event>
 
 /// Etat cumulatif d'un groupe pour `streamstats`.
 ///
+/// Textes des valeurs d'un champ, une entree par element dans le cas
+/// d'un champ multi-valeur.
+fn textes_du_champ(e: &Event, champ: &str) -> Vec<String> {
+    match e.field(champ) {
+        None | Some(FieldValue::Null) => Vec::new(),
+        Some(v) => v.as_list().iter().map(|x| x.to_text()).collect(),
+    }
+}
+
 /// Les valeurs sont portees champ par champ : une meme commande peut
 /// cumuler `sum(duree)` et `dc(uri)` sur des champs differents.
 #[derive(Debug, Default)]
@@ -1582,7 +1614,7 @@ impl Cumul {
             extr.0 = Some(extr.0.map_or(v, |m| m.min(v)));
             extr.1 = Some(extr.1.map_or(v, |m| m.max(v)));
         }
-        if let Some(texte) = e.field_text(nom) {
+        for texte in textes_du_champ(e, nom) {
             self.distinctes
                 .entry(nom.to_string())
                 .or_default()
@@ -1627,7 +1659,7 @@ impl Cumul {
                 .unwrap_or(FieldValue::Null),
             AggOp::Values => champ
                 .and_then(|f| self.distinctes.get(f))
-                .map(|d| FieldValue::Str(d.iter().cloned().collect::<Vec<_>>().join(",")))
+                .map(|d| FieldValue::Multi(d.iter().cloned().map(FieldValue::Str).collect()))
                 .unwrap_or(FieldValue::Null),
         }
     }
@@ -1649,26 +1681,29 @@ fn eval_term(e: &Event, t: &SearchTerm) -> bool {
             return tokens.iter().any(|tok| tok.eq_ignore_ascii_case(&t.value));
         }
     };
-    let left = e.field_text(&field);
+    let correspond = |candidat: &str| -> bool {
+        if crate::joker::contient_joker(&t.value) {
+            crate::joker::suit_joker(candidat, &t.value)
+        } else {
+            candidat == t.value
+        }
+    };
+    // Un champ multi-valeur satisfait field=valeur si AU MOINS une de ses
+    // valeurs correspond ; field!=valeur exige qu AUCUNE ne corresponde.
+    let valeur = e.field(&field);
     match t.op {
-        TermOp::Eq | TermOp::Keyword => match left {
-            Some(v) => {
-                if crate::joker::contient_joker(&t.value) {
-                    crate::joker::suit_joker(&v, &t.value)
-                } else {
-                    v == t.value
-                }
-            }
+        TermOp::Eq | TermOp::Keyword => match valeur {
+            Some(v) => v
+                .as_list()
+                .iter()
+                .any(|element| correspond(&element.to_text())),
             None => false,
         },
-        TermOp::Ne => match left {
-            Some(v) => {
-                if crate::joker::contient_joker(&t.value) {
-                    !crate::joker::suit_joker(&v, &t.value)
-                } else {
-                    v != t.value
-                }
-            }
+        TermOp::Ne => match valeur {
+            Some(v) => !v
+                .as_list()
+                .iter()
+                .any(|element| correspond(&element.to_text())),
             None => true,
         },
         TermOp::Gt | TermOp::Ge | TermOp::Lt | TermOp::Le => {
@@ -1971,8 +2006,110 @@ fn eval_call(e: &Event, name: &str, args: &[Expr]) -> Option<FieldValue> {
                 .and_then(|a| eval_expr(e, a))
                 .map(|v| v.to_text())
                 .unwrap_or_default();
-            let parts: Vec<String> = text.split(delim.as_str()).map(|s| s.to_string()).collect();
-            Some(FieldValue::Str(parts.join("|")))
+            let parts: Vec<FieldValue> = text
+                .split(delim.as_str())
+                .map(|s| FieldValue::Str(s.to_string()))
+                .collect();
+            Some(FieldValue::Multi(parts))
+        }
+        "mvappend" => {
+            // Concatene les valeurs de ses arguments en un champ multi-valeur.
+            let mut valeurs = Vec::new();
+            for a in args {
+                match eval_expr(e, a) {
+                    Some(FieldValue::Multi(liste)) => valeurs.extend(liste),
+                    Some(v) if !matches!(v, FieldValue::Null) => valeurs.push(v),
+                    _ => {}
+                }
+            }
+            Some(FieldValue::Multi(valeurs))
+        }
+        "mvcount" => {
+            let n = match a0 {
+                None | Some(FieldValue::Null) => 0,
+                Some(FieldValue::Multi(liste)) => liste.len(),
+                Some(_) => 1,
+            };
+            Some(FieldValue::Num(n as f64))
+        }
+        "mvindex" => {
+            // mvindex(champ, debut[, fin]) : un indice renvoie la valeur,
+            // une plage renvoie une sous-liste. Les indices negatifs
+            // comptent depuis la fin.
+            let liste = a0.map(|v| v.as_list()).unwrap_or_default();
+            let n = liste.len() as i64;
+            let normaliser = |i: i64| -> Option<usize> {
+                let idx = if i < 0 { n + i } else { i };
+                if (0..n).contains(&idx) {
+                    Some(idx as usize)
+                } else {
+                    None
+                }
+            };
+            let lire_indice = |a: &Expr| -> i64 {
+                eval_expr(e, a).and_then(|v| v.as_f64()).unwrap_or(0.0) as i64
+            };
+            let debut = args.get(1).map(lire_indice).unwrap_or(0);
+            match args.get(2) {
+                None => Some(
+                    normaliser(debut)
+                        .map(|i| liste[i].clone())
+                        .unwrap_or(FieldValue::Null),
+                ),
+                Some(a_fin) => {
+                    let fin = lire_indice(a_fin);
+                    match (normaliser(debut), normaliser(fin)) {
+                        (Some(s), Some(f)) if s <= f => {
+                            Some(FieldValue::Multi(liste[s..=f].to_vec()))
+                        }
+                        _ => Some(FieldValue::Multi(Vec::new())),
+                    }
+                }
+            }
+        }
+        "mvjoin" => {
+            let sep = args
+                .get(1)
+                .and_then(|a| eval_expr(e, a))
+                .map(|v| v.to_text())
+                .unwrap_or_default();
+            let liste = a0.map(|v| v.as_list()).unwrap_or_default();
+            Some(FieldValue::Str(
+                liste
+                    .iter()
+                    .map(|v| v.to_text())
+                    .collect::<Vec<_>>()
+                    .join(&sep),
+            ))
+        }
+        "mvdedup" => {
+            let liste = a0.map(|v| v.as_list()).unwrap_or_default();
+            let mut vus: Vec<String> = Vec::new();
+            let mut out = Vec::new();
+            for v in liste {
+                let texte = v.to_text();
+                if !vus.contains(&texte) {
+                    vus.push(texte);
+                    out.push(v);
+                }
+            }
+            Some(FieldValue::Multi(out))
+        }
+        "mvfind" => {
+            // Indice de la premiere valeur qui correspond au motif, ou null.
+            let liste = a0.map(|v| v.as_list()).unwrap_or_default();
+            let motif = args
+                .get(1)
+                .and_then(|a| eval_expr(e, a))
+                .map(|v| v.to_text())
+                .unwrap_or_default();
+            let trouve = regex::Regex::new(&motif)
+                .ok()
+                .and_then(|re| liste.iter().position(|v| re.is_match(&v.to_text())));
+            Some(match trouve {
+                Some(i) => FieldValue::Num(i as f64),
+                None => FieldValue::Null,
+            })
         }
         "substr" => {
             let text = a0.map(|v| v.to_text()).unwrap_or_default();
@@ -2346,6 +2483,103 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].field_num("a"), Some(1.0));
         assert_eq!(out[0].field_num("b"), Some(2.0));
+    }
+
+    #[test]
+    fn eval_fonctions_multi_valeurs() {
+        let pipeline = crate::spl::parse(
+            "search x | eval mv=split(\"a,b,a\", \",\"), n=mvcount(mv), second=mvindex(mv, 1), dernier=mvindex(mv, -1), plage=mvindex(mv, 0, 1), j=mvjoin(mv, \"-\"), d=mvdedup(mv), app=mvappend(mv, \"z\"), idx=mvfind(mv, \"^b\")",
+        )
+        .unwrap();
+        let out = execute(&UnEvenement, &pipeline, 10).unwrap();
+        assert_eq!(out.len(), 1);
+        let e = &out[0];
+        assert_eq!(
+            e.field("mv"),
+            Some(FieldValue::Multi(vec![
+                FieldValue::Str("a".into()),
+                FieldValue::Str("b".into()),
+                FieldValue::Str("a".into()),
+            ]))
+        );
+        assert_eq!(e.field_num("n"), Some(3.0));
+        assert_eq!(e.field_text("second").as_deref(), Some("b"));
+        assert_eq!(e.field_text("dernier").as_deref(), Some("a"));
+        assert_eq!(e.field("plage").map(|v| v.as_list().len()), Some(2));
+        assert_eq!(e.field_text("j").as_deref(), Some("a-b-a"));
+        assert_eq!(e.field("d").map(|v| v.as_list().len()), Some(2));
+        assert_eq!(e.field("app").map(|v| v.as_list().len()), Some(4));
+        assert_eq!(e.field_num("idx"), Some(1.0));
+        // Le rendu texte d une liste separe par des lignes.
+        assert_eq!(e.field_text("mv").as_deref(), Some("a\nb\na"));
+    }
+
+    #[test]
+    fn stats_values_produit_un_champ_multi_valeur() {
+        let pipeline = crate::spl::parse(
+            "search x | eval tags=split(\"a,b,a\", \",\") | stats values(tags) AS tags, dc(tags) AS n",
+        )
+        .unwrap();
+        let out = execute(&UnEvenement, &pipeline, 10).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            out[0].field("tags"),
+            Some(FieldValue::Multi(vec![
+                FieldValue::Str("a".into()),
+                FieldValue::Str("b".into()),
+            ]))
+        );
+        // Les elements d'un champ multi-valeur comptent separement dans dc.
+        assert_eq!(out[0].field_num("n"), Some(2.0));
+    }
+
+    #[test]
+    fn mvexpand_developpe_un_evenement_par_valeur() {
+        let pipeline =
+            crate::spl::parse("search x | eval tags=split(\"a,b,c\", \",\") | mvexpand tags")
+                .unwrap();
+        let out = execute(&UnEvenement, &pipeline, 10).unwrap();
+        let valeurs: Vec<String> = out.iter().filter_map(|e| e.field_text("tags")).collect();
+        assert_eq!(valeurs, vec!["a", "b", "c"]);
+        // Les autres champs restent portes par chaque evenement.
+        assert!(out.iter().all(|e| e.host == "h1"));
+
+        // La limite borne le nombre de valeurs developpees.
+        let pipeline = crate::spl::parse(
+            "search x | eval tags=split(\"a,b,c\", \",\") | mvexpand limit=2 tags",
+        )
+        .unwrap();
+        let out = execute(&UnEvenement, &pipeline, 10).unwrap();
+        assert_eq!(out.len(), 2);
+
+        // Un champ absent ou nul ecarte l evenement.
+        let pipeline = crate::spl::parse("search x | mvexpand absent").unwrap();
+        let out = execute(&UnEvenement, &pipeline, 10).unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn un_terme_correspond_a_une_des_valeurs_du_champ() {
+        let mut champs = BTreeMap::new();
+        champs.insert(
+            "tags".to_string(),
+            FieldValue::Multi(vec![
+                FieldValue::Str("a".into()),
+                FieldValue::Str("b".into()),
+            ]),
+        );
+        let mut e = ev("x", "h", &[]);
+        e.fields = champs;
+        let terme = |op: TermOp, valeur: &str| SearchTerm {
+            field: Some("tags".into()),
+            op,
+            value: valeur.into(),
+            group: 0,
+        };
+        assert!(eval_term(&e, &terme(TermOp::Eq, "b")));
+        assert!(!eval_term(&e, &terme(TermOp::Eq, "z")));
+        assert!(!eval_term(&e, &terme(TermOp::Ne, "b")));
+        assert!(eval_term(&e, &terme(TermOp::Ne, "z")));
     }
 
     #[test]

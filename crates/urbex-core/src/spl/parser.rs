@@ -321,6 +321,25 @@ impl Parser {
                 })?;
                 Ok(Command::Spath { field })
             }
+            "mvexpand" => {
+                self.idx += 1;
+                // SPL : mvexpand [limit=N] <champ> ; limit peut aussi suivre
+                // le champ. 0 (defaut) signifie sans limite.
+                let mut limit = None;
+                if self.is_limit_kv() {
+                    self.idx += 2;
+                    limit = Some(self.parse_usize()?);
+                }
+                let field = self.field_name().ok_or_else(|| ParseError {
+                    message: "champ attendu après mvexpand".into(),
+                    pos: self.pos(),
+                })?;
+                if limit.is_none() && self.is_limit_kv() {
+                    self.idx += 2;
+                    limit = Some(self.parse_usize()?);
+                }
+                Ok(Command::Mvexpand { field, limit })
+            }
             "transaction" => {
                 self.idx += 1;
                 let mut conditions: Vec<(String, String)> = Vec::new();
