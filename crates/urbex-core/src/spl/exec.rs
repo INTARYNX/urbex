@@ -143,7 +143,10 @@ fn apply_command<B: Backend>(
     default_limit: usize,
 ) -> Result<Vec<Event>> {
     match cmd {
-        Command::Search { .. } => Ok(events),
+        // Un `search` place apres le debut du pipeline filtre le flux
+        // courant : il porte sur les evenements deja produits, sans
+        // pouvoir reselectionner un index.
+        Command::Search { terms } => Ok(search_interne(events, &terms)),
         Command::Where(expr) => Ok(events
             .into_iter()
             .filter(|e| truthy(&eval_expr(e, &expr)))
@@ -1576,6 +1579,41 @@ fn filtre_termes(events: Vec<Event>, termes: &[SearchTerm]) -> Vec<Event> {
         .collect()
 }
 
+/// Applique un `search` de milieu de pipeline.
+///
+/// Meme semantique de filtres que la tete de pipeline, mais la selection
+/// d'index est sans objet : les evenements produits sont deja rattaches a
+/// un index. Les bornes temporelles ne sont pas des champs, elles
+/// restreignent donc la fenetre de temps du flux courant.
+fn search_interne(events: Vec<Event>, termes: &[SearchTerm]) -> Vec<Event> {
+    if termes.is_empty() {
+        return events;
+    }
+    let mut bornes: Vec<(String, i64)> = Vec::new();
+    let mut autres: Vec<SearchTerm> = Vec::new();
+    for t in termes {
+        match t.field.as_deref() {
+            Some("earliest") | Some("latest") => {
+                if let Some(v) = crate::time::parse_borne(&t.value) {
+                    bornes.push((t.field.clone().unwrap_or_default(), v));
+                }
+            }
+            _ => autres.push(t.clone()),
+        }
+    }
+    let mut events = filtre_termes(events, &autres);
+    for (champ, valeur) in bornes {
+        events.retain(|e| {
+            if champ == "earliest" {
+                e.time >= valeur
+            } else {
+                e.time <= valeur
+            }
+        });
+    }
+    events
+}
+
 /// Évalue une expression sur un événement.
 pub fn eval_expr(e: &Event, expr: &Expr) -> Option<FieldValue> {
     match expr {
@@ -2785,6 +2823,29 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].raw, "b");
         assert_eq!(out[1].raw, "c");
+    }
+
+    #[test]
+    fn search_de_milieu_filtre_le_flux_courant() {
+        // Un `search` place apres le debut du pipeline filtre les
+        // evenements deja produits, il ne relance pas une recherche.
+        let p = crate::spl::parse("search a | search host=h1").unwrap();
+        let out = execute(&FiltreBackend, &p, 100).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].raw, "a");
+
+        // Le filtre porte sur le flux courant : « b » n y est pas.
+        let p = crate::spl::parse("search a | search b").unwrap();
+        let out = execute(&FiltreBackend, &p, 100).unwrap();
+        assert!(
+            out.is_empty(),
+            "le flux courant ne contient pas le terme « b »"
+        );
+
+        // Une borne temporelle restreint la fenetre de temps du flux.
+        let p = crate::spl::parse("search a | search earliest=0").unwrap();
+        let out = execute(&FiltreBackend, &p, 100).unwrap();
+        assert_eq!(out.len(), 1);
     }
 
     #[test]

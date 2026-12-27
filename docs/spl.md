@@ -132,6 +132,15 @@ Tête de pipeline : sélectionne les événements.
 Exemple : `urbex query 'search index=main status=200'` → 2 événements sur 4
 (`/index.html` et `/health`).
 
+En milieu de pipeline : filtre les événements **déjà produits**, sans
+relancer de recherche ni changer d'index — l'index des événements du flux
+courant ne peut pas être modifié.
+Exemple : `urbex query 'search index=main | search status=404 | stats count by uri'`
+→ le compte des 404 du flux courant.
+
+Les bornes `earliest`/`latest` d'un `search` intermédiaire restreignent la
+fenêtre de temps du flux courant.
+
 ### `where` — filtrer sur une expression
 
 Filtre le flux courant avec une expression booléenne.
