@@ -21,3 +21,5 @@ index=splcompat sourcetype=compat:kv | sort 0 _time | transaction user maxspan=1
 | makeresults count=2 annotate=t | fields - _time | table *
 | makeresults count=3 | streamstats count as n | eval t="0".n.":30" | convert dur2sec(t) | table t
 | makeresults | eval a=1 | rename a as b, _time as t | fields b
+# Splunk rend deux fois un bucket que deux `index=` designent.
+| dbinspect index=SPLC* index=splcompat | stats count by index

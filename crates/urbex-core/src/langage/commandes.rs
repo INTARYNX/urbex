@@ -15,7 +15,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 const CONNUES: &str = " abstract accum addcoltotals addinfo addtotals append appendcols appendpipe autoregress bin \
-bucket chart collect contingency convert correlate datamodel dbxlookup dbxquery dedup delta discretize eval eventcount \
+bucket chart collect contingency convert correlate datamodel dbinspect dbxlookup dbxquery dedup delta discretize eval eventcount \
 eventstats extract fieldformat fields fieldsummary filldown fillnull foreach format from gentimes head highlight iconify \
 inputlookup join kv loadjob lookup makecontinuous makemv makeresults map metadata multikv multisearch mvcombine mvexpand \
 nomv outlier outputlookup rangemap rare regex rename replace rest return reverse rex savedsearch search selfjoin set sichart sirare sistats sitimechart sitop sort spath \
@@ -24,7 +24,7 @@ untable where xmlkv xyseries ";
 
 /// Commandes de Splunk qu'urbex n'offre pas.
 const ABSENTES: &str = " dbxoutput analyzefields anomalies anomalousvalue anomalydetection arules associate audit \
-bucketdir cluster cofilter dbinspect diff dump erex findtypes folderize gauge geom geomfilter geostats \
+bucketdir cluster cofilter diff dump erex findtypes folderize gauge geom geomfilter geostats \
 history input iplocation kmeans localize localop mcatalog mcollect meventcollect mpreview msearch mstats \
 nearestneighbor outputcsv inputcsv outputtext overlap pivot predict rawstats redistribute relevancy reltime require \
 run script scrub searchtxn sendalert sendemail setfields \
@@ -41,7 +41,7 @@ pub fn connue(nom: &str) -> bool {
 pub fn bien_placee(nom: &str, premiere: bool) -> Result<()> {
     match nom {
         "savedsearch" if !premiere => bail!("Error in 'SearchParser': The savedsearch command can only be used as the first command on a search"),
-        "rest" | "loadjob" | "dbxquery" if !premiere => bail!("Error in '{nom}' command: This command must be the first command of a search."),
+        "rest" | "loadjob" | "dbxquery" | "dbinspect" if !premiere => bail!("Error in '{nom}' command: This command must be the first command of a search."),
         _ => Ok(()),
     }
 }
@@ -2434,6 +2434,7 @@ impl Moteur<'_> {
                 }
                 return Ok(Tab::de(Vec::new(), lignes));
             }
+            "dbinspect" => return self.dbinspect(args),
             "rest" => return self.rest(args),
             "loadjob" => return self.charger_job(args),
             "tstats" => return self.tstats(args),

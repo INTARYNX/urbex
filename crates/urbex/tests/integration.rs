@@ -169,9 +169,14 @@ impl Noeud {
         } else {
             format!("Authorization: Splunk {auth}\r\n")
         };
+        let genre = if chemin.starts_with("/services/streams/") {
+            "json"
+        } else {
+            "x-www-form-urlencoded"
+        };
         let requete = format!(
             "{methode} {chemin} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{auth}\
-             Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{corps}",
+             Content-Type: application/{genre}\r\nContent-Length: {}\r\n\r\n{corps}",
             corps.len()
         );
         flux.write_all(requete.as_bytes()).unwrap();
@@ -897,6 +902,11 @@ fn les_filtres_de_role_s_appliquent_partout() {
     let q = "search index=* | stats count by index | table index";
     assert_eq!(tete.chercher(&sans, q), [json!({ "index": "main" })]);
     assert_eq!(tete.compter(&sans, "search index=secret"), 0);
+    let l = tete.chercher(
+        &sans,
+        "| dbinspect index=* index=secret | stats count by index",
+    );
+    assert_eq!(l, [json!({ "index": "main", "count": "1" })]);
     let visibles = tete.noms(&sans, "/services/data/indexes");
     assert!(!visibles.contains(&"secret".into()), "{visibles:?}");
     // Un filtre illisible ferme l'acces.
@@ -1059,9 +1069,14 @@ fn un_search_head_interroge_ses_indexeurs() {
         json!(l),
         json!([{"code": "200", "count": "2"}, {"code": "500", "count": "1"}])
     );
+    let q = "| dbinspect | stats dc(guId) as noeuds sum(eventCount) as n";
+    assert_eq!(tete.chercher(&cle, q), [json!({ "noeuds": "2", "n": "3" })]);
     // Sans le secret, un indexeur ne rend rien.
-    let (code, _) = a.appel(a.port, "POST", "/services/streams/search", "faux", "{}");
-    assert_ne!(code, 200);
+    for (route, corps) in [("search", "{}"), ("buckets", "[{},false]")] {
+        let route = format!("/services/streams/{route}");
+        let (code, _) = a.appel(a.port, "POST", &route, "faux", corps);
+        assert_eq!(code, 401);
+    }
 
     b.arreter();
     let corps = "exec_mode=blocking&search=search%20index%3Dmain";

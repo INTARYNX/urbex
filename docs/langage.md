@@ -16,9 +16,9 @@ Le dossier `compat/` contient :
 | Fichier | Contenu |
 |---|---|
 | `donnees.jsonl` | 240 événements synthétiques, sur une journée |
-| `corpus.txt` | 961 recherches |
+| `corpus.txt` | 978 recherches |
 | `reference.json` | la réponse de Splunk 10.9.0.3 à chacune ; **hors du dépôt**, à produire localement |
-| `ecarts.txt` | les 11 recherches dont l'écart est connu, avec la raison |
+| `ecarts.txt` | les 12 recherches dont l'écart est connu, avec la raison |
 | `enregistrer.mjs` | rejoue le corpus sur un Splunk et met `reference.json` à jour |
 
 `cargo test -p urbex-core --test comparaison_splunk` rejoue le corpus sans
@@ -26,7 +26,7 @@ Splunk, à partir de `reference.json`. Si ce fichier manque, le test passe sans
 rien comparer. Sinon il échoue si une recherche hors de `ecarts.txt` diffère, ou si un écart
 listé a disparu. `COMPAT_RAPPORT=rapport.txt` écrit le détail.
 
-950 réponses sur 961 sont identiques. Ce score est obtenu après correction :
+966 réponses sur 978 sont identiques. Ce score est obtenu après correction :
 sur des recherches que le moteur n'avait jamais vues, le premier passage a
 donné 283 sur 316, puis 135 sur 141 après une première série de corrections.
 Une recherche courante a donc de bonnes chances d'être exacte, sans garantie.
@@ -51,7 +51,7 @@ Les différences suivantes ne sont pas comptées comme des écarts :
 
 Prises en charge : `abstract` `accum` `addcoltotals` `addinfo` `addtotals`
 `append` `appendcols` `appendpipe` `autoregress` `bin` (`bucket`,
-`discretize`) `chart` `collect` `contingency` `convert` `correlate` `datamodel` `dbxlookup` `dbxquery` `dedup`
+`discretize`) `chart` `collect` `contingency` `convert` `correlate` `datamodel` `dbinspect` `dbxlookup` `dbxquery` `dedup`
 `delta` `eval` `eventcount` `eventstats` `extract` (`kv`) `fieldformat`
 `fields` `fieldsummary` `filldown` `fillnull` `foreach` `format` `gentimes`
 `head` `highlight` `iconify` `inputlookup` `join` `loadjob` `lookup` `makecontinuous`
@@ -76,11 +76,18 @@ Particularités :
 - `datamodel`, `from datamodel:` et `tstats … from datamodel=` lisent les modèles de
   Splunk et nomment les champs `Racine.Fils.champ`. Leur comportement a été relevé
   sur Splunk avec deux modèles d'essai, hors du corpus. Il n'y a pas d'accélération.
+- `dbinspect` décrit les buckets d'urbex, un par indexeur et par copie de cluster ; ils
+  sont numérotés à partir de 1. Sans `index=`, il lit `main` ; `index=*` couvre aussi les
+  index internes. Un index interdit au rôle n'apparaît pas, mais `srchFilter` ne
+  s'applique pas aux nombres rendus. `rawSize` manque, car urbex ne garde pas la taille
+  brute ; `tsidxState` vaut toujours `full` ; `corruptReason` n'est rempli que par
+  `corruptonly=t`, qui vérifie les sommes de contrôle. Avec `span=`, comme chez Splunk,
+  seul le premier index est montré. Au-delà de 50000 tranches, urbex refuse.
 - `tags` et les champs `tag`, `tag::<champ>` et `eventtype` suivent aussi des relevés
   hors du corpus.
 
 Absentes, avec une erreur explicite : `cluster`, `anomalydetection`, `kmeans`,
-`predict`, `iplocation`, `geostats`, `erex`, `xpath`, `sendemail`, `dbinspect`,
+`predict`, `iplocation`, `geostats`, `erex`, `xpath`, `sendemail`,
 `mstats`, et les autres commandes rares.
 
 ## Macros et recherches réutilisées

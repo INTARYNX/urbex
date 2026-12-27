@@ -136,6 +136,7 @@ const TRANSFORMANTES: &[&str] = &[
     "correlate",
     "inputlookup",
     "dbxquery",
+    "dbinspect",
     "rest",
     "loadjob",
 ];

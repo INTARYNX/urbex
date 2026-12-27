@@ -983,3 +983,21 @@ index=splcompat | eval taille=len(_raw) | stats sum(taille) as o by sourcetype |
 | makeresults | eval m=split("b,a,c,a",",") | eval d=mvsort(mvdedup(m)), n=mvcount(mvfilter(m="a")) | table d n
 | makeresults | eval x=10, y=3 | eval a=x/y, b=x%y, c=round(x/y,2), d=floor(x/y), e=x*1.0/y | table a b c d e
 | makeresults | eval x="12", y=" 12" | eval a=if(x=12,1,0), b=if(y=12,1,0), c=x+0, d=y+0 | table a b c d
+# --- dbinspect : sans les nombres et chemins propres a chaque serveur ---
+| dbinspect index=splcompat | table index tsidxState corruptReason
+| dbinspect index=splcompat | fields - rawSize | transpose 0 | table column
+| dbinspect index=SPLC* index=splcompat | stats count by index
+| dbinspect index=nexistepas
+| dbinspect index=nexistepas span=1h
+| dbinspect index=splcompat timeformat="fixe" | table modTime
+| dbinspect index=splcompat span=1h | table _time _span
+| dbinspect index=splcompat span=7h | table _time _span
+| dbinspect index=splcompat span=1d | table _time _span
+| dbinspect index=splcompat span=1w | table _time _span
+| dbinspect index=splcompat span=1mon | table _time _span
+| dbinspect index=splcompat span=xyz
+| dbinspect index=splcompat span=0
+| dbinspect index=splcompat corruptonly=xx
+| dbinspect index=splcompat corruptonly=t span=1h
+| dbinspect index=splcompat | dbinspect index=splcompat
+| dbinspect index=SPLC* | stats count by index

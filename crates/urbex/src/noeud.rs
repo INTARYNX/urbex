@@ -16,7 +16,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use urbex_core::auth::Identity;
-use urbex_core::backend::{Backend, RefJob, SearchRequest};
+use urbex_core::backend::{Backend, InfoBucket, RefJob, SearchRequest};
 use urbex_core::bases::Base;
 use urbex_core::cluster::{pack_dir, Battement, ClusterConfig, Mode, Registre, Reseau};
 use urbex_core::config::ServerSettings;
@@ -165,6 +165,72 @@ impl Grappe {
     }
 }
 
+impl Grappe {
+    /// La demande, limitee aux index que le compte peut lire ; rien s'il n'en
+    /// lit aucun.
+    fn restreindre(&self, req: &SearchRequest) -> Option<SearchRequest> {
+        let mut req = req.clone();
+        if let Some(id) = &self.id {
+            if id.droits.index_permis.is_empty() {
+                return None;
+            }
+            req.permis = id.droits.index_permis.iter().cloned().collect();
+            req.interdits = id.droits.index_interdits.iter().cloned().collect();
+        }
+        Some(req)
+    }
+
+    /// Reponses des indexeurs, demandees ensemble ; ceux qui ne repondent pas
+    /// laissent un avis.
+    fn distribuer<T: Send>(&self, appel: impl Fn(&str) -> anyhow::Result<T> + Sync) -> Vec<T> {
+        let (uris, avis) = self.noeud.indexeurs();
+        self.avis.lock().unwrap().extend(avis);
+        let recus = std::thread::scope(|s| {
+            let appel = &appel;
+            let fils: Vec<_> = uris
+                .iter()
+                .map(|uri| (uri, s.spawn(move || appel(uri))))
+                .collect();
+            fils.into_iter()
+                .map(|(uri, f)| (uri, f.join()))
+                .collect::<Vec<_>>()
+        });
+        let mut out = Vec::new();
+        for (uri, recu) in recus {
+            let recu = recu.unwrap_or_else(|_| Err(anyhow::anyhow!("recherche interrompue")));
+            let mut etats = self.noeud.etats.lock().unwrap();
+            etats.insert(uri.clone(), recu.is_ok());
+            match recu {
+                Ok(l) => out.push(l),
+                Err(e) => {
+                    tracing::warn!("indexeur {uri} : {e:#}");
+                    self.avis.lock().unwrap().push(format!(
+                        "Unable to distribute to peer {uri}: search results might be incomplete."
+                    ));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Buckets de ce noeud, signes de son nom et de son guid.
+fn buckets_du_noeud(
+    store: &IndexStore,
+    noeud: &Noeud,
+    req: &SearchRequest,
+    examiner: bool,
+) -> anyhow::Result<Vec<InfoBucket>> {
+    let mut l = store.buckets(req, examiner)?;
+    for b in &mut l {
+        b.serveur = noeud.nom.clone();
+        if b.guid.is_empty() {
+            b.guid = noeud.guid.clone();
+        }
+    }
+    Ok(l)
+}
+
 /// Lit une adresse de l'API, au nom d'un compte, sans passer par le reseau.
 async fn lire_api(
     app: Arc<AppState>,
@@ -274,43 +340,13 @@ impl Backend for Grappe {
     }
 
     fn search(&self, req: &SearchRequest) -> anyhow::Result<Vec<Event>> {
-        let mut req = req.clone();
-        if let Some(id) = &self.id {
-            if id.droits.index_permis.is_empty() {
-                return Ok(Vec::new());
-            }
-            req.permis = id.droits.index_permis.iter().cloned().collect();
-            req.interdits = id.droits.index_interdits.iter().cloned().collect();
-        }
-        let (uris, avis) = self.noeud.indexeurs();
-        self.avis.lock().unwrap().extend(avis);
-        let events = self.store.search(&req)?;
-        if uris.is_empty() {
-            return Ok(events);
-        }
-        let recus = std::thread::scope(|s| {
-            let fils: Vec<_> = uris
-                .iter()
-                .map(|uri| (uri, s.spawn(|| self.noeud.reseau.chercher(uri, &req))))
-                .collect();
-            fils.into_iter()
-                .map(|(uri, f)| (uri, f.join()))
-                .collect::<Vec<_>>()
-        });
-        let mut pages = vec![events];
-        for (uri, recu) in recus {
-            let recu = recu.unwrap_or_else(|_| Err(anyhow::anyhow!("recherche interrompue")));
-            let mut etats = self.noeud.etats.lock().unwrap();
-            etats.insert(uri.clone(), recu.is_ok());
-            match recu {
-                Ok(l) => pages.push(l),
-                Err(e) => {
-                    tracing::warn!("indexeur {uri} : {e:#}");
-                    self.avis.lock().unwrap().push(format!(
-                        "Unable to distribute to peer {uri}: search results might be incomplete."
-                    ));
-                }
-            }
+        let Some(req) = self.restreindre(req) else {
+            return Ok(Vec::new());
+        };
+        let mut pages = vec![self.store.search(&req)?];
+        pages.extend(self.distribuer(|uri| self.noeud.reseau.chercher(uri, &req)));
+        if pages.len() == 1 {
+            return Ok(pages.remove(0));
         }
         // Une page pleine s'arrete a une date : en deca, ce noeud a encore des
         // evenements que la page suivante demandera.
@@ -325,6 +361,16 @@ impl Backend for Grappe {
         events.sort_by_key(|e| std::cmp::Reverse(e.time));
         Ok(events)
     }
+
+    fn buckets(&self, req: &SearchRequest, examiner: bool) -> anyhow::Result<Vec<InfoBucket>> {
+        let Some(req) = self.restreindre(req) else {
+            return Ok(Vec::new());
+        };
+        let mut out = buckets_du_noeud(&self.store, &self.noeud, &req, examiner)?;
+        let recus = self.distribuer(|uri| self.noeud.reseau.buckets(uri, &req, examiner));
+        out.extend(recus.into_iter().flatten());
+        Ok(out)
+    }
 }
 
 // --------------------------------------------------------------- routes
@@ -334,6 +380,7 @@ type App = State<Arc<AppState>>;
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/services/streams/search", post(chercher))
+        .route("/services/streams/buckets", post(inspecter))
         .route(
             "/services/cluster/manager/peers",
             get(lister_pairs).post(battre),
@@ -369,6 +416,24 @@ async fn chercher(State(app): App, h: HeaderMap, Json(req): Json<SearchRequest>)
         .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?
         .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(events).into_response())
+}
+
+/// Un indexeur decrit ses buckets au search head.
+async fn inspecter(
+    State(app): App,
+    h: HeaderMap,
+    Json((req, examiner)): Json<(SearchRequest, bool)>,
+) -> Reponse {
+    if !app.noeud.reconnait(&h) {
+        return Err(refuse());
+    }
+    let l = tokio::task::spawn_blocking(move || {
+        buckets_du_noeud(&app.store, &app.noeud, &req, examiner)
+    })
+    .await
+    .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(l).into_response())
 }
 
 fn manager(app: &AppState, h: &HeaderMap) -> Result<(), Response> {

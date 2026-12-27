@@ -10,7 +10,7 @@
 //! index par repertoire, ce qui permet de router, comprimer ou deplacer les
 //! buckets independamment l'un de l'autre.
 
-use crate::backend::{Backend, Mots, SearchRequest};
+use crate::backend::{Backend, InfoBucket, Mots, SearchRequest};
 use crate::config::IndexConfig;
 use crate::context::Contexte;
 use crate::event::{Event, FieldValue};
@@ -275,6 +275,40 @@ fn taille(dir: &Path) -> u64 {
         .filter_map(|e| e.metadata().ok())
         .map(|m| m.len())
         .sum()
+}
+
+/// Nombre de valeurs distinctes de host, source et sourcetype.
+fn distincts(index: &Index) -> Result<[u64; 3]> {
+    let chercheur = index.reader()?.searcher();
+    let mut n = [0; 3];
+    for (n, champ) in n.iter_mut().zip([F_HOST, F_SOURCE, F_SOURCETYPE]) {
+        let champ = index.schema().get_field(champ)?;
+        let mut vues = HashSet::new();
+        for s in chercheur.segment_readers() {
+            let inverse = s.inverted_index(champ)?;
+            let mut termes = inverse.terms().stream()?;
+            while termes.advance() {
+                vues.insert(termes.key().to_vec());
+            }
+        }
+        *n = vues.len() as u64;
+    }
+    Ok(n)
+}
+
+/// Fichiers d'un bucket dont la somme de controle est fausse.
+fn degat(chemin: &Path) -> Option<String> {
+    let examiner = || match Index::open_in_dir(chemin).and_then(|i| i.validate_checksum()) {
+        Ok(l) if l.is_empty() => None,
+        Ok(l) => {
+            let l: BTreeSet<_> = l.iter().map(|f| f.display().to_string()).collect();
+            let l: Vec<_> = l.into_iter().collect();
+            Some(format!("Invalid checksum: {}", l.join(", ")))
+        }
+        Err(e) => Some(e.to_string()),
+    };
+    // Une fusion peut retirer un fichier pendant l'examen d'un bucket hot.
+    examiner().and_then(|_| examiner())
 }
 
 /// Identifiant d'un bucket : son repertoire sans `db_` (original) ni `rb_`
@@ -1266,6 +1300,61 @@ impl Backend for IndexStore {
         Ok(out)
     }
 
+    fn buckets(&self, req: &SearchRequest, examiner: bool) -> Result<Vec<InfoBucket>> {
+        self.commit()?;
+        let ens = |l: &[String]| l.iter().cloned().collect::<BTreeSet<_>>();
+        let (demandes, permis, interdits) =
+            (ens(&req.indexes), ens(&req.permis), ens(&req.interdits));
+        let permis = |n: &str| {
+            crate::auth::index_permis(&demandes, n)
+                && (permis.is_empty() || crate::auth::index_permis(&permis, n))
+                && !crate::auth::index_permis(&interdits, n)
+        };
+        let mut out = Vec::new();
+        for (nom, buckets) in self.state.lock().unwrap().iter().filter(|e| permis(e.0)) {
+            for b in buckets.iter().filter(|b| {
+                b.docs == 0
+                    || (req.earliest.is_none_or(|t| b.end_ms >= t)
+                        && req.latest.is_none_or(|t| b.start_ms <= t))
+            }) {
+                out.push(InfoBucket {
+                    index: nom.clone(),
+                    serveur: "urbex".into(),
+                    numero: numero(&b.id),
+                    guid: match (b.kind, b.id.splitn(4, '_').nth(3)) {
+                        (BucketKind::Hot, _) => self.guid.clone(),
+                        (_, g) => g.map(String::from),
+                    }
+                    .unwrap_or_default(),
+                    etat: b.kind.label().into(),
+                    chemin: b.path.display().to_string(),
+                    debut: b.start_ms,
+                    fin: b.end_ms,
+                    evenements: b.docs,
+                    ..Default::default()
+                });
+            }
+        }
+        for b in out.iter_mut().filter(|b| b.evenements > 0) {
+            let chemin = Path::new(&b.chemin);
+            b.octets = taille(chemin);
+            let date = std::fs::metadata(chemin).and_then(|m| m.modified()).ok();
+            b.modifie = date
+                .and_then(|d| d.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs() as i64);
+            if let Ok(n) = Index::open_in_dir(chemin)
+                .map_err(Into::into)
+                .and_then(|i| distincts(&i))
+            {
+                b.distincts = n;
+            }
+            if examiner {
+                b.degat = degat(chemin);
+            }
+        }
+        Ok(out)
+    }
+
     /// Ajoute des evenements a un index de resume (commande collect).
     fn collect(&self, index: &str, events: &[Event]) -> Result<()> {
         if !nom_sur(index) {
@@ -1651,6 +1740,93 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(store.search(&req).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn dbinspect_decrit_les_buckets() {
+        use crate::langage::{executer, Periode};
+        let dir = test_dir("dbinspect");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        // 1970-01-02 : un bucket warm sur le jour, puis un bucket hot.
+        let mut e = sample_event();
+        for (i, t) in [90_000_000, 93_600_000].into_iter().enumerate() {
+            e.time = t;
+            e.host = format!("h{i}");
+            store.write_event("main", &e).unwrap();
+        }
+        store.roll("main").unwrap();
+        e.time = 172_800_000;
+        store.write_event("main", &e).unwrap();
+        store.write_event("_internal", &e).unwrap();
+        store.ensure_index("vide").unwrap();
+        let entre = |q: &str, earliest, latest| {
+            let r = executer(&store, q, Periode { earliest, latest }, 1000).unwrap();
+            let ligne = |l| {
+                let v = r.champs.iter().map(|c| match r.json(l, c) {
+                    Value::Null => "-".to_string(),
+                    v => v.as_str().map_or(v.to_string(), String::from),
+                });
+                v.collect::<Vec<_>>().join("|")
+            };
+            r.lignes.iter().map(ligne).collect::<Vec<_>>()
+        };
+        let jouer = |q: &str| entre(q, None, None);
+        let champs =
+            "table index id state startEpoch endEpoch eventCount hostCount bucketId tsidxState";
+        assert_eq!(
+            jouer(&format!("| dbinspect index=* | {champs}")),
+            [
+                "_internal|1|hot|172800|172800|1|1|_internal~1~|full",
+                "main|1|warm|90000|93600|2|2|main~1~|full",
+                "main|2|hot|172800|172800|1|1|main~2~|full",
+            ]
+        );
+        assert_eq!(jouer("| dbinspect | stats count by index"), ["main|2"]);
+        assert_eq!(
+            jouer("| dbinspect index=MA* timeformat=x | stats count by modTime"),
+            ["x|2"]
+        );
+        assert_eq!(jouer("| dbinspect index=main | where sizeOnDiskMB>0 AND match(path, \"main\") | stats count"), ["2"]);
+        assert_eq!(jouer("| dbinspect index=absent"), [""; 0]);
+        assert_eq!(jouer("| dbinspect index=vide"), [""; 0]);
+        // Les deux bornes sont comprises.
+        assert_eq!(
+            entre("| dbinspect | table id", Some(0.0), Some(172_799.0)),
+            ["1"]
+        );
+        assert_eq!(
+            entre("| dbinspect span=1d", Some(100.0), Some(172_800.0)),
+            [
+                "86400|1|1970-01-01T00:00:00.000+00:00|-",
+                "86400|1|1970-01-01T00:01:40.000+00:00|-",
+                "86400|1|1970-01-03T00:00:00.000+00:00|1",
+            ]
+        );
+        assert_eq!(
+            entre("| dbinspect span=12h", Some(43_200.0), Some(180_000.0)),
+            [
+                "43200|1970-01-01T12:00:00.000+00:00|-|-",
+                "43200|1970-01-02T00:00:00.000+00:00|-|1",
+                "43200|1970-01-02T12:00:00.000+00:00|-|-",
+                "43200|1970-01-03T00:00:00.000+00:00|2|-",
+                "-|1970-01-03T02:00:00.000+00:00|-|-",
+            ]
+        );
+        assert_eq!(jouer("| dbinspect corruptonly=t"), [""; 0]);
+        // Un fichier modifie n'a plus la bonne somme de controle.
+        let warm = &store.immutable_buckets()[0].2;
+        let f = std::fs::read_dir(warm).unwrap().flatten();
+        let f = f
+            .map(|f| f.path())
+            .find(|f| f.extension().is_some_and(|x| x == "store"));
+        let f = f.unwrap();
+        let mut octets = std::fs::read(&f).unwrap();
+        octets[0] ^= 0xff;
+        std::fs::write(&f, octets).unwrap();
+        let l = jouer("| dbinspect corruptonly=t | table id corruptReason");
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert!(l[0].starts_with("1|Invalid checksum: "), "{l:?}");
     }
 
     #[test]

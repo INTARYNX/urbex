@@ -150,7 +150,7 @@ sont pas pris en charge.
 
 ## 7. Échanges entre nœuds
 
-`streams/search`, `cluster/manager/generation`, `cluster/peer/buckets/…` et
-`POST cluster/manager/peers` servent aux nœuds d'urbex entre eux et exigent
+`streams/search`, `streams/buckets` (pour `dbinspect`), `cluster/manager/generation`,
+`cluster/peer/buckets/…` et `POST cluster/manager/peers` servent aux nœuds d'urbex entre eux et exigent
 `pass4SymmKey`. Leur format est propre à urbex : un nœud Splunk ne peut pas
 rejoindre un cluster urbex, ni l'inverse.
