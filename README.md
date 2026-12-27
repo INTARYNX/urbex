@@ -12,7 +12,7 @@ l'original.
 
 ## Etat du projet
 
-Le socle fonctionnel est en place et teste (202 tests) :
+Le socle fonctionnel est en place et teste (215 tests) :
 
 | Domaine | Etat |
 |---|---|
@@ -273,6 +273,7 @@ detail est dans
 - [docs/configuration.md](docs/configuration.md) — guide de configuration
 - [docs/operations.md](docs/operations.md) — exploitation, deploiement, alertes
 - [docs/dossier-splunk.md](docs/dossier-splunk.md) — dossier de reference sur Splunk, source des choix de conception
+- [docs/etat-du-projet.md](docs/etat-du-projet.md) — etat du projet, reprise en local, pieges connus, feuille de route
 
 ## Licences et propriete intellectuelle
 
