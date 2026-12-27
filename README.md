@@ -12,7 +12,7 @@ l'original.
 
 ## Etat du projet
 
-Le socle fonctionnel est en place et teste (145 tests) :
+Le socle fonctionnel est en place et teste (165 tests) :
 
 | Domaine | Etat |
 |---|---|
@@ -103,14 +103,17 @@ puis relecture des evenements et filtrage fin sur l'evenement brut.
 ## Langage SPL
 
 Commandes implementees : `search`, `where`, `eval`, `fields`,
-`rename`, `regex`, `dedup`, `sort`, `head`, `tail`, `stats`
+`rename`, `regex`, `rex`, `dedup`, `sort`, `head`, `tail`, `stats`
 (count, sum, avg, min, max, values, distinct, dc), `table`, `fillnull`,
-`lookup`, `inputlookup`, `outputlookup`, `tstats`, `datamodel`, `tags`.
+`lookup`, `inputlookup`, `outputlookup`, `tstats`, `datamodel`, `tags`,
+`top`, `rare`, `chart`, `makeresults`, `eventstats`, `streamstats`,
+`spath`, `transaction`, `append`, `union`, `multisearch`, `join`.
 
 Fonctions d'eval : `len`, `lower`, `upper`, `trim`, `substr`,
-`coalesce`, `if`, `isnull`, `isnotnull`, `abs`, `round`,
-`tonumber`, `tostring`, `contains`, `startswith`, `endswith`,
-`match`, `replace`, `split`, `now`.
+`coalesce`, `if`, `case`, `isnull`, `isnotnull`, `abs`, `round`,
+`floor`, `ceil`, `sqrt`, `pow`, `like`, `tonumber`, `tostring`,
+`contains`, `startswith`, `endswith`, `match`, `replace`, `split`,
+`strftime`, `sha256`, `printf`, `now`.
 
 Le detail, avec les limites connues, est dans [docs/spl.md](docs/spl.md).
 
@@ -125,6 +128,8 @@ Le detail, avec les limites connues, est dans [docs/spl.md](docs/spl.md).
 | `GET /services/server/info` | version et identifiants |
 | `GET /services/server/status` | etat du serveur |
 | `GET /services/data/indexes` | index et buckets |
+| `POST /services/data/indexes` | cree un index |
+| `DELETE /services/data/indexes/{nom}` | supprime un index |
 | `GET /services/data/indexes/{nom}/fields` | champs observes |
 | `GET /services/data/indexes/{nom}/buckets` | etat des buckets |
 | `POST /services/search/jobs` | soumet une recherche, renvoie un sid |
@@ -139,6 +144,10 @@ Le detail, avec les limites connues, est dans [docs/spl.md](docs/spl.md).
 | `GET /services/audit/events` | journal d'audit |
 | `GET /services/datamodels` | data models declares |
 | `GET /services/kvstore/tables` | tables de correspondance |
+| `POST /services/kvstore/tables/{nom}` | ecrit dans une table |
+| `DELETE /services/kvstore/tables/{nom}` | supprime une table |
+| `GET /services/tags` | tags declares |
+| `GET /services/server/metrics` | metriques du serveur |
 | `GET /services/saved/searches` | recherches sauvegardees |
 | `GET /services/alerts` | alertes declenchees |
 
