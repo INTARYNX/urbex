@@ -4,7 +4,7 @@
 use axum::extract::{Form, Path as AxPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -18,6 +18,7 @@ use urbex_core::cluster::ClusterConfig;
 use urbex_core::event::{Event, FieldValue};
 use urbex_core::index::IndexStore;
 use urbex_core::ingest::{EventMeta, IngestPipeline, RawLine};
+use urbex_core::kvstore::KvTable;
 use urbex_core::spl::{Backend, SearchRequest};
 
 use crate::jobs::{JobManager, JobState};
@@ -96,7 +97,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/services/datamodels", get(list_datamodels))
         .route("/services/datamodels/{name}", get(get_datamodel))
         .route("/services/kvstore/tables", get(list_kv_tables))
-        .route("/services/kvstore/tables/{name}", get(get_kv_table))
+        .route(
+            "/services/kvstore/tables/{name}",
+            get(get_kv_table).post(put_kv_rows).delete(delete_kv_table),
+        )
         .route(
             "/services/saved/searches",
             get(list_saved_searches).post(create_saved_search),
@@ -108,7 +112,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/services/alerts", get(list_alerts))
         .route("/services/server/info", get(server_info))
         .route("/services/server/status", get(server_status))
-        .route("/services/data/indexes", get(list_indexes))
+        .route(
+            "/services/data/indexes",
+            get(list_indexes).post(create_index),
+        )
+        .route("/services/data/indexes/{name}", delete(delete_index))
         .route("/services/data/indexes/{name}/fields", get(index_fields))
         .route("/services/data/indexes/{name}/buckets", get(index_buckets))
         .route("/services/search/jobs", get(list_jobs).post(submit_job))
@@ -120,6 +128,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/services/collector/raw", post(hec_raw))
         .route("/services/collector/health", get(hec_health))
         .route("/services/collector/ack", post(hec_ack))
+        .route("/services/tags", get(list_tags))
+        .route("/services/server/metrics", get(server_metrics))
         .route(
             "/services/cluster/replicate/{index}/{bucket}",
             post(cluster_replicate),
@@ -291,6 +301,58 @@ async fn server_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -
     .into_response()
 }
 
+/// Liste les tags declares dans tags.conf.
+async fn list_tags(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = require(&state, &headers, "list_indexes") {
+        return response;
+    }
+    let Some(context) = &state.spl_context else {
+        return Json(json!({ "entry": [] })).into_response();
+    };
+    let mut entries: Vec<Value> = Vec::new();
+    for (tag, champs) in &context.tags.eventtype {
+        entries.push(json!({ "tag": tag, "type": "eventtype", "fields": champs }));
+    }
+    for (tag, types) in &context.tags.sourcetype {
+        entries.push(json!({ "tag": tag, "type": "sourcetype", "fields": types }));
+    }
+    Json(json!({ "entry": entries })).into_response()
+}
+
+/// Metriques du serveur : index, buckets, documents, sessions actives.
+async fn server_metrics(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = require(&state, &headers, "list_server_info") {
+        return response;
+    }
+    let mut indexes: Vec<Value> = Vec::new();
+    let mut total_buckets = 0u64;
+    let mut total_documents = 0u64;
+    for name in state.store.index_names() {
+        let buckets = state.store.bucket_summary(&name);
+        let documents: u64 = buckets.iter().map(|(_, _, _, _, d)| *d).sum();
+        total_buckets += buckets.len() as u64;
+        total_documents += documents;
+        indexes.push(json!({
+            "name": name,
+            "buckets": buckets.len(),
+            "documents": documents,
+        }));
+    }
+    let sessions = state.sessions.lock().unwrap().len();
+    let jobs = state.jobs.list().len();
+    Json(json!({
+        "entry": [{
+            "uptime_ms": chrono::Utc::now().timestamp_millis() - state.started,
+            "sessions": sessions,
+            "jobs": jobs,
+            "buckets": total_buckets,
+            "documents": total_documents,
+            "indexes": indexes,
+        }]
+    }))
+    .into_response()
+}
+
 async fn list_indexes(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(response) = require(&state, &headers, "list_indexes") {
         return response;
@@ -311,6 +373,103 @@ async fn list_indexes(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
         })
         .collect();
     Json(json!({ "entry": entries })).into_response()
+}
+
+/// Corps de la creation d'un index.
+#[derive(Debug, Deserialize)]
+struct IndexForm {
+    #[serde(default)]
+    name: String,
+}
+
+/// Noms d'index reserves : ils ne peuvent pas etre crees ni supprimes.
+const INDEX_RESERVES: &[&str] = &[
+    "main",
+    "history",
+    "journal",
+    "_internal",
+    "_cluster",
+    "_telemetry",
+];
+
+/// Verifie qu'un nom d'index est utilisable.
+fn nom_index_valide(name: &str) -> bool {
+    if name.is_empty() || name.len() > 100 {
+        return false;
+    }
+    if name.starts_with('_') || name.starts_with('-') {
+        return false;
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return false;
+    }
+    !INDEX_RESERVES.contains(&name)
+}
+
+/// Cree un index vide.
+async fn create_index(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(form): Json<IndexForm>,
+) -> Response {
+    let identity = match require(&state, &headers, "edit_index_config") {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let name = form.name.trim();
+    if !nom_index_valide(name) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "messages": ["nom d index invalide ou reserve"] })),
+        )
+            .into_response();
+    }
+    match state.store.ensure_index(name) {
+        Ok(()) => {
+            state.audit(
+                AuditEvent::new(&identity.username, "index_create", "success").with_detail(name),
+            );
+            Json(json!({ "entry": [{ "name": name }], "messages": [] })).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "messages": [e.to_string()] })),
+        )
+            .into_response(),
+    }
+}
+
+/// Supprime un index et tous ses buckets.
+async fn delete_index(
+    State(state): State<Arc<AppState>>,
+    AxPath(name): AxPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let identity = match require(&state, &headers, "edit_index_config") {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    match state.store.delete_index(&name) {
+        Ok(true) => {
+            state.audit(
+                AuditEvent::new(&identity.username, "index_delete", "success").with_detail(&name),
+            );
+            Json(json!({ "messages": [], "success": true })).into_response()
+        }
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "messages": [format!("index « {name} » inconnu")] })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "messages": [e.to_string()] })),
+        )
+            .into_response(),
+    }
 }
 
 async fn index_fields(
@@ -1129,6 +1288,118 @@ async fn get_kv_table(
         None => (
             StatusCode::NOT_FOUND,
             Json(json!({ "messages": [format!("table « {name} » inconnue")] })),
+        )
+            .into_response(),
+    }
+}
+
+/// Corps de l'ecriture dans une table de correspondance.
+#[derive(Debug, Deserialize)]
+struct KvRowsForm {
+    /// Colonnes de la table ; obligatoire pour une table qui n'existe pas.
+    #[serde(default)]
+    columns: Vec<String>,
+    /// Lignes a ajouter.
+    #[serde(default)]
+    rows: Vec<Vec<String>>,
+}
+
+/// Ajoute des lignes a une table de correspondance.
+async fn put_kv_rows(
+    State(state): State<Arc<AppState>>,
+    AxPath(name): AxPath<String>,
+    headers: HeaderMap,
+    Json(form): Json<KvRowsForm>,
+) -> Response {
+    let identity = match require(&state, &headers, "can_write") {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let Some(context) = &state.spl_context else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "messages": ["magasin de tables indisponible"] })),
+        )
+            .into_response();
+    };
+    let mut table = match context.table(&name) {
+        Some(t) => t,
+        None => {
+            if form.columns.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "messages": ["table inconnue : donnez les colonnes"] })),
+                )
+                    .into_response();
+            }
+            let mut t = KvTable::new(&name);
+            for colonne in &form.columns {
+                t.add_column(colonne);
+            }
+            t
+        }
+    };
+    for ligne in &form.rows {
+        if let Err(e) = table.add_row(ligne.clone()) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "messages": [format!("ligne refusee : {e}")] })),
+            )
+                .into_response();
+        }
+    }
+    let lignes = table.len();
+    let colonnes = table.columns.clone();
+    if let Err(e) = context.write_table(table) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "messages": [e.to_string()] })),
+        )
+            .into_response();
+    }
+    state.audit(
+        AuditEvent::new(&identity.username, "kvstore_write", "success")
+            .with_detail(format!("{name} : {lignes} ligne(s)")),
+    );
+    Json(json!({
+        "entry": [{ "name": name, "columns": colonnes, "rows": lignes }],
+        "messages": [],
+    }))
+    .into_response()
+}
+
+/// Supprime une table de correspondance.
+async fn delete_kv_table(
+    State(state): State<Arc<AppState>>,
+    AxPath(name): AxPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let identity = match require(&state, &headers, "can_write") {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let Some(context) = &state.spl_context else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "messages": ["magasin de tables indisponible"] })),
+        )
+            .into_response();
+    };
+    match context.remove_table(&name) {
+        Ok(true) => {
+            state.audit(
+                AuditEvent::new(&identity.username, "kvstore_delete", "success").with_detail(&name),
+            );
+            Json(json!({ "messages": [], "success": true })).into_response()
+        }
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "messages": [format!("table « {name} » inconnue")] })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "messages": [e.to_string()] })),
         )
             .into_response(),
     }

@@ -414,3 +414,103 @@ fn le_cli_ingere_et_recherche() {
         "la sortie doit contenir le compte : {sortie}"
     );
 }
+
+#[test]
+fn les_index_et_les_tables_se_gerent_par_l_api() {
+    let rep = rep_test("gestion");
+    ecrire_conf(&rep);
+    let serveur = Serveur::demarrer(&rep);
+    let cle = serveur.connecter("admin", "test");
+    let entete = format!("Urbex {cle}");
+
+    // Creation d'un index.
+    let (code, corps) = serveur.requete(
+        "POST",
+        "/services/data/indexes",
+        &[
+            ("Authorization", entete.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        Some(r#"{"name":"web_prod"}"#),
+    );
+    assert_eq!(code, 200, "creation d index refusee : {corps}");
+
+    // Un nom reserve est refuse.
+    let (code, _) = serveur.requete(
+        "POST",
+        "/services/data/indexes",
+        &[
+            ("Authorization", entete.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        Some(r#"{"name":"main"}"#),
+    );
+    assert_eq!(code, 400, "un nom reserve doit etre refuse");
+
+    // L'index cree apparait dans la liste, puis disparait apres suppression.
+    let (_, corps) = serveur.requete(
+        "GET",
+        "/services/data/indexes",
+        &[("Authorization", entete.as_str())],
+        None,
+    );
+    assert!(corps.contains("web_prod"), "index absent : {corps}");
+
+    let (code, corps) = serveur.requete(
+        "DELETE",
+        "/services/data/indexes/web_prod",
+        &[("Authorization", entete.as_str())],
+        None,
+    );
+    assert_eq!(code, 200, "suppression refusee : {corps}");
+
+    let (_, corps) = serveur.requete(
+        "GET",
+        "/services/data/indexes",
+        &[("Authorization", entete.as_str())],
+        None,
+    );
+    assert!(
+        !corps.contains("web_prod"),
+        "index encore present : {corps}"
+    );
+
+    // Une table de correspondance peut etre ecrite puis relue.
+    let (code, corps) = serveur.requete(
+        "POST",
+        "/services/kvstore/tables/vendeurs",
+        &[
+            ("Authorization", entete.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        Some(r#"{"columns":["code","nom"],"rows":[["1","Alice"]]}"#),
+    );
+    assert_eq!(code, 200, "ecriture de table refusee : {corps}");
+
+    let (code, corps) = serveur.requete(
+        "GET",
+        "/services/kvstore/tables/vendeurs",
+        &[("Authorization", entete.as_str())],
+        None,
+    );
+    assert_eq!(code, 200);
+    assert!(corps.contains("Alice"), "table absente : {corps}");
+
+    // Les metriques et les tags repondent.
+    let (code, corps) = serveur.requete(
+        "GET",
+        "/services/server/metrics",
+        &[("Authorization", entete.as_str())],
+        None,
+    );
+    assert_eq!(code, 200);
+    assert!(corps.contains("uptime_ms"), "metriques absentes : {corps}");
+
+    let (code, _) = serveur.requete(
+        "GET",
+        "/services/tags",
+        &[("Authorization", entete.as_str())],
+        None,
+    );
+    assert_eq!(code, 200);
+}

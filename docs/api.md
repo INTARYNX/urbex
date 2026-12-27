@@ -106,6 +106,8 @@ Les droits effectifs d'un compte sont l'union des capacités de ses rôles. Voir
 | GET | `/services/datamodels/{name}` | `list_server_info` | Détail d'un data model |
 | GET | `/services/kvstore/tables` | `list_indexes` | Tables de correspondance et nombre de lignes |
 | GET | `/services/kvstore/tables/{name}` | `list_indexes` | Colonnes et lignes d'une table |
+| POST | `/services/kvstore/tables/{name}` | `can_write` | Ajoute des lignes à une table de correspondance |
+| DELETE | `/services/kvstore/tables/{name}` | `can_write` | Supprime une table de correspondance |
 | GET | `/services/saved/searches` | `list_jobs` | Recherches sauvegardées |
 | POST | `/services/saved/searches` | `edit_server_config` | Crée ou remplace une recherche sauvegardée |
 | GET | `/services/saved/searches/{name}` | `list_jobs` | Détail d'une recherche sauvegardée |
@@ -113,7 +115,11 @@ Les droits effectifs d'un compte sont l'union des capacités de ses rôles. Voir
 | GET | `/services/alerts` | `list_audit` | Alertes déclenchées au dernier tour du planificateur |
 | GET | `/services/server/info` | — | Version, nom et identifiant du serveur |
 | GET | `/services/server/status` | `list_server_info` | Durée de fonctionnement et index ouverts |
+| GET | `/services/server/metrics` | `list_server_info` | Métriques : index, buckets, documents, sessions, jobs |
+| GET | `/services/tags` | `list_indexes` | Tags déclarés dans `tags.conf` |
 | GET | `/services/data/indexes` | `list_indexes` | Index, nombre de buckets et état de chaque bucket |
+| POST | `/services/data/indexes` | `edit_index_config` | Crée un index vide |
+| DELETE | `/services/data/indexes/{name}` | `edit_index_config` | Supprime un index et tous ses buckets |
 | GET | `/services/data/indexes/{name}/fields` | `list_indexes` | Champs observés (métadonnées + champs extraits) |
 | GET | `/services/data/indexes/{name}/buckets` | `list_indexes` | Buckets d'un index : état, bornes, nombre de documents |
 | GET | `/services/search/jobs` | `list_jobs` | Jobs de recherche, les plus récents d'abord |
@@ -359,3 +365,69 @@ La réponse est `201 {"messages":[],"success":true}`. La liste se lit sur
 
 Les alertes effectivement déclenchées par le planificateur sont listées par
 `GET /services/alerts` (les 100 dernières sont conservées en mémoire).
+
+## 9. La gestion des index et des tables de correspondance
+
+### 9.1 Les index
+
+Créer un index :
+
+```bash
+curl -s -X POST http://127.0.0.1:8089/services/data/indexes \
+  -H "Authorization: Urbex $SESSION" -H 'Content-Type: application/json' \
+  -d '{"name": "web_prod"}'
+```
+
+Le nom doit être composé de lettres, de chiffres, de `-` et de `_`, sans
+commencer par `-` ou `_`. Les noms réservés (`main`, `history`, `journal`,
+`_internal`, `_cluster`, `_telemetry`) sont refusés en `400`.
+
+Supprimer un index et tous ses buckets :
+
+```bash
+curl -s -X DELETE -H "Authorization: Urbex $SESSION" \
+  http://127.0.0.1:8089/services/data/indexes/web_prod
+```
+
+La suppression est **définitive** : le répertoire des buckets et celui de
+cold sont effacés. Elle est journalisée dans l'audit.
+
+### 9.2 Les tables de correspondance
+
+Ajouter des lignes à une table, ou la créer :
+
+```bash
+curl -s -X POST http://127.0.0.1:8089/services/kvstore/tables/vendeurs \
+  -H "Authorization: Urbex $SESSION" -H 'Content-Type: application/json' \
+  -d '{"columns": ["code", "nom"], "rows": [["1", "Alice"], ["2", "Bob"]]}'
+```
+
+- `columns` est obligatoire pour une table qui n'existe pas encore ; sinon
+  les colonnes de la table existante sont conservées.
+- Une ligne dont le nombre de valeurs ne correspond pas aux colonnes est
+  refusée en `400`, et rien n'est écrit.
+
+La table est immédiatement utilisable par `lookup` et `inputlookup`. Elle se
+supprime par `DELETE /services/kvstore/tables/{name}`.
+
+### 9.3 Les tags et les métriques
+
+`GET /services/tags` liste les tags déclarés dans `tags.conf`, avec le type
+(`eventtype` ou `sourcetype`) et les champs qui les déclenchent.
+
+`GET /services/server/metrics` renvoie l'état chiffré du serveur : durée de
+fonctionnement, nombre de sessions ouvertes, nombre de jobs, et pour chaque
+index le nombre de buckets et de documents.
+
+```json
+{
+  "entry": [{
+    "uptime_ms": 128374,
+    "sessions": 2,
+    "jobs": 0,
+    "buckets": 3,
+    "documents": 4,
+    "indexes": [{ "name": "main", "buckets": 3, "documents": 4 }]
+  }]
+}
+```
