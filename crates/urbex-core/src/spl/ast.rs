@@ -179,6 +179,25 @@ pub enum Command {
         field: String,
         pattern: String,
     },
+    /// Ajoute les resultats d'une sous-recherche au flux courant.
+    Append {
+        pipeline: Box<Pipeline>,
+    },
+    /// Comme `append`, mais seuls les champs presents dans tous les jeux de
+    /// resultats sont conserves.
+    Union {
+        pipelines: Vec<Pipeline>,
+    },
+    /// Execute plusieurs sous-recherches et en fusionne les resultats.
+    MultiSearch {
+        pipelines: Vec<Pipeline>,
+    },
+    /// Jointure interne du flux courant avec une sous-recherche.
+    Join {
+        pipeline: Box<Pipeline>,
+        /// Champ de jointure.
+        field: String,
+    },
     /// Genere des evenements synthetiques : `makeresults count=5 statut=ok`.
     MakeResults {
         count: usize,

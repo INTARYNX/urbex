@@ -208,6 +208,49 @@ fn apply_command<B: Backend>(
                 })
                 .collect())
         }
+        Command::Append { pipeline } => {
+            let mut out = events;
+            let droite = execute(backend, &pipeline, default_limit)?;
+            out.extend(droite);
+            Ok(out)
+        }
+        Command::Union { pipelines } => {
+            let mut jeux: Vec<Vec<Event>> = Vec::new();
+            for p in pipelines {
+                jeux.push(execute(backend, &p, default_limit)?);
+            }
+            Ok(fusionner_communs(jeux))
+        }
+        Command::MultiSearch { pipelines } => {
+            let mut out = Vec::new();
+            for p in pipelines {
+                out.extend(execute(backend, &p, default_limit)?);
+            }
+            Ok(out)
+        }
+        Command::Join { pipeline, field } => {
+            let droite = execute(backend, &pipeline, default_limit)?;
+            let mut out = Vec::new();
+            for e in events {
+                let Some(cle) = e.field_text(&field) else {
+                    continue;
+                };
+                // Jointure interne : la premiere ligne droite qui porte la
+                // meme valeur est fusionnee dans l evenement de gauche.
+                let trouve = droite
+                    .iter()
+                    .find(|d| d.field_text(&field).as_deref() == Some(cle.as_str()));
+                if let Some(d) = trouve {
+                    let mut fields = d.fields.clone();
+                    // Les champs de gauche l'emportent sur ceux de droite.
+                    for (nom, valeur) in &e.fields {
+                        fields.insert(nom.clone(), valeur.clone());
+                    }
+                    out.push(e.with_fields(fields));
+                }
+            }
+            Ok(out)
+        }
         Command::MakeResults { count, fields } => {
             let mut out = Vec::new();
             for _ in 0..count {
@@ -804,6 +847,38 @@ fn compute_stats(
         });
     }
     Ok(out)
+}
+
+/// Fusionne plusieurs jeux de resultats en ne gardant que les champs
+/// presents dans tous les jeux (comportement de `union`).
+fn fusionner_communs(jeux: Vec<Vec<Event>>) -> Vec<Event> {
+    let mut communs: Option<BTreeSet<String>> = None;
+    for jeu in &jeux {
+        // Un jeu vide n affiche pas de champ : il ne restreint pas les
+        // champs communs.
+        if jeu.is_empty() {
+            continue;
+        }
+        let noms: BTreeSet<String> = jeu.iter().flat_map(|e| e.fields.keys().cloned()).collect();
+        communs = Some(match communs {
+            Some(c) => c.intersection(&noms).cloned().collect(),
+            None => noms,
+        });
+    }
+    let communs = communs.unwrap_or_default();
+    let mut out = Vec::new();
+    for jeu in jeux {
+        for e in jeu {
+            let fields: BTreeMap<String, FieldValue> = e
+                .fields
+                .iter()
+                .filter(|(nom, _)| communs.contains(*nom))
+                .map(|(nom, valeur)| (nom.clone(), valeur.clone()))
+                .collect();
+            out.push(e.with_fields(fields));
+        }
+    }
+    out
 }
 
 /// Etat cumulatif d'un groupe pour `streamstats`.
@@ -1564,6 +1639,77 @@ mod tests {
         assert_eq!(out[2].field_num("count"), Some(2.0));
         assert_eq!(out[2].field_num("sum"), Some(50.0));
         assert_eq!(out[2].field_num("dc"), Some(2.0));
+    }
+
+    /// Backend de test qui filtre les evenements sur le premier terme recherche.
+    struct FiltreBackend;
+
+    impl Backend for FiltreBackend {
+        fn search(&self, req: &SearchRequest) -> Result<Vec<Event>> {
+            let filtre = req
+                .terms
+                .first()
+                .map(|(_, valeur)| valeur.clone())
+                .unwrap_or_default();
+            let evenements = vec![
+                ev("a", "h1", &[("uri", "/a"), ("gauche", "1")]),
+                ev("b", "h1", &[("uri", "/b"), ("droite", "1")]),
+                ev("c", "h2", &[("uri", "/c")]),
+            ];
+            Ok(evenements
+                .into_iter()
+                .filter(|e| filtre.is_empty() || e.raw.contains(&filtre))
+                .collect())
+        }
+    }
+
+    #[test]
+    fn append_ajoute_les_resultats_d_une_sous_recherche() {
+        let p = crate::spl::parse("search a | append [search c]").unwrap();
+        let out = execute(&FiltreBackend, &p, 100).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].raw, "a");
+        assert_eq!(out[1].raw, "c");
+    }
+
+    #[test]
+    fn union_ne_garde_que_les_champs_communs() {
+        // `union` remplace le flux courant par l union de ses sous-recherches.
+        let p = crate::spl::parse("search a | union [search b] [search c]").unwrap();
+        let out = execute(&FiltreBackend, &p, 100).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].field_text("uri").as_deref(), Some("/b"));
+        // Le champ « droite » n est pas dans le jeu « c » : il disparait.
+        assert!(
+            out[0].field("droite").is_none(),
+            "un champ absent de l autre jeu doit disparaitre"
+        );
+    }
+
+    #[test]
+    fn multisearch_fusionne_plusieurs_recherches() {
+        let p = crate::spl::parse("search a | multisearch [search b] [search c]").unwrap();
+        let out = execute(&FiltreBackend, &p, 100).unwrap();
+        // Comme `union`, `multisearch` remplace le flux courant.
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].raw, "b");
+        assert_eq!(out[1].raw, "c");
+    }
+
+    #[test]
+    fn join_fusionne_les_lignes_sur_le_champ_demande() {
+        let p = crate::spl::parse("search a | join type=inner host [search b]").unwrap();
+        let out = execute(&FiltreBackend, &p, 100).unwrap();
+        assert_eq!(out.len(), 1);
+        // Les champs de gauche l'emportent, ceux de droite sont ajoutes.
+        assert_eq!(out[0].field_text("uri").as_deref(), Some("/a"));
+        assert_eq!(out[0].field_text("droite").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn une_sous_recherche_doit_commencer_par_search() {
+        assert!(crate::spl::parse("search a | append [stats count]").is_err());
+        assert!(crate::spl::parse("search a | append [search b").is_err());
     }
 
     #[test]

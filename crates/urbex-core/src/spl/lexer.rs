@@ -10,6 +10,10 @@ pub enum Tok {
     Pipe,
     LParen,
     RParen,
+    /// Crochet ouvrant d'une sous-recherche.
+    LBracket,
+    /// Crochet fermant d'une sous-recherche.
+    RBracket,
     Comma,
     Op(String),
     Eof,
@@ -50,6 +54,22 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
         if c == ')' {
             out.push(Token {
                 tok: Tok::RParen,
+                pos: i,
+            });
+            i += 1;
+            continue;
+        }
+        if c == '[' {
+            out.push(Token {
+                tok: Tok::LBracket,
+                pos: i,
+            });
+            i += 1;
+            continue;
+        }
+        if c == ']' {
+            out.push(Token {
+                tok: Tok::RBracket,
                 pos: i,
             });
             i += 1;

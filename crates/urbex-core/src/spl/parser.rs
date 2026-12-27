@@ -262,6 +262,50 @@ impl Parser {
                 self.idx += 1;
                 self.parse_tstats()
             }
+            "append" => {
+                self.idx += 1;
+                let pipeline = self.parse_sub_pipeline()?;
+                Ok(Command::Append {
+                    pipeline: Box::new(pipeline),
+                })
+            }
+            "union" => {
+                self.idx += 1;
+                let pipelines = self.parse_sub_pipelines()?;
+                Ok(Command::Union { pipelines })
+            }
+            "multisearch" => {
+                self.idx += 1;
+                let pipelines = self.parse_sub_pipelines()?;
+                Ok(Command::MultiSearch { pipelines })
+            }
+            "join" => {
+                self.idx += 1;
+                // « type=inner » est accepte et ignore : seul le type
+                // interne est implemente.
+                if matches!(self.peek(), Tok::Ident(s) if s.eq_ignore_ascii_case("type"))
+                    && matches!(
+                        self.toks.get(self.idx + 1).map(|t| &t.tok),
+                        Some(Tok::Op(o)) if o == "="
+                    )
+                {
+                    self.idx += 2;
+                    let _ = self.field_name();
+                }
+                let field = self.field_name().ok_or_else(|| ParseError {
+                    message: "champ de jointure attendu".into(),
+                    pos: self.pos(),
+                })?;
+                // « as alias » est accepte et ignore.
+                if self.eat_ident("as") {
+                    let _ = self.field_name();
+                }
+                let pipeline = self.parse_sub_pipeline()?;
+                Ok(Command::Join {
+                    pipeline: Box::new(pipeline),
+                    field,
+                })
+            }
             "makeresults" => {
                 self.idx += 1;
                 let mut count = 1usize;
@@ -458,6 +502,51 @@ impl Parser {
             return self.err("chart sans regroupement");
         }
         Ok(Command::Chart { aggs, by })
+    }
+
+    /// Analyse une ou plusieurs sous-recherches entre crochets.
+    fn parse_sub_pipelines(&mut self) -> Result<Vec<Pipeline>, ParseError> {
+        let mut pipelines = Vec::new();
+        while matches!(self.peek(), Tok::LBracket) {
+            pipelines.push(self.parse_sub_pipeline()?);
+        }
+        if pipelines.is_empty() {
+            return self.err("sous-recherche attendue entre crochets");
+        }
+        Ok(pipelines)
+    }
+
+    /// Analyse une sous-recherche : `[search ... | stats ...]`.
+    ///
+    /// Comme chez Splunk, la sous-recherche commence par une recherche.
+    fn parse_sub_pipeline(&mut self) -> Result<Pipeline, ParseError> {
+        if !matches!(self.peek(), Tok::LBracket) {
+            return self.err("« [ » attendu pour une sous-recherche");
+        }
+        self.idx += 1;
+        let mut commands = Vec::new();
+        loop {
+            if matches!(self.peek(), Tok::Eof) {
+                return self.err("« ] » attendu");
+            }
+            commands.push(self.parse_command()?);
+            if matches!(self.peek(), Tok::Pipe) {
+                self.idx += 1;
+                continue;
+            }
+            break;
+        }
+        if !matches!(self.peek(), Tok::RBracket) {
+            return self.err("« ] » attendu");
+        }
+        self.idx += 1;
+        if commands.is_empty() {
+            return self.err("sous-recherche vide");
+        }
+        if !matches!(commands[0], Command::Search { .. }) {
+            return self.err("une sous-recherche doit commencer par search");
+        }
+        Ok(Pipeline { commands })
     }
 
     /// Analyse `tstats <aggs> FROM datamodel=X [WHERE ...] BY ... [span=1h]`.

@@ -228,6 +228,36 @@ correspondent pas sont conserves, sans champ extrait.
 urbex query 'search index=main | rex _raw "(?<chemin>/[^ ]*)" | table chemin'
 ```
 
+### `append`, `union`, `multisearch` — les sous-recherches
+
+Une sous-recherche s'écrit **entre crochets** et commence par `search`, comme
+chez Splunk :
+
+```bash
+urbex query 'search index=main | append [search index=autre | stats count by host]'
+```
+
+| Commande | Effet |
+|---|---|
+| `append [sous-recherche]` | Ajoute les résultats de la sous-recherche au flux courant |
+| `union [sous-recherche]…` | Remplace le flux courant par l'union des sous-recherches, **champs communs seuls** |
+| `multisearch [sous-recherche]…` | Remplace le flux courant par la réunion des sous-recherches, tous champs conservés |
+
+Une sous-recherche qui ne commence pas par `search`, ou dont le crochet
+fermant manque, est refusée par l'analyseur.
+
+### `join` — joindre deux jeux
+
+`join type=inner <champ> [sous-recherche]` ne conserve que les événements dont
+la valeur du champ apparaît dans la sous-recherche (jointure interne). Les
+champs de la sous-recherche sont ajoutés à l'événement ; **ceux de gauche
+l'emportent** en cas de conflit. `type=inner` est accepté pour la
+compatibilité, seul le type interne existe.
+
+```bash
+urbex query 'search index=main | join host [search index=autre | stats count by host]'
+```
+
 ### `sort` — trier
 
 `sort champ [asc|desc] [limit N]`. Plusieurs critères sont séparés par des
