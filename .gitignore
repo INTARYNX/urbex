@@ -5,3 +5,6 @@
 /crates/urbex/data
 /spool
 /monitored
+
+# le jeu de donnees de reference est versionne
+!tests/data/*.log
