@@ -128,9 +128,9 @@ pub struct Props(pub Vec<(String, Regles)>);
 
 /// Separe les mots, en gardant les textes entre guillemets.
 fn mots(s: &str) -> Vec<String> {
-    crate::splunk::mots(s)
+    crate::langage::mots(s)
         .iter()
-        .map(|m| crate::splunk::nu(m))
+        .map(|m| crate::langage::nu(m))
         .collect()
 }
 
@@ -261,6 +261,9 @@ pub fn chemin(motif: &str, source: &str) -> bool {
     regex::Regex::new(&format!("^{expr}$")).is_ok_and(|r| r.is_match(source))
 }
 
+/// Une stanza de `.conf`, par cle.
+pub type Cles = BTreeMap<String, String>;
+
 /// Tout ce que le search head sait des donnees.
 #[derive(Debug, Clone, Default)]
 pub struct Connaissances {
@@ -268,6 +271,8 @@ pub struct Connaissances {
     pub tags: Tags,
     pub eventtypes: Vec<EventType>,
     pub props: Props,
+    /// Stanzas de `macros.conf`.
+    pub macros: BTreeMap<String, Cles>,
 }
 
 impl Connaissances {
@@ -278,6 +283,7 @@ impl Connaissances {
             tags: Tags::lire(&arbre.merged("tags.conf")),
             eventtypes: lire_eventtypes(&arbre.merged("eventtypes.conf")),
             props: Props::lire(&arbre.merged("props.conf"), &transforms),
+            macros: arbre.merged("macros.conf").stanzas,
         }
     }
 }

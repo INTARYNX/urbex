@@ -176,11 +176,9 @@ impl Envoi {
             .uris
             .iter()
             .map(|uri| {
-                let c = HttpClient::from_url(uri)?.with_token(Some(sortie.jeton.clone()));
-                Ok(match &sortie.autorite {
-                    Some(pem) => c.with_ca_pem(pem),
-                    None => c,
-                })
+                Ok(HttpClient::from_url(uri)?
+                    .with_token(Some(sortie.jeton.clone()))
+                    .with_confiance(&sortie.confiance))
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Envoi {

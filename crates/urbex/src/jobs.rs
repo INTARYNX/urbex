@@ -7,7 +7,7 @@
 use chrono::Utc;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use urbex_core::splunk::Resultat;
+use urbex_core::langage::Resultat;
 
 /// Duree de vie d'un job apres son dernier usage, comme le `ttl` par defaut
 /// de Splunk.
@@ -28,6 +28,10 @@ pub struct Job {
     /// Compte qui a lance la recherche.
     pub compte: String,
     pub query: String,
+    /// Vrai si la recherche produit un tableau.
+    pub transformante: bool,
+    /// Recherche planifiee a son origine : compte, application, nom.
+    pub origine: Option<(String, String, String)>,
     pub state: JobState,
     /// Present quand la recherche est terminee sans erreur.
     pub resultat: Option<Arc<Resultat>>,
@@ -83,7 +87,13 @@ impl JobManager {
     }
 
     /// Enregistre un nouveau job a l'etat Running, et oublie les jobs expires.
-    pub fn create(&self, compte: &str, query: &str) -> Arc<Job> {
+    pub fn create(
+        &self,
+        compte: &str,
+        query: &str,
+        transformante: bool,
+        origine: Option<(String, String, String)>,
+    ) -> Arc<Job> {
         let mut d = self.depot.lock().unwrap();
         let t = maintenant();
         let expires: Vec<String> = d
@@ -101,6 +111,8 @@ impl JobManager {
             sid: format!("{}.{}", t / 1000, d.compteur),
             compte: compte.to_string(),
             query: query.to_string(),
+            transformante,
+            origine,
             state: JobState::Running,
             resultat: None,
             error: None,
@@ -184,7 +196,7 @@ mod tests {
     #[test]
     fn un_job_arrete_ne_devient_pas_termine() {
         let mgr = JobManager::new();
-        let job = mgr.create("admin", "search index=main");
+        let job = mgr.create("admin", "search index=main", false, None);
         assert!(mgr.finalize(&job.sid));
         mgr.finish(&job.sid, Ok(Resultat::default()));
         let apres = mgr.get(&job.sid).unwrap();
@@ -195,7 +207,7 @@ mod tests {
     #[test]
     fn arreter_un_job_termine_ne_change_rien() {
         let mgr = JobManager::new();
-        let job = mgr.create("admin", "search index=main");
+        let job = mgr.create("admin", "search index=main", false, None);
         mgr.finish(&job.sid, Ok(Resultat::default()));
         assert!(mgr.finalize(&job.sid));
         assert_eq!(mgr.get(&job.sid).unwrap().state, JobState::Done);
@@ -207,13 +219,13 @@ mod tests {
     #[test]
     fn un_job_inutilise_expire() {
         let mgr = JobManager::new();
-        let vieux = mgr.create("admin", "a").sid.clone();
+        let vieux = mgr.create("admin", "a", false, None).sid.clone();
         mgr.finish(&vieux, Ok(Resultat::default()));
         mgr.depot
             .lock()
             .unwrap()
             .modifier(&vieux, |j| j.touche -= TTL_MS + 1);
-        let recent = mgr.create("admin", "b").sid.clone();
+        let recent = mgr.create("admin", "b", false, None).sid.clone();
         let sids: Vec<String> = mgr.list().iter().map(|j| j.sid.clone()).collect();
         assert_eq!(sids, [recent]);
     }

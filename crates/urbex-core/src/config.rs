@@ -7,7 +7,9 @@
 use crate::cluster::ClusterConfig;
 use crate::connaissances::Connaissances;
 use crate::ingest::Analyse;
-use std::collections::BTreeMap;
+use crate::tls::{creer_certificat, refuser_cle_chiffree, Confiance};
+use anyhow::Context;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
@@ -436,10 +438,14 @@ pub struct ServerSettings {
     pub pairs_recherche: Vec<String>,
     /// Collecte HTTP (inputs.conf, [http]).
     pub hec: Option<HecConfig>,
+    /// Port de gestion en TLS (server.conf, [sslConfig] enableSplunkdSSL).
+    pub tls: bool,
     /// Certificat et cle du serveur (server.conf, [sslConfig] serverCert).
-    pub tls: Option<PathBuf>,
+    pub certificat: PathBuf,
     /// Autorite des autres noeuds (server.conf, [sslConfig] sslRootCAPath).
     pub autorite: Option<PathBuf>,
+    /// Controle leur certificat ([sslConfig] sslVerifyServerCert).
+    pub verifier: bool,
     /// Duree d'une session (server.conf, [general] sessionTimeout).
     pub session_timeout_secs: i64,
     /// Extractions, eventtypes, tags et data models du search head.
@@ -458,8 +464,10 @@ impl Default for ServerSettings {
             cluster: ClusterConfig::default(),
             pairs_recherche: Vec::new(),
             hec: None,
-            tls: None,
+            tls: true,
+            certificat: PathBuf::new(),
             autorite: None,
+            verifier: true,
             session_timeout_secs: 3600,
             connaissances: Connaissances::default(),
             indexes: Vec::new(),
@@ -487,7 +495,54 @@ fn resolve_path(value: &str, home: &Path, db: &Path) -> PathBuf {
     PathBuf::from(v)
 }
 
+/// Emplacement du certificat cree au premier demarrage.
+fn certificat_par_defaut(etc: &Path) -> PathBuf {
+    etc.join("auth/server.pem")
+}
+
 impl ServerSettings {
+    /// Certificats que ce noeud accepte des autres.
+    pub fn confiance(&self) -> anyhow::Result<Confiance> {
+        let lire = |p: &PathBuf| {
+            std::fs::read(p).with_context(|| format!("sslRootCAPath : lecture de {}", p.display()))
+        };
+        Ok(Confiance {
+            autorite: self.autorite.as_ref().map(lire).transpose()?,
+            verifier: self.verifier,
+        })
+    }
+
+    /// Cree le certificat par defaut s'il manque et qu'un port s'en sert.
+    /// Un autre `serverCert` appartient a l'administrateur.
+    pub fn preparer_certificat(&self, etc: &Path) -> anyhow::Result<()> {
+        let utile = self.tls || self.hec.as_ref().is_some_and(|h| h.tls);
+        if !utile {
+            return Ok(());
+        }
+        if self.certificat.exists() {
+            let pem = std::fs::read_to_string(&self.certificat)
+                .with_context(|| format!("lecture de {}", self.certificat.display()))?;
+            return refuser_cle_chiffree(&pem)
+                .with_context(|| format!("serverCert {}", self.certificat.display()));
+        }
+        if self.certificat != certificat_par_defaut(etc) {
+            anyhow::bail!("serverCert introuvable : {}", self.certificat.display());
+        }
+        let hote = |adresse: &str| {
+            let h = adresse.rsplit_once(':').map_or(adresse, |(h, _)| h);
+            h.trim_matches(['[', ']']).to_string()
+        };
+        let mut noms = vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
+        noms.extend([machine(), self.nom.clone(), hote(&self.bind)]);
+        noms.extend(self.cluster.adresse.as_deref().map(hote));
+        let mut vus = BTreeSet::new();
+        noms.retain(|n: &String| {
+            !["", "0.0.0.0", "::"].contains(&n.as_str()) && vus.insert(n.to_lowercase())
+        });
+        tracing::info!("certificat cree : {}", self.certificat.display());
+        creer_certificat(&etc.join("auth"), &noms)
+    }
+
     /// Charge la configuration depuis un répertoire $SPLUNK_HOME/etc.
     pub fn load(etc: &Path, db_root: &Path) -> anyhow::Result<ServerSettings> {
         let tree = ConfTree::load_etc(etc)?;
@@ -506,13 +561,14 @@ impl ServerSettings {
                 .filter(|v| !v.is_empty())
                 .map(|v| resolve_path(v, home, db_root))
         };
-        if server
-            .get("sslConfig", "enableSplunkdSSL")
-            .is_none_or(booleen)
-        {
-            settings.tls = chemin("serverCert");
-        }
-        settings.autorite = chemin("sslRootCAPath");
+        let vrai = |cle: &str| server.get("sslConfig", cle).is_none_or(booleen);
+        settings.tls = vrai("enableSplunkdSSL");
+        settings.verifier = vrai("sslVerifyServerCert");
+        settings.certificat = chemin("serverCert").unwrap_or_else(|| certificat_par_defaut(etc));
+        // L'autorite du premier demarrage n'existe pas encore partout ; celle
+        // que l'administrateur designe doit exister.
+        settings.autorite =
+            chemin("sslRootCAPath").or_else(|| chemin("caCertFile").filter(|p| p.is_file()));
         if let Some(nom) = server.get("general", "serverName") {
             settings.nom = nom.to_string();
         }
@@ -657,7 +713,7 @@ mod tests {
         .unwrap();
         assert_eq!((s.bind.as_str(), s.nom.as_str()), ("0.0.0.0:9089", "idx1"));
         assert_eq!(s.session_timeout_secs, 1800);
-        assert!(s.tls.unwrap().ends_with("etc/auth/server.pem"));
+        assert!(s.tls && s.verifier && s.certificat.ends_with("etc/auth/server.pem"));
         assert_eq!(s.pairs_recherche.len(), 2);
         assert_eq!(s.cluster.mode, crate::cluster::Mode::Peer);
         let hec = s.hec.unwrap();
@@ -668,7 +724,8 @@ mod tests {
     #[test]
     fn sans_configuration_la_collecte_est_fermee() {
         let s = charger("vide", &[]).unwrap();
-        assert!(s.hec.is_none() && s.tls.is_none());
+        assert!(s.hec.is_none() && s.tls);
+        assert!(s.certificat.ends_with("etc/auth/server.pem"));
         assert_eq!(s.indexes, [IndexConfig::defaut("main", Path::new("/db"))]);
     }
 

@@ -1,7 +1,9 @@
 //! Ce que le moteur de recherche attend d'un magasin d'evenements.
 
-use crate::context::SplContext;
+use crate::connaissances::Cles;
+use crate::context::Contexte;
 use crate::event::Event;
+use crate::langage::Resultat;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -15,6 +17,8 @@ pub struct SearchRequest {
     pub indexes: Vec<String>,
     /// Index que le compte a le droit de lire ; sans restriction si vide.
     pub permis: Vec<String>,
+    /// Index qu'il n'a pas le droit de lire ; ils l'emportent sur `permis`.
+    pub interdits: Vec<String>,
     /// Bornes en millisecondes, incluses.
     pub earliest: Option<i64>,
     pub latest: Option<i64>,
@@ -29,6 +33,20 @@ pub struct SearchRequest {
     pub limit: usize,
 }
 
+/// Job dont `loadjob` relit les resultats.
+#[derive(Debug, Clone, Copy)]
+pub enum RefJob<'a> {
+    Sid(&'a str),
+    /// Derniere execution planifiee d'une recherche ; `rang` 1 designe la
+    /// precedente.
+    Sauvegardee {
+        compte: &'a str,
+        app: &'a str,
+        nom: &'a str,
+        rang: usize,
+    },
+}
+
 /// Magasin d'evenements, local (Tantivy) ou distribue.
 pub trait Backend {
     fn search(&self, req: &SearchRequest) -> Result<Vec<Event>>;
@@ -36,7 +54,7 @@ pub trait Backend {
     /// Ressources annexes : tables de correspondance, data models, tags.
     /// Leur absence n'est pas une erreur : seules les commandes qui en ont
     /// besoin echouent.
-    fn context(&self) -> Option<Arc<SplContext>> {
+    fn context(&self) -> Option<Arc<Contexte>> {
         None
     }
 
@@ -44,6 +62,42 @@ pub trait Backend {
     /// (`srchIndexesDefault`) ; tous si la liste est vide.
     fn index_defaut(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Filtre impose par les roles du compte (`srchFilter`).
+    fn filtre(&self) -> Option<String> {
+        None
+    }
+
+    /// Stanza de `macros.conf` : `nom`, ou `nom(2)` pour deux arguments.
+    fn macro_de(&self, stanza: &str) -> Option<Cles> {
+        self.context()?.connaissances.macros.get(stanza).cloned()
+    }
+
+    /// Parametres d'une recherche de `savedsearches.conf`.
+    fn recherche_sauvegardee(&self, nom: &str) -> Option<Cles> {
+        let _ = nom;
+        None
+    }
+
+    /// Resultats gardes d'un job que le compte a le droit de lire.
+    fn job(&self, job: &RefJob) -> Option<Arc<Resultat>> {
+        let _ = job;
+        None
+    }
+
+    /// Lit une adresse de l'API de gestion : le nom du serveur, et le corps
+    /// JSON ou l'etat HTTP du refus.
+    fn rest(&self, adresse: &str) -> Result<(String, Result<serde_json::Value, String>)> {
+        let _ = adresse;
+        Err(anyhow::anyhow!(
+            "The rest command is only available on a running server."
+        ))
+    }
+
+    /// Message a joindre aux resultats.
+    fn avertir(&self, texte: String) {
+        tracing::warn!("{texte}");
     }
 
     /// Ajoute des evenements a un index (commande `collect`).

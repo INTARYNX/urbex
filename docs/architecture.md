@@ -8,12 +8,12 @@ recherche et le cluster.
 
 | Crate | Nature | Rôle |
 |---|---|---|
-| `urbex-core` | bibliothèque | événements, index Tantivy, indexation, SPL, `.conf`, comptes et rôles, audit, cluster |
+| `urbex-core` | bibliothèque | événements, index Tantivy, indexation, langage UPL, `.conf`, comptes et rôles, audit, cluster |
 | `urbex` | binaire | indexeur, search head ou manager : API REST, collecte HEC, alertes, ligne de commande |
 | `urbex-forwarder` | binaire | lit des fichiers et les envoie bruts aux indexeurs |
 | `urbex-mcp` | binaire | serveur MCP (JSON-RPC 2.0 sur stdio) en lecture |
 
-`urbex-core` définit le trait `urbex_core::backend::Backend`, ce que le moteur SPL
+`urbex-core` définit le trait `urbex_core::backend::Backend`, ce que le moteur UPL
 attend d'un magasin d'événements. `IndexStore` l'implémente pour un nœud,
 `noeud::Grappe` pour un nœud et ses indexeurs, droits du compte compris.
 
@@ -114,13 +114,14 @@ fast fields.
 ## 5. La recherche
 
 1. `recherche.rs` vérifie la capacité `search` et la syntaxe, puis crée un job.
-2. `splunk::executer` découpe le pipeline. La recherche de tête reçoit les index par
+2. `langage::executer` développe les macros et découpe le pipeline. La recherche de tête reçoit les index par
    défaut du rôle dans ses branches sans `index=`, et `tag=x` y est remplacé par les
    valeurs étiquetées.
 3. `Moteur::lire()` en tire ce que l'index sait faire : index, période, `host`,
    `source`, `sourcetype` et mots simples.
 4. `Grappe` interroge le nœud et, en parallèle, chaque indexeur
-   (`/services/streams/search`), dans la limite des index permis au compte.
+   (`/services/streams/search`), dans la limite des index permis au compte et de ses
+   filtres (`srchFilter`).
 5. `enrichir.rs` ajoute les connaissances, dans l'ordre de Splunk : `EXTRACT`, `REPORT`,
    `KV_MODE`, `FIELDALIAS`, `EVAL`, `LOOKUP`, eventtypes, tags.
 6. La recherche de tête filtre ces événements, puis les commandes suivantes

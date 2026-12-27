@@ -12,7 +12,7 @@
 
 use crate::backend::{Backend, SearchRequest};
 use crate::config::IndexConfig;
-use crate::context::SplContext;
+use crate::context::Contexte;
 use crate::event::{Event, FieldValue};
 use crate::ingest::EventSink;
 use crate::segment;
@@ -335,8 +335,8 @@ pub struct IndexStore {
     guid: Option<String>,
     /// Copies dont une autre est primaire : elles ne sont pas cherchees.
     secondaires: Mutex<HashSet<(String, String)>>,
-    /// Ressources annexes du moteur SPL (tables, data models, tags).
-    context: Option<Arc<SplContext>>,
+    /// Ressources annexes du moteur UPL (tables, data models, tags).
+    context: Option<Arc<Contexte>>,
     schema: Schema,
     state: Mutex<HashMap<String, Vec<Bucket>>>,
 }
@@ -371,8 +371,8 @@ impl IndexStore {
         Ok(store)
     }
 
-    /// Attache un contexte SPL (tables de correspondance, data models, tags).
-    pub fn set_context(&mut self, context: Arc<SplContext>) {
+    /// Attache un contexte UPL (tables de correspondance, data models, tags).
+    pub fn set_context(&mut self, context: Arc<Contexte>) {
         self.context = Some(context);
     }
 
@@ -1055,7 +1055,7 @@ fn build_query(schema: &Schema, req: &SearchRequest) -> Box<dyn Query> {
 }
 
 impl Backend for IndexStore {
-    fn context(&self) -> Option<Arc<SplContext>> {
+    fn context(&self) -> Option<Arc<Contexte>> {
         self.context.clone()
     }
 
@@ -1070,10 +1070,12 @@ impl Backend for IndexStore {
             req.indexes.iter().cloned().collect()
         };
         let permis: BTreeSet<String> = req.permis.iter().cloned().collect();
+        let interdits: BTreeSet<String> = req.interdits.iter().cloned().collect();
         let mut names = self.index_names();
         names.retain(|n| {
             crate::auth::index_permis(&demandes, n)
                 && (permis.is_empty() || crate::auth::index_permis(&permis, n))
+                && !crate::auth::index_permis(&interdits, n)
         });
         let query = build_query(&self.schema, req);
         let mut out: Vec<Event> = Vec::new();
@@ -1491,8 +1493,9 @@ mod tests {
         store.write_event("main", &sample_event()).unwrap();
         store.commit().unwrap();
 
-        let jouer =
-            |q: &str| crate::splunk::executer(&store, q, crate::splunk::Periode::lire("", ""), 10);
+        let jouer = |q: &str| {
+            crate::langage::executer(&store, q, crate::langage::Periode::lire("", ""), 10)
+        };
         let out = jouer("search index=main | eval total=42 | collect index=resume").unwrap();
         // Le flux traverse collect inchange.
         assert_eq!(out.lignes.len(), 1);

@@ -1,6 +1,6 @@
-//! Contexte d'execution SPL : ressources annexes du moteur.
+//! Contexte d'execution UPL : ressources annexes du moteur.
 //!
-//! Le moteur SPL travaille sur un `Backend` qui sait chercher dans les
+//! Le moteur UPL travaille sur un `Backend` qui sait chercher dans les
 //! index. Certaines commandes ont besoin de plus : une table de
 //! correspondance (KV store), un data model, des tags. Le contexte les
 //! reunit et est transmis au moteur.
@@ -12,25 +12,25 @@ use std::sync::{Arc, Mutex};
 
 /// Ressources annexes disponibles pendant l'execution d'un pipeline.
 #[derive(Debug)]
-pub struct SplContext {
+pub struct Contexte {
     /// Extractions, eventtypes, tags et data models.
     pub connaissances: Connaissances,
     /// Tables de correspondance.
     pub kvstore: Mutex<KvStore>,
 }
 
-impl SplContext {
+impl Contexte {
     /// Construit un contexte sans aucune ressource.
-    pub fn empty() -> Arc<SplContext> {
-        Arc::new(SplContext {
+    pub fn empty() -> Arc<Contexte> {
+        Arc::new(Contexte {
             connaissances: Connaissances::default(),
             kvstore: Mutex::new(KvStore::new()),
         })
     }
 
     /// Construit un contexte a partir de ses ressources.
-    pub fn new(connaissances: Connaissances, kvstore: KvStore) -> Arc<SplContext> {
-        Arc::new(SplContext {
+    pub fn new(connaissances: Connaissances, kvstore: KvStore) -> Arc<Contexte> {
+        Arc::new(Contexte {
             connaissances,
             kvstore: Mutex::new(kvstore),
         })

@@ -6,6 +6,7 @@ use regex::Regex;
 use std::path::Path;
 use std::time::Duration;
 use urbex_core::config::{booleen, ConfTree, ServerSettings};
+use urbex_core::tls::Confiance;
 
 /// Une entree `[monitor://<chemin>]`.
 #[derive(Debug, Clone)]
@@ -29,8 +30,8 @@ pub struct Sortie {
     pub taille_lot: usize,
     /// Attente maximale d'un lot incomplet.
     pub attente: Duration,
-    /// Autorite de certification des indexeurs, en PEM.
-    pub autorite: Option<Vec<u8>>,
+    /// Certificats acceptes des indexeurs.
+    pub confiance: Confiance,
 }
 
 #[derive(Debug, Clone)]
@@ -53,7 +54,7 @@ const CLES: &[&str] = &[
 impl Config {
     pub fn charger(etc: &Path) -> Result<Config> {
         let arbre = ConfTree::load_etc(etc)?;
-        let serveur = ServerSettings::load(etc, Path::new("."))?;
+        let mut serveur = ServerSettings::load(etc, Path::new("."))?;
 
         let inputs = arbre.merged("inputs.conf");
         let mut moniteurs = Vec::new();
@@ -112,12 +113,14 @@ impl Config {
                     .ok_or_else(|| anyhow!("outputs.conf [httpout] : {cle} invalide '{n}'"))
             })
         };
-        let autorite = match v("sslRootCAPath").map(Into::into).or(serveur.autorite) {
-            Some(p) => {
-                Some(std::fs::read(&p).with_context(|| format!("lecture de {}", p.display()))?)
-            }
-            None => None,
-        };
+        // `[httpout]` l'emporte sur `server.conf`.
+        if let Some(p) = v("sslRootCAPath") {
+            let home = etc.parent().unwrap_or(Path::new("."));
+            serveur.autorite = Some(p.replace("$SPLUNK_HOME", &home.to_string_lossy()).into());
+        }
+        if let Some(b) = v("sslVerifyServerCert") {
+            serveur.verifier = booleen(b);
+        }
         Ok(Config {
             moniteurs,
             sortie: Sortie {
@@ -133,7 +136,7 @@ impl Config {
                     .to_string(),
                 taille_lot: (nombre("batchSize", 65_536.0)? as usize).max(1024),
                 attente: Duration::from_secs_f64(nombre("batchTimeout", 30.0)?.min(3600.0)),
-                autorite,
+                confiance: serveur.confiance()?,
             },
         })
     }

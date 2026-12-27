@@ -15,17 +15,17 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 const CONNUES: &str = " abstract accum addcoltotals addinfo addtotals append appendcols appendpipe autoregress bin \
 bucket chart collect contingency convert correlate datamodel dedup delta discretize eval eventcount \
 eventstats extract fieldformat fields fieldsummary filldown fillnull foreach format from gentimes head highlight iconify \
-inputlookup join kv lookup makecontinuous makemv makeresults map metadata multikv multisearch mvcombine mvexpand \
-nomv outlier outputlookup rangemap rare regex rename replace return reverse rex search selfjoin set sichart sirare sistats sitimechart sitop sort spath \
+inputlookup join kv loadjob lookup makecontinuous makemv makeresults map metadata multikv multisearch mvcombine mvexpand \
+nomv outlier outputlookup rangemap rare regex rename replace rest return reverse rex savedsearch search selfjoin set sichart sirare sistats sitimechart sitop sort spath \
 stats strcat streamstats table tags tail timechart timewrap top transaction transpose trendline tstats union \
 untable where xmlkv xyseries ";
 
 /// Commandes de Splunk qu'urbex n'offre pas.
 const ABSENTES: &str = " analyzefields anomalies anomalousvalue anomalydetection arules associate audit \
 bucketdir cluster cofilter dbinspect diff dump erex findtypes folderize gauge geom geomfilter geostats \
-history input iplocation kmeans loadjob localize localop mcatalog mcollect meventcollect mpreview msearch mstats \
+history input iplocation kmeans localize localop mcatalog mcollect meventcollect mpreview msearch mstats \
 nearestneighbor outputcsv inputcsv outputtext overlap pivot predict rawstats redistribute relevancy reltime require \
-rest run savedsearch script scrub searchtxn sendalert sendemail setfields \
+run script scrub searchtxn sendalert sendemail setfields \
 tscollect typeahead typelearner typer walklex x11 xpath ";
 
 pub fn connue(nom: &str) -> bool {
@@ -33,6 +33,15 @@ pub fn connue(nom: &str) -> bool {
         && [CONNUES, ABSENTES]
             .iter()
             .any(|l| l.contains(&format!(" {nom} ")))
+}
+
+/// Refuse une commande qui doit ouvrir la recherche et ne l'ouvre pas.
+pub fn bien_placee(nom: &str, premiere: bool) -> Result<()> {
+    match nom {
+        "savedsearch" if !premiere => bail!("Error in 'SearchParser': The savedsearch command can only be used as the first command on a search"),
+        "rest" | "loadjob" if !premiere => bail!("Error in '{nom}' command: This command must be the first command of a search."),
+        _ => Ok(()),
+    }
 }
 
 fn sur_erreur(nom: &str) -> impl Fn(anyhow::Error) -> anyhow::Error + '_ {
@@ -1710,6 +1719,7 @@ impl Moteur<'_> {
         if !connue(nom) {
             bail!("Unknown search command '{nom}'.");
         }
+        bien_placee(nom, premiere)?;
         if premiere && nom == "search" {
             return self.chercher(args);
         }
@@ -2198,7 +2208,11 @@ impl Moteur<'_> {
 
             "append" => {
                 let (_, q) = sous_recherche(args)?;
-                let s = self.sous(q)?;
+                let mut s = self.sous(q)?;
+                // Des lignes sans ordre de colonnes n'en recoivent pas un.
+                if tab.cols.is_empty() && !tab.lignes.is_empty() {
+                    s.cols.clear();
+                }
                 self.ajouter(&mut tab, s);
             }
             "appendpipe" => {
@@ -2374,6 +2388,8 @@ impl Moteur<'_> {
                 }
                 return Ok(Tab::de(Vec::new(), lignes));
             }
+            "rest" => return self.rest(args),
+            "loadjob" => return self.charger_job(args),
             "tstats" => return self.tstats(args),
             "metadata" | "eventcount" => return self.metadonnees(nom, args),
             "lookup" => return self.lookup(args, tab),
@@ -2496,7 +2512,7 @@ impl Moteur<'_> {
         Ok(tab)
     }
 
-    fn contexte(&self) -> Result<std::sync::Arc<crate::context::SplContext>> {
+    fn contexte(&self) -> Result<std::sync::Arc<crate::context::Contexte>> {
         self.backend
             .context()
             .ok_or_else(|| anyhow!("Lookup tables are not available."))
@@ -2897,7 +2913,8 @@ impl Moteur<'_> {
                 ..*self
             };
             let tab = Tab {
-                lignes: m.lire(&r)?,
+                // Splunk compte l'index entier, sans le filtre du role.
+                lignes: m.lire_sans_filtre(&r)?,
                 ..Default::default()
             };
             let by = if o.bool("summarize", true) {

@@ -25,11 +25,11 @@ use tracing_subscriber::EnvFilter;
 use urbex_core::auth::{Comptes, Identity};
 use urbex_core::cluster::Mode;
 use urbex_core::config::{load_conf, ConfTree, ServerSettings};
-use urbex_core::context::SplContext;
+use urbex_core::context::Contexte;
 use urbex_core::index::{BucketConfig, IndexStore};
 use urbex_core::ingest::{EventMeta, EventSink, IngestConfig, IngestPipeline, RawLine};
 use urbex_core::kvstore::KvStore;
-use urbex_core::splunk::{self as moteur, Periode, Resultat, MAX_EVENEMENTS};
+use urbex_core::langage::{self as moteur, Periode, Resultat, MAX_EVENEMENTS};
 
 #[derive(Parser)]
 #[command(
@@ -63,7 +63,7 @@ enum Command {
         #[arg(long, hide = true)]
         no_prompt: bool,
     },
-    /// Execute une recherche SPL.
+    /// Execute une recherche UPL.
     Search {
         query: String,
         /// Nombre de lignes rendues ; 0 pour toutes.
@@ -164,7 +164,7 @@ fn guid(etc: &Path) -> Result<String> {
 
 struct Ouvert {
     store: Arc<IndexStore>,
-    contexte: Arc<SplContext>,
+    contexte: Arc<Contexte>,
     noeud: Arc<Noeud>,
 }
 
@@ -174,7 +174,7 @@ fn ouvrir(settings: &ServerSettings, etc: &Path, data: &Path) -> Result<Ouvert> 
         tracing::warn!("tables de correspondance indisponibles : {e:#}");
         KvStore::new()
     });
-    let contexte = SplContext::new(settings.connaissances.clone(), tables);
+    let contexte = Contexte::new(settings.connaissances.clone(), tables);
     let noeud = Arc::new(Noeud::new(settings, guid(etc)?)?);
     let par_index = settings
         .indexes
@@ -234,6 +234,7 @@ async fn servir(adresse: String, routes: Router, tls: Option<PathBuf>, quoi: &st
 
 async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Result<()> {
     urbex_core::tls::installer_fournisseur();
+    settings.preparer_certificat(&etc)?;
     Comptes::amorcer(&etc)?;
     let comptes = Comptes::charger(&etc)?;
     if comptes.comptes.is_empty() {
@@ -261,11 +262,7 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
         .rsplit_once(':')
         .ok_or_else(|| anyhow!("web.conf : mgmtHostPort invalide : {}", settings.bind))?;
     let hote = hote.to_string();
-    let schema = if settings.tls.is_some() {
-        "https"
-    } else {
-        "http"
-    };
+    let schema = if settings.tls { "https" } else { "http" };
     let app = api::AppState::new(
         store.clone(),
         contexte,
@@ -283,10 +280,7 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
     tokio::spawn(alertes::planificateur(app.clone()));
 
     let collecte = settings.hec.clone().map(|h| {
-        let certificat = settings.tls.clone().filter(|_| h.tls);
-        if h.tls && certificat.is_none() {
-            tracing::warn!("inputs.conf [http] : enableSSL sans serverCert, collecte en clair");
-        }
+        let certificat = h.tls.then(|| settings.certificat.clone());
         let c = Arc::new(hec::Collecte {
             store: store.clone(),
             pipeline: Arc::new(pipeline(&settings, &store)),
@@ -308,7 +302,7 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
     let gestion = servir(
         settings.bind.clone(),
         api::router(app),
-        settings.tls.clone(),
+        settings.tls.then(|| settings.certificat.clone()),
         "gestion",
     );
     tokio::select! {
@@ -380,12 +374,9 @@ fn table(r: &Resultat, max: usize) -> String {
 /// Droits de la ligne de commande : ceux du role admin.
 fn administrateur(etc: &Path) -> Result<Option<Identity>> {
     let c = Comptes::charger(etc)?;
-    Ok(c.roles.get("admin").map(|r| Identity {
-        username: "admin".into(),
-        index_permis: r.index_permis.clone(),
-        index_defaut: r.index_defaut.clone(),
-        ..Default::default()
-    }))
+    Ok(c.roles
+        .contains_key("admin")
+        .then(|| c.identite_des_roles("admin", &["admin".to_string()])))
 }
 
 #[tokio::main]
@@ -447,7 +438,12 @@ async fn main() -> Result<()> {
             latest_time,
         } => {
             let o = ouvrir(&settings, &etc, &data)?;
-            let grappe = Grappe::new(o.store, o.noeud, administrateur(&etc)?);
+            let grappe = Grappe::new(
+                o.store,
+                o.noeud,
+                Arc::new(objets::Objets::new(etc.clone())),
+                administrateur(&etc)?,
+            );
             let requete = moteur::completer(&query);
             let periode = Periode::lire(&earliest_time, &latest_time);
             // Les indexeurs sont interroges par un client bloquant.

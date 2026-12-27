@@ -1,4 +1,4 @@
-//! Moteur SPL, cale sur le comportement observe de Splunk. Le corpus `compat/` compare les reponses a celles d'un
+//! Moteur UPL, cale sur le comportement observe de Splunk. Le corpus `compat/` compare les reponses a celles d'un
 //! vrai Splunk.
 
 mod agregats;
@@ -7,8 +7,10 @@ mod enrichir;
 mod expr;
 mod graphes;
 mod json;
+mod macros;
 mod modeles;
 mod recherche;
+mod serveur;
 mod temps;
 mod valeur;
 
@@ -128,11 +130,19 @@ const TRANSFORMANTES: &[&str] = &[
     "addcoltotals",
     "correlate",
     "inputlookup",
+    "rest",
+    "loadjob",
 ];
 
 /// Vrai si la recherche produit un tableau.
-pub fn est_transformante(requete: &str) -> bool {
-    decouper(requete).is_ok_and(|c| c.iter().any(|(n, _)| TRANSFORMANTES.contains(&n.as_str())))
+pub fn est_transformante(backend: &dyn Backend, requete: &str) -> bool {
+    macros::resoudre(backend, requete, true).is_ok_and(|(c, _)| {
+        c.iter().any(|(n, args)| {
+            let evenements =
+                n == "loadjob" && Options::lire(args, &["events"]).bool("events", false);
+            TRANSFORMANTES.contains(&n.as_str()) && !evenements
+        })
+    })
 }
 
 /// Ajoute « search » a une requete qui l'omet : c'est le role de l'interface, de
@@ -147,11 +157,13 @@ pub fn completer(requete: &str) -> String {
 }
 
 /// Verifie ce qui peut l'etre sans executer : commandes et expressions.
-pub fn verifier(requete: &str) -> Result<()> {
-    for (nom, args) in decouper(requete)? {
+pub fn verifier(backend: &dyn Backend, requete: &str) -> Result<()> {
+    let (commandes, _) = macros::resoudre(backend, requete, true)?;
+    for (i, (nom, args)) in commandes.into_iter().enumerate() {
         if !commandes::connue(&nom) {
             bail!("Unknown search command '{nom}'.");
         }
+        commandes::bien_placee(&nom, i == 0)?;
         let libre = crochets(&args).is_empty();
         match nom.as_str() {
             "search" if libre => drop(recherche::analyser(&args)?),
@@ -183,7 +195,7 @@ pub fn executer(
     };
     let tab = m.pipeline(requete, None)?;
     let mut r = finir(tab);
-    r.transformante = est_transformante(requete);
+    r.transformante = est_transformante(backend, requete);
     r.evenements = bilan.lus.get();
     r.tronque = bilan.tronque.get();
     Ok(r)
@@ -250,8 +262,10 @@ impl Moteur<'_> {
         if self.niveau > 8 {
             bail!("Too many nested subsearches.");
         }
-        let commandes = decouper(requete)?;
         let generatrice = entree.is_none();
+        let (commandes, p) = macros::resoudre(self.backend, requete, generatrice)?;
+        self.periode.earliest = self.periode.earliest.or(p.earliest);
+        self.periode.latest = self.periode.latest.or(p.latest);
         let mut tab = entree.unwrap_or_default();
         for (i, (nom, args)) in commandes.iter().enumerate() {
             tab = self.commande(nom, args, tab, i == 0 && generatrice)?;
@@ -308,7 +322,27 @@ impl Moteur<'_> {
         })
     }
 
+    /// Lit les evenements d'une recherche que le role laisse voir.
     fn lire(&self, r: &recherche::Recherche) -> Result<Vec<Ligne>> {
+        let Some(filtre) = self.backend.filtre() else {
+            return self.lire_sans_filtre(r);
+        };
+        let f = recherche::analyser(&filtre)
+            .map_err(|e| anyhow::anyhow!("Error in 'search' command: srchFilter: {e}"))?;
+        if f.earliest.is_some() || f.latest.is_some() {
+            bail!("Error in 'search' command: srchFilter cannot contain time operators.");
+        }
+        let f = match self.backend.context() {
+            Some(c) => f.r.avec_tags(&c.connaissances.tags),
+            None => f.r,
+        };
+        self.lire_sans_filtre(&recherche::Recherche {
+            r: recherche::R::Et(vec![r.r.clone(), f]),
+            ..*r
+        })
+    }
+
+    fn lire_sans_filtre(&self, r: &recherche::Recherche) -> Result<Vec<Ligne>> {
         let ms = |t: f64| (t * 1000.0).round() as i64;
         let mut req = SearchRequest {
             indexes: r.r.valeurs_imposees("index").unwrap_or_default(),
@@ -585,8 +619,8 @@ fn balayer(s: &str, mut f: impl FnMut(usize, char)) -> bool {
     !cite
 }
 
-/// Retire les commentaires ```...``` et `comment("...")`.
-fn sans_commentaires(s: &str) -> Result<String> {
+/// Retire les commentaires ```...```.
+fn sans_commentaires(s: &str) -> String {
     let mut out = String::new();
     let mut r = s;
     while let Some(i) = r.find("```") {
@@ -596,23 +630,12 @@ fn sans_commentaires(s: &str) -> Result<String> {
         };
         r = &r[i + 3 + j + 3..];
     }
-    out += r;
-    while let Some(i) = out.find('`') {
-        let Some(j) = out[i + 1..].find('`') else {
-            break;
-        };
-        let macro_ = out[i + 1..i + 1 + j].to_string();
-        if !macro_.starts_with("comment(") {
-            bail!("Error in 'SearchParser': The search specifies a macro '{macro_}' that cannot be found.");
-        }
-        out.replace_range(i..i + j + 2, "");
-    }
-    Ok(out)
+    out + r
 }
 
 /// Decoupe une recherche en commandes : (nom, arguments).
 pub(crate) fn decouper(requete: &str) -> Result<Vec<(String, String)>> {
-    let q = sans_commentaires(requete)?;
+    let q = sans_commentaires(requete);
     let q = q.trim();
     let mut coupes = Vec::new();
     let mut n = 0i32;

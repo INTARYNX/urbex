@@ -2,22 +2,66 @@
 //! pour les comptes, `authorize.conf` pour les roles. Au premier demarrage,
 //! `user-seed.conf` cree le compte d'administration.
 
-use crate::config::{ConfFile, ConfTree};
-use anyhow::{anyhow, bail, Context, Result};
+use crate::config::{booleen, ConfFile, ConfTree};
+use anyhow::{anyhow, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-/// Un role de `authorize.conf`, heritage compris.
+/// Ce qu'un role donne. Les droits de plusieurs roles s'ajoutent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Droits {
+    pub capacites: BTreeSet<String>,
+    /// `srchIndexesAllowed`
+    pub index_permis: BTreeSet<String>,
+    /// `srchIndexesDisallowed`, qui l'emporte quel que soit le role.
+    pub index_interdits: BTreeSet<String>,
+    /// `srchIndexesDefault` : les index cherches sans `index=`.
+    pub index_defaut: BTreeSet<String>,
+    /// `srchFilter`, avec `srchFilterSelecting`.
+    pub filtres: BTreeSet<(bool, String)>,
+}
+
+impl Droits {
+    fn ajouter(&mut self, d: &Droits) {
+        let mettre = |a: &mut BTreeSet<String>, b: &BTreeSet<String>| a.extend(b.iter().cloned());
+        mettre(&mut self.capacites, &d.capacites);
+        mettre(&mut self.index_permis, &d.index_permis);
+        mettre(&mut self.index_interdits, &d.index_interdits);
+        mettre(&mut self.index_defaut, &d.index_defaut);
+        self.filtres.extend(d.filtres.iter().cloned());
+    }
+
+    /// Vrai si l'index peut etre lu.
+    pub fn lit(&self, index: &str) -> bool {
+        index_permis(&self.index_permis, index) && !index_permis(&self.index_interdits, index)
+    }
+
+    /// Filtre ajoute a chaque recherche : l'un des filtres qui choisissent
+    /// (`*` les leve tous), et tous ceux qui eliminent.
+    pub fn filtre(&self) -> Option<String> {
+        let de = |choisit: bool| {
+            let l = self.filtres.iter().filter(move |(c, _)| *c == choisit);
+            l.map(|(_, f)| f.as_str())
+        };
+        let mut parties = Vec::new();
+        if de(true).next().is_some() && !de(true).any(|f| f == "*") {
+            let l: Vec<String> = de(true).map(|f| format!("({f})")).collect();
+            parties.push(format!("({})", l.join(" OR ")));
+        }
+        parties.extend(de(false).filter(|f| *f != "*").map(|f| format!("({f})")));
+        (!parties.is_empty()).then(|| parties.join(" AND "))
+    }
+}
+
+/// Un role de `authorize.conf`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Role {
     pub nom: String,
     pub herites: Vec<String>,
-    pub capacites: BTreeSet<String>,
-    pub capacites_heritees: BTreeSet<String>,
-    /// `srchIndexesAllowed`, heritage compris.
-    pub index_permis: BTreeSet<String>,
-    /// `srchIndexesDefault` : les index cherches sans `index=`.
-    pub index_defaut: BTreeSet<String>,
+    /// Ecrits dans sa stanza.
+    pub propres: Droits,
+    /// Recus de `importRoles`.
+    pub importes: Droits,
 }
 
 /// Un compte de `etc/passwd`.
@@ -42,14 +86,12 @@ pub struct Comptes {
 pub struct Identity {
     pub username: String,
     pub roles: Vec<String>,
-    pub capabilities: BTreeSet<String>,
-    pub index_permis: BTreeSet<String>,
-    pub index_defaut: BTreeSet<String>,
+    pub droits: Droits,
 }
 
 impl Identity {
     pub fn can(&self, capability: &str) -> bool {
-        self.capabilities.contains(capability)
+        self.droits.capacites.contains(capability)
     }
 }
 
@@ -62,33 +104,35 @@ fn liste(v: Option<&str>) -> BTreeSet<String> {
 }
 
 /// Roles de `authorize.conf`.
-fn lire_roles(conf: &ConfFile) -> Result<BTreeMap<String, Role>> {
+fn lire_roles(conf: &ConfFile) -> BTreeMap<String, Role> {
     let mut roles = BTreeMap::new();
     for stanza in conf.noms() {
         let Some(nom) = stanza.strip_prefix("role_") else {
             continue;
         };
         let v = |cle: &str| conf.valeur(stanza, cle);
-        // Un filtre ignore donnerait acces a des donnees interdites.
-        if v("srchFilter").is_some_and(|f| !f.trim().is_empty() && f.trim() != "*") {
-            bail!("authorize.conf [{stanza}] : srchFilter n'est pas pris en charge par urbex");
-        }
-        if v("srchIndexesDisallowed").is_some_and(|f| !f.trim().is_empty()) {
-            bail!("authorize.conf [{stanza}] : srchIndexesDisallowed n'est pas pris en charge par urbex");
-        }
+        let choisit = v("srchFilterSelecting").is_none_or(booleen);
+        let filtre = v("srchFilter").map(str::trim).filter(|f| !f.is_empty());
         let actives = conf.cles(stanza).into_iter();
         roles.insert(
             nom.to_string(),
             Role {
                 nom: nom.to_string(),
                 herites: liste(v("importRoles")).into_iter().collect(),
-                capacites: actives
-                    .filter(|(_, v)| *v == "enabled")
-                    .map(|(k, _)| k.to_string())
-                    .collect(),
-                index_permis: liste(v("srchIndexesAllowed")),
-                index_defaut: liste(v("srchIndexesDefault")),
-                ..Default::default()
+                propres: Droits {
+                    capacites: actives
+                        .filter(|(_, v)| *v == "enabled")
+                        .map(|(k, _)| k.to_string())
+                        .collect(),
+                    index_permis: liste(v("srchIndexesAllowed")),
+                    index_interdits: liste(v("srchIndexesDisallowed")),
+                    index_defaut: liste(v("srchIndexesDefault")),
+                    filtres: filtre
+                        .map(|f| (choisit, f.to_string()))
+                        .into_iter()
+                        .collect(),
+                },
+                importes: Droits::default(),
             },
         );
     }
@@ -104,13 +148,11 @@ fn lire_roles(conf: &ConfFile) -> Result<BTreeMap<String, Role>> {
                 tracing::warn!("authorize.conf : role herite inconnu '{nom}'");
                 continue;
             };
-            role.capacites_heritees.extend(h.capacites.iter().cloned());
-            role.index_permis.extend(h.index_permis.iter().cloned());
-            role.index_defaut.extend(h.index_defaut.iter().cloned());
+            role.importes.ajouter(&h.propres);
             a_voir.extend(h.herites.iter().cloned());
         }
     }
-    Ok(roles)
+    roles
 }
 
 impl Compte {
@@ -144,7 +186,7 @@ impl Compte {
 impl Comptes {
     pub fn lire(passwd: &str, authorize: &ConfFile) -> Result<Comptes> {
         Ok(Comptes {
-            roles: lire_roles(authorize)?,
+            roles: lire_roles(authorize),
             comptes: passwd
                 .lines()
                 .filter_map(Compte::lire)
@@ -202,16 +244,18 @@ impl Comptes {
 
     /// Droits d'un compte : l'union de ceux de ses roles.
     pub fn identite(&self, compte: &Compte) -> Identity {
+        self.identite_des_roles(&compte.nom, &compte.roles)
+    }
+
+    pub fn identite_des_roles(&self, nom: &str, roles: &[String]) -> Identity {
         let mut id = Identity {
-            username: compte.nom.clone(),
-            roles: compte.roles.clone(),
+            username: nom.to_string(),
+            roles: roles.to_vec(),
             ..Default::default()
         };
-        for r in compte.roles.iter().filter_map(|r| self.roles.get(r)) {
-            id.capabilities.extend(r.capacites.iter().cloned());
-            id.capabilities.extend(r.capacites_heritees.iter().cloned());
-            id.index_permis.extend(r.index_permis.iter().cloned());
-            id.index_defaut.extend(r.index_defaut.iter().cloned());
+        for r in roles.iter().filter_map(|r| self.roles.get(r)) {
+            id.droits.ajouter(&r.propres);
+            id.droits.ajouter(&r.importes);
         }
         id
     }
@@ -269,17 +313,46 @@ mod tests {
         let eve = c.authentifier("eve", "m").unwrap();
         assert!(eve.can("search") && eve.can("schedule_search"));
         assert!(!eve.can("indexes_edit") && !eve.can("rtsearch"));
-        assert!(
-            index_permis(&eve.index_permis, "web") && !index_permis(&eve.index_permis, "_audit")
-        );
+        assert!(eve.droits.lit("web") && !eve.droits.lit("_audit"));
         let admin = c.identite_de("admin").unwrap();
-        assert!(admin.can("search") && index_permis(&admin.index_permis, "_audit"));
-        assert_eq!(admin.index_defaut, BTreeSet::from(["main".to_string()]));
+        assert!(admin.can("search") && admin.droits.lit("_audit"));
+        let defaut = BTreeSet::from(["main".to_string()]);
+        assert_eq!(admin.droits.index_defaut, defaut);
         assert!(c.authentifier("eve", "x").is_none() && c.authentifier("nul", "m").is_none());
     }
 
+    /// Combinaisons relevees sur Splunk 10.
     #[test]
-    fn un_filtre_de_recherche_n_est_pas_ignore_en_silence() {
-        assert!(lire_roles(&parse_conf("[role_x]\nsrchFilter = host=a\n")).is_err());
+    fn les_filtres_et_les_interdits_se_combinent() {
+        let conf = parse_conf(
+            "[role_f1]\nsrchIndexesAllowed = *\nsrchFilter = host=a\n\
+             [role_f2]\nsrchFilter = host=b OR host=c\n[role_vide]\nsrchIndexesAllowed = *;_*\n\
+             [role_tout]\nsrchFilter = *\n[role_elim]\nsrchFilter = x=1\nsrchFilterSelecting = false\n\
+             [role_h]\nimportRoles = f1\nsrchFilter = host=b\n\
+             [role_non]\nsrchIndexesAllowed = *\nsrchIndexesDisallowed = secret*\n\
+             [role_hnon]\nimportRoles = non\n[role_nul]\nsrchIndexesDisallowed = *\n",
+        );
+        let de = |roles: &str| {
+            let c = Comptes::lire(&format!(":x:h::X:{roles}:\n"), &conf).unwrap();
+            c.identite_de("x").unwrap().droits
+        };
+        for (roles, attendu) in [
+            ("f1", Some("((host=a))")),
+            ("f1;f2", Some("((host=a) OR (host=b OR host=c))")),
+            ("f1;vide", Some("((host=a))")),
+            ("h", Some("((host=a) OR (host=b))")),
+            ("f1;tout", None),
+            ("vide", None),
+            ("f1;elim", Some("((host=a)) AND (x=1)")),
+            ("tout;elim", Some("(x=1)")),
+        ] {
+            assert_eq!(de(roles).filtre().as_deref(), attendu, "{roles}");
+        }
+        for roles in ["non", "non;vide", "hnon", "hnon;f1"] {
+            let d = de(roles);
+            assert!(d.lit("web") && !d.lit("secret1"), "{roles}");
+        }
+        // Le joker ne vise pas les index internes.
+        assert!(de("nul;vide").lit("_audit") && !de("nul;vide").lit("web"));
     }
 }

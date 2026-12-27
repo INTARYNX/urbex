@@ -44,7 +44,7 @@ if (process.argv.includes('--charger')) {
 const motif = process.argv.find((a) => a.startsWith('--seulement='))?.slice(12);
 const fichier = ici('reference.json');
 const reference = existsSync(fichier) ? JSON.parse(readFileSync(fichier, 'utf8')) : {};
-const requetes = corpus(readFileSync(ici('corpus.spl'), 'utf8'));
+const requetes = corpus(readFileSync(ici('corpus.txt'), 'utf8'));
 const afaire = requetes.filter((q) => (motif ? q.includes(motif) : !reference[q]));
 for (const q of Object.keys(reference)) if (!requetes.includes(q)) delete reference[q];
 

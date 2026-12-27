@@ -33,8 +33,10 @@ CONF
 urbex start
 ```
 
-Pour écouter ailleurs que sur `127.0.0.1`, changer `mgmtHostPort` **et** poser un
-`serverCert` : sans certificat, mots de passe et jetons circulent en clair.
+Le premier démarrage crée une autorité et un certificat dans `etc/auth` : l'API est en
+HTTPS. Pour écouter ailleurs que sur `127.0.0.1`, changer `mgmtHostPort`, supprimer
+`server.pem` s'il existe déjà et redémarrer : il est refait avec la nouvelle adresse.
+Donner `cacert.pem` aux clients, jamais `ca.pem`.
 
 ## 3. Recherche distribuée sans cluster
 
@@ -48,6 +50,10 @@ servers = https://idx1:8089, https://idx2:8089
 
 Search head et indexeurs partagent `[clustering] pass4SymmKey` dans `server.conf`.
 Splunk utilise ici un échange de clés, qu'urbex n'a pas.
+
+Les nœuds vérifient leurs certificats entre eux : copier `etc/auth/ca.pem` et
+`cacert.pem` du premier nœud sur les autres avant leur premier démarrage. Le même
+réglage vaut pour un cluster.
 
 Le search head calcule tout : les indexeurs rendent les événements de la période, des
 index et des mots cherchés. Un indexeur muet n'arrête pas la recherche ; le job porte
@@ -113,8 +119,8 @@ et l'écriture de la position peut renvoyer un lot. Les fichiers eux-mêmes serv
 file d'attente ; un fichier supprimé avant d'être lu est perdu. Une rotation par
 renommage est suivie.
 
-Le forwarder vérifie le certificat de l'indexeur. Pour un certificat interne, donner
-l'autorité dans `sslRootCAPath`.
+Le forwarder vérifie le certificat de l'indexeur : copier son `etc/auth/cacert.pem` et
+le donner dans `sslRootCAPath`.
 
 ## 6. Alertes
 
@@ -143,7 +149,7 @@ Voir [crates/urbex-mcp/README.md](../crates/urbex-mcp/README.md).
 
 ## 9. Bonnes pratiques
 
-- Sauvegarder `etc` (comptes, recherches, tableaux de bord) et `$SPLUNK_DB`.
+- Sauvegarder `etc` (certificats, comptes, recherches, tableaux de bord) et `$SPLUNK_DB`.
 - Poser `coldToFrozenDir` si les données gelées doivent être gardées.
 - Un bucket gelé remis dans `thaweddb` redevient cherchable au redémarrage.
 - Borner les recherches dans le temps : une recherche lit au plus 500 000 événements,

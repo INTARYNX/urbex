@@ -73,6 +73,11 @@ impl Noeud {
                 &std::fs::read_to_string(f.path()).unwrap(),
             );
         }
+        // Les appels des tests sont en clair ; system/local peut l'inverser.
+        n.ecrire(
+            "apps/essai/local/server.conf",
+            "[sslConfig]\nenableSplunkdSSL = false\n",
+        );
         n.ecrire(
             "system/local/user-seed.conf",
             &format!("[user_info]\nUSERNAME = admin\nPASSWORD = {SECRET}\n"),
@@ -701,47 +706,294 @@ fn les_connaissances_sont_lues_et_appliquees() {
     assert_eq!(n.compter(&cle, q), 2);
 }
 
-/// Certificat auto-signe pour localhost : le PEM complet et l'autorite.
-fn certificat() -> (String, String) {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
-    (
-        format!("{}{}", cert.pem(), signing_key.serialize_pem()),
-        cert.pem(),
-    )
-}
-
 #[test]
-fn les_deux_ports_se_servent_en_https() {
-    let mut n = Noeud::preparer("tls", &[]);
-    let (pem, autorite) = certificat();
-    n.ecrire("auth/server.pem", &pem);
-    n.ecrire(
+fn le_premier_demarrage_cree_un_certificat() {
+    let tls = [(
         "system/local/server.conf",
-        "[sslConfig]\nserverCert = $SPLUNK_HOME/etc/auth/server.pem\n",
-    );
+        "[general]\npass4SymmKey = secret\n[sslConfig]\nenableSplunkdSSL = true\n",
+    )];
+    let mut n = Noeud::preparer("tls", &tls);
     let inputs = n.lire_etc("system/local/inputs.conf");
     n.ecrire(
         "system/local/inputs.conf",
         &inputs.replace("enableSSL = 0", "enableSSL = 1"),
     );
     n.relancer();
-    let client = |port: u16| HttpClient::from_url(&format!("https://localhost:{port}")).unwrap();
-    let form = "application/x-www-form-urlencoded";
-    let corps = format!("output_mode=json&username=admin&password={SECRET}");
-    let login = |c: &HttpClient| c.post("/services/auth/login", form, corps.as_bytes());
-    // Sans l'autorite, le certificat auto-signe est refuse.
-    let e = format!("{:#}", login(&client(n.port)).unwrap_err()).to_lowercase();
+    let autorite = n.lire_etc("auth/cacert.pem");
+    let client = |hote: &str, port: u16| {
+        HttpClient::from_url(&format!("https://{hote}:{port}"))
+            .unwrap()
+            .with_token(Some(JETON.into()))
+    };
+    // Sans l'autorite, le certificat est refuse.
+    let e = client("localhost", n.hec).get("/services/collector/health");
+    let e = format!("{:#}", e.unwrap_err()).to_lowercase();
     assert!(e.contains("certificat"), "{e}");
-    let r = login(&client(n.port).with_ca_pem(autorite.as_bytes())).unwrap();
-    assert_eq!(r.status, 200, "{}", r.body_text());
-    let hec = client(n.hec)
-        .with_ca_pem(autorite.as_bytes())
-        .with_token(Some(JETON.into()));
-    let r = hec
-        .post_json("/services/collector", "{\"event\":\"x\"}")
-        .unwrap();
-    assert_eq!(r.status, 200, "{}", r.body_text());
+    for hote in ["localhost", "127.0.0.1"] {
+        let c = client(hote, n.hec).with_ca_pem(autorite.as_bytes());
+        let r = c.post_json("/services/collector", "{\"event\":\"x\"}");
+        assert_eq!(r.unwrap().status, 200);
+    }
+
+    // Un search head interroge ce noeud avec l'autorite, ou sans controle.
+    let pairs = format!(
+        "[distributedSearch]\nservers = https://127.0.0.1:{}\n",
+        n.port
+    );
+    for (nom, cle, attendu) in [
+        ("tls-inconnu", "", 0),
+        (
+            "tls-autorite",
+            "sslRootCAPath = $SPLUNK_HOME/etc/auth/autre.pem",
+            2,
+        ),
+        ("tls-sans-controle", "sslVerifyServerCert = false", 2),
+    ] {
+        let conf = format!("[general]\npass4SymmKey = secret\n[sslConfig]\n{cle}\n");
+        let tete = Noeud::preparer(
+            nom,
+            &[
+                ("system/local/server.conf", &conf),
+                ("system/local/distsearch.conf", &pairs),
+                ("auth/autre.pem", &autorite),
+            ],
+        )
+        .demarrer();
+        let cle = tete.connecter("admin", SECRET);
+        let compter = || tete.compter(&cle, "search index=main");
+        assert!(
+            attendre(20, || compter() == attendu),
+            "{nom} : {}",
+            compter()
+        );
+    }
+
+    // Le certificat reste le meme au demarrage suivant.
+    let avant = n.lire_etc("auth/server.pem");
+    n.arreter();
+    n.relancer();
+    assert_eq!(n.lire_etc("auth/server.pem"), avant);
+}
+
+/// Evenements `code=... host=...` de deux index, dans la collecte d'un noeud.
+fn semer(n: &Noeud) {
+    let ev = |index: &str, hote: &str, code: u16| {
+        json!({ "index": index, "host": hote, "event": format!("code={code} h={hote}") })
+            .to_string()
+    };
+    let corps = [
+        ev("main", "a", 200),
+        ev("main", "b", 500),
+        ev("main", "c", 200),
+        ev("secret", "a", 200),
+    ];
+    let (code, v) = n.collecter("/services/collector", &corps.concat());
+    assert_eq!(code, 200, "{v}");
+}
+
+const INDEX_SECRET: (&str, &str) = (
+    "system/local/indexes.conf",
+    "[secret]\nhomePath = $SPLUNK_DB/secret/db\ncoldPath = $SPLUNK_DB/secret/colddb\nthawedPath = $SPLUNK_DB/secret/thaweddb\n",
+);
+
+#[test]
+fn les_filtres_de_role_s_appliquent_partout() {
+    let secret = (
+        "system/local/server.conf",
+        "[general]\npass4SymmKey = secret\n",
+    );
+    let indexeur = Noeud::preparer("filtre-indexeur", &[secret, INDEX_SECRET]).demarrer();
+    semer(&indexeur);
+    let pairs = format!(
+        "[distributedSearch]\nservers = http://127.0.0.1:{}\n",
+        indexeur.port
+    );
+    let base = "search = enabled\nsrchIndexesAllowed = *\nsrchIndexesDefault = main;secret\n";
+    let roles = format!(
+        "[role_a]\n{base}srchFilter = host=a\n[role_b]\n{base}srchFilter = host=b\n\
+         [role_ab]\nimportRoles = a;b\n[role_ouvert]\n{base}srchFilter = *\n\
+         [role_ok]\n{base}srchFilter = code=200\nsrchFilterSelecting = false\n\
+         [role_sans]\n{base}srchIndexesDisallowed = sec*\n[role_casse]\n{base}srchFilter = (host=a\n"
+    );
+    let tete = Noeud::preparer(
+        "filtre-tete",
+        &[
+            secret,
+            INDEX_SECRET,
+            ("system/local/distsearch.conf", &pairs),
+            ("system/local/authorize.conf", &roles),
+        ],
+    )
+    .demarrer();
+    let admin = tete.connecter("admin", SECRET);
+    assert!(attendre(20, || {
+        tete.compter(&admin, "search index=main OR index=secret") == 4
+    }));
+    let compte = |nom: &str, roles: &str| {
+        let corps = format!("name={nom}&password=motdepasse&{roles}");
+        let (code, v) = tete.api(&admin, "POST", "/services/authentication/users", &corps);
+        assert_eq!(code, 201, "{v}");
+        tete.connecter(nom, "motdepasse")
+    };
+    let hotes = |cle: &str, q: &str| -> Vec<String> {
+        let l = tete.chercher(cle, q);
+        l.iter().map(|x| x["h"].as_str().unwrap().into()).collect()
+    };
+    let q = "search index=* | stats count by h | table h";
+    for (nom, roles, attendu) in [
+        ("ua", "roles=a", &["a"][..]),
+        ("uab", "roles=a&roles=b", &["a", "b"]),
+        ("uh", "roles=ab", &["a", "b"]),
+        ("uo", "roles=a&roles=ouvert", &["a", "b", "c"]),
+        ("ue", "roles=a&roles=b&roles=ok", &["a"]),
+    ] {
+        let cle = compte(nom, roles);
+        assert_eq!(hotes(&cle, q), attendu, "{nom}");
+        // Ni une sous-recherche, ni tstats, ni un OR n'y echappent.
+        for q in [
+            "| makeresults | append [search index=* | table h] | where isnotnull(h) | dedup h | sort h | table h",
+            "| tstats count where index=* by host | rename host as h | table h",
+            "search index=* OR host=c | dedup h | sort h | table h",
+        ] {
+            assert_eq!(hotes(&cle, q), attendu, "{nom} : {q}");
+        }
+    }
+    let sans = compte("us", "roles=sans&roles=a");
+    let q = "search index=* | stats count by index | table index";
+    assert_eq!(tete.chercher(&sans, q), [json!({ "index": "main" })]);
+    assert_eq!(tete.compter(&sans, "search index=secret"), 0);
+    let visibles = tete.noms(&sans, "/services/data/indexes");
+    assert!(!visibles.contains(&"secret".into()), "{visibles:?}");
+    // Un filtre illisible ferme l'acces.
+    let casse = compte("uc", "roles=casse");
+    let corps = "exec_mode=oneshot&search=search%20index%3D*";
+    assert_eq!(
+        tete.api(&casse, "POST", "/services/search/jobs", corps).0,
+        400
+    );
+
+    let (_, v) = tete.api(&admin, "GET", "/services/authorization/roles/ab", "");
+    let c = &v["entry"][0]["content"];
+    assert_eq!(c["srchFilter"], "");
+    assert_eq!(c["imported_srchFilter"], "host=a OR host=b");
+}
+
+#[test]
+fn macros_et_recherches_sauvegardees_se_reutilisent() {
+    let n = Noeud::preparer("macros", &[INDEX_SECRET]).demarrer();
+    semer(&n);
+    let cle = n.connecter("admin", SECRET);
+    assert!(attendre(20, || n.compter(&cle, "search index=main") == 3));
+    let creer = |cle: &str, chemin: &str, params: &[(&str, &str)]| {
+        let l = params.iter().map(|(k, v)| format!("{k}={}", encoder(v)));
+        n.api(cle, "POST", chemin, &l.collect::<Vec<_>>().join("&"))
+    };
+
+    // Une macro se cree par l'API et sert aussitot, a son compte seulement.
+    let chemin = "/servicesNS/admin/search/admin/macros";
+    let m = [
+        ("name", "code(1)"),
+        ("args", "c"),
+        ("definition", "index=main code=$c$"),
+    ];
+    assert_eq!(creer(&cle, chemin, &m).0, 201);
+    assert_eq!(creer(&cle, chemin, &m).0, 409);
+    let (code, v) = creer(
+        &cle,
+        chemin,
+        &[("name", "x(2)"), ("args", "a"), ("definition", "x")],
+    );
+    assert_eq!(code, 400);
+    assert_eq!(v["messages"][0]["text"], "Number of arguments provided (1) does not match with the number implied by the macro name (2)");
+    assert_eq!(n.compter(&cle, "search `code(200)`"), 2);
+    let (_, v) = n.api(&cle, "GET", "/services/data/macros/code%281%29", "");
+    assert_eq!(v["entry"][0]["content"]["args"], "c");
+    let users = "/services/authentication/users";
+    let bob = [
+        ("name", "bob"),
+        ("password", "motdepasse"),
+        ("roles", "user"),
+    ];
+    assert_eq!(creer(&cle, users, &bob).0, 201);
+    let bob = n.connecter("bob", "motdepasse");
+    let corps = "exec_mode=oneshot&search=search%20%60code%28200%29%60";
+    let (code, v) = n.api(&bob, "POST", "/services/search/jobs", corps);
+    assert_eq!(code, 400);
+    let t = v["messages"][0]["text"].as_str().unwrap();
+    assert!(t.contains("macro 'code' that cannot be found"), "{t}");
+
+    // savedsearch : variables, periode propre, suite du pipeline.
+    let sauvees = "/services/saved/searches";
+    let r = [
+        ("name", "par code"),
+        ("search", "`code($n$)` | stats count by host"),
+    ];
+    assert_eq!(creer(&cle, sauvees, &r).0, 201);
+    let q = "| savedsearch \"par code\" n=200 | sort host | table host";
+    assert_eq!(
+        n.chercher(&cle, q),
+        [json!({ "host": "a" }), json!({ "host": "c" })]
+    );
+    let r = [
+        ("name", "jadis"),
+        ("search", "index=main | stats count"),
+        ("dispatch.earliest_time", "1"),
+        ("dispatch.latest_time", "2"),
+    ];
+    assert_eq!(creer(&cle, sauvees, &r).0, 201);
+    assert_eq!(
+        n.chercher(&cle, "| savedsearch jadis"),
+        [json!({ "count": "0" })]
+    );
+    let refus = |cle: &str, q: &str| {
+        let corps = format!("exec_mode=oneshot&search={}", encoder(q));
+        let (code, v) = n.api(cle, "POST", "/services/search/jobs", &corps);
+        assert_eq!(code, 400, "{q}");
+        v["messages"][0]["text"].as_str().unwrap().to_string()
+    };
+    let t = refus(&cle, "| savedsearch \"par code\"");
+    assert!(
+        t.ends_with(
+            "Error while replacing variable name='n'. Could not find variable in the argument map."
+        ),
+        "{t}"
+    );
+
+    // loadjob relit un job, le sien seulement.
+    let corps = "exec_mode=blocking&search=search%20index%3Dmain%20%7C%20stats%20count%20by%20host";
+    let (_, v) = n.api(&cle, "POST", "/services/search/jobs", corps);
+    let sid = v["sid"].as_str().unwrap();
+    assert_eq!(
+        n.compter(&cle, &format!("| loadjob {sid} | where host!=\"b\"")),
+        2
+    );
+    let t = refus(&bob, &format!("| loadjob {sid}"));
+    assert!(t.ends_with(&format!("Cannot find job_id '{sid}'.")), "{t}");
+    let t = refus(&cle, &format!("| loadjob {sid} events=true"));
+    assert!(t.contains("There are no events in the artifacts"), "{t}");
+
+    // rest lit l'API avec les droits du compte.
+    let q = "| rest /services/data/indexes count=0 | search title=main | table title eai:acl.sharing disabled";
+    assert_eq!(
+        n.chercher(&cle, q),
+        [json!({ "title": "main", "eai:acl.sharing": "system", "disabled": "0" })]
+    );
+    let q = "| rest /services/authentication/users splunk_server=local | table title";
+    assert_eq!(n.chercher(&bob, q), [json!({ "title": "bob" })]);
+    assert_eq!(n.compter(&cle, q), 2);
+    let q = "| rest /servicesNS/-/search/saved/searches search=\"jadis\" | table title";
+    assert_eq!(n.chercher(&cle, q), [json!({ "title": "jadis" })]);
+    let corps = "exec_mode=blocking&search=%7C%20rest%20%2Fservices%2Fnulle%2Fpart";
+    let (_, v) = n.api(&cle, "POST", "/services/search/jobs", corps);
+    let job = format!("/services/search/jobs/{}", v["sid"].as_str().unwrap());
+    let (_, v) = n.api(&cle, "GET", &job, "");
+    let c = &v["entry"][0]["content"];
+    assert_eq!(c["resultCount"], 0);
+    let t = c["messages"][0]["text"].as_str().unwrap();
+    assert!(
+        t.contains("/services/nulle/part?count=0") && t.contains("code=404, Not Found"),
+        "{t}"
+    );
 }
 
 #[test]

@@ -162,7 +162,10 @@ impl FromRequest<Arc<AppState>> for Appel {
         let mut params: Params = Query::try_from_uri(requete.uri())
             .map(|Query(p)| p)
             .unwrap_or_default();
-        let Some(id) = app.identite(requete.headers()) else {
+        // La commande `rest` porte le compte de sa recherche ; un appel du
+        // reseau ne peut pas poser d'extension.
+        let interne = requete.extensions().get::<Identity>().cloned();
+        let Some(id) = interne.or_else(|| app.identite(requete.headers())) else {
             return Err(erreur(StatusCode::UNAUTHORIZED, "Unauthorized", &params));
         };
         let espace = requete

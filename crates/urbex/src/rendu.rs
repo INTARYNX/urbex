@@ -2,7 +2,7 @@
 //! relevees sur Splunk 10.9. L'API et la ligne de commande le partagent.
 
 use serde_json::{json, Value};
-use urbex_core::splunk::{Ligne, Resultat};
+use urbex_core::langage::{Ligne, Resultat};
 
 /// Ce que l'on rend : une tranche d'un resultat.
 pub struct Rendu<'a> {
@@ -209,7 +209,7 @@ mod tests {
     use super::*;
     use urbex_core::backend::{Backend, SearchRequest};
     use urbex_core::event::Event;
-    use urbex_core::splunk::{executer, Periode};
+    use urbex_core::langage::{executer, Periode};
 
     struct Un;
     impl Backend for Un {
@@ -229,7 +229,7 @@ mod tests {
     fn jouer(q: &str) -> Resultat {
         executer(
             &Un,
-            &urbex_core::splunk::completer(q),
+            &urbex_core::langage::completer(q),
             Periode::lire("", ""),
             10,
         )

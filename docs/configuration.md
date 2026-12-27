@@ -34,7 +34,7 @@ Chaque réglage appartient à un rôle. Un nœud seul les cumule.
 |---|---|
 | Forwarder | `inputs.conf` (`[monitor://]`), `outputs.conf` |
 | Indexeur | `indexes.conf`, `inputs.conf` (`[http]`), `props.conf` et `transforms.conf` (découpage, horodatage, routage) |
-| Search head | `props.conf` et `transforms.conf` (extractions), `eventtypes.conf`, `tags.conf`, data models, `savedsearches.conf`, `distsearch.conf`, `authorize.conf` |
+| Search head | `props.conf` et `transforms.conf` (extractions), `eventtypes.conf`, `tags.conf`, `macros.conf`, data models, `savedsearches.conf`, `distsearch.conf`, `authorize.conf` |
 | Tous | `server.conf`, `web.conf` |
 
 Les extractions se font à la recherche : les corriger ne demande pas de réindexer.
@@ -67,8 +67,14 @@ list_indexer_cluster = enabled
 
 - `*` ne couvre pas les index internes, qui se désignent par `_*`.
 - `srchIndexesDefault` s'applique aux recherches sans `index=`.
-- `srchFilter` et `srchIndexesDisallowed` ne sont pas pris en charge. Urbex refuse
-  de démarrer s'ils sont présents : les ignorer ouvrirait des données interdites.
+- `srchIndexesDisallowed` interdit des index, même si un autre rôle les permet. Là non
+  plus, `*` ne couvre pas les index internes.
+- `srchFilter` est une condition ajoutée à chaque lecture : `srchFilter = host=web-*`.
+  Les filtres des rôles du compte et de leurs rôles importés sont réunis par `OR` ; un
+  filtre vide ne compte pas, `*` lève les autres.
+- Avec `srchFilterSelecting = false`, le filtre du rôle est au contraire exigé (`AND`) en
+  plus des autres. Ce cas suit la documentation de Splunk, il n'a pas été relevé.
+- Un filtre illisible fait refuser la recherche. `eventcount` n'est pas filtré.
 
 Capacités vérifiées : `search`, `schedule_search`, `edit_user`, `indexes_edit`,
 `upload_lookup_files`, `list_indexer_cluster`, `edit_search_server`.
@@ -86,14 +92,33 @@ serverName = idx1
 sessionTimeout = 1h
 
 [sslConfig]
+enableSplunkdSSL = true
 serverCert = $SPLUNK_HOME/etc/auth/server.pem
-sslRootCAPath = $SPLUNK_HOME/etc/auth/ca.pem
+sslRootCAPath = $SPLUNK_HOME/etc/auth/cacert.pem
+sslVerifyServerCert = true
 ```
 
-`serverCert` réunit le certificat, sa clé non chiffrée et les intermédiaires.
-**Sans lui, l'API et la collecte restent en clair** : Splunk crée un certificat au
-premier démarrage, urbex non. `sslRootCAPath` est l'autorité qui valide les autres
-nœuds ; sans elle, les racines publiques embarquées servent.
+L'API et la collecte sont en HTTPS. Au premier démarrage, urbex crée dans `etc/auth` :
+
+| Fichier | Contenu |
+|---|---|
+| `ca.pem` | l'autorité de cette installation **et sa clé** : à protéger ; 10 ans |
+| `cacert.pem` | l'autorité seule : à donner aux clients et aux forwarders |
+| `server.pem` | le certificat du serveur et sa clé ; 3 ans |
+
+- Le certificat vaut pour `localhost`, `127.0.0.1`, `::1`, le nom de la machine,
+  `serverName`, et les adresses de `mgmtHostPort` et du cluster.
+- Pour le renouveler ou changer ses noms : supprimer `server.pem`, puis redémarrer.
+- Pour que plusieurs nœuds se reconnaissent, copier `ca.pem` et `cacert.pem` du premier
+  dans `etc/auth` des autres **avant leur premier démarrage**.
+- Pour son propre certificat, `serverCert` réunit le certificat, sa clé non chiffrée et
+  les intermédiaires. Un autre chemin que celui par défaut doit exister.
+- `sslRootCAPath` est l'autorité qui valide les autres nœuds. Sans lui, c'est
+  `cacert.pem` ; sans ce fichier, les racines publiques embarquées.
+- `sslVerifyServerCert` vaut `true` ; Splunk met `false`. Le secret du cluster passe par
+  ces liens : ne le couper que pour un essai.
+- `enableSplunkdSSL = false` met l'API en clair ; pour la collecte, `enableSSL = 0` dans
+  `inputs.conf`.
 
 `[clustering]` est décrit dans [operations.md](operations.md).
 
@@ -121,7 +146,6 @@ La collecte a son propre port. Elle est fermée tant que `disabled = 0` n'est pa
 [http]
 disabled = 0
 port = 8088
-enableSSL = 1
 
 [http://mon-appli]
 token = 11111111-2222-3333-4444-555555555555
@@ -184,6 +208,19 @@ trouve `db-01`) ; plus loin dans le pipeline, seul compte le champ `tag`.
 
 Les fichiers de ce type placés dans `etc/users` ne sont pas lus.
 
+### `macros.conf`
+
+```
+[erreurs(1)]
+args = seuil
+definition = sourcetype=access_combined status>=$seuil$
+validation = isnum(seuil)
+errormsg = seuil doit être un nombre
+```
+
+La recherche l'appelle par `` `erreurs(500)` ``. `iseval = 1` calcule la définition au lieu
+de la recopier. Les macros privées d'un compte, dans `etc/users`, sont lues.
+
 ## 9. Data models
 
 Un modèle est un fichier JSON de Splunk, `data/models/<Nom>.json` : objets
@@ -212,7 +249,7 @@ sourcetype = access_combined
 [httpout]
 httpEventCollectorToken = 11111111-2222-3333-4444-555555555555
 uri = https://idx1:8088, https://idx2:8088
-sslRootCAPath = $SPLUNK_HOME/etc/auth/ca.pem
+sslRootCAPath = $SPLUNK_HOME/etc/auth/cacert.pem
 ```
 
 | Clé | Effet |
@@ -221,6 +258,7 @@ sslRootCAPath = $SPLUNK_HOME/etc/auth/ca.pem
 | `index`, `sourcetype`, `source`, `host`, `disabled` | métadonnées de l'entrée |
 | `whitelist`, `blacklist` | expressions appliquées au chemin |
 | `uri` | indexeurs ; le suivant prend le relais si l'un ne répond pas |
+| `sslRootCAPath`, `sslVerifyServerCert` | autorité de l'indexeur et vérification ; à défaut, ceux de `server.conf` |
 | `batchSize` | octets par envoi, 65536 par défaut |
 | `batchTimeout` | attente d'un lot incomplet, 30 s par défaut |
 
@@ -252,6 +290,8 @@ Les options s'écrivent avec un ou deux tirets. `search` accepte aussi
 | Une recherche sans `index=` ne rend rien | `srchIndexesDefault` du rôle |
 | `Unknown search command 'index'` par l'API | l'API veut la commande : `search index=…` |
 | `Incorrect index` à la collecte | l'index existe et figure dans `indexes` du jeton |
+| `curl` refuse le certificat | `--cacert $SPLUNK_HOME/etc/auth/cacert.pem` |
+| Un nœud ou un forwarder refuse le certificat | même `cacert.pem` des deux côtés, nom présent dans `server.pem` |
 | La collecte ne répond pas | `[http] disabled = 0`, port 8088 |
 | Un champ manque | `urbex btool props list <sourcetype>`, puis redémarrer |
 | Mauvais découpage ou mauvaise date | `props.conf` **de l'indexeur**, puis recharger les données |

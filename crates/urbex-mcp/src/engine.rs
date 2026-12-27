@@ -1,7 +1,7 @@
-//! Acces au moteur d'index : ouverture des index, execution SPL, inventaire.
+//! Acces au moteur d'index : ouverture des index, execution UPL, inventaire.
 //!
 //! Ce module isole le moteur : le serveur MCP ne connait que l'API publique
-//! d'urbex-core (configuration, magasin d'index, moteur SPL).
+//! d'urbex-core (configuration, magasin d'index, moteur UPL).
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -12,7 +12,7 @@ use urbex_core::backend::{Backend, SearchRequest};
 use urbex_core::config::{booleen, load_conf, ConfFile, ConfTree, IndexConfig, ServerSettings};
 use urbex_core::connaissances::Connaissances;
 use urbex_core::index::{BucketConfig, IndexStore};
-use urbex_core::splunk::{self, Periode, MAX_EVENEMENTS};
+use urbex_core::langage::{self, Periode, MAX_EVENEMENTS};
 
 /// Nombre d'evenements renvoyes par defaut.
 pub const MAX_PAR_DEFAUT: usize = 100;
@@ -53,7 +53,7 @@ impl Engine {
             .with_context(|| format!("ouverture des index {}", data.display()))?;
         // Les commandes lookup, datamodel et tags lisent ces ressources.
         let tables = urbex_core::kvstore::KvStore::des_applications(etc)?;
-        store.set_context(urbex_core::context::SplContext::new(
+        store.set_context(urbex_core::context::Contexte::new(
             settings.connaissances.clone(),
             tables,
         ));
@@ -121,15 +121,15 @@ impl Engine {
         self.store.index_names().len()
     }
 
-    /// Execute une requete SPL. `max_count` borne les lignes rendues, pas les
+    /// Execute une requete UPL. `max_count` borne les lignes rendues, pas les
     /// evenements lus : un `stats count` reste exact.
     pub fn rechercher(&self, requete: &str, max_count: usize) -> Result<Vec<Value>> {
         if requete.trim().is_empty() {
-            bail!("requete SPL vide");
+            bail!("requete UPL vide");
         }
-        let r = splunk::executer(
+        let r = langage::executer(
             &self.store,
-            &splunk::completer(requete),
+            &langage::completer(requete),
             Periode::lire("", ""),
             MAX_EVENEMENTS,
         )

@@ -1,8 +1,9 @@
 //! Objets des comptes et des applications, dans les fichiers de Splunk :
-//! `savedsearches.conf` et `data/ui/views/*.xml`, sous
+//! `savedsearches.conf`, `macros.conf` et `data/ui/views/*.xml`, sous
 //! `etc/users/<compte>/<application>/local` ou `etc/apps/<application>`.
 
 use crate::api::AppState;
+use crate::noeud::Grappe;
 use crate::rest::{Appel, Entree, Reponse};
 use axum::extract::{Path as AxPath, State};
 use axum::http::StatusCode;
@@ -14,10 +15,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use urbex_core::config::{booleen, ecrire_stanza, load_conf, ConfFile};
+use urbex_core::connaissances::Cles;
 use urbex_core::cron::parse_cron;
-use urbex_core::splunk as moteur;
+use urbex_core::langage as moteur;
 
-const RECHERCHES: &str = "savedsearches.conf";
+pub const RECHERCHES: &str = "savedsearches.conf";
+pub const MACROS: &str = "macros.conf";
 const VUES: &str = "data/ui/views";
 
 /// Proprietaire des objets partages d'une application.
@@ -31,7 +34,8 @@ const RENOMS: &[(&str, &str)] = &[
     ("alert_threshold", "quantity"),
 ];
 
-/// Une recherche sauvegardee, avec ses parametres sous leur nom d'API.
+/// Une stanza de `.conf` : recherche sauvegardee, avec ses parametres sous leur
+/// nom d'API, ou macro.
 #[derive(Debug, Clone)]
 pub struct Recherche {
     pub proprietaire: String,
@@ -146,10 +150,31 @@ impl Objets {
         out
     }
 
+    /// Stanza d'un `.conf` vue par un compte : la sienne, puis celle d'une
+    /// application, puis celle du systeme.
+    pub fn chercher(&self, fichier: &str, compte: Option<&str>, nom: &str) -> Option<Cles> {
+        let comptes: Vec<String> = compte.map(str::to_string).into_iter().collect();
+        let mut couches = self.couches(&comptes, None);
+        couches.extend(["local", "default"].map(|c| Couche {
+            proprietaire: PERSONNE.into(),
+            app: "system".into(),
+            dir: self.etc.join("system").join(c),
+        }));
+        let l = self.lire_stanzas(fichier, couches, true);
+        l.into_iter().find(|r| r.nom == nom).map(|r| r.params)
+    }
+
     fn lire_recherches(&self, couches: Vec<Couche>, cache: bool) -> Vec<Recherche> {
+        self.lire_stanzas(RECHERCHES, couches, cache)
+    }
+
+    /// `cache` : l'objet d'un compte masque celui de l'application.
+    fn lire_stanzas(&self, nom: &str, couches: Vec<Couche>, cache: bool) -> Vec<Recherche> {
+        let renoms = if nom == RECHERCHES { RENOMS } else { &[] };
+        let conf_nom = nom;
         let mut out: Vec<Recherche> = Vec::new();
         for c in couches {
-            let fichier = c.dir.join(RECHERCHES);
+            let fichier = c.dir.join(conf_nom);
             if !fichier.is_file() {
                 continue;
             }
@@ -162,7 +187,7 @@ impl Objets {
                     .cles(nom)
                     .into_iter()
                     .map(|(k, v)| {
-                        let api = RENOMS.iter().find(|(_, conf)| *conf == k);
+                        let api = renoms.iter().find(|(_, conf)| *conf == k);
                         (api.map_or(k, |(a, _)| a).to_string(), v.to_string())
                     })
                     .collect();
@@ -255,7 +280,16 @@ fn panne(a: &Appel, e: impl std::fmt::Display) -> Response {
 type App = State<Arc<AppState>>;
 
 pub fn router() -> Router<Arc<AppState>> {
-    Router::new()
+    let mut routes = Router::new();
+    for base in [CHEMIN_MACROS, "/services/admin/macros"] {
+        routes = routes
+            .route(base, get(lister_macros).post(creer_macro))
+            .route(
+                &format!("{base}/{{name}}"),
+                get(lire_macro).post(modifier_macro).delete(supprimer_macro),
+            );
+    }
+    routes
         .route("/services/data/ui/views", get(lister_vues).post(creer_vue))
         .route(
             "/services/data/ui/views/{name}",
@@ -414,15 +448,31 @@ async fn lire(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse
     Ok(a.objet(StatusCode::OK, "/services/saved/searches", r.entree()))
 }
 
+/// Vrai si le texte contient une variable `$nom$`, que `savedsearch` remplit.
+fn a_variables(texte: &str) -> bool {
+    let nom = |s: &&str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    };
+    let l: Vec<&str> = texte.split('$').collect();
+    l.len() > 2 && l[1..l.len() - 1].iter().any(nom)
+}
+
 /// Refuse ce qui ne pourrait jamais s'executer.
-fn valider(app: &AppState, a: &Appel, r: &Recherche) -> Result<(), Response> {
+fn valider(app: &Arc<AppState>, a: &Appel, r: &Recherche) -> Result<(), Response> {
     let refus = |texte: String| a.erreur(StatusCode::BAD_REQUEST, &texte);
     if r.param("search").is_empty() {
         return Err(refus(
             "The following required arguments are missing: search.".into(),
         ));
     }
-    moteur::verifier(&moteur::completer(r.param("search"))).map_err(|e| refus(e.to_string()))?;
+    let grappe = Grappe::du_serveur(app, Some(a.id.clone()));
+    // Une recherche a variables `$x$` ne se lit qu'une fois remplie.
+    if !a_variables(r.param("search")) {
+        moteur::verifier(&grappe, &moteur::completer(r.param("search")))
+            .map_err(|e| refus(e.to_string()))?;
+    }
     if r.active("is_scheduled") {
         a.exiger(app, "schedule_search")?;
         parse_cron(r.param("cron_schedule")).map_err(|e| {
@@ -452,7 +502,7 @@ fn valider(app: &AppState, a: &Appel, r: &Recherche) -> Result<(), Response> {
 }
 
 /// Reporte les parametres recus, puis ecrit la recherche dans son `.conf`.
-fn ecrire(app: &AppState, a: &Appel, mut r: Recherche, code: StatusCode) -> Reponse {
+fn ecrire(app: &Arc<AppState>, a: &Appel, mut r: Recherche, code: StatusCode) -> Reponse {
     for (k, v) in &a.params {
         if matches!(k.as_str(), "name" | "output_mode") {
             continue;
@@ -526,14 +576,162 @@ async fn modifier(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Rep
 }
 
 async fn supprimer(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
-    let fichier = app.objets.cible(&a)?.dir.join(RECHERCHES);
+    retirer(&app, &a, RECHERCHES, &nom)?;
+    Ok(a.liste("/services/saved/searches", Vec::new()))
+}
+
+/// Retire une stanza du `.conf` ou l'appel ecrit.
+fn retirer(app: &AppState, a: &Appel, fichier: &str, nom: &str) -> Result<(), Response> {
+    let fichier = app.objets.cible(a)?.dir.join(fichier);
     let conf = load_conf(&fichier).unwrap_or_default();
-    if !conf.stanzas.contains_key(&nom) || nom == "default" {
-        return Err(a.inconnu(&nom));
+    if !conf.stanzas.contains_key(nom) || nom == "default" {
+        return Err(a.inconnu(nom));
     }
     let _verrou = app.objets.ecriture.lock().unwrap();
-    ecrire_stanza(&fichier, &nom, None).map_err(|e| panne(&a, e))?;
-    Ok(a.liste("/services/saved/searches", Vec::new()))
+    ecrire_stanza(&fichier, nom, None).map_err(|e| panne(a, e))
+}
+
+// --------------------------------------------------------------- macros
+
+const CHEMIN_MACROS: &str = "/services/data/macros";
+
+/// Cles de `macros.conf`.
+const CLES_MACRO: &[&str] = &[
+    "args",
+    "definition",
+    "description",
+    "disabled",
+    "errormsg",
+    "iseval",
+    "validation",
+];
+
+fn macros(app: &AppState, a: &Appel) -> Result<Vec<Recherche>, Response> {
+    let couches = app.objets.visibles(a)?;
+    Ok(app.objets.lire_stanzas(MACROS, couches, true))
+}
+
+fn entree_macro(m: &Recherche) -> Entree {
+    let mut c: Map<String, Value> = Map::new();
+    for (k, v) in &m.params {
+        c.insert(k.clone(), v.clone().into());
+    }
+    c.insert("disabled".into(), m.active("disabled").into());
+    c.insert("eai:appName".into(), m.app.clone().into());
+    c.insert("eai:userName".into(), m.proprietaire.clone().into());
+    Entree {
+        nom: m.nom.clone(),
+        proprietaire: m.proprietaire.clone(),
+        app: m.app.clone(),
+        contenu: Some(c.into()),
+    }
+}
+
+async fn lister_macros(State(app): App, a: Appel) -> Reponse {
+    let l = macros(&app, &a)?;
+    Ok(a.liste(CHEMIN_MACROS, l.iter().map(entree_macro).collect()))
+}
+
+fn trouver_macro(app: &AppState, a: &Appel, nom: &str) -> Result<Recherche, Response> {
+    let mut l = macros(app, a)?.into_iter();
+    l.find(|m| m.nom == nom).ok_or_else(|| a.inconnu(nom))
+}
+
+async fn lire_macro(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    let m = trouver_macro(&app, &a, &nom)?;
+    Ok(a.objet(StatusCode::OK, CHEMIN_MACROS, entree_macro(&m)))
+}
+
+fn ecrire_macro(app: &AppState, a: &Appel, mut m: Recherche, code: StatusCode) -> Reponse {
+    let refus = |t: String| a.erreur(StatusCode::BAD_REQUEST, &t);
+    for (k, v) in &a.params {
+        if matches!(k.as_str(), "name" | "output_mode") {
+            continue;
+        }
+        if !CLES_MACRO.contains(&k.as_str()) {
+            return Err(refus(format!(
+                "Argument \"{k}\" is not supported by this handler."
+            )));
+        }
+        m.params.insert(k.clone(), v.clone());
+    }
+    if !m.params.contains_key("definition") {
+        return Err(refus(
+            "The following required arguments are missing: definition.".into(),
+        ));
+    }
+    // `nom(2)` : deux arguments.
+    let attendus = m
+        .nom
+        .split_once('(')
+        .and_then(|(_, n)| n.strip_suffix(')')?.parse::<usize>().ok())
+        .unwrap_or(0);
+    let recus = m.param("args").split(',').filter(|x| !x.trim().is_empty());
+    let recus = recus.count();
+    if recus != attendus {
+        return Err(refus(format!(
+            "Number of arguments provided ({recus}) does not match with the number implied by the macro name ({attendus})"
+        )));
+    }
+    let cible = app.objets.cible(a)?;
+    {
+        let _verrou = app.objets.ecriture.lock().unwrap();
+        ecrire_stanza(&cible.dir.join(MACROS), &m.nom, Some(&m.params)).map_err(|e| panne(a, e))?;
+    }
+    m.proprietaire = cible.proprietaire;
+    m.app = cible.app;
+    Ok(a.objet(code, CHEMIN_MACROS, entree_macro(&m)))
+}
+
+/// `nom` ou `nom(2)`.
+fn nom_de_macro(nom: &str) -> bool {
+    let (base, arite) = match nom.split_once('(') {
+        Some((b, n)) => (b, n.strip_suffix(')')),
+        None => (nom, Some("0")),
+    };
+    !base.is_empty()
+        && base.len() <= 200
+        && base != "default"
+        && base
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+        && arite.is_some_and(|n| n.parse::<u8>().is_ok())
+}
+
+async fn creer_macro(State(app): App, a: Appel) -> Reponse {
+    let nom = a.param("name").to_string();
+    if !nom_de_macro(&nom) {
+        return Err(a.erreur(StatusCode::BAD_REQUEST, "Invalid macro name."));
+    }
+    let cible = app.objets.cible(&a)?;
+    let existe = macros(&app, &a)?
+        .iter()
+        .any(|m| m.nom == nom && m.app == cible.app && m.proprietaire == cible.proprietaire);
+    if existe {
+        return Err(a.erreur(
+            StatusCode::CONFLICT,
+            &format!(
+                "Unable to create macro with name '{nom}'. A macro with that name already exists."
+            ),
+        ));
+    }
+    let m = Recherche {
+        proprietaire: cible.proprietaire,
+        app: cible.app,
+        nom,
+        params: BTreeMap::new(),
+    };
+    ecrire_macro(&app, &a, m, StatusCode::CREATED)
+}
+
+async fn modifier_macro(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    let m = trouver_macro(&app, &a, &nom)?;
+    ecrire_macro(&app, &a, m, StatusCode::OK)
+}
+
+async fn supprimer_macro(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    retirer(&app, &a, MACROS, &nom)?;
+    Ok(a.liste(CHEMIN_MACROS, Vec::new()))
 }
 
 /// Lance la recherche, sans ses actions, et rend le sid.

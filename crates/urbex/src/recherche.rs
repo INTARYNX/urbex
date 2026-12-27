@@ -15,7 +15,7 @@ use serde_json::{json, Map, Value};
 use tokio::task::JoinHandle;
 use urbex_core::audit::AuditEvent;
 use urbex_core::auth::Identity;
-use urbex_core::splunk::{self as moteur, Periode, Resultat, MAX_EVENEMENTS};
+use urbex_core::langage::{self as moteur, Periode, Resultat, MAX_EVENEMENTS};
 
 use crate::api::AppState;
 use crate::jobs::{Job, JobState, TTL_MS};
@@ -86,13 +86,13 @@ fn tranche(params: &Params, defaut: usize) -> (usize, usize) {
 /// Execute une recherche hors du fil asynchrone, avec les droits du compte ;
 /// sans compte, sans restriction.
 async fn executer(
-    app: &AppState,
+    app: &Arc<AppState>,
     id: Option<Identity>,
     params: &Params,
 ) -> Result<Resultat, String> {
     let lire = |nom: &str| params.get(nom).cloned().unwrap_or_default();
     let (requete, de, a) = (lire("search"), lire("earliest_time"), lire("latest_time"));
-    let grappe = Grappe::new(app.store.clone(), app.noeud.clone(), id);
+    let grappe = Grappe::du_serveur(app, id);
     tokio::task::spawn_blocking(move || {
         let periode = Periode::lire(&de, &a);
         let mut r = moteur::executer(&grappe, &requete, periode, MAX_EVENEMENTS)
@@ -108,7 +108,7 @@ async fn executer(
 
 /// Execute la recherche d'un compte et trace son issue.
 async fn executer_pour(
-    app: &AppState,
+    app: &Arc<AppState>,
     id: Option<Identity>,
     compte: &str,
     sid: &str,
@@ -133,7 +133,7 @@ async fn executer_pour(
 }
 
 async fn terminer(
-    app: &AppState,
+    app: &Arc<AppState>,
     id: Option<Identity>,
     compte: String,
     sid: String,
@@ -143,11 +143,23 @@ async fn terminer(
     app.jobs.finish(&sid, issue);
 }
 
+fn creer(
+    app: &Arc<AppState>,
+    id: Option<&Identity>,
+    compte: &str,
+    params: &Params,
+    origine: Option<(String, String, String)>,
+) -> String {
+    let requete = params.get("search").map_or("", String::as_str);
+    let transformante = moteur::est_transformante(&Grappe::du_serveur(app, id.cloned()), requete);
+    let job = app.jobs.create(compte, requete, transformante, origine);
+    job.sid.clone()
+}
+
 /// Cree un job et lance sa recherche.
 pub fn lancer(app: &Arc<AppState>, id: &Identity, params: Params) -> (String, JoinHandle<()>) {
     let compte = id.username.clone();
-    let requete = params.get("search").map_or("", String::as_str);
-    let sid = app.jobs.create(&compte, requete).sid.clone();
+    let sid = creer(app, Some(id), &compte, &params, None);
     let (app2, id, sid2) = (app.clone(), Some(id.clone()), sid.clone());
     let tache = tokio::spawn(async move { terminer(&app2, id, compte, sid2, params).await });
     app.jobs.attach(&sid, tache.abort_handle());
@@ -155,14 +167,15 @@ pub fn lancer(app: &Arc<AppState>, id: &Identity, params: Params) -> (String, Jo
 }
 
 /// Execute une recherche planifiee ; son job reste consultable.
+/// `origine` : compte, application et nom de la recherche.
 pub async fn executer_job(
-    app: &AppState,
+    app: &Arc<AppState>,
     id: Option<Identity>,
-    compte: String,
+    origine: (String, String, String),
     params: Params,
 ) -> (String, Result<Arc<Resultat>, String>) {
-    let requete = params.get("search").map_or("", String::as_str);
-    let sid = app.jobs.create(&compte, requete).sid.clone();
+    let compte = origine.0.clone();
+    let sid = creer(app, id.as_ref(), &compte, &params, Some(origine));
     terminer(app, id, compte, sid.clone(), params).await;
     let job = app.jobs.get(&sid);
     let issue = match job.as_deref() {
@@ -176,7 +189,7 @@ pub async fn executer_job(
 }
 
 /// Verifie le droit de chercher, puis la requete.
-fn recevoir(app: &AppState, a: &Appel) -> Result<(), Response> {
+fn recevoir(app: &Arc<AppState>, a: &Appel) -> Result<(), Response> {
     a.exiger(app, "search")?;
     let requete = a.param("search");
     if requete.is_empty() {
@@ -185,7 +198,8 @@ fn recevoir(app: &AppState, a: &Appel) -> Result<(), Response> {
             &a.params,
         ));
     }
-    moteur::verifier(requete).map_err(|e| refus(&e.to_string(), &a.params))
+    let grappe = Grappe::du_serveur(app, Some(a.id.clone()));
+    moteur::verifier(&grappe, requete).map_err(|e| refus(&e.to_string(), &a.params))
 }
 
 async fn soumettre(State(app): App, a: Appel) -> Reponse {
@@ -240,7 +254,7 @@ async fn exporter(State(app): App, a: Appel) -> Reponse {
 // ------------------------------------------------------------------ jobs
 
 fn entree(job: &Job) -> Entree {
-    let transformante = moteur::est_transformante(&job.query);
+    let transformante = job.transformante;
     let (lus, lignes) = job
         .resultat
         .as_ref()
@@ -297,18 +311,18 @@ fn job(app: &AppState, a: &Appel, sid: &str) -> Result<Arc<Job>, Response> {
     a.exiger(app, "search")?;
     app.jobs
         .get(sid)
-        .filter(|j| visible(j, a))
+        .filter(|j| visible(j, &a.id))
         .ok_or_else(|| sid_inconnu(&a.params))
 }
 
-fn visible(j: &Job, a: &Appel) -> bool {
-    j.compte == a.id.username || a.id.can("admin_all_objects")
+pub fn visible(j: &Job, id: &Identity) -> bool {
+    j.compte == id.username || id.can("admin_all_objects")
 }
 
 async fn lister(State(app): App, a: Appel) -> Reponse {
     a.exiger(&app, "search")?;
     let jobs = app.jobs.list();
-    let entrees = jobs.iter().filter(|j| visible(j, &a)).map(|j| entree(j));
+    let entrees = jobs.iter().filter(|j| visible(j, &a.id)).map(|j| entree(j));
     Ok(a.liste("/services/search/jobs", entrees.collect()))
 }
 

@@ -9,6 +9,7 @@ anyhow.workspace = true
 chrono.workspace = true
 fancy-regex = "0.22.0"
 getrandom.workspace = true
+rcgen.workspace = true
 regex.workspace = true
 rustls.workspace = true
 rustls-pemfile.workspace = true
@@ -21,6 +22,3 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 webpki-roots.workspace = true
-
-[dev-dependencies]
-rcgen.workspace = true

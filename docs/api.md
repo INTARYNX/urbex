@@ -24,10 +24,11 @@ L'API reprend les routes, paramètres, codes et formes de Splunk. Elle écoute s
 ## 2. Authentification
 
 ```bash
-CLE=$(curl -s http://127.0.0.1:8089/services/auth/login \
+CA=$SPLUNK_HOME/etc/auth/cacert.pem
+CLE=$(curl -s --cacert $CA https://127.0.0.1:8089/services/auth/login \
   -d username=admin -d password=... -d output_mode=json | jq -r .sessionKey)
-curl -s -H "Authorization: Splunk $CLE" \
-  'http://127.0.0.1:8089/services/data/indexes?output_mode=json'
+curl -s --cacert $CA -H "Authorization: Splunk $CLE" \
+  'https://127.0.0.1:8089/services/data/indexes?output_mode=json'
 ```
 
 L'authentification `Basic` est aussi acceptée. Une session vit
@@ -51,6 +52,7 @@ Splunk (`authorization/tokens`) n'existent pas.
 | GET | `search/tags[/{tag}]`, `search/fields/{champ}/tags` | — |
 | GET | `saved/eventtypes[/{nom}]` | — |
 | GET, POST, DELETE | `saved/searches[/{nom}]` | `schedule_search` pour planifier |
+| GET, POST, DELETE | `data/macros[/{nom}]`, `admin/macros[/{nom}]` | — |
 | POST | `saved/searches/{nom}/dispatch` | `search` |
 | GET | `alerts/fired_alerts[/{nom}]` | — |
 | GET, POST, DELETE | `data/ui/views[/{nom}]` | — |
@@ -58,7 +60,9 @@ Splunk (`authorization/tokens`) n'existent pas.
 | GET | `cluster/manager/peers` | `list_indexer_cluster` |
 | GET | `search/distributed/peers` | `edit_search_server` |
 
-`configs/conf-fields` est accepté sans effet. Les tags, eventtypes et data models se
+Une macro à arguments porte leur nombre dans son nom : `erreurs(1)`.
+`authorization/roles` donne les droits propres au rôle et, sous `imported_*`, ceux dont
+il hérite. `configs/conf-fields` est accepté sans effet. Les tags, eventtypes et data models se
 modifient dans leurs fichiers, pas par l'API. Les entrées portent les champs
 utiles de Splunk, pas tous : `data/indexes` en rend une quinzaine sur une centaine.
 
@@ -91,8 +95,8 @@ son dernier usage. `export` répond en un bloc, une fois la recherche finie.
 ## 5. Recherches planifiées et alertes
 
 ```bash
-curl -s -H "Authorization: Splunk $CLE" \
-  http://127.0.0.1:8089/servicesNS/admin/search/saved/searches \
+curl -s --cacert $CA -H "Authorization: Splunk $CLE" \
+  https://127.0.0.1:8089/servicesNS/admin/search/saved/searches \
   -d name=erreurs --data-urlencode 'search=index=web status>=500' \
   -d is_scheduled=1 --data-urlencode 'cron_schedule=*/5 * * * *' \
   -d dispatch.earliest_time=-5m -d dispatch.latest_time=now \
@@ -113,11 +117,11 @@ curl -s -H "Authorization: Splunk $CLE" \
 Port 8088, ouvert par `inputs.conf` (voir [configuration.md](configuration.md)).
 
 ```bash
-curl http://127.0.0.1:8088/services/collector \
+curl --cacert $CA https://127.0.0.1:8088/services/collector \
   -H 'Authorization: Splunk 11111111-2222-3333-4444-555555555555' \
   -d '{"event":{"action":"achat"},"host":"web-01","index":"web","time":1798365600.5}'
 
-curl 'http://127.0.0.1:8088/services/collector/raw?sourcetype=access_combined&host=web-01' \
+curl --cacert $CA 'https://127.0.0.1:8088/services/collector/raw?sourcetype=access_combined&host=web-01' \
   -H 'Authorization: Splunk 11111111-2222-3333-4444-555555555555' --data-binary @access.log
 ```
 

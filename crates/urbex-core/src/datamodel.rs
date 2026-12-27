@@ -21,7 +21,7 @@ pub struct Champ {
     pub cache: bool,
 }
 
-/// Un calcul, sous la forme de la commande SPL qui le realise.
+/// Un calcul, sous la forme de la commande UPL qui le realise.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Calcul {
     pub commande: &'static str,
