@@ -24,7 +24,9 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tantivy::collector::TopDocs;
-use tantivy::query::{AllQuery, BooleanQuery, FastFieldRangeQuery, Occur, Query, TermQuery};
+use tantivy::query::{
+    AllQuery, BooleanQuery, FastFieldRangeQuery, Occur, Query, RegexQuery, TermQuery,
+};
 use tantivy::schema::{
     IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions,
     Value as TantivyValue,
@@ -813,8 +815,18 @@ fn build_query(schema: &Schema, req: &SearchRequest) -> Box<dyn Query> {
         let Ok(f) = schema.get_field(field) else {
             continue;
         };
-        let term = Term::from_field_text(f, value);
-        let q: Box<dyn Query> = Box::new(TermQuery::new(term, IndexRecordOption::Basic));
+        let q: Box<dyn Query> = if crate::joker::contient_joker(value) {
+            // Un joker sur une metadonnee devient une expression
+            // reguliere : les valeurs sont indexees telles quelles.
+            let motif = crate::joker::joker_vers_regex(value);
+            match RegexQuery::from_pattern(&motif, f) {
+                Ok(q) => Box::new(q),
+                Err(_) => continue,
+            }
+        } else {
+            let term = Term::from_field_text(f, value);
+            Box::new(TermQuery::new(term, IndexRecordOption::Basic))
+        };
         clauses.push((if *negate { Occur::MustNot } else { Occur::Must }, q));
     }
 
@@ -840,10 +852,20 @@ fn build_query(schema: &Schema, req: &SearchRequest) -> Box<dyn Query> {
     // sont cumules (ET) ; les groupes sont cumules entre eux (OU).
     let mut groups: BTreeMap<usize, Vec<Box<dyn Query>>> = BTreeMap::new();
     for (group, term) in &req.terms {
+        let Ok(f) = schema.get_field(F_ALL) else {
+            continue;
+        };
+        if crate::joker::contient_joker(term) {
+            // Un terme plein texte a joker devient une expression
+            // reguliere sur le dictionnaire des mots indexes. L'index est
+            // en minuscules : le motif l'est aussi.
+            let motif = crate::joker::joker_vers_regex(&term.to_lowercase());
+            if let Ok(q) = RegexQuery::from_pattern(&motif, f) {
+                groups.entry(*group).or_default().push(Box::new(q));
+            }
+            continue;
+        }
         for token in segment::tokenize(term) {
-            let Ok(f) = schema.get_field(F_ALL) else {
-                continue;
-            };
             let t = Term::from_field_text(f, &token.to_lowercase());
             groups
                 .entry(*group)
@@ -892,7 +914,22 @@ impl Backend for IndexStore {
         let names: Vec<String> = if req.indexes.is_empty() {
             self.index_names()
         } else {
-            req.indexes.clone()
+            // Un nom d'index peut contenir un joker : il designe alors
+            // plusieurs index.
+            let tous = self.index_names();
+            req.indexes
+                .iter()
+                .flat_map(|patron| {
+                    if crate::joker::contient_joker(patron) {
+                        tous.iter()
+                            .filter(|n| crate::joker::suit_joker(n, patron))
+                            .cloned()
+                            .collect::<Vec<String>>()
+                    } else {
+                        vec![patron.clone()]
+                    }
+                })
+                .collect()
         };
         let query = build_query(&self.schema, req);
         let mut out: Vec<Event> = Vec::new();
@@ -984,6 +1021,43 @@ mod tests {
         assert_eq!(out.len(), 1, "un evenement doit etre relu");
         assert_eq!(out[0].host, "web01");
         assert_eq!(out[0].time, 1_466_784_663_404);
+    }
+
+    #[test]
+    fn un_joker_selectionne_les_evenements() {
+        let dir = test_dir("joker");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        store.write_event("main", &sample_event()).unwrap();
+        store.commit().unwrap();
+
+        // Un joker sur une metadonnee : le motif de l index est large, la
+        // verification exacte se fait sur l evenement.
+        let req = SearchRequest {
+            indexes: vec!["main".into()],
+            field_filters: vec![("host".into(), "web0*".into(), false)],
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(store.search(&req).unwrap().len(), 1);
+
+        // Un joker sur un terme plein texte.
+        let req = SearchRequest {
+            indexes: vec!["main".into()],
+            terms: vec![(0, "inde*".to_string())],
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(store.search(&req).unwrap().len(), 1);
+
+        // Un joker qui ne correspond a rien.
+        let req = SearchRequest {
+            indexes: vec!["main".into()],
+            terms: vec![(0, "zzz*".to_string())],
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(store.search(&req).unwrap().len(), 0);
     }
 
     #[test]

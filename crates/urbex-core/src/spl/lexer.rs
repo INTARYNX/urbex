@@ -181,7 +181,7 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
             i += 2;
             continue;
         }
-        if "=<>+-*/%".contains(c) {
+        if "=<>+-*/%?".contains(c) {
             out.push(Token {
                 tok: Tok::Op(c.to_string()),
                 pos: i,

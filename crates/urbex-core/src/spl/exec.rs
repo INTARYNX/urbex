@@ -113,12 +113,29 @@ fn build_request(terms: &[SearchTerm], default_limit: usize) -> (SearchRequest, 
             }
             (Some(f), TermOp::Eq) if METADATA_FIELDS.contains(&f.as_str()) => {
                 req.field_filters.push((f.clone(), t.value.clone(), false));
+                if crate::joker::contient_joker(&t.value) {
+                    // L index ne sait appliquer qu'un motif large : le joker
+                    // est verifie sur l evenement.
+                    residual.push(t.clone());
+                }
             }
             (Some(f), TermOp::Ne) if METADATA_FIELDS.contains(&f.as_str()) => {
-                req.field_filters.push((f.clone(), t.value.clone(), true));
+                if crate::joker::contient_joker(&t.value) {
+                    // Une negation par joker ne peut pas etre poussee a
+                    // l index : le motif de l index est plus large que le
+                    // motif strict, il exclurait a tort.
+                    residual.push(t.clone());
+                } else {
+                    req.field_filters.push((f.clone(), t.value.clone(), true));
+                }
             }
             (None, TermOp::Keyword) => {
                 req.terms.push((t.group, t.value.clone()));
+                if crate::joker::contient_joker(&t.value) {
+                    // Comme pour les metadonnees, le joker est verifie sur
+                    // l evenement : l index ne fait que reduire.
+                    residual.push(t.clone());
+                }
             }
             _ => residual.push(t.clone()),
         }
@@ -1467,19 +1484,36 @@ fn eval_term(e: &Event, t: &SearchTerm) -> bool {
         Some(f) => f.clone(),
         None => {
             // Terme plein texte : la valeur doit apparaître dans l'événement.
-            return crate::segment::tokenize(&e.raw)
-                .iter()
-                .any(|tok| tok.eq_ignore_ascii_case(&t.value));
+            let tokens = crate::segment::tokenize(&e.raw);
+            if crate::joker::contient_joker(&t.value) {
+                // Un joker porte sur un mot de l'evenement.
+                return tokens
+                    .iter()
+                    .any(|tok| crate::joker::suit_joker_sans_casse(tok, &t.value));
+            }
+            return tokens.iter().any(|tok| tok.eq_ignore_ascii_case(&t.value));
         }
     };
     let left = e.field_text(&field);
     match t.op {
         TermOp::Eq | TermOp::Keyword => match left {
-            Some(v) => v == t.value,
+            Some(v) => {
+                if crate::joker::contient_joker(&t.value) {
+                    crate::joker::suit_joker(&v, &t.value)
+                } else {
+                    v == t.value
+                }
+            }
             None => false,
         },
         TermOp::Ne => match left {
-            Some(v) => v != t.value,
+            Some(v) => {
+                if crate::joker::contient_joker(&t.value) {
+                    !crate::joker::suit_joker(&v, &t.value)
+                } else {
+                    v != t.value
+                }
+            }
             None => true,
         },
         TermOp::Gt | TermOp::Ge | TermOp::Lt | TermOp::Le => {
@@ -2188,6 +2222,50 @@ mod tests {
         // Un seau, une seule serie.
         assert_eq!(lignes.len(), 1);
         assert_eq!(lignes[0].host, "h1");
+    }
+
+    #[test]
+    fn les_jokers_sont_verifies_sur_l_evenement() {
+        let e = ev("web01", "web01", &[("uri", "/admin/list")]);
+        // Un joker sur un champ extrait.
+        let terme = SearchTerm {
+            field: Some("uri".into()),
+            op: TermOp::Eq,
+            value: "/admin*".into(),
+            group: 0,
+        };
+        assert!(eval_term(&e, &terme));
+        let terme = SearchTerm {
+            field: Some("uri".into()),
+            op: TermOp::Eq,
+            value: "/public*".into(),
+            group: 0,
+        };
+        assert!(!eval_term(&e, &terme));
+        // Un joker sur une metadonnee.
+        let terme = SearchTerm {
+            field: Some("host".into()),
+            op: TermOp::Eq,
+            value: "web0?".into(),
+            group: 0,
+        };
+        assert!(eval_term(&e, &terme));
+        // La negation d un joker.
+        let terme = SearchTerm {
+            field: Some("host".into()),
+            op: TermOp::Ne,
+            value: "web0?".into(),
+            group: 0,
+        };
+        assert!(!eval_term(&e, &terme));
+        // Un joker en texte plein.
+        let terme = SearchTerm {
+            field: None,
+            op: TermOp::Keyword,
+            value: "we*".into(),
+            group: 0,
+        };
+        assert!(eval_term(&e, &terme));
     }
 
     #[test]

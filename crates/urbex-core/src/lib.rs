@@ -15,6 +15,7 @@ pub mod event;
 pub mod http;
 pub mod index;
 pub mod ingest;
+pub mod joker;
 pub mod kvstore;
 pub mod saved;
 pub mod segment;

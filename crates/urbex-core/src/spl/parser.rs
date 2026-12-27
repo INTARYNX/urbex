@@ -1228,31 +1228,76 @@ impl Parser {
     /// de division, mais dans une URI, un chemin ou une version il fait
     /// partie de la valeur. On continue donc tant que le jeton suivant est
     /// un « / ».
+    ///
+    /// Une valeur peut aussi contenir des **jokers** (`*` et `?`) : ils
+    /// appartiennent a la valeur, pas a l'operateur. `err*` designe tous
+    /// les mots qui commencent par « err ».
     fn parse_term_value(&mut self) -> Result<String, ParseError> {
         let mut out = String::new();
-        loop {
-            match self.next() {
-                Tok::Str(s) => out.push_str(&s),
-                Tok::Ident(s) => out.push_str(&s),
-                Tok::Num(_, texte) => out.push_str(&texte),
-                Tok::Op(ref o) if o == "/" => {
-                    out.push('/');
-                    // Le separateur est suivi de la piece suivante.
-                    continue;
-                }
-                other => {
-                    return Err(ParseError {
-                        message: format!("valeur attendue, trouvé {other:?}"),
-                        pos: self.pos(),
-                    })
-                }
-            }
-            if matches!(self.peek(), Tok::Op(ref o) if o == "/") {
-                self.idx += 1;
+        // Premier morceau : obligatoire.
+        match self.next() {
+            Tok::Str(s) => out.push_str(&s),
+            Tok::Ident(s) => out.push_str(&s),
+            Tok::Num(_, texte) => out.push_str(&texte),
+            Tok::Op(ref o) if o == "/" => {
                 out.push('/');
-                continue;
+                // Le separateur est suivi de la piece suivante.
+                match self.next() {
+                    Tok::Str(s) => out.push_str(&s),
+                    Tok::Ident(s) => out.push_str(&s),
+                    Tok::Num(_, texte) => out.push_str(&texte),
+                    other => {
+                        return Err(ParseError {
+                            message: format!("valeur attendue, trouvé {other:?}"),
+                            pos: self.pos(),
+                        })
+                    }
+                }
             }
-            break;
+            Tok::Op(ref o) if o == "*" || o == "?" => {
+                out.push_str(o);
+                // Un joker peut etre suivi d'un mot : « *err ».
+                if let Tok::Ident(s) = self.peek().clone() {
+                    self.idx += 1;
+                    out.push_str(&s);
+                }
+            }
+            other => {
+                return Err(ParseError {
+                    message: format!("valeur attendue, trouvé {other:?}"),
+                    pos: self.pos(),
+                })
+            }
+        }
+        // Pieces suivantes : un separateur « / » ou un joker.
+        loop {
+            match self.peek().clone() {
+                Tok::Op(ref o) if o == "/" => {
+                    self.idx += 1;
+                    out.push('/');
+                    match self.next() {
+                        Tok::Str(s) => out.push_str(&s),
+                        Tok::Ident(s) => out.push_str(&s),
+                        Tok::Num(_, texte) => out.push_str(&texte),
+                        other => {
+                            return Err(ParseError {
+                                message: format!("valeur attendue, trouvé {other:?}"),
+                                pos: self.pos(),
+                            })
+                        }
+                    }
+                }
+                Tok::Op(ref o) if o == "*" || o == "?" => {
+                    self.idx += 1;
+                    out.push_str(o);
+                    // Un joker peut etre suivi d'un mot : « err*ur ».
+                    if let Tok::Ident(s) = self.peek().clone() {
+                        self.idx += 1;
+                        out.push_str(&s);
+                    }
+                }
+                _ => break,
+            }
         }
         Ok(out)
     }
@@ -1550,6 +1595,43 @@ mod tests {
             Command::StreamStats { window, .. } => assert!(window.is_none()),
             other => panic!("commande inattendue : {other:?}"),
         }
+    }
+
+    #[test]
+    fn parses_les_jokers() {
+        // Un terme plein texte a joker.
+        let p = parse("search err*").unwrap();
+        match &p.commands[0] {
+            Command::Search { terms } => {
+                assert_eq!(terms.len(), 1);
+                assert_eq!(terms[0].value, "err*");
+                assert!(terms[0].field.is_none());
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // Un joker sur un champ.
+        let p = parse("search status=2*").unwrap();
+        match &p.commands[0] {
+            Command::Search { terms } => {
+                assert_eq!(terms[0].field.as_deref(), Some("status"));
+                assert_eq!(terms[0].value, "2*");
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // Un joker en debut de valeur, et un joker au milieu d'un mot.
+        let p = parse("search *err").unwrap();
+        match &p.commands[0] {
+            Command::Search { terms } => assert_eq!(terms[0].value, "*err"),
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        let p = parse("search err*ur").unwrap();
+        match &p.commands[0] {
+            Command::Search { terms } => assert_eq!(terms[0].value, "err*ur"),
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // La multiplication de `eval` n'est pas un joker.
+        let p = parse("search index=main | eval x = 2 * 3").unwrap();
+        assert!(matches!(p.commands[1], Command::Eval { .. }));
     }
 
     #[test]

@@ -39,6 +39,7 @@ search <termes> | commande | commande
 | `champ>valeur`, `>=`, `<`, `<=` | Comparaison numérique |
 | `terme` | Recherche plein texte dans le texte brut de l'événement |
 | `"expression"` | Terme entre guillemets (les espaces sont conservés) |
+| `terme*`, `*terme`, `t?rme` | Joker : `*` remplace une suite de caractères, `?` un seul |
 | `terme OR terme2` | Alternative entre deux groupes |
 | `terme AND terme2` | Équivalent à deux termes dans le même groupe |
 | `earliest=<date>` | Borne inférieure sur `_time` |
@@ -73,7 +74,30 @@ dire « l'index main ou une erreur » : le terme `erreur` devient la seule
 contrainte de la requête, qui peut donc ne rien retourner. Écrivez plutôt
 deux requêtes, ou filtrez avec `where`.
 
-### 2.3 Les bornes temporelles
+### 2.3 Les jokers
+
+Les termes de recherche acceptent deux jokers :
+
+- `*` remplace une suite de caracteres (eventuellement vide) ;
+- `?` remplace exactement un caractere.
+
+```bash
+urbex query 'search index=main host=web*'
+urbex query 'search index=main err*'
+urbex query 'search index=main uri=/admin/*'
+```
+
+Un joker porte sur **un mot** de l'evenement, comme la recherche plein
+texte : `err*` trouve les evenements dont un mot commence par « err ». La
+comparaison est **insensible a la casse** pour le texte plein et
+**sensible** pour les champs extraits et les metadonnees, comme le reste
+du moteur.
+
+Les jokers fonctionnent aussi sur le nom d'index (`index=web*` designe
+plusieurs index) et sur les valeurs de champs extraits
+(`status=2*`).
+
+### 2.4 Les bornes temporelles
 
 `earliest` et `latest` acceptent :
 
@@ -494,9 +518,13 @@ fait pas**.
   `current=`, ni `reset_on_change=`.
 - **Pas de sous-requête par `sid`** : une sous-recherche s'écrit entre
   crochets et ne peut pas référencer une autre recherche par son `sid`.
-- **Pas de jokers dans les termes de recherche** : `*` et `?` ne sont pas
-  supportés ; la fonction `like` de `eval` accepte en revanche les motifs
-  `%` et `_`.
+- **Les jokers portent sur un mot**, pas sur une phrase : `err*` trouve
+  les événements dont un mot commence par « err ». Comme la recherche
+  plein texte, ils ignorent la casse.
+- **Les jokers ne sont pas poussés tels quels dans l'index** : le moteur
+  d'index applique un motif large pour réduire les candidats, puis la
+  correspondance exacte est vérifiée sur l'événement. Une negation par
+  joker (`host!=web0*`) n'est donc pas accélérée par l'index.
 - **Pas de recherche floue**, pas de synonymes, pas de stemming.
 - **La casse** : l'index est en minuscules, donc la recherche plein texte est
   **insensible à la casse**, là où Splunk est sensible. Les métadonnées

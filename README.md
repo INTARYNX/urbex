@@ -249,6 +249,10 @@ detail est dans
   mots-cles est insensible a la casse, alors que Splunk distingue la casse.
 - La fenetre glissante de `streamstats` inclut toujours l evenement courant ;
   Splunk l exclut par defaut et attend `current=1` pour l inclure.
+- Les jokers (`*`, `?`) portent sur un mot, pas sur une phrase, et ne sont
+  pas pousses tels quels dans l index : le moteur applique un motif large
+  pour reduire les candidats, la correspondance exacte est verifiee sur
+  l evenement.
 - L'acceleration des data models est approchee : `tstats` memorise le resultat
   d une requete sur un data model pendant cinq minutes, la ou Splunk maintient
   un index de resume par le processus d'acceleration.
