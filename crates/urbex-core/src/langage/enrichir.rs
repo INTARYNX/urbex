@@ -133,6 +133,8 @@ pub(super) fn produits_par(x: &Extraction) -> Option<Vec<String>> {
 
 type Origine = (String, String, String);
 
+const ORIGINE: [&str; 4] = ["index", "sourcetype", "source", "host"];
+
 /// Connaissances pretes a servir pour une recherche : expressions et
 /// recherches analysees, reduites a ce qui lui est utile.
 pub(super) struct Prets<'a> {
@@ -237,17 +239,36 @@ impl<'a> Prets<'a> {
                 .utiles
                 .as_ref()
                 .is_none_or(|l| l.iter().any(|c| c == "tag" || c.starts_with("tag::")));
-        if tags || !self.eventtypes.is_empty() {
-            lignes.iter_mut().for_each(|l| self.etiqueter_une(l, tags));
+        if !tags && self.eventtypes.is_empty() {
+            return;
+        }
+        // Presque tous les eventtypes se jugent sur l'origine de l'evenement :
+        // une fois par origine suffit.
+        let mut possibles = HashMap::new();
+        for l in lignes {
+            let types = possibles
+                .entry(ORIGINE.map(|c| l.get(c).map(Val::valeurs)))
+                .or_insert_with(|| self.possibles(l));
+            self.etiqueter_une(l, types, tags);
         }
     }
 
-    fn etiqueter_une(&self, l: &mut Ligne, tags: bool) {
-        let types: Vec<_> = self
-            .eventtypes
-            .iter()
-            .filter(|(_, _, r)| r.accepte(l))
-            .collect();
+    /// Eventtypes qu'un evenement de meme origine que `l` peut porter.
+    fn possibles(&self, l: &Ligne) -> Vec<(&'a str, &'a str, Recherche)> {
+        let types = self.eventtypes.iter();
+        types
+            .filter_map(|(nom, couleur, r)| {
+                let reste = Recherche {
+                    r: r.r.sachant(l, &ORIGINE)?,
+                    ..*r
+                };
+                Some((*nom, *couleur, reste))
+            })
+            .collect()
+    }
+
+    fn etiqueter_une(&self, l: &mut Ligne, types: &[(&str, &str, Recherche)], tags: bool) {
+        let types: Vec<_> = types.iter().filter(|(_, _, r)| r.accepte(l)).collect();
         if !types.is_empty() {
             let couleur = types
                 .iter()

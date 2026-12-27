@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/INTARYNX/urbex/actions/workflows/ci.yml/badge.svg)](https://github.com/INTARYNX/urbex/actions/workflows/ci.yml)
 
+**Explore everything. Understand anything.**
+
 Clone de Splunk Enterprise ecrit en Rust, avec **Tantivy** comme moteur d'index.
 
 Objectif : reproduire les comportements observables de Splunk — ingestion

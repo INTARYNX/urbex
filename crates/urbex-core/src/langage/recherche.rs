@@ -470,6 +470,37 @@ impl R {
     }
 }
 
+impl R {
+    /// La meme condition pour toutes les lignes qui portent les valeurs de `l`
+    /// dans les champs `connus`, deja verifies. `None` si elle est fausse.
+    pub fn sachant(&self, l: &Ligne, connus: &[&str]) -> Option<R> {
+        match self {
+            R::Champ { nom, .. } if connus.contains(&nom.as_str()) => {
+                self.accepte(l).then_some(R::Tout)
+            }
+            R::Et(v) => {
+                let v: Option<Vec<R>> = v.iter().map(|r| r.sachant(l, connus)).collect();
+                let mut v = v?;
+                v.retain(|r| !matches!(r, R::Tout));
+                Some(if v.is_empty() { R::Tout } else { R::Et(v) })
+            }
+            R::Ou(v) => {
+                let v: Vec<R> = v.iter().filter_map(|r| r.sachant(l, connus)).collect();
+                if v.iter().any(|r| matches!(r, R::Tout)) {
+                    return Some(R::Tout);
+                }
+                (!v.is_empty()).then_some(R::Ou(v))
+            }
+            R::Non(r) => match r.sachant(l, connus) {
+                None => Some(R::Tout),
+                Some(R::Tout) => None,
+                Some(r) => Some(R::Non(Box::new(r))),
+            },
+            r => Some(r.clone()),
+        }
+    }
+}
+
 impl Recherche {
     pub fn accepte(&self, l: &Ligne) -> bool {
         let t = l.get("_time").and_then(Val::f64);

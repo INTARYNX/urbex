@@ -940,3 +940,37 @@ fn le_texte_n_est_lu_que_s_il_sert() {
         "index=web | stats count by host"
     ));
 }
+
+#[test]
+fn une_condition_se_simplifie_selon_l_origine() {
+    let l = |st: &str, u: &str| {
+        Ligne::from([
+            ("sourcetype".to_string(), Val::txt(st)),
+            ("u".into(), Val::txt(u)),
+            ("_raw".into(), Val::txt(u)),
+        ])
+    };
+    for q in [
+        "sourcetype=a",
+        "sourcetype=a u=1",
+        "sourcetype=a OR u=1",
+        "NOT sourcetype=a",
+        "NOT (sourcetype=a u=1)",
+        "NOT (sourcetype=a OR u=1)",
+        "sourcetype!=a (u=1 OR sourcetype=b*)",
+        "source=x OR NOT source=x",
+        "tag=x OR 1",
+        "*",
+    ] {
+        let r = recherche::analyser(q).unwrap().r;
+        for (st, u) in [("a", "1"), ("a", "2"), ("b", "1"), ("b", "2")] {
+            let connus = ["sourcetype", "source"];
+            let reste = r.sachant(&l(st, "autre"), &connus);
+            assert_eq!(
+                reste.is_some_and(|r| r.accepte(&l(st, u))),
+                r.accepte(&l(st, u)),
+                "{q} : {st} {u}"
+            );
+        }
+    }
+}

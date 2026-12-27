@@ -88,8 +88,10 @@ d'événements, démarrage de la commande compris :
 | `timechart` par sourcetype | 25,4 s | 2,7 s |
 | `stats` par champ extrait | 26,4 s | 4,4 s |
 | `champ=valeur`, puis `stats` | 3,7 s | 1,0 s |
+| `stats` par eventtype | 25,2 s | 6,0 s |
 
-Une recherche qui rend les événements entiers, sans `fields` ni `table`, calcule tout.
+Une recherche qui rend les événements entiers, sans `fields` ni `table`, calcule tout ;
+les eventtypes y sont triés une fois par origine (index, sourcetype, source, hôte).
 
 Les calculs n'ont pas de limite de volume. Les commandes qui veulent toutes les lignes
 à la fois (`eventstats`, `transaction`, `join`, `sort 0`…) et les data models n'en
