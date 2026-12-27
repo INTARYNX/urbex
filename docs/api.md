@@ -336,6 +336,15 @@ elles sont ouvertes, sauf si un jeton est configuré.
 | `GET /services/collector/health` | — | `{"text":"Success","code":0}` |
 | `POST /services/collector/ack` | `{"acks":[…]}` | `{"acks":{"status":"done","count":N}}` |
 
+Si le pipeline d'ingestion est indisponible, la collecte répond
+`503 {"text":"pipeline unavailable","code":1}`. Un lot partiellement accepté
+(`batch`) reçoit le même `503`, avec le champ `accepted` : le forwarder
+garde alors le lot dans son spool et le rejoue, au lieu de l'acquitter et de
+perdre les événements refusés.
+
+Pour un événement HEC, `time` fixe l'horodatage de l'événement (il prime sur
+celui extrait du texte) et n'est pas conservé comme champ extrait.
+
 ### 5.1 Le format d'un événement
 
 ```json
@@ -474,7 +483,8 @@ curl -s -X POST http://127.0.0.1:8089/services/saved/searches \
 
 Les actions sont **exécutées** par le serveur quand l'alerte se déclenche.
 `log` écrit l'alerte dans le journal, `script` lance la commande (dans un
-shell, avec les droits du serveur), `webhook` envoie la charge utile JSON
+shell — `sh -c` hors Windows, `cmd /C` sur Windows — avec les droits du
+serveur), `webhook` envoie la charge utile JSON
 sur l'URL (HTTP seul : le TLS n'est pas implémenté) et `email` se limite au
 journal, le SMTP n'étant pas implémenté.
 
