@@ -478,6 +478,73 @@ fn les_jobs_se_controlent_et_les_metriques_sont_exposees() {
 }
 
 #[test]
+fn le_cli_verifie_une_requete_et_liste_les_index() {
+    let rep = rep_test("cli");
+    ecrire_conf(&rep);
+    let data = rep.join("data");
+    let etc = rep.join("etc");
+
+    // La commande « spl » analyse la requete sans lire l index.
+    let verification = Command::new(binaire())
+        .args([
+            "--data",
+            data.to_str().unwrap(),
+            "--etc",
+            etc.to_str().unwrap(),
+            "spl",
+            "search index=main | stats count by status",
+        ])
+        .output()
+        .expect("la verification doit s executer");
+    assert!(
+        verification.status.success(),
+        "verification en echec : {}",
+        String::from_utf8_lossy(&verification.stderr)
+    );
+    let sortie = String::from_utf8_lossy(&verification.stdout);
+    assert!(
+        sortie.contains("search | stats"),
+        "plan inattendu : {sortie}"
+    );
+
+    // Une requete invalide est refusee.
+    let invalide = Command::new(binaire())
+        .args([
+            "--data",
+            data.to_str().unwrap(),
+            "--etc",
+            etc.to_str().unwrap(),
+            "spl",
+            "search index=main | commande_inconnue",
+        ])
+        .output()
+        .expect("la verification doit s executer");
+    assert!(
+        !invalide.status.success(),
+        "une requete invalide doit echouer"
+    );
+
+    // La liste des index fonctionne.
+    let liste = Command::new(binaire())
+        .args([
+            "--data",
+            data.to_str().unwrap(),
+            "--etc",
+            etc.to_str().unwrap(),
+            "list",
+            "indexes",
+        ])
+        .output()
+        .expect("la liste doit s executer");
+    assert!(liste.status.success());
+    let sortie = String::from_utf8_lossy(&liste.stdout);
+    assert!(
+        sortie.contains("main"),
+        "index absent de la liste : {sortie}"
+    );
+}
+
+#[test]
 fn les_jetons_d_api_donnent_un_acces_de_longue_duree() {
     let rep = rep_test("jetons");
     ecrire_conf(&rep);

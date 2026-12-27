@@ -60,6 +60,20 @@ enum Command {
         query: String,
         #[arg(long, default_value_t = 100)]
         max: usize,
+        /// Format de sortie : json (defaut) ou csv.
+        #[arg(long, default_value = "json")]
+        output: String,
+    },
+    /// Verifie une requete SPL sans l executer.
+    ///
+    /// La commande analyse la requete et affiche le plan : c est l outil de
+    /// mise au point du dialecte.
+    Spl { query: String },
+    /// Liste les ressources du serveur.
+    List {
+        /// Ce qu il faut lister : indexes, datamodels ou tags.
+        #[arg(default_value = "indexes")]
+        what: String,
     },
     /// Force le roulement du bucket hot d'un index.
     Roll {
@@ -76,6 +90,16 @@ enum Command {
         /// Le mot de passe a hacher.
         password: String,
     },
+}
+
+/// Echappe une valeur CSV : les guillemets sont doubles, les separateurs
+/// sont proteges par des guillemets.
+fn csv_champ(valeur: &str) -> String {
+    if valeur.contains(',') || valeur.contains('"') || valeur.contains('\n') {
+        format!("\"{}\"", valeur.replace('"', "\"\""))
+    } else {
+        valeur.to_string()
+    }
 }
 
 /// Configuration d'ingestion derivee des .conf.
@@ -227,27 +251,107 @@ async fn main() -> Result<()> {
             let buckets = store.bucket_summary(&index);
             println!("index {index} : {} bucket(s)", buckets.len());
         }
-        Command::Query { query, max } => {
+        Command::Query { query, max, output } => {
             let pipeline = urbex_core::spl::parse(&query)?;
             let events = urbex_core::spl::execute(store.as_ref(), &pipeline, max)?;
-            for e in events {
-                let mut line = serde_json::Map::new();
-                line.insert("_time".into(), serde_json::json!(e.time));
-                line.insert("host".into(), serde_json::json!(e.host));
-                line.insert("sourcetype".into(), serde_json::json!(e.sourcetype));
-                line.insert("_raw".into(), serde_json::json!(e.raw));
-                for (k, v) in &e.fields {
-                    let value = match v {
-                        urbex_core::event::FieldValue::Str(s) => serde_json::json!(s),
-                        urbex_core::event::FieldValue::Num(n) => serde_json::json!(n),
-                        urbex_core::event::FieldValue::Bool(b) => serde_json::json!(b),
-                        urbex_core::event::FieldValue::Null => serde_json::Value::Null,
-                    };
-                    line.insert(k.clone(), value);
+            if output == "csv" {
+                // Les colonnes sont l union des champs ports par les
+                // resultats, apres les metadonnees.
+                let mut colonnes: Vec<String> = vec![
+                    "_time".into(),
+                    "host".into(),
+                    "sourcetype".into(),
+                    "source".into(),
+                    "index".into(),
+                    "_raw".into(),
+                ];
+                for e in &events {
+                    for k in e.fields.keys() {
+                        if !colonnes.contains(k) {
+                            colonnes.push(k.clone());
+                        }
+                    }
                 }
-                println!("{}", serde_json::Value::Object(line));
+                println!(
+                    "{}",
+                    colonnes
+                        .iter()
+                        .map(|c| csv_champ(c))
+                        .collect::<Vec<String>>()
+                        .join(",")
+                );
+                for e in events {
+                    let valeurs: Vec<String> = colonnes
+                        .iter()
+                        .map(|c| match c.as_str() {
+                            "_time" => e.time.to_string(),
+                            "host" => e.host.clone(),
+                            "sourcetype" => e.sourcetype.clone(),
+                            "source" => e.source.clone(),
+                            "index" => e.index.clone(),
+                            "_raw" => e.raw.clone(),
+                            autre => e.field_text(autre).unwrap_or_default(),
+                        })
+                        .map(|v| csv_champ(&v))
+                        .collect();
+                    println!("{}", valeurs.join(","));
+                }
+            } else {
+                for e in events {
+                    let mut line = serde_json::Map::new();
+                    line.insert("_time".into(), serde_json::json!(e.time));
+                    line.insert("host".into(), serde_json::json!(e.host));
+                    line.insert("sourcetype".into(), serde_json::json!(e.sourcetype));
+                    line.insert("_raw".into(), serde_json::json!(e.raw));
+                    for (k, v) in &e.fields {
+                        let value = match v {
+                            urbex_core::event::FieldValue::Str(s) => serde_json::json!(s),
+                            urbex_core::event::FieldValue::Num(n) => serde_json::json!(n),
+                            urbex_core::event::FieldValue::Bool(b) => serde_json::json!(b),
+                            urbex_core::event::FieldValue::Null => serde_json::Value::Null,
+                        };
+                        line.insert(k.clone(), value);
+                    }
+                    println!("{}", serde_json::Value::Object(line));
+                }
             }
         }
+        Command::Spl { query } => {
+            // La requete est analysee et son plan affiche : aucune lecture
+            // d index n a lieu.
+            let pipeline = urbex_core::spl::parse(&query)?;
+            let plan: Vec<&str> = pipeline.commands.iter().map(|c| c.name()).collect();
+            println!("requete valide : {}", plan.join(" | "));
+        }
+        Command::List { what } => match what.as_str() {
+            "indexes" => {
+                for name in store.index_names() {
+                    let buckets = store.bucket_summary(&name);
+                    let documents: u64 = buckets.iter().map(|(_, _, _, _, d)| *d).sum();
+                    println!(
+                        "{name} : {} bucket(s), {documents} document(s)",
+                        buckets.len()
+                    );
+                }
+            }
+            "datamodels" => {
+                for name in settings.data_models.names() {
+                    println!("{name}");
+                }
+            }
+            "tags" => {
+                for (tag, champs) in &settings.tags.eventtype {
+                    println!("eventtype {tag} : {}", champs.join(","));
+                }
+                for (tag, types) in &settings.tags.sourcetype {
+                    println!("sourcetype {tag} : {}", types.join(","));
+                }
+            }
+            autre => {
+                eprintln!("liste inconnue : {autre} (indexes, datamodels, tags)");
+                std::process::exit(2);
+            }
+        },
         Command::Roll { index } => {
             store.roll(&index)?;
             store.commit()?;

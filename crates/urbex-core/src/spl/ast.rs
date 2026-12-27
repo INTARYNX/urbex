@@ -237,3 +237,42 @@ pub enum Command {
 pub struct Pipeline {
     pub commands: Vec<Command>,
 }
+
+impl Command {
+    /// Nom de la commande, comme ecrit dans la requete.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Command::Search { .. } => "search",
+            Command::Where(_) => "where",
+            Command::Fields { .. } => "fields",
+            Command::Rename { .. } => "rename",
+            Command::Eval { .. } => "eval",
+            Command::Stats { .. } => "stats",
+            Command::Sort { .. } => "sort",
+            Command::Head(_) => "head",
+            Command::Tail(_) => "tail",
+            Command::Regex { .. } => "regex",
+            Command::Rex { .. } => "rex",
+            Command::Dedup { .. } => "dedup",
+            Command::Table { .. } => "table",
+            Command::FillNull { .. } => "fillnull",
+            Command::Lookup { .. } => "lookup",
+            Command::InputLookup { .. } => "inputlookup",
+            Command::OutputLookup { .. } => "outputlookup",
+            Command::TStats { .. } => "tstats",
+            Command::DataModel { .. } => "datamodel",
+            Command::Tags => "tags",
+            Command::Top { .. } => "top",
+            Command::Chart { .. } => "chart",
+            Command::MakeResults { .. } => "makeresults",
+            Command::EventStats { .. } => "eventstats",
+            Command::StreamStats { .. } => "streamstats",
+            Command::Spath { .. } => "spath",
+            Command::Transaction { .. } => "transaction",
+            Command::Append { .. } => "append",
+            Command::Union { .. } => "union",
+            Command::MultiSearch { .. } => "multisearch",
+            Command::Join { .. } => "join",
+        }
+    }
+}

@@ -1738,6 +1738,7 @@ dependencies = [
  "axum",
  "chrono",
  "clap",
+ "getrandom 0.3.4",
  "serde",
  "serde_json",
  "tokio",

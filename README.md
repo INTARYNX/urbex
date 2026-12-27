@@ -195,6 +195,18 @@ cargo build
 # recherche
 ./target/debug/urbex --data ./data --etc ./etc query "search index=main | stats count by status"
 
+# meme recherche, en CSV
+./target/debug/urbex --data ./data --etc ./etc query "search index=main" --output csv
+
+# verifier une requete sans l'executer
+./target/debug/urbex --data ./data --etc ./etc spl "search index=main | stats count by status"
+# -> requete valide : search | stats
+
+# lister les index, les data models ou les tags
+./target/debug/urbex --data ./data --etc ./etc list indexes
+./target/debug/urbex --data ./data --etc ./etc list datamodels
+./target/debug/urbex --data ./data --etc ./etc list tags
+
 # roulement force
 ./target/debug/urbex --data ./data --etc ./etc roll --index main
 
