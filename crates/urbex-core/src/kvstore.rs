@@ -550,7 +550,7 @@ fn echapper_csv(valeur: &str) -> String {
 /// Les champs peuvent être encadrés par des guillemets doubles (un guillemet
 /// interne est alors doublé) et contenir des virgules ou des retours à la
 /// ligne. Les lignes vides sont ignorées.
-fn parse_csv(contenu: &str) -> Result<Vec<Vec<String>>> {
+pub(crate) fn parse_csv(contenu: &str) -> Result<Vec<Vec<String>>> {
     #[derive(PartialEq)]
     enum Etat {
         Debut,

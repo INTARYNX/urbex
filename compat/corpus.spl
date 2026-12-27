@@ -1,0 +1,985 @@
+# --- recherche
+index=splcompat | stats count
+index=splcompat error | stats count
+index=splcompat "password for alice" | stats count
+index=splcompat status=404 | sort 0 _time | table user status path
+index=splcompat status>=404 | stats count by status
+index=splcompat status!=200 | stats count
+index=splcompat NOT status=200 | stats count
+index=splcompat (user=alice OR user=bob) level=error | stats count
+index=splcompat (status=500 OR (level=warn user=carol)) | stats count by level
+index=splcompat status IN (404, 500) | stats count by status
+index=splcompat host=web* | stats count by host
+index=splcompat host="WEB-01" | stats count
+index=splcompat ACCEPTED | stats count
+index=splcompat Fail* | stats count
+index=splcompat user=ALICE | stats count
+index=splcompat sourcetype=compat:kv duration>50 | stats count
+index=splcompat sourcetype=compat:kv user=a* OR user=b* | stats count by user
+index=splcompat NOT (level=info OR level=warn) sourcetype=compat:kv | stats count by level
+index=splcompat user=* | stats count
+index=splcompat NOT user=* | stats count
+index=splcompat sourcetype=compat:json user.name=bob | stats count
+index=splcompat "tags{}"=y | stats count
+index=splcompat ms>800 | sort 0 _time | table ms level user.name
+index=splcompat earliest=1797768000 latest=1797771600 | stats count
+index=splcompat msg="commande 3 ok" | stats count
+index=splcompat "10.0.1.*" | stats count
+index=splcompat level=error | search user=alice | stats count
+index=splcompat | search status=404 OR status=500 | stats count
+index=splcompat | search NOT host=web-01 | stats count by host
+index=splcompat | head 3
+index=splcompat | head 3 | table _time host sourcetype _raw
+index=splcompat sourcetype=compat:json | head 2 | table _time level user.name user.id tags{} ms ok note
+index=splcompat sourcetype=compat:json | head 1 | fields - _raw
+index=splcompat | tail 2 | table _time host
+index=splcompat | reverse | head 2 | table _time host
+# --- stats
+index=splcompat sourcetype=compat:kv | stats count avg(duration) sum(duration) min(duration) max(duration)
+index=splcompat sourcetype=compat:kv | stats avg(duration) as moyenne by user
+index=splcompat sourcetype=compat:kv | stats dc(user) distinct_count(host) values(user) by level
+index=splcompat sourcetype=compat:kv | stats count(eval(status=500)) as erreurs count by host
+index=splcompat sourcetype=compat:kv | stats sum(eval(duration*2)) as double by host
+index=splcompat sourcetype=compat:kv | stats stdev(duration) var(duration) stdevp(duration) varp(duration) range(duration)
+index=splcompat sourcetype=compat:kv | stats median(duration) p95(duration) perc50(duration) exactperc90(duration) upperperc90(duration)
+index=splcompat sourcetype=compat:kv | sort 0 -_time | stats mode(user) first(user) last(user) earliest(user) latest(user)
+index=splcompat sourcetype=compat:kv | stats earliest_time(user) latest_time(user)
+index=splcompat sourcetype=compat:kv | sort 0 _time | stats list(status) by user
+index=splcompat sourcetype=compat:kv | stats sumsq(status) estdc(user)
+index=splcompat sourcetype=compat:kv | stats count, avg(duration) AS "Durée moyenne" BY user, level
+index=splcompat sourcetype=compat:kv | stats avg(d*) by host
+index=splcompat sourcetype=compat:kv | stats min(user) max(user) min(status)
+index=splcompat sourcetype=compat:kv | stats c by user
+index=splcompat sourcetype=compat:kv | stats mean(duration) as m
+index=splcompat | stats count by status
+index=splcompat | stats count(status) count(user) count by host
+index=splcompat | stats sum(absent) count(absent) dc(absent) avg(absent) values(absent)
+index=nexistepas | stats count
+index=nexistepas | stats count by host
+index=nexistepas | stats sum(x)
+index=splcompat sourcetype=compat:json | stats count by tags{}
+index=splcompat sourcetype=compat:json | stats values(tags{}) as t dc(tags{}) by level
+index=splcompat sourcetype=compat:kv | stats count by user level | sort user, -count
+index=splcompat sourcetype=compat:kv | stats max(_time) as _time by user
+index=splcompat sourcetype=compat:kv | stats min(_time) as debut by user
+index=splcompat sourcetype=compat:kv | stats sparkline count by user
+index=splcompat sourcetype=compat:kv | stats dc(eval(user.level)) as n
+# --- eventstats, streamstats
+index=splcompat sourcetype=compat:kv | eventstats avg(duration) as moy by user | where duration>moy | stats count by user
+index=splcompat sourcetype=compat:kv | eventstats count as total | head 2 | table user total
+index=splcompat sourcetype=compat:kv | head 6 | streamstats count | table user count
+index=splcompat sourcetype=compat:kv | head 8 | streamstats count sum(duration) as cumul by user | table user count cumul
+index=splcompat sourcetype=compat:kv | head 6 | streamstats window=2 avg(duration) as m | table duration m
+index=splcompat sourcetype=compat:kv | head 6 | streamstats current=f last(duration) as precedent | table duration precedent
+index=splcompat sourcetype=compat:kv | head 6 | streamstats window=2 current=f sum(status) as s | table status s
+index=splcompat sourcetype=compat:kv | head 8 | streamstats reset_on_change=true count by level | table level count
+index=splcompat sourcetype=compat:kv | head 6 | streamstats dc(user) as n values(user) as v | table user n v
+index=splcompat sourcetype=compat:kv | head 6 | delta duration as ecart | table duration ecart
+index=splcompat sourcetype=compat:kv | head 6 | delta status p=2 | table status delta(status)
+index=splcompat sourcetype=compat:kv | head 5 | accum status as total | table status total
+index=splcompat sourcetype=compat:kv | head 5 | autoregress status p=1-2 | table status status_p1 status_p2
+index=splcompat sourcetype=compat:kv | head 6 | trendline sma2(status) as t | table status t
+index=splcompat sourcetype=compat:kv | head 6 | trendline ema3(status) wma2(status) | table status ema3(status) wma2(status)
+# --- chart, timechart
+index=splcompat sourcetype=compat:kv | chart count by user
+index=splcompat sourcetype=compat:kv | chart count by user level
+index=splcompat sourcetype=compat:kv | chart count over user by level
+index=splcompat sourcetype=compat:kv | chart avg(duration) over level by host
+index=splcompat sourcetype=compat:kv | chart count avg(duration) over level by host
+index=splcompat sourcetype=compat:kv | chart limit=2 count over level by user
+index=splcompat sourcetype=compat:kv | chart limit=2 useother=f count over level by user
+index=splcompat sourcetype=compat:kv | chart count over duration span=25
+index=splcompat | chart count over sourcetype by status
+index=splcompat | chart usenull=f count over sourcetype by status
+index=splcompat | timechart span=6h count
+index=splcompat | timechart span=6h count by host
+index=splcompat | timechart span=6h count by status
+index=splcompat | timechart span=6h usenull=f count by status
+index=splcompat sourcetype=compat:kv | timechart span=6h avg(duration)
+index=splcompat sourcetype=compat:kv | timechart span=6h avg(duration) by user
+index=splcompat sourcetype=compat:kv | timechart span=6h count avg(duration) as moy
+index=splcompat sourcetype=compat:kv | timechart span=6h count avg(duration) by level
+index=splcompat sourcetype=compat:kv | timechart span=6h limit=2 count by user
+index=splcompat sourcetype=compat:kv | timechart span=6h limit=2 useother=f count by user
+index=splcompat sourcetype=compat:kv | timechart bins=5 count
+index=splcompat sourcetype=compat:kv | timechart count
+index=splcompat sourcetype=compat:kv | timechart span=1d sum(status) as s
+index=splcompat sourcetype=compat:kv user=alice level=error | timechart span=2h count
+index=splcompat sourcetype=compat:kv user=alice level=error | timechart span=2h cont=f count
+index=splcompat sourcetype=compat:kv user=alice level=error | timechart span=2h max(duration)
+index=splcompat sourcetype=compat:kv | bin _time span=6h | stats count by _time
+index=splcompat sourcetype=compat:kv | bucket duration span=20 | stats count by duration
+index=splcompat sourcetype=compat:kv | bin duration bins=5 | stats count by duration
+index=splcompat sourcetype=compat:kv | bin status span=100 as classe | stats count by classe
+index=splcompat sourcetype=compat:kv | eval x=round(duration) | bin x span=30 | chart count by x
+index=splcompat sourcetype=compat:kv | bin duration span=2log10 | stats count by duration
+index=splcompat sourcetype=compat:kv user=alice level=error | bin _time span=2h | stats count by _time | makecontinuous _time span=2h
+# --- top, rare
+index=splcompat sourcetype=compat:kv | top user
+index=splcompat sourcetype=compat:kv | top limit=2 user
+index=splcompat sourcetype=compat:kv | top 2 user showperc=f
+index=splcompat sourcetype=compat:kv | top user by level
+index=splcompat sourcetype=compat:kv | top limit=1 user level
+index=splcompat sourcetype=compat:kv | top countfield=n percentfield=p useother=t limit=2 user
+index=splcompat sourcetype=compat:kv | rare user
+index=splcompat sourcetype=compat:kv | rare limit=1 user by host
+# --- mise en forme
+index=splcompat sourcetype=compat:kv | stats count by user | sort count
+index=splcompat sourcetype=compat:kv | stats count by user | sort - user
+index=splcompat sourcetype=compat:kv | stats count by user | sort 2 -user
+index=splcompat sourcetype=compat:kv | stats count by user level | sort level -count user
+index=splcompat sourcetype=compat:kv | table duration | sort - num(duration) | head 3
+index=splcompat sourcetype=compat:kv | table duration | sort str(duration) | head 3
+index=splcompat sourcetype=compat:kv | stats count by user | rename user as utilisateur count as "Nombre total"
+index=splcompat sourcetype=compat:kv | stats count as n_a avg(duration) as n_b | rename n_* as x_*
+index=splcompat sourcetype=compat:kv | dedup user | table user _time
+index=splcompat sourcetype=compat:kv | dedup 2 user sortby -duration | table user duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | dedup level consecutive=t | head 4 | table level
+index=splcompat | dedup status | table status
+index=splcompat | dedup status keepempty=t | head 5 | table status
+index=splcompat sourcetype=compat:kv | stats count by user | fields count
+index=splcompat sourcetype=compat:kv | stats count by user | fields - count
+index=splcompat sourcetype=compat:kv | head 1 | table u* s*
+index=splcompat | head 4 | table user status | fillnull
+index=splcompat | head 4 | table user status | fillnull value=NA status
+index=splcompat | head 4 | table host status | filldown status
+index=splcompat sourcetype=compat:kv | stats count by user | addtotals
+index=splcompat sourcetype=compat:kv | chart count over user by level | addtotals fieldname=Somme
+index=splcompat sourcetype=compat:kv | stats count by user | addtotals col=t labelfield=user label=TOTAL
+index=splcompat sourcetype=compat:kv | stats count by user | addcoltotals labelfield=user
+index=splcompat sourcetype=compat:kv | stats count by user | transpose
+index=splcompat sourcetype=compat:kv | stats count by user | transpose 0 header_field=user column_name=mesure
+index=splcompat sourcetype=compat:kv | stats count by user level | xyseries user level count
+index=splcompat sourcetype=compat:kv | chart count over user by level | untable user level n
+index=splcompat sourcetype=compat:kv | stats count by user level | eventstats sum(count) as total by user | eval pct=round(count/total*100,1) | sort user level
+index=splcompat sourcetype=compat:kv | contingency user level
+index=splcompat sourcetype=compat:kv | stats values(user) as u | mvexpand u
+index=splcompat sourcetype=compat:kv | stats values(user) as u | mvexpand u limit=2
+index=splcompat sourcetype=compat:kv | stats values(user) as u | mvcombine u
+index=splcompat sourcetype=compat:kv | stats count by user | mvcombine delim="," user
+index=splcompat sourcetype=compat:kv | stats values(user) as u | nomv u
+index=splcompat sourcetype=compat:kv | stats count by user | eval c="a;b" | makemv delim=";" c
+| makeresults | eval c="a1b22c" | makemv tokenizer="(\d+)" c | table c
+index=splcompat sourcetype=compat:kv | stats count by user | format
+index=splcompat sourcetype=compat:kv | stats count by user | head 1 | return user
+index=splcompat sourcetype=compat:kv | stats count by user | return 2 $user
+index=splcompat sourcetype=compat:kv | stats count by user | rangemap field=count low=0-15 elevated=16-20 default=severe
+index=splcompat sourcetype=compat:kv | stats count by user | strcat user "-" count cle
+index=splcompat sourcetype=compat:kv | stats count by user | fieldformat count=count." fois"
+index=splcompat sourcetype=compat:kv | stats avg(duration) as d by user | convert num(d) ctime(d) as t | table user t
+| makeresults | eval a="1,234", b="12abc", c="01:02:03" | convert rmcomma(a) rmunit(b) dur2sec(c) | table a b c
+| makeresults | eval t="2026-12-20 10:00:00" | convert timeformat="%Y-%m-%d %H:%M:%S" mktime(t) | table t
+index=splcompat sourcetype=compat:kv | stats count by user | head (count>10)
+index=splcompat sourcetype=compat:kv | sort 0 _time | head (status=404 OR user="bob") keeplast=t | table user status
+index=splcompat sourcetype=compat:kv | fieldsummary duration user
+index=splcompat sourcetype=compat:kv | stats count by user | eval n=1 | foreach count n [eval <<FIELD>>_x2 = '<<FIELD>>' * 2]
+index=splcompat sourcetype=compat:kv | chart count over user by level | foreach e* w* [eval <<FIELD>> = <<FIELD>> + 100]
+# --- extraction
+index=splcompat sourcetype=compat:texte | rex "for (?<compte>\w+) from (?<ip>\S+)" | stats count by compte
+index=splcompat sourcetype=compat:texte | rex field=_raw "(?<n>\d+)" max_match=3 | head 2 | table n
+index=splcompat sourcetype=compat:texte | head 2 | rex mode=sed "s/\d+/N/g" | table _raw
+index=splcompat sourcetype=compat:texte | head 2 | rex field=host mode=sed "y/db/xy/" | table host
+index=splcompat sourcetype=compat:texte | regex _raw="10\.0\.1\.\d+" | stats count
+index=splcompat sourcetype=compat:texte | regex host!="db-01" | stats count
+index=splcompat sourcetype=compat:json | head 2 | spath | table user.name tags{}
+index=splcompat sourcetype=compat:json | head 2 | spath input=_raw output=nom path=user.name | table nom
+index=splcompat sourcetype=compat:json | head 2 | spath path=tags{1} output=t | table t
+| makeresults | eval j="{\"a\":{\"b\":[1,2,{\"c\":\"x\"}]}}" | spath input=j | table a.b{} a.b{}.c
+| makeresults | eval x="<r><a id=\"1\">un</a><a id=\"2\">deux</a></r>" | spath input=x | table r.a r.a{@id}
+| makeresults | eval _raw="cle=val autre=\"a b\" n=3" | extract | table cle autre n
+| makeresults | eval _raw="a:1;b:2" | extract pairdelim=";" kvdelim=":" | table a b
+| makeresults | eval _raw="x y z" | multikv | table _raw
+| makeresults | eval j="{\"a\":1,\"b\":\"t\"}" | eval v=json_extract(j,"b"), k=json_keys(j), w=json_valid(j) | table v k w
+# --- combinaisons
+index=splcompat sourcetype=compat:kv | stats count by user | append [search index=splcompat sourcetype=compat:kv | stats count by level]
+index=splcompat sourcetype=compat:kv | stats count by user | appendcols [search index=splcompat sourcetype=compat:kv | stats count as n by level]
+index=splcompat sourcetype=compat:kv | stats count by user | appendpipe [stats sum(count) as count | eval user="TOTAL"]
+index=splcompat sourcetype=compat:kv | stats count by user | join user [search index=splcompat sourcetype=compat:kv level=error | stats count as err by user]
+index=splcompat sourcetype=compat:kv | stats count by user | join type=left user [search index=splcompat sourcetype=compat:kv user=a* | stats count as a by user]
+index=splcompat sourcetype=compat:kv [search index=splcompat sourcetype=compat:kv status=500 | dedup user | fields user | head 1] | stats count by user
+index=splcompat sourcetype=compat:kv [search index=splcompat sourcetype=compat:kv | head 1 | return user] | stats count by user
+index=splcompat sourcetype=compat:kv | eval m=[search index=splcompat sourcetype=compat:kv | stats max(status) as m | return $m] | stats values(m)
+| multisearch [search index=splcompat sourcetype=compat:kv] [search index=splcompat sourcetype=compat:json] | stats count by sourcetype
+| union [search index=splcompat sourcetype=compat:kv] [search index=splcompat sourcetype=compat:json] | stats count by sourcetype
+index=splcompat sourcetype=compat:kv | stats count by user | selfjoin user
+index=splcompat sourcetype=compat:kv | head 12 | transaction user | table user eventcount duration
+index=splcompat sourcetype=compat:kv | transaction user maxevents=5 | stats count by user eventcount
+index=splcompat sourcetype=compat:kv | transaction user startswith="action=login" endswith="action=buy" | stats count
+index=splcompat sourcetype=compat:kv | transaction user maxspan=2h | stats count sum(eventcount)
+index=splcompat sourcetype=compat:kv | stats count by user | map search="search index=splcompat sourcetype=compat:kv user=$user$ status=500 | stats count | eval u=\"$user$\""
+| tstats count where index=splcompat by sourcetype
+| tstats count where index=splcompat by _time span=6h
+| tstats count where index=splcompat host=web* by host sourcetype
+| tstats dc(host) as h max(_time) as m where index=splcompat
+| tstats values(host) as h where index=splcompat by sourcetype
+| metadata type=hosts index=splcompat | table host totalCount firstTime lastTime | sort host
+| makeresults count=3 | streamstats count | table count
+| makeresults count=2 annotate=t | fields - _time | table *
+| makeresults format=csv data="a,b
+1,x
+2,y"
+| makeresults format=json data="[{\"a\":1,\"b\":\"x\"},{\"a\":2}]" | fields - _time _raw | table a b
+| gentimes start=12/20/2026 end=12/22/2026 | table starttime endtime starthuman
+| eventcount index=splcompat
+| eventcount summarize=false index=splcompat | table index count
+# --- eval : arithmetique et nombres
+| makeresults | eval a=1/3, b=10/2, c=7%3, d=2+3*4, e=(2+3)*4, f=-5, g=1.0, h=1e3, i=10/3*3 | table a b c d e f g h i
+| makeresults | eval a=0.1+0.2, b=1000000*1000000, c=123456789012345678, d=1/0, e=5/"2", f="3"+"4", g=3.10 | table a b c d e f g
+| makeresults | eval a=1e20, b=1e-7, c=12345678.9012345, d=100000000000000000000, e=0.00001 | table a b c d e
+| makeresults | eval a="x".1, b=1 . 2, c="a"."b", d="n=".(1+2), e="a"+"b", f="a"+1 | table a b c d e f
+| makeresults | eval a=round(2.5), b=round(3.14159,2), c=round(-2.5), d=round(1234.5,-2), e=ceil(1.2), f=floor(-1.2), g=ceiling(2), h=round(5,2) | table a b c d e f g h
+| makeresults | eval a=abs(-3), b=sqrt(2), c=pow(2,10), d=exp(1), e=ln(10), f=log(100), g=log(8,2), h=pi(), i=exact(3.14*2), j=sigfig(1.00*1111) | table a b c d e f g h i j
+| makeresults | eval a=sin(1), b=cos(1), c=tan(1), d=asin(0.5), e=acos(0.5), f=atan(1), g=atan2(1,2), h=hypot(3,4), i=sinh(1), j=tanh(1) | table a b c d e f g h i j
+| makeresults | eval a=max(1,5,3), b=min(1,5,3), c=max("a","b"), d=max(1,"a"), e=min(1,"a"), f=sum(1,2,3), g=avg(1,2) | table a b c d e f g
+| makeresults | eval a=bit_and(6,3), b=bit_or(6,3), c=bit_xor(6,3), d=bit_shift_left(1,4), e=bit_shift_right(16,2), f=bit_not(1) | table a b c d e f
+| makeresults | eval a=random()>=0, b=if(random()<2147483648,"ok","ko") | table b
+# --- eval : texte
+| makeresults | eval a=len("abc"), b=lower("ABC"), c=upper("é a"), d=substr("abcdef",2,3), e=substr("abcdef",-2), f=substr("abc",2), g=len("é") | table a b c d e f g
+| makeresults | eval a=trim("  x "), b=ltrim("xxabc","x"), c=rtrim("abc  "), d=trim("--a--","-"), e=replace("a1b2","\d","#"), f=replace("ab-cd","(\w+)-(\w+)","\2-\1") | table a b c d e f
+| makeresults | eval a=tostring(1234567.891,"commas"), b=tostring(3661,"duration"), c=tostring(255,"hex"), d=tostring(true()), e=tostring(1=2), f=tostring(90061,"duration"), g=tostring(1234,"commas") | table a b c d e f g
+| makeresults | eval a=tonumber("12"), b=tonumber("ff",16), c=tonumber("abc"), d=tonumber("101",2), e=tonumber(" 5 "), f=tonumber("1.50") | table a b c d e f
+| makeresults | eval a=urldecode("a%20b%2Fc"), b=spath("{\"a\":{\"b\":5}}","a.b"), c=md5("abc"), d=sha1("abc"), e=sha256("abc") | table a b c d e
+| makeresults | eval a=sha512("abc") | table a
+| makeresults | eval a=printf("%05d|%.2f|%s|%-5s|%x",42,3.14159,"z","ab",255), b=printf("%5.1f%%",12.345), c=printf("%+d",5), d=printf("%e",12345.678) | table a b c d
+| makeresults | eval a=like("abc","a%"), b=if(like("abc","a_c"),1,0), c=if(like("abc","b%"),1,0), d=if(match("abc123","\d+"),"oui","non"), e=if("abc"="ABC",1,0) | table a b c d e
+| makeresults | eval a=if(cidrmatch("10.0.0.0/8","10.1.2.3"),1,0), b=if(cidrmatch("192.168.1.0/24","192.168.2.1"),1,0), c=if(searchmatch("x"),1,0) | table a b c
+# --- eval : conditions, nuls
+| makeresults | eval a=if(1=1,"v","f"), b=case(1=2,"a",2=2,"b"), c=case(1=2,"a"), d=coalesce(null(),"z"), e=nullif("a","a"), f=nullif("a","b"), g=validate(1=2,"err",1=1,"pas") | table a b c d e f g
+| makeresults | eval a=if(isnull(zz),1,0), b=if(isnotnull(_time),1,0), c=if(isnum(5),1,0), d=if(isnum("5"),1,0), e=if(isstr("5"),1,0), f=if(isint(5.5),1,0), g=if(isbool(1=1),1,0) | table a b c d e f g
+| makeresults | eval a=typeof(1), b=typeof("x"), c=typeof(1=1), d=typeof(null()), e=typeof(zz), f=typeof("12"), g=typeof(mvappend("a","b")) | table a b c d e f g
+| makeresults | eval a=if(1<2 AND 2<3,1,0), b=if(NOT 1=1,1,0), c=if(1=1 OR 1=2 AND 1=3,1,0), d=if(1=1 XOR 1=1,1,0), e=if(1!=2,1,0), f=if(1==1,1,0), g=if("10"<"9",1,0), h=if(10<9,1,0), i=if("a"<"b",1,0) | table a b c d e f g h i
+| makeresults | eval a=if(5 IN (1,5),1,0), b=if(in("x","a","x"),1,0), c=if("a" IN ("b"),1,0) | table a b c
+| makeresults | eval a=if(zz=1,1,0), b=if(zz!=1,1,0), c=zz+1, d="a".zz, e=if(isnull(zz+1),1,0), f=len(zz) | table a b c d e f
+| makeresults | eval 'mon champ'=5, x='mon champ'+1 | table "mon champ" x
+| makeresults | eval a="5", b=if(a=5,1,0), c=if(a="5.0",1,0), d=if(a>10,1,0), e=a*2 | table a b c d e
+# --- eval : multivalues
+| makeresults | eval m=split("c,a,b,a",","), n=mvcount(m), i=mvindex(m,0), j=mvindex(m,-1), k=mvindex(m,1,2), s=mvsort(m), d=mvdedup(m) | table m n i j k s d
+| makeresults | eval m=split("c,a,b",","), j=mvjoin(m,"-"), f=mvfilter(match(m,"[ab]")), x=mvfind(m,"^a"), a=mvappend(m,"z"), z=mvzip(m,split("1,2,3",",")), y=mvzip(m,split("1,2,3",","),":") | table j f x a z y
+| makeresults | eval r=mvrange(1,5), s=mvrange(1,10,3), t=mvcount(null()), u=mvcount("a"), v=mvindex(split("a,b",","),5), w=mvmap(split("1,2,3",","),1) | table r s t u v w
+| makeresults | eval x=split("1,2,3",","), w=mvmap(x,x*10), j=mv_to_json_array(x) | table w j
+| makeresults | eval m=split("a,b",","), a=if(m="b",1,0), b=len(m), c=upper(m), d=m."x" | table a b c d
+# --- eval : temps
+| makeresults | eval t=1797761234, a=strftime(t,"%Y-%m-%d %H:%M:%S"), b=strftime(t,"%d/%b/%y %I:%M %p"), c=strftime(t,"%A %B %j %U %w"), d=strftime(t,"%s"), e=strftime(t,"%F %T"), f=strftime(t,"%z %Z") | table a b c d e f
+| makeresults | eval t=1797761234.5678, a=strftime(t,"%H:%M:%S.%3N"), b=strftime(t,"%H:%M:%S.%6N"), c=strftime(t,"%N"), d=strftime(t,"%Q"), e=strftime(t,"%e|%k|%l"), f=strftime(t,"%c"), g=strftime(t,"%x %X"), h=strftime(t,"%G-W%V-%u") | table a b c d e f g h
+| makeresults | eval a=strptime("2026-12-20 10:00:00","%Y-%m-%d %H:%M:%S"), b=strptime("20/12/2026","%d/%m/%Y"), c=strptime("2026-12-20T10:00:00.250Z","%Y-%m-%dT%H:%M:%S.%3N%Z"), d=strptime("x","%Y"), e=strptime("20 Dec 2026 5:06 PM","%d %b %Y %I:%M %p") | table a b c d e
+| makeresults | eval t=1797761234, a=relative_time(t,"-1d@d"), b=relative_time(t,"@h"), c=relative_time(t,"+1mon"), d=relative_time(t,"@w1"), e=relative_time(t,"-7d@w0"), f=relative_time(t,"@mon+2h"), g=relative_time(t,"@q"), h=relative_time(t,"-1y@y"), i=relative_time(t,"-90m") | table a b c d e f g h i
+| makeresults | eval a=if(now()=time() OR abs(now()-time())<5,1,0), b=if(_time=now() OR abs(_time-now())<5,1,0) | table a b
+# --- eval et where sur les donnees
+index=splcompat sourcetype=compat:kv | eval classe=case(duration<25,"court",duration<75,"moyen",true(),"long") | stats count by classe
+index=splcompat sourcetype=compat:kv | where status=500 AND like(user,"a%") | stats count
+index=splcompat sourcetype=compat:kv | where status="500" | stats count
+index=splcompat | where isnull(status) | stats count
+index=splcompat sourcetype=compat:kv | where duration>status/10 | stats count
+index=splcompat sourcetype=compat:kv | where user="alice" OR user="bob" | stats dc(user)
+index=splcompat sourcetype=compat:kv | where in(user,"alice","dave") | stats count by user
+index=splcompat sourcetype=compat:json | eval s=if(ok="true",1,0) | stats sum(s)
+index=splcompat sourcetype=compat:json | where 'user.id'>3 | stats count by user.id
+index=splcompat sourcetype=compat:kv | eval h=strftime(_time,"%H") | stats count by h | head 3
+index=splcompat sourcetype=compat:kv | stats count by date_hour | head 3
+index=splcompat | eval jour=strftime(_time,"%F") | stats count by jour
+index=splcompat sourcetype=compat:kv | eval d=duration." s" | head 2 | table d
+index=splcompat sourcetype=compat:kv | stats avg(duration) as a | eval a=round(a,2)
+index=splcompat sourcetype=compat:kv | eval x=status+0 | stats sum(x) avg(x)
+# --- erreurs
+index=splcompat | frobnicate
+index=splcompat | stats foo(x)
+index=splcompat | eval x=
+index=splcompat | eval x=nofunc(1)
+index=splcompat | where (a=1
+index=splcompat | head abc
+# --- sondes : typage
+| makeresults | eval a="10", b="9" | eval c=if(a<b,1,0), t=typeof(a), u=a+b, v=a.b, w=isnum(a) | table c t u v
+| makeresults | eval a="10", b="9" | eval c=if(a<b,1,0), t=typeof(a), u=a+b, v=a.b, n=if(isnum(a),1,0), s=if(isstr(a),1,0) | table c t u v n s
+| makeresults | eval a=10 | eval s=if(isstr(a),1,0), t=typeof(a), c=if(a="10",1,0), d=if(a="10.0",1,0), l=len(a) | table s t c d l
+| makeresults | eval a="1.50" | eval b=a+0, c=a, d=a*2, e=max(a,1), f=round(a) | table b c d e f
+| makeresults | eval a=1.50, b=a+1, c=a*1.10, d=2.0*3, e=1.25+1.75, f=10.00/4, g=3.0-1 | table a b c d e f g
+| makeresults | eval a=0.1+0.2, b=1000000*1000000, c=123456789012345678, d=1/0, e=3.10 | table a b c d e
+| makeresults | eval a="3"+"4", b=5 . "", c=1.0 . "x", d=1/3 . "" | table a b c d
+| makeresults | eval f="x" | eval a=f+1, b=f*2, c=f."1", d=-f, e=if(f>1,1,0), g=if(f=1,1,0) | table a b c d e g
+| makeresults | eval a=tonumber("12"), b=tonumber("ff",16) | table a b
+| makeresults | eval a=tonumber("abc") | table a
+| makeresults | eval x="abc", y=" 5 ", z="1.50" | eval a=tonumber(x), b=tonumber(y), c=tonumber(z), d=tonumber("101",2) | table a b c d
+| makeresults | eval x="0x1F" | eval a=tonumber(x), b=tonumber(x,16), c=x+1 | table a b c
+| makeresults | eval a=if(like("abc","a_c"),1,0), b=if(like("abc","b%"),1,0), c=if("abc"="ABC",1,0), d=if("abc"=="abc",1,0) | table a b c d
+| makeresults | eval m=split("a,b",",") | eval a=if(m="b",1,0), b=if(m!="b",1,0), c=if(isnull(m),1,0), d=mvcount(zz), e=mvindex(m,5), f=mvindex(m,-3) | table a b c d e f
+| makeresults | eval r=mvrange(1,5), s=mvrange(1,10,3), t=mvrange(0,3600,"15m"), u=mvcount("a") | table r s t u
+| makeresults | eval m=mvappend("b",null(),"a"), n=mvappend("x"), o=mvjoin(m,", "), p=split("abc",""), q=split("a,,b",",") | table m n o p q
+| makeresults | eval a=split("3,10,2",","), b=mvsort(a), c=max(a), d=tostring(a), e=a+1 | table b c d e
+| makeresults | eval j="{\"a\":1,\"b\":\"t\",\"c\":[1,{\"d\":2}],\"e\":null,\"f\":true}" | eval v=json_extract(j,"b"), k=json_keys(j), c=json_extract(j,"c{}.d"), a=json_extract(j,"c"), w=if(json_valid(j),1,0), e=json_extract(j,"e"), f=json_extract(j,"f"), g=json_extract(j,"c{0}") | table v k c a w e f g
+| makeresults | eval o=json_object("a",1,"b","x"), a=json_array(1,"b",null()), s=json_set("{\"a\":1}","b",2), d=json_append("{\"a\":[1]}","a",2) | table o a s d
+| makeresults | eval a=case(1=2,"a",true(),"d"), b=if(null(),1,0), c=coalesce(zz,"",3) | table a b c
+| makeresults | eval a=commands(1) | table a
+| makeresults | eval a=if(true(),1,0), b=if(match(zz,"a"),1,0), c=if(NOT zz=1,1,0), d=if(1=1 AND zz=1,1,0), e=if(1=1 OR zz=1,1,0) | table a b c d e
+| makeresults | eval a=5 % 3, b=-5 % 3, c=5.5 % 2, d=7 / 2, e=2 - -1, f=(1+2)*3 - 4/2, g=1+2 . "x" | table a b c d e f g
+| makeresults | eval a=substr("abc",0,2), b=substr("abc",4), c=substr("abcdef",-3,2), d=replace("aaa","a","b"), e=replace("abc","(b)","[\1]"), f=lower(5) | table a b c d e f
+| makeresults | eval a=tostring(1.5), b=tostring(12.3456,"commas"), c=tostring(0.5,"duration"), d=tostring(-1234.5,"commas"), e=tostring("x"), f=tostring(86400,"duration"), g=tostring(100,"commas") | table a b c d e f g
+| makeresults | eval a=round(1.005,2), b=round(1234567.891,1), c=round(0.5), d=round(1.5), e=round("3.7"), f=round(10/3,4) | table a b c d e f
+| makeresults | eval a=round(1.005,2), b=round(0.5), c=round(10/3,4), d=round(-0.4), e=round(1e15/7,3) | table a b c d e
+| makeresults | eval a=sigfig(3.14159*2.0), b=exact(1/3), c=exact(8.250*0.2), d=sigfig(8.250*0.2) | table a b c d
+| makeresults | eval a=strftime(1797761234,"%Y%m%d"), b=strftime("x","%Y"), c=strftime(1797761234,"%Ez %y %C %n%t%%|%P|%h|%D|%R|%r|%s"), d=strftime(1797761234,"%q") | table a b c d
+| makeresults | eval a=strptime("10:30","%H:%M")>0 | table a
+| makeresults | eval a=strptime("2026-12-20T10:00:00+0200","%Y-%m-%dT%H:%M:%S%z"), b=strptime("2026-12-20 10:00:00 foo","%Y-%m-%d %H:%M:%S"), c=strptime("1797761234","%s"), d=strptime("Dec 20 2026","%b %d %Y"), e=strptime("2026-12-20T10:00:00.250+02:00","%Y-%m-%dT%H:%M:%S.%Q%:z") | table a b c d e
+| makeresults | eval t=1797761234, a=relative_time(t,"+1d"), b=relative_time(t,"-1h@h+5m"), c=relative_time(t,"@w"), d=relative_time(t,"-1w"), e=relative_time(t,"@y"), f=relative_time(t,"-2q@q"), g=relative_time(t,"now"), h=relative_time(t,"@s"), i=relative_time(t,"-1month@month") | table a b c d e f g h i
+| makeresults | eval a=isnull(1) | table a
+| makeresults | eval a=1, a=a+1, b=a | table a b
+| makeresults | eval z=1, a=2, _i=3, B=4
+| makeresults | eval z=1, a=2 | fields - _time
+| makeresults | eval a=searchmatch("x y") | table a
+| makeresults | eval _raw="x y", a=if(searchmatch("x"),1,0), b=if(searchmatch("z"),1,0) | table a b
+| makeresults | eval a=1 | where a=1 AND zz=2
+| makeresults | eval a=1 | where a="1" | table a
+| makeresults | eval x="b" | where x>"a" | table x
+| makeresults | eval x="a*c" | where x="a*" | table x
+| makeresults | eval x="abc" | search x=a* | table x
+| makeresults | eval x="abc", y=5 | search x=ABC y>=5 y<10 | table x y
+| makeresults | eval x="abc" | search x!=zzz AND NOT y=1 | table x
+| makeresults | eval x="a b" | search x="a b" | table x
+| makeresults | eval x="10.1.2.3" | search x="10.0.0.0/8" | table x
+| makeresults | eval x="" | eval n=if(isnull(x),1,0), l=len(x) | table n l
+| makeresults | eval a=max(1,"5",3), b=min("b",2), c=sum(1,"2"), d=avg(1,2,4) | table a b c d
+| makeresults | eval a=1 | eval b=if(a==1 && a!=2,1,0) | table b
+| makeresults | eval "un nom"=5 | eval y='un nom'*2 | table "un nom" y
+| makeresults | eval a.b=5 | eval y='a.b'+1 | table a.b y
+| makeresults | eval x=5 | eval {x}=1, "p_{x}"=2 | table 5 p_5
+# --- sondes : agregats
+| makeresults count=10 | streamstats count as n | stats median(n) p90(n) p25(n) exactperc90(n) exactperc25(n) upperperc90(n) avg(n) stdev(n) list(n) values(n)
+| makeresults count=5 | streamstats count as n | eval n=n*1.5 | stats sum(n) avg(n) min(n) max(n) range(n) median(n) p75(n) values(n)
+| makeresults count=3 | streamstats count as n | eval v=case(n=1,"b",n=2,"a",n=3,"10") | stats min(v) max(v) values(v) mode(v) sum(v) avg(v) count(v) list(v)
+| makeresults count=4 | streamstats count as n | eval v=case(n=1,"10",n=2,"9",n=3,"100",n=4,"b") | stats count by v
+| makeresults count=4 | streamstats count as n | eval v=case(n=1,"10",n=2,"9",n=3,"100",n=4,"b") | sort v | table v
+| makeresults count=4 | streamstats count as n | eval v=case(n=1,"10",n=2,"9",n=3,"100",n=4,"b") | sort - v | table v
+| makeresults count=4 | streamstats count as n | eval v=case(n=1,"B",n=2,"a",n=3,"C",n=4,"é") | sort v | table v
+| makeresults count=4 | streamstats count as n | eval v=if(n%2=0,n,null()) | sort v | table n v
+| makeresults count=4 | streamstats count as n | eval v=if(n%2=0,n,null()) | sort - v | table n v
+| makeresults count=4 | streamstats count as n | eval ip="10.0.0.".(12-n) | sort ip(ip) | table ip
+| makeresults count=1 | eval x=1 | stats stdev(x) var(x) range(x) stdevp(x)
+| makeresults count=4 | streamstats count as n | stats sum(n) as s by n | stats sum(s) count
+| makeresults count=3 | streamstats count as n | stats count as "a b", sum(n) as c.d
+| makeresults count=3 | streamstats count as n | stats perc99.5(n) perc(n)
+| makeresults count=6 | streamstats count as n | eval g=n%2, h=if(n<4,"x",null()) | stats count by g h
+| makeresults count=6 | streamstats count as n | eval h=if(n<4,"x",null()) | stats count by h
+| makeresults count=6 | streamstats count as n | eval h=if(n<4,"x",null()) | stats fillnull_value=NC count by h
+| makeresults count=6 | streamstats count as n | eval g=n%2, m=split("a,b",",") | stats count sum(n) by g m
+| makeresults count=3 | streamstats count as n | eventstats max(n) as mx | table n mx
+| makeresults count=3 | streamstats count as n sum(n) as t | table n t
+| makeresults count=5 | streamstats count as n | streamstats window=3 min(n) as mi max(n) as ma list(n) as l | table n mi ma l
+| makeresults count=5 | streamstats count as n | streamstats reset_after="(c=2)" count as c | table n c
+| makeresults count=5 | streamstats count as n | eval g=n%2 | streamstats window=2 global=f sum(n) as s by g | table n g s
+| makeresults count=5 | streamstats count as n | eval g=n%2 | streamstats window=2 global=t sum(n) as s by g | table n g s
+| makeresults count=5 | streamstats count as n | eval g=n%2 | eventstats sum(n) count by g
+| makeresults count=3 | streamstats count as n | stats first(n) last(n) earliest(n) latest(n)
+| makeresults count=12 | streamstats count as n | chart count over n
+| makeresults count=12 | streamstats count as n | eval s="s".n | chart count over n by s | fields - n | head 2
+| makeresults count=12 | streamstats count as n | eval s="s".n, x="k" | chart sum(n) over x by s
+| makeresults count=12 | streamstats count as n | eval s="s".n, x="k" | chart limit=3 sum(n) over x by s
+| makeresults count=12 | streamstats count as n | eval s="s".n, x="k" | chart limit=bottom3 sum(n) over x by s
+| makeresults count=12 | streamstats count as n | eval s=if(n<4,null(),"s".n), x="k" | chart limit=2 sum(n) over x by s
+| makeresults count=12 | streamstats count as n | eval s="s".n, x="k" | chart limit=0 sum(n) over x by s
+| makeresults count=6 | streamstats count as n | eval s=if(n<4,"a","b"), x=n%2 | chart avg(n) max(n) by x s
+| makeresults count=6 | streamstats count as n | eval s=if(n<4,"a","b"), x=n%2 | chart sep="-" format="$VAL$-$AGG$" avg(n) max(n) by x s
+| makeresults count=6 | streamstats count as n | eval s=if(n<4,"a","b"), x=if(n=2,"q","r") | chart max(n) by x s
+| makeresults count=8 | streamstats count as n | bin n span=3 | stats count by n
+| makeresults count=8 | streamstats count as n | bin n span=3 start=1 | stats count by n
+| makeresults count=8 | streamstats count as n | bin n | stats count by n
+| makeresults count=8 | streamstats count as n | eval n=n*0.3 | bin n span=0.5 | stats count by n
+| makeresults count=8 | streamstats count as n | eval n=n-4 | bin n span=3 | stats count by n
+| makeresults count=200 | streamstats count as n | bin n | stats count by n | head 3
+| makeresults count=4 | streamstats count as n | top n
+| makeresults count=4 | streamstats count as n | rare n
+| makeresults count=4 | streamstats count as n | eval h=if(n<3,"x",null()) | top h
+| makeresults count=12 | streamstats count as n | top n | stats count
+| makeresults count=4 | streamstats count as n | addtotals row=f col=t labelfield=l
+| makeresults count=3 | streamstats count as n | eval v=n*1.5, t="x" | addtotals
+| makeresults count=3 | streamstats count as n | eval v=n*1.5 | table n v | addcoltotals
+| makeresults count=7 | streamstats count as n | table n | transpose
+| makeresults count=7 | streamstats count as n | table n | transpose 3
+| makeresults count=3 | streamstats count as n | eval k="k".n, z=n*n | table k n z | transpose header_field=k
+| makeresults count=3 | streamstats count as n | eval k="k".n, z=n*n | table k n z | untable k f v
+| makeresults count=4 | streamstats count as n | eval k=n%2, y="y".n | xyseries k y n
+| makeresults count=4 | streamstats count as n | eval k=n%2, y="y".n, m=n*2 | xyseries k y n m
+| makeresults count=3 | streamstats count as n | eval v=if(n=2,null(),n) | fillnull value=0 v zz | table n v zz
+| makeresults count=3 | streamstats count as n | eval v=if(n=2,null(),n) | filldown | table n v
+| makeresults count=5 | streamstats count as n | head 3 | tail 2 | table n
+| makeresults count=5 | streamstats count as n | head limit=2 | table n
+| makeresults count=5 | streamstats count as n | head n<3 null=f | table n
+| makeresults count=5 | streamstats count as n | head n<3 keeplast=t | table n
+| makeresults count=5 | streamstats count as n | dedup 1 n | stats count
+| makeresults count=5 | streamstats count as n | eval g=n%2 | mvcombine n | table g n
+| makeresults count=4 | streamstats count as n | eval g=n%2 | table g n | mvcombine delim=";" n
+| makeresults count=4 | streamstats count as n | eval g=n%2 | table g n | mvcombine delim=";" n | nomv n
+| makeresults count=2 | streamstats count as n | table n | format "[" "(" "," ")" "|" "]"
+| makeresults count=2 | streamstats count as n | eval m=split("a,b",",") | table n m | format
+| makeresults count=0 | format
+| makeresults count=2 | streamstats count as n | eval search="s".n | table search | format
+| makeresults count=2 | streamstats count as n | eval query="q".n | table query | format
+| makeresults count=3 | streamstats count as n | table n | return 2 n
+| makeresults count=3 | streamstats count as n | eval m=n*2 | return 2 a=n $m
+| makeresults count=3 | streamstats count as n | table n | append [| makeresults count=2 | streamstats count as p | table p]
+| makeresults count=3 | streamstats count as n | table n | appendcols [| makeresults count=4 | streamstats count as p | table p]
+| makeresults count=3 | streamstats count as n | table n | appendcols override=t [| makeresults count=2 | streamstats count as n | eval n=n*10 | table n]
+| makeresults count=3 | streamstats count as n | table n | join n [| makeresults count=2 | streamstats count as n | eval p=n*10 | table n p]
+| makeresults count=3 | streamstats count as n | table n | join type=outer n [| makeresults count=2 | streamstats count as n | eval p=n*10 | table n p]
+| makeresults count=2 | streamstats count as n | table n | join max=0 [| makeresults count=2 | streamstats count as p | table p]
+| makeresults count=3 | streamstats count as n | eval k=1 | table n k | join max=0 k [| makeresults count=2 | streamstats count as p | eval k=1 | table k p]
+| makeresults count=3 | streamstats count as n | eval k=1 | table n k | selfjoin k
+| makeresults | eval a="x=1, y=\"b c\", z=3" | extract | table x y z
+| makeresults | eval _raw="x=1, y=\"b c\"; z=a.b.c,w=k/v?q=2&r=3" | extract | table x y z w q r
+| makeresults | eval _raw="{\"a\":{\"b\":1.50},\"l\":[{\"c\":1},{\"c\":2}],\"n\":null,\"t\":true,\"e\":\"\",\"v\":[]}" | spath | fields - _raw _time
+| makeresults | eval _raw="<a><b>1</b><c d=\"2\"/></a>" | spath | fields - _raw _time
+| makeresults | eval x="k1=v1&k2=v2" | rex field=x max_match=0 "(?<k>\w+)=(?<v>\w+)" | table k v
+| makeresults | eval x="abc" | rex field=x "(?<y>z)?(?<w>b)" | table y w
+| makeresults | eval x="abc" | rex field=x "(?P<y>b)" offset_field=o | table y o
+| makeresults | eval x="aXbX" | rex field=x mode=sed "s/X/-/" | table x
+| makeresults | eval x="aXbX" | rex field=x mode=sed "s/(\w)X/\1\1/g" | table x
+| makeresults | eval x="a|b" | makemv delim="|" allowempty=t x | mvexpand x | table x
+| makeresults | eval a=1 | rename a as b, _time as t | fields b
+| makeresults | eval a=1, b=2 | rename a as b | table a b
+| makeresults | eval a_1=1, a_2=2 | rename a_* as *_a | table 1_a 2_a
+| makeresults | eval a=3 | convert ctime(a) as b timeformat="%Y" | table a b
+| makeresults | eval a="1.5K", b="10%", c="5 kb" | convert num(a) auto(b) memk(c) | table a b c
+| makeresults | eval a=5 | fieldformat a="v".a | eval b=a+1 | table a b
+| makeresults | eval a=5 | foreach a [eval b=<<FIELD>>*2] | table a b
+| makeresults | eval x_a=1, x_b=2 | foreach x_* [eval t_<<MATCHSTR>>=<<FIELD>>+1] | table t_a t_b
+| makeresults | eval x_a=1, x_b=2 | eval t=0 | foreach x_* [eval t=t+'<<FIELD>>'] | table t
+| makeresults | eval m=split("1,2,3",","), t=0 | foreach mode=multivalue m [eval t=t+<<ITEM>>] | table t
+| makeresults | eval a=5, b=9 | rangemap field=a green=1-5 red=6-10 | table range
+| makeresults count=5 | streamstats count as n | outlier n | table n
+| makeresults count=5 | streamstats count as n | eval x=n*n | correlate
+| makeresults count=5 | streamstats count as n | eval g=n%2 | sistats count by g | stats count by g
+| makeresults count=5 | streamstats count as n | eval g=n%2 | sort g -n | table g n
+| makeresults count=5 | streamstats count as n | sort 3 - n | table n
+| makeresults count=5 | streamstats count as n | sort limit=2 n desc | table n
+| makeresults count=3 | streamstats count as n | eval _time=1797724800+n*3600 | table _time n
+| makeresults count=3 | streamstats count as n | eval _time=1797724800+n*3600 | timechart span=1h sum(n)
+| makeresults count=3 | streamstats count as n | eval _time=1797724800+n*3600 | timechart span=1h per_hour(n) per_second(n)
+| makeresults count=3 | streamstats count as n | eval _time=1797724800+n*3600 | timechart span=30m sum(n) as s | fillnull | stats sum(s) count
+| makeresults count=3 | streamstats count as n | eval _time=1797724800+n*3600.5 | bin _time span=1h | table _time
+| makeresults count=3 | streamstats count as n | eval _time=1797724800+n*3600, t2=_time | bin t2 span=1h as h | eval k=_time+0 | table t2 h k
+| makeresults | eval _time=1797761234 | bin _time span=1d | eval k=_time | table k
+| makeresults | eval _time=1797761234 | bin _time span=1w | eval k=_time | table k
+| makeresults | eval _time=1797761234 | bin _time span=1mon | eval k=_time | table k
+| makeresults | eval _time=1797761234 | bin _time span=15m | eval k=_time | table k
+index=splcompat sourcetype=compat:kv | timechart span=6h count by user limit=2
+index=splcompat sourcetype=compat:kv | timechart span=6h eval(sum(duration)/count) as r
+index=splcompat sourcetype=compat:kv | timechart span=6h partial=f count
+index=splcompat sourcetype=compat:kv | timechart span=6h count(eval(status=200)) as ok, dc(user)
+index=splcompat sourcetype=compat:kv | timechart span=6h values(user)
+index=splcompat sourcetype=compat:kv | timechart span=6h count by user where max in top2
+index=splcompat sourcetype=compat:kv | timechart span=6h count by user | addtotals
+index=splcompat sourcetype=compat:kv | timechart span=6h count | timewrap 12h
+index=splcompat sourcetype=compat:kv | bin _time span=6h | chart count over _time by level
+index=splcompat sourcetype=compat:kv | bin _time span=6h | stats count by _time level | head 3
+index=splcompat sourcetype=compat:kv | head 3 | fields user
+index=splcompat sourcetype=compat:kv | head 2 | fields user, status | fields - _*
+index=splcompat sourcetype=compat:kv | head 2 | stats count by _raw
+index=splcompat sourcetype=compat:kv | stats count(eval(status>=400)) AS ko, count AS n BY user | eval taux=round(100*ko/n,1)."%" | sort - ko | table user taux
+index=splcompat sourcetype=compat:kv | stats values(*) as * by host
+index=splcompat sourcetype=compat:kv | stats latest(_time) as t latest(user) as u by host | eval t=strftime(t,"%H:%M")
+index=splcompat sourcetype=compat:kv | stats count by host, user | stats sum(count) as total list(user) as users by host
+index=splcompat sourcetype=compat:kv | top user | fields - percent
+index=splcompat sourcetype=compat:kv | cluster t=0.5 showcount=t | table cluster_count | sort 0 cluster_count
+index=splcompat sourcetype=compat:kv | localize maxspan=1h | stats count
+index=splcompat sourcetype=compat:kv | anomalydetection duration | stats count
+index=splcompat sourcetype=compat:kv | sort 0 _time | head 4 | tags | table user
+index=splcompat sourcetype=compat:kv | head 2 | addinfo | table info_min_time info_max_time
+index=splcompat sourcetype=compat:kv | head 1 | iconify user | table user
+index=splcompat sourcetype=compat:kv | stats count by user | eval m=mvappend(user,"z") | stats count by m | sort - count m
+index=splcompat sourcetype=compat:kv user=alice OR user=bob level=error | stats count by user level
+index=splcompat sourcetype=compat:kv user!=alice level=error | stats count by user
+index=splcompat sourcetype=compat:kv TERM(alice) | stats count
+index=splcompat sourcetype=compat:kv CASE(ALICE) | stats count
+index=splcompat sourcetype=compat:kv "user=alice" | stats count
+index=splcompat sourcetype=compat:kv ali | stats count
+index=splcompat sourcetype=compat:kv *lic* | stats count
+index=splcompat sourcetype=compat:kv path="/shop/*" path!=*cart | stats count by path
+index=splcompat sourcetype=compat:kv duration>=50 duration<60 | stats count
+index=splcompat sourcetype=compat:kv | search duration>=50 AND duration<60 | stats count
+index=splcompat sourcetype=compat:kv user IN (alice, "bob") NOT status IN (200) | stats count
+index=splcompat | stats count by index, sourcetype, source
+index=splcompat error NOT compat | stats count
+index=splcompat sourcetype=compat:* web-01 | stats count
+index=splcompat (level=error OR level=ERROR) | stats count by sourcetype
+index=splcompat level=error | stats count by sourcetype level
+index=splcompat sourcetype="compat:kv" | where match(user,"^(a|b)") | stats count
+index=splcompat sourcetype=compat:json | stats sum(ms) as s by user.name | rename user.name as u
+index=splcompat sourcetype=compat:json | stats avg(ms) by "user.name"
+index=splcompat sourcetype=compat:json | rename user.name as u | stats count by u
+index=splcompat sourcetype=compat:json | eval t='tags{}' | stats count by t
+index=splcompat sourcetype=compat:json | eval n=mvcount('tags{}'), f=mvindex('tags{}',1) | stats count by n f
+index=splcompat sourcetype=compat:json tags{}=z ok=true | stats count
+`comment("rien")` index=splcompat | stats count
+index=splcompat ```un commentaire``` | stats count
+# --- sondes : chiffres significatifs
+| makeresults | eval a=1.25+1.5, b=1.25*1.5, c=3.14159*2.0, d=1.5+1, e=100.0/3, f=1.0/3, g=0.50*4, h=12.0*12.0, i=10.0-9.99 | table a b c d e f g h i
+| makeresults | eval a=1.5 | eval b=a*a, c=a+0.25, d=a/7, e=a%1, f=-a, g=a*1000, h=0.001*a, i=pow(a,2), j=a+a | table b c d e f g h i j
+| makeresults count=2 | streamstats count as n | eval v=1.5, w="2.50" | stats sum(v) avg(v) sum(w) avg(w) max(w) stdev(w) range(w) sum(n) avg(n)
+| makeresults | eval a=ceil(1.50), b=floor(2.50), c=abs(-1.50), d=min(1.50,2), e=max(1.50,2), f=sqrt(4.0), g=round(2), h=round(2.345), i=1.10 | table a b c d e f g h i
+| makeresults | eval a=1/3*3, b=2/3, c=1000000/3, d=0.1*3, e=1e3+0.5, f=1e-3, g=.5, h=5. | table a b c d e f g h
+| makeresults | eval a=if(1.0=1,1,0), b=if("1.0"=1,1,0), c=if("a">1,1,0), d=if(1<"a",1,0) | table a b c d
+| makeresults | eval a="5", b="10" | where a<b | table a b
+| makeresults | eval a="5" | where a<"10" | table a
+| makeresults | eval a="x" | eval b=if(a>5,1,0), c=if(a<5,1,0), d=if(a!=5,1,0) | table b c d
+| makeresults count=4 | streamstats count as n | eval s=if(n<3,null(),"s".n), x="k", y=if(n=4,null(),"q") | chart count over x by y usenull=t nullstr=VIDE
+| makeresults count=4 | streamstats count as n | eval x=if(n=4,null(),"q") | chart count over x
+| makeresults count=4 | streamstats count as n | eval x=split("a,b",",") | chart count over x
+
+# --- Second lot : ecrit avant de voir comment le moteur s'en sort ---
+index=splcompat sourcetype=compat:kv | stats min(_time) max(_time) range(_time) by user
+| makeresults count=2 | streamstats count as n | eval v=if(n=1,"10","2.5") | stats min(v) max(v) first(v) sum(v) avg(v)
+| makeresults | eval a=5 % -3, b=-5 % -3, c=-5.5 % 2, d=0 % 3, e=3 % 0 | table a b c d e
+index=splcompat sourcetype=compat:kv | transaction user endswith="action=buy" | stats count sum(eventcount) max(eventcount)
+index=splcompat sourcetype=compat:kv | transaction user startswith="action=login" | stats count sum(eventcount) max(eventcount)
+index=splcompat sourcetype=compat:kv | transaction user maxpause=30m | stats count sum(eventcount) max(duration)
+index=splcompat sourcetype=compat:kv | transaction user host maxevents=3 | stats count by eventcount
+index=splcompat sourcetype=compat:kv | transaction user maxspan=3h startswith=eval(status=200) endswith=eval(status=500) | table user duration eventcount
+index=splcompat sourcetype=compat:kv | transaction user maxspan=3h keepevicted=t startswith="login" endswith="logout" | stats count by closed_txn
+index=splcompat sourcetype=compat:kv user=bob | transaction user mvlist=t maxevents=3 | table status action duration
+index=splcompat sourcetype=compat:kv user=bob | transaction user maxevents=3 | table status action closed_txn
+index=splcompat sourcetype=compat:kv | head 10 | transaction maxpause=20m | table user eventcount
+index=splcompat error OR warn | stats count by sourcetype
+index=splcompat (status=200 OR status=404) user=c* | timechart span=4h count by status
+index=splcompat sourcetype=compat:kv | stats count, avg(duration) as moyenne, max(duration) as max by path | sort - moyenne | eval moyenne=round(moyenne, 1) | head 2
+index=splcompat sourcetype=compat:kv | eval lent=if(duration > 50, "lent", "rapide") | chart count over path by lent
+index=splcompat sourcetype=compat:kv | eval lent=if(duration > 50, "lent", "rapide") | top limit=3 path by lent showperc=false
+index=splcompat sourcetype=compat:kv | stats count(eval(status>=500)) as e count as t by host | eval taux=round(e*100/t, 2) | where taux > 10 | table host taux
+index=splcompat sourcetype=compat:kv | stats sum(duration) as total by user | eventstats sum(total) as tout | eval part=round(100*total/tout,2)."%" | fields - tout | sort - total
+index=splcompat sourcetype=compat:kv | timechart span=3h avg(duration) as moy max(duration) as max | eval ecart=max-moy | fields _time ecart
+index=splcompat sourcetype=compat:kv | timechart span=1h count | streamstats window=3 avg(count) as lisse | table _time count lisse
+index=splcompat sourcetype=compat:kv | timechart span=2h count | stats avg(count) stdev(count) max(count)
+index=splcompat sourcetype=compat:kv | timechart span=4h dc(user) as utilisateurs, sum(eval(if(status=500,1,0))) as erreurs
+index=splcompat sourcetype=compat:kv | timechart span=6h p95(duration) by host
+index=splcompat sourcetype=compat:kv | timechart span=6h sum(duration) by user limit=1 useother=f
+index=splcompat sourcetype=compat:kv | timechart span=6h limit=1 max(duration) by user
+index=splcompat sourcetype=compat:kv | timechart span=6h limit=1 min(duration) by user
+index=splcompat sourcetype=compat:kv | timechart span=6h limit=2 avg(duration) by path
+index=splcompat sourcetype=compat:kv | timechart span=12h count by path where count > 10
+index=splcompat sourcetype=compat:kv | timechart span=6h count(status) as n count(eval(status=200)) as ok by host
+index=splcompat sourcetype=compat:kv | timechart span=6h agg=max limit=2 count by user
+index=splcompat | timechart count by sourcetype span=8h
+index=splcompat | timechart span=1d count by host | untable _time host n
+index=splcompat sourcetype=compat:kv | timechart span=6h count | addcoltotals
+index=splcompat sourcetype=compat:kv | timechart span=6h count | eval jour=strftime(_time,"%H") | fields jour count
+index=splcompat sourcetype=compat:kv | timechart span=6h count | rename count as n
+index=splcompat sourcetype=compat:kv | timechart span=6h count | delta count as d
+index=splcompat sourcetype=compat:kv | timechart span=6h count | transpose
+index=splcompat sourcetype=compat:kv | timechart span=6h values(user) as u | mvexpand u | stats count
+index=splcompat sourcetype=compat:kv | timechart span=5h count
+index=splcompat sourcetype=compat:kv | timechart span=7m count | stats count sum(count)
+index=splcompat sourcetype=compat:kv | timechart span=1w count
+index=splcompat sourcetype=compat:kv | timechart span=1mon count
+index=splcompat sourcetype=compat:kv | timechart bins=24 count
+index=splcompat sourcetype=compat:kv | timechart bins=300 count | stats count
+index=splcompat sourcetype=compat:kv | timechart minspan=1h count | stats count
+index=splcompat sourcetype=compat:kv | chart count over status by user | addtotals col=t labelfield=status
+index=splcompat sourcetype=compat:kv | chart sum(duration) avg(duration) by user
+index=splcompat sourcetype=compat:kv | chart sum(duration) as s by user status
+index=splcompat sourcetype=compat:kv | chart values(level) by user
+index=splcompat sourcetype=compat:kv | chart count by status span=100
+index=splcompat sourcetype=compat:kv | chart count by status bins=3
+index=splcompat sourcetype=compat:kv | chart count over _time span=6h by level
+index=splcompat sourcetype=compat:kv | chart dc(user) max(duration) over host
+index=splcompat sourcetype=compat:kv | chart limit=2 avg(duration) over host by path
+index=splcompat sourcetype=compat:kv | chart limit=top1 useother=t otherstr=reste count over host by path
+index=splcompat sourcetype=compat:kv | chart eval(round(avg(duration),1)) as m by host
+index=splcompat sourcetype=compat:kv | chart count over host by user where count < 10
+index=splcompat sourcetype=compat:kv | eval heure=strftime(_time,"%H") | chart count over heure by level | head 5
+index=splcompat sourcetype=compat:kv | eval heure=tonumber(strftime(_time,"%H")) | stats count by heure | sort - count, heure | head 5
+index=splcompat sourcetype=compat:kv | bin span=1h _time | stats dc(user) as u by _time | where u>2 | stats count
+index=splcompat sourcetype=compat:kv | bin _time span=6h | stats avg(duration) as d by _time, host | eval d=round(d) | xyseries _time host d
+index=splcompat sourcetype=compat:kv | bin _time span=30m aligntime=earliest | stats count by _time | head 2
+index=splcompat sourcetype=compat:kv | bin duration span=12.5 | stats count by duration
+index=splcompat sourcetype=compat:kv | bin duration bins=20 | stats count by duration
+index=splcompat sourcetype=compat:kv | bin duration minspan=5 | stats count by duration
+index=splcompat sourcetype=compat:kv | bin duration start=0 end=1000 | stats count by duration
+index=splcompat sourcetype=compat:json | bin ms | stats count by ms
+index=splcompat sourcetype=compat:json | bin ms span=250 as tranche | chart count by tranche ok
+index=splcompat sourcetype=compat:json | stats count by ok level
+index=splcompat sourcetype=compat:json user.name=alice | stats avg(ms) as m max(ms) by level
+index=splcompat sourcetype=compat:json user.id>=3 ms<500 | stats count
+index=splcompat sourcetype=compat:json note=* | stats count by note
+index=splcompat sourcetype=compat:json NOT note=* | stats count
+index=splcompat sourcetype=compat:json tags{}=x tags{}=z | stats count
+index=splcompat sourcetype=compat:json | stats count by user.name tags{} | sort - count | head 3
+index=splcompat sourcetype=compat:json | mvexpand tags{} | stats count by tags{}
+index=splcompat sourcetype=compat:json | rename tags{} as t | eval n=mvcount(t), j=mvjoin(t,"+") | stats count by n j
+index=splcompat sourcetype=compat:json | eval haut=upper('user.name') | top haut
+index=splcompat sourcetype=compat:json | spath user.name | stats count by user.name
+index=splcompat sourcetype=compat:json | spath output=nom user.name | eval nom=nom."!" | stats count by nom
+index=splcompat sourcetype=compat:json | eval id=spath(_raw,"user.id") | stats sum(id)
+index=splcompat sourcetype=compat:json | eval id=json_extract(_raw,"user.id"), k=json_keys(_raw) | stats count by k | head 3
+index=splcompat sourcetype=compat:json | timechart span=6h avg(ms) by level
+index=splcompat sourcetype=compat:json | stats values(user.name) as noms by ok
+index=splcompat sourcetype=compat:json | eventstats avg(ms) as moy stdev(ms) as ec | where ms > moy + 1.5*ec | stats count
+index=splcompat sourcetype=compat:json | stats sum(ms) as s count by user.name | eval m=s/count | sort -m | fields user.name m
+index=splcompat sourcetype=compat:texte | rex "from (?<ip>[\d.]+) port (?<port>\d+)" | stats count dc(port) by ip | sort - count ip | head 4
+index=splcompat sourcetype=compat:texte | rex "(?<resultat>Accepted|Failed) password" | stats count by resultat host
+index=splcompat sourcetype=compat:texte "Failed password" | rex "for (?<u>\w+)" | top u
+index=splcompat sourcetype=compat:texte failed | stats count
+index=splcompat sourcetype=compat:texte Fail* | stats count
+index=splcompat sourcetype=compat:texte 10.0.1.* | stats count
+index=splcompat sourcetype=compat:texte "10.0.1" | stats count
+index=splcompat sourcetype=compat:texte port NOT accepted | stats count
+index=splcompat sourcetype=compat:texte | eval taille=len(_raw) | stats min(taille) max(taille)
+index=splcompat sourcetype=compat:texte | eval ok=if(searchmatch("Accepted"),"oui","non") | stats count by ok
+index=splcompat sourcetype=compat:texte | rex "port (?<port>\d+)" | where port>5000 AND port<=9000 | stats count
+index=splcompat sourcetype=compat:texte | rex "from (?<ip>\S+)" | where cidrmatch("10.0.2.0/24", ip) | stats count
+index=splcompat sourcetype=compat:texte | rex "from (?<ip>\S+)" | eval reseau=replace(ip,"\.\d+$",".0/24") | stats count by reseau
+index=splcompat sourcetype=compat:texte | rex "from (?<ip>\S+)" | eval p=split(ip,"."), d=mvindex(p,-1) | stats max(d) min(d)
+index=splcompat sourcetype=compat:texte | rex field=_raw max_match=0 "(?<chiffres>\d+)" | eval n=mvcount(chiffres) | stats count by n
+index=splcompat host=DB-01 | stats count by host
+index=splcompat host!=web* | stats count by host
+index=splcompat NOT host=web* NOT host=db-02 | stats count by host
+index=splcompat host IN (web-01, db-*) | stats count by host
+index=splcompat source="*.log" | stats count by source
+index=splcompat source="/var/log/web.log" status!=200 | stats count by status
+index=splcompat "level=error" | stats count
+index=splcompat level="error" status="500" | stats count
+index=splcompat status>200 status<500 | stats count by status
+index=splcompat status=2* | stats count
+index=splcompat login | stats count
+index=splcompat "login" OR "logout" | stats count
+index=splcompat commande | stats count
+index=splcompat "commande 5" | stats count
+index=splcompat shop/cart | stats count
+index=splcompat /shop/* | stats count
+index=splcompat sourcetype=compat:kv msg="commande 1*" | stats count
+index=splcompat earliest=1797724800 latest=1797746400 | stats count
+index=splcompat earliest="12/20/2026:06:00:00" latest="12/20/2026:12:00:00" | stats count
+index=splcompat sourcetype=compat:kv | where duration<10 | sort duration | table duration user | head 3
+index=splcompat sourcetype=compat:kv | where like(path,"%item") AND NOT user="dave" | stats count by user
+index=splcompat sourcetype=compat:kv | where user IN ("alice","bob") AND status!=200 | stats count
+index=splcompat sourcetype=compat:kv | where isnotnull(user) AND len(user)=5 | stats count by user
+index=splcompat sourcetype=compat:kv | search user=alice OR (user=bob status=500) | stats count by user status
+index=splcompat sourcetype=compat:kv | search NOT (user=alice OR user=bob) | stats count by user
+index=splcompat sourcetype=compat:kv | stats count by user status | search status=500 count>2
+index=splcompat sourcetype=compat:kv | stats count by user status | where count>5 | stats list(status) as s sum(count) as c by user
+index=splcompat sourcetype=compat:kv | stats count as n by user | sort n | streamstats sum(n) as cumul | eventstats max(cumul) as t | eval pct=round(100*cumul/t,1) | fields - t
+index=splcompat sourcetype=compat:kv | stats count by user | eventstats avg(count) as m | eval signe=case(count>m,"+",count<m,"-",1=1,"=") | table user signe
+index=splcompat sourcetype=compat:kv | stats count by user | eval barre=substr("##########",1,count/3) | table user barre
+index=splcompat sourcetype=compat:kv | stats count by user | streamstats count as rang | eval libelle=rang.". ".user | table libelle
+index=splcompat sourcetype=compat:kv | sort 0 _time | stats list(action) as a by user | eval n=mvcount(a), premier=mvindex(a,0), dernier=mvindex(a,-1), u=mvcount(mvdedup(a)) | table user n premier dernier u
+index=splcompat sourcetype=compat:kv | stats values(path) as p by user | eval p=mvfilter(match(p,"cart|item")) | table user p
+index=splcompat sourcetype=compat:kv | stats values(path) as p | eval p=mvmap(p, replace(p,"/shop/","")) | table p
+index=splcompat sourcetype=compat:kv | stats earliest(status) as d latest(status) as f earliest(_time) as t by user | eval t=strftime(t,"%H:%M:%S")
+index=splcompat sourcetype=compat:kv | stats earliest(_time) as a latest(_time) as b by user | eval duree=tostring(round(b-a),"duration") | table user duree
+index=splcompat sourcetype=compat:kv | stats max(duration) as m by user, host | stats values(host) as h max(m) as m by user
+index=splcompat sourcetype=compat:kv | stats perc90(duration) p10(duration) median(duration) by level
+index=splcompat sourcetype=compat:kv | stats perc25(status) perc75(status) mode(status) by user
+index=splcompat sourcetype=compat:kv | stats sum(status) avg(status) stdev(status) var(status) by level
+index=splcompat sourcetype=compat:kv | stats rate(_time) as r dc(path) as c by host | fields host c
+index=splcompat sourcetype=compat:kv | sort 0 _time | stats first(user) as f by level
+index=splcompat sourcetype=compat:kv | stats count(user) as "Utilisateurs vus" dc(user) as "Distincts"
+index=splcompat sourcetype=compat:kv | stats count by user | rename count as "Nb d'appels" | sort - "Nb d'appels"
+index=splcompat sourcetype=compat:kv | stats count by "user"
+index=splcompat sourcetype=compat:kv | stats count AS total, BY user
+index=splcompat sourcetype=compat:kv | stats avg(status) as a, count(eval(user="bob" OR user="alice")) as ab by host
+index=splcompat sourcetype=compat:kv | stats max(eval(duration*10)) min(eval(if(status=200,duration,null())))
+index=splcompat sourcetype=compat:kv | stats count by user, user
+index=splcompat sourcetype=compat:kv | stats sum(duration) sum(duration) as s
+index=splcompat sourcetype=compat:kv | stats count by absent
+index=splcompat sourcetype=compat:kv | stats count as c by level | stats max(c) as m values(level) as l | table l m
+index=splcompat sourcetype=compat:kv | eventstats count by user | where count>20 | stats dc(user)
+index=splcompat sourcetype=compat:kv | eventstats max(duration) as m by host | where duration=m | table host user duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | streamstats current=f last(_time) as avant by user | eval ecart=_time-avant | stats max(ecart) avg(ecart) by user
+index=splcompat sourcetype=compat:kv | sort 0 _time | streamstats count(eval(status=500)) as e by user | stats max(e) by user
+index=splcompat sourcetype=compat:kv | sort 0 _time | streamstats time_window=2h count as c | stats max(c) min(c)
+index=splcompat sourcetype=compat:kv | sort 0 _time | streamstats window=5 median(duration) as m stdev(duration) as s | table m s | tail 3
+index=splcompat sourcetype=compat:kv | sort 0 _time | streamstats dc(user) as d | where d=4 | head 1 | table user d
+index=splcompat sourcetype=compat:kv | sort 0 _time | autoregress duration as avant | eval hausse=if(duration>avant,1,0) | stats sum(hausse)
+index=splcompat sourcetype=compat:kv | sort 0 _time | delta duration | head 3 | table duration delta(duration)
+index=splcompat sourcetype=compat:kv | sort 0 _time | accum duration | head 3 | table duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | trendline sma5(duration) as t | table duration t | head 7
+index=splcompat sourcetype=compat:kv | sort 0 _time | trendline ema2(duration) wma3(duration) | tail 2 | table ema2(duration) wma3(duration)
+index=splcompat sourcetype=compat:kv | sort user, -duration | dedup user | table user duration
+index=splcompat sourcetype=compat:kv | sort -status, +user, duration | head 4 | table status user duration
+index=splcompat sourcetype=compat:kv | sort 5 -duration | table duration
+index=splcompat sourcetype=compat:kv | sort 0 - user duration | head 3 | table user duration
+index=splcompat sourcetype=compat:kv | dedup user status | stats count
+index=splcompat sourcetype=compat:kv | dedup 3 user | stats count by user
+index=splcompat sourcetype=compat:kv | dedup user keepevents=t | stats count(user) count
+index=splcompat sourcetype=compat:kv | top 1 path by user
+index=splcompat sourcetype=compat:kv | top limit=0 path
+index=splcompat sourcetype=compat:kv | top path, user limit=3
+index=splcompat sourcetype=compat:kv | top useother=t limit=2 path by host
+index=splcompat sourcetype=compat:kv | rare path showcount=f
+index=splcompat sourcetype=compat:kv | rare limit=2 path user
+index=splcompat sourcetype=compat:kv | fields + user, status | head 2
+index=splcompat sourcetype=compat:kv | fields user status duration | fields - duration | head 1
+index=splcompat sourcetype=compat:kv | fields user absent | head 1 | table user absent
+index=splcompat sourcetype=compat:kv | stats count by user status | fields status count
+index=splcompat sourcetype=compat:kv | stats count by user status | table count, user
+index=splcompat sourcetype=compat:kv | stats count avg(duration) max(duration) by user | table user *duration*
+index=splcompat sourcetype=compat:kv | stats count avg(duration) max(duration) by user | fields - *(duration)
+index=splcompat sourcetype=compat:kv | stats count by user | eval zone="fr", ab=1
+index=splcompat sourcetype=compat:kv | stats count by user | eval count=count*2
+index=splcompat sourcetype=compat:kv | stats count by user | eval user=null()
+index=splcompat sourcetype=compat:kv | stats count by user | rename user as u, count as c | eval x=u.c | table x
+index=splcompat sourcetype=compat:kv | stats count by user | replace "alice" with "Alice", "bob" with "Robert" in user
+index=splcompat sourcetype=compat:kv | stats count by path | replace "/shop/*" with "*" in path
+index=splcompat sourcetype=compat:kv | stats count by user | fieldformat count=tostring(count,"commas") | sort - count
+index=splcompat sourcetype=compat:kv | stats sum(status) as s by user | fieldformat s=tostring(s,"commas")." pts"
+index=splcompat sourcetype=compat:kv | stats count by user | append [search index=splcompat sourcetype=compat:json | stats count by user.name | rename user.name as user] | stats sum(count) as total by user
+index=splcompat sourcetype=compat:kv | stats count as kv by user | join type=left user [search index=splcompat sourcetype=compat:json | stats count as js by user.name | rename user.name as user] | fillnull js | eval t=kv+js
+index=splcompat sourcetype=compat:kv | stats count as kv by user | appendcols [search index=splcompat sourcetype=compat:json | stats count as js] | table user kv js
+index=splcompat sourcetype=compat:kv | stats count by user | appendpipe [stats avg(count) as count | eval user="moyenne"] | table user count
+index=splcompat sourcetype=compat:kv [search index=splcompat sourcetype=compat:json user.name=bob | head 1 | rename user.name as user | fields user] | stats count by user
+index=splcompat sourcetype=compat:kv [search index=splcompat sourcetype=compat:kv status=500 | stats count by user | sort - count | head 2 | fields user | format] | stats dc(user)
+index=splcompat sourcetype=compat:kv NOT [search index=splcompat sourcetype=compat:kv status=500 | dedup path | fields path] | stats count
+index=splcompat sourcetype=compat:kv | where duration > [search index=splcompat sourcetype=compat:kv | stats avg(duration) as m | return $m] | stats count
+index=splcompat sourcetype=compat:kv | eval moy=[search index=splcompat sourcetype=compat:kv | stats avg(duration) as m | eval m=round(m,2) | return $m] | stats max(moy)
+| multisearch [search index=splcompat sourcetype=compat:kv | eval t="kv"] [search index=splcompat sourcetype=compat:json | eval t="json"] | timechart span=12h count by t
+| union [search index=splcompat sourcetype=compat:kv | stats count] [search index=splcompat sourcetype=compat:json | stats count]
+| set diff [search index=splcompat sourcetype=compat:kv | stats count by user | fields user] [| makeresults | eval user="alice" | table user]
+| set intersect [search index=splcompat sourcetype=compat:kv | stats count by user | table user] [| makeresults | eval user="alice" | table user]
+| set union [search index=splcompat sourcetype=compat:kv | stats count by user | table user] [| makeresults | eval user="zoe" | table user]
+| tstats count where index=splcompat by host | sort - count
+| tstats count where index=splcompat by _time span=1h | stats avg(count) count
+| tstats count where index=splcompat by _time, sourcetype span=12h
+| tstats count min(_time) as a max(_time) as b where index=splcompat sourcetype=compat:kv by host
+| tstats count as n where index=splcompat earliest=1797724800 latest=1797746400
+| tstats count where index=splcompat by index
+| tstats count where index=splcompat (host=web-01 OR host=db-01) by host
+| tstats prestats=t count where index=splcompat by _time span=6h | timechart span=6h count
+| metadata type=sourcetypes index=splcompat | fields sourcetype totalCount | sort sourcetype
+| metadata type=sources index=splcompat | sort - totalCount source | table source totalCount type
+| makeresults count=5 | streamstats count as n | eval grp=if(n%2=0,"pair","impair") | stats sum(n) as s list(n) as l by grp
+| makeresults count=10 | streamstats count as n | eval x=n*n | stats avg(x) median(x) p80(x) var(x)
+| makeresults count=3 | streamstats count as n | eval _time=1797724800+n*86400 | timechart span=1d count
+| makeresults count=3 | streamstats count as n | eval s=printf("%03d",n) | stats values(s) as s | eval s=mvjoin(s,"/")
+| makeresults | eval a="2026-12-20" | eval t=strptime(a,"%Y-%m-%d"), j=strftime(t,"%A"), s=strftime(relative_time(t,"-1d@d"),"%d/%m/%Y") | table j s
+| makeresults | eval d=tostring(125,"duration"), e=tostring(3725.5,"duration"), f=tostring(1000000.5,"commas"), g=tostring(0.129,"commas") | table d e f g
+| makeresults | eval octets=123456789 | eval mo=round(octets/1024/1024,2), go=round(octets/pow(1024,3),3) | table mo go
+| makeresults | eval x="Bonjour le Monde" | eval m=split(x," "), i=substr(mvindex(m,0),1,1), n=mvcount(m), r=replace(x,"(\w+) (\w+)","\2 \1") | table i n r
+| makeresults | eval x="key1=val1;key2=val2" | eval p=split(x,";") | mvexpand p | rex field=p "(?<k>[^=]+)=(?<v>.+)" | table k v
+| makeresults | eval u="https://exemple.fr:8443/a/b?x=1" | rex field=u "^(?<proto>\w+)://(?<hote>[^:/]+)(:(?<port>\d+))?(?<chemin>/[^?]*)" | table proto hote port chemin
+| makeresults | eval a=5, b=0 | eval c=if(b=0,"inf",a/b), d=a/b, e=coalesce(d,"nul") | table c d e
+| makeresults | eval x=10 | eval y=case(x<5,"bas",x<=10,"moyen",true(),"haut"), z=if(x=10,"dix","autre") | table y z
+| makeresults | eval x=1.005*1000, y=0.1+0.7, z=1.1*1.1, w=2.675*100, v=4.35*100 | table x y z w v
+| makeresults | eval x=round(2.675,2), y=round(1.45,1), z=round(-1.5), w=round(1e6/7,0), v=round(99.995,2) | table x y z w v
+| makeresults | eval a=12.50, b=a/2, c=a*2, d=a+a, e=a-12, f=round(a/3,2), g=a/3 | table b c d e f g
+| makeresults | eval a=100, b=a/7, c=round(b,2), d=c*7, e=c+0.001 | table b c d e
+| makeresults | eval a=0.5, b=a*100, c=b."%", d=round(a*100,1)."%" | table b c d
+| makeresults | eval a=1234.5678 | eval b=floor(a), c=ceil(a), d=round(a,1), e=a%100, f=floor(a*100)/100 | table b c d e f
+| makeresults | eval n=1 | eval n=n+1, n=n*10, n=n-5 | table n
+| makeresults | eval x=null() | eval a=if(isnull(x),"vide","plein"), b=x."a", c=coalesce(x,"def"), d=mvappend("a",x) | table a b c d
+| makeresults | eval x="5" | eval a=x*2, b=x."2", c=x+1, d=if(x>"10",1,0), e=if(x>10,1,0) | table a b c d e
+| makeresults | eval x="A,B;C" | makemv delim="," x | eval n=mvcount(x) | table x n
+| makeresults | eval a="x", b="y" | eval c=a.b, d=a+b, e=a." ".b, f=len(c) | table c d e f
+| makeresults | eval a=true() | table a
+| makeresults | eval a="abc" | where a=="abc" | eval b=a!="abc"
+| makeresults | eval m=mvappend("3","1","2") | eval s=mvsort(m), t=mvjoin(mvsort(m),""), x=mvindex(m,1,-1), y=mvindex(m,-2,-1) | table s t x y
+| makeresults | eval m=split("a,b,c,d",",") | eval a=mvfind(m,"c"), b=mvfind(m,"z"), c=mvfilter(m!="b"), d=mvzip(m,mvrange(0,4),"") | table a b c d
+| makeresults | eval j="{\"a\":[{\"n\":1},{\"n\":2}],\"b\":{\"c\":\"d\"}}" | eval x=json_extract(j,"a{}.n"), y=json_extract(j,"b.c"), z=json_extract(j,"b"), w=json_extract(j,"a{1}.n") | table x y z w
+| makeresults | eval j="{\"a\":[{\"n\":1},{\"n\":2}],\"b\":{\"c\":\"d\"}}" | spath input=j path=a{}.n output=n | spath input=j path=b.c | table n b.c
+| makeresults | eval j="{\"a\":[1,2,3]}" | spath input=j | rename a{} as v | mvexpand v | stats sum(v)
+| makeresults | eval x="a=1&b=2" | eval _raw=x | extract pairdelim="&" kvdelim="=" | table a b
+| makeresults | eval a=md5("x"), b=len(sha256("y")), c=substr(sha1("z"),1,8) | table a b c
+| makeresults | eval a=ltrim("007","0"), b=trim("[x]","[]"), c=lower("ÉCOLE"), d=len("éà"), e=substr("éàü",2,1) | table a b c d e
+| makeresults | eval a=if(match("Foo","(?i)foo"),1,0), b=if(match("foo","^o"),1,0), c=if(like("a%b","a\%b"),1,0) | table a b c
+| makeresults | eval a=replace("2026-12-20","(\d+)-(\d+)-(\d+)","\3/\2/\1"), b=replace("aaa","a{2}","b"), c=replace("a.b",".","-") | table a b c
+| makeresults | eval a=max(3,10,"5"), b=min("a",1), c=max(2.5,2), d=abs(-2.50) | table a b c d
+| makeresults | eval t=1797761234 | eval a=strftime(t,"%d.%m.%Y %Hh%M"), b=strftime(t,"%I:%M:%S %p"), c=strftime(t,"%b %e"), d=strftime(t,"%V"), e=strftime(t,"%y%j") | table a b c d e
+| makeresults | eval t=1797761234.987 | eval a=strftime(t,"%S.%3N"), b=strftime(t,"%s"), c=strftime(t,"%s.%3Q"), d=round(t), e=floor(t) | table a b c d e
+| makeresults | eval t=1797761234 | eval a=strftime(relative_time(t,"@w0"),"%F"), b=strftime(relative_time(t,"@w6"),"%F"), c=strftime(relative_time(t,"-1mon@mon"),"%F"), d=strftime(relative_time(t,"@d+8h"),"%F %T"), e=strftime(relative_time(t,"+3d@d-1s"),"%F %T") | table a b c d e
+| makeresults | eval a=strptime("20/Dec/2026:10:07:14 +0100","%d/%b/%Y:%H:%M:%S %z"), b=strptime("2026-12-20T10:07:14Z","%Y-%m-%dT%H:%M:%SZ"), c=strptime("10:07 PM","%I:%M %p")-relative_time(now(),"@d") | table a b c
+| makeresults count=4 | streamstats count as n | eval k=if(n<3,"a","b") | stats values(n) as v by k | eval v=mvjoin(v,",") | transpose header_field=k column_name=champ
+| makeresults count=4 | streamstats count as n | eval k=if(n<3,"a","b"), j=n%2 | chart sum(n) over k by j | addcoltotals labelfield=k label=Total
+| makeresults count=6 | streamstats count as n | eval k=n%3 | eventstats sum(n) as s by k | dedup k | sort k | table k s
+| makeresults count=6 | streamstats count as n | eval k=n%3 | streamstats sum(n) as s by k | table n k s
+| makeresults count=6 | streamstats count as n | head (n!=4) | stats count
+| makeresults count=20 | streamstats count as n | bin n bins=5 | stats count by n
+| makeresults count=20 | streamstats count as n | eval n=n*50 | bin n | stats count by n
+| makeresults count=20 | streamstats count as n | eval n=n/100 | bin n | stats count by n
+| makeresults count=3 | streamstats count as n | eval a=n, b=n*2, c="x" | addtotals a b fieldname=S | table a b c S
+| makeresults count=3 | streamstats count as n | eval a=n, b=n*2 | table a b | addtotals row=f col=t labelfield=l label=Somme
+| makeresults count=3 | streamstats count as n | eval v=if(n=2,"abc",n) | stats sum(v) avg(v) max(v) min(v) count(v)
+| makeresults count=3 | streamstats count as n | eval v=if(n=2,"abc",n) | table n v | addtotals
+| makeresults count=3 | streamstats count as n | fillnull value="-" x | table n x
+| makeresults count=3 | streamstats count as n | eval x=if(n=1,"a",null()) | filldown x | stats count by x
+| makeresults count=3 | streamstats count as n | eval f_a=n, f_b=n*2 | foreach f_* [eval total=coalesce(total,0)+'<<FIELD>>'] | table total
+| makeresults count=2 | streamstats count as n | eval f_a=n, f_b=n*2 | foreach f_* [eval <<MATCHSTR>>_pct=round('<<FIELD>>'*100/6,1)] | table *_pct
+| makeresults count=3 | streamstats count as n | map search="| makeresults | eval v=$n$*10 | table v"
+| makeresults count=3 | streamstats count as n | eval s="z".n | table n s | xyseries n s n
+| makeresults count=3 | streamstats count as n | eval h=n%2 | table n h | untable n champ valeur
+| makeresults count=3 | streamstats count as n | stats count | eval x=if(count=3,"ok","ko")
+| makeresults count=3 | streamstats count as n | stats sum(n) as s | eval r=s/4 | table r
+| makeresults count=3 | streamstats count as n | reverse | table n
+| makeresults count=3 | streamstats count as n | sort -n | head 1 | table n
+| makeresults count=3 | streamstats count as n | tail 1 | table n
+| makeresults count=3 | streamstats count as n | regex n="[12]" | table n
+| makeresults count=3 | streamstats count as n | where n!=2 | stats list(n)
+| makeresults count=3 | streamstats count as n | eval n2=pow(n,2), r=sqrt(n2) | table n2 r
+| makeresults count=3 | streamstats count as n | rangemap field=n bas=1-1 haut=2-3 | table n range
+| makeresults count=3 | streamstats count as n | strcat "id-" n id | table id
+| makeresults count=3 | streamstats count as n | eval t=n*3600 | convert timeformat="%H:%M" ctime(t) as h | table h
+| makeresults count=3 | streamstats count as n | eval t="0".n.":30" | convert dur2sec(t) | table t
+| makeresults count=0 | stats count
+| makeresults count=0 | stats count sum(x) by y
+| makeresults count=3 | streamstats count as n | search n>1 | search n<3 | table n
+| makeresults count=3 | streamstats count as n | search (n=1 OR n=3) | table n
+| makeresults count=3 | streamstats count as n | search n IN (1,2) | table n
+| makeresults | fields foo
+| makeresults | table foo
+| makeresults | eval a=1 | stats count by a b
+index=splcompat | stats
+index=splcompat | stats count by
+index=splcompat | sort
+index=splcompat | table
+index=splcompat | rename a
+index=splcompat | dedup
+index=splcompat | rex "abc"
+index=splcompat | rex "(?<a"
+index=splcompat | timechart span=abc count
+index=splcompat | chart
+index=splcompat | eval a=1 b=2
+index=splcompat | eval a=(1+2
+index=splcompat | where
+index=splcompat | join user
+index=splcompat | head -5
+index=splcompat | bin
+index=splcompat | top
+index=splcompat | fillnull value
+index=splcompat | makemv
+
+# --- Troisieme lot : ecrit apres les corrections du deuxieme ---
+index=splcompat sourcetype=compat:kv status>=500 | stats count as erreurs by host, path | where erreurs>=3 | sort -erreurs, host, path
+index=splcompat sourcetype=compat:kv | eval categorie=case(status<300,"succes",status<500,"client",status>=500,"serveur") | stats count by categorie | eventstats sum(count) as t | eval pct=round(count*100/t,1) | fields categorie count pct
+index=splcompat sourcetype=compat:kv | eval j=strftime(_time,"%Y-%m-%d"), h=strftime(_time,"%H") | where h>="08" AND h<"18" | stats count dc(h) by j
+index=splcompat sourcetype=compat:kv | timechart span=2h count by status | fillnull | addtotals fieldname=tout | table _time tout
+index=splcompat sourcetype=compat:kv | timechart span=3h sum(duration) as s | trendline sma2(s) as m | eval m=round(m,1) | table _time s m
+index=splcompat sourcetype=compat:kv | timechart span=6h avg(eval(duration/2)) as d
+index=splcompat sourcetype=compat:kv | timechart span=6h median(duration) perc75(duration)
+index=splcompat sourcetype=compat:kv | timechart span=6h stdev(duration) as s range(duration) as r
+index=splcompat sourcetype=compat:kv | timechart span=6h latest(user) as dernier earliest(user) as premier
+index=splcompat sourcetype=compat:kv | timechart span=6h list(status) as l | eval n=mvcount(l) | table _time n
+index=splcompat sourcetype=compat:kv | timechart span=6h per_minute(duration) as pm
+index=splcompat sourcetype=compat:kv | timechart span=6h count by user, status
+index=splcompat sourcetype=compat:kv | timechart span=8h count by path useother=f limit=1
+index=splcompat sourcetype=compat:kv | timechart span=8h dc(path) by user
+index=splcompat sourcetype=compat:kv | timechart span=6h sum(status) avg(duration) by host
+index=splcompat sourcetype=compat:kv | timechart span=6h count as "Nombre d'appels"
+index=splcompat sourcetype=compat:kv | timechart span=6h count | where count>100
+index=splcompat sourcetype=compat:kv | timechart span=6h count | sort - _time | head 2
+index=splcompat sourcetype=compat:kv | timechart span=6h count | eventstats avg(count) as moyenne | eval diff=count-moyenne
+index=splcompat sourcetype=compat:kv | timechart span=6h count by host | foreach web* [eval <<FIELD>>='<<FIELD>>'*2]
+index=splcompat sourcetype=compat:kv | timechart span=6h count by host | rename "web-01" as a, "web-02" as b | eval c=a+b | fields _time c
+index=splcompat sourcetype=compat:kv | bin _time span=4h | stats count by _time user | timechart span=4h max(count) by user
+index=splcompat sourcetype=compat:kv | bin _time span=4h | stats count by _time | stats max(count) as pic
+index=splcompat sourcetype=compat:kv | bin _time span=4h | chart sum(duration) over _time by host
+index=splcompat sourcetype=compat:kv | chart avg(duration) as d over user | sort - d | eval d=round(d,2)
+index=splcompat sourcetype=compat:kv | chart count over path by status | eval total='200'+'404'+'500' | sort - total
+index=splcompat sourcetype=compat:kv | chart count by path, status | rename 200 as ok | fields path ok
+index=splcompat sourcetype=compat:kv | chart min(duration) max(duration) by status
+index=splcompat sourcetype=compat:kv | chart median(duration) over user by host | foreach web-* [eval "<<FIELD>>"=round('<<FIELD>>',1)]
+index=splcompat sourcetype=compat:kv | chart list(status) as s over level | eval n=mvcount(s) | fields level n
+index=splcompat sourcetype=compat:kv | chart count over duration bins=4
+index=splcompat sourcetype=compat:kv | chart sum(status) over duration span=20 by host
+index=splcompat sourcetype=compat:kv | stats count by user level | chart sum(count) over level by user
+index=splcompat sourcetype=compat:kv | stats count by user level | stats sum(count) as n values(level) as l by user | mvexpand l | stats sum(n) by l
+index=splcompat sourcetype=compat:kv | stats sum(duration) as d count as n by user | eval moyenne=round(d/n,3) | table user moyenne
+index=splcompat sourcetype=compat:kv | stats sum(duration) as d count as n by user | eval moyenne=d/n | table user moyenne
+index=splcompat sourcetype=compat:kv | stats avg(duration) as a max(duration) as m | eval r=m/a, d=m-a, p=a*100
+index=splcompat sourcetype=compat:kv | eval d2=duration*duration | stats sum(d2) avg(d2)
+index=splcompat sourcetype=compat:kv | eval d2=round(duration)*2 | stats sum(d2) avg(d2) max(d2)
+index=splcompat sourcetype=compat:kv | eval kb=duration/1024 | stats sum(kb) max(kb) min(kb)
+index=splcompat sourcetype=compat:kv | eval s=duration."s" | rex field=s "^(?<n>\d+)\.(?<d>\d+)" | stats max(n) max(d)
+index=splcompat sourcetype=compat:kv | rex field=msg "commande (?<num>\d+) (?<etat>\w+)" | stats count sum(num) by etat
+index=splcompat sourcetype=compat:kv | rex field=path "^/(?<a>[^/]+)/(?<b>.*)$" | stats count by a b
+index=splcompat sourcetype=compat:kv | eval seg=mvindex(split(path,"/"),2) | stats count by seg
+index=splcompat sourcetype=compat:kv | eval cle=user.":".status | stats count by cle | sort - count cle | head 3
+index=splcompat sourcetype=compat:kv | eval x=if(user=="alice" OR user=="bob","ab","cd"), y=if(status==200,1,0) | stats sum(y) as ok count by x
+index=splcompat sourcetype=compat:kv | eval x=coalesce(absent,user) | stats dc(x)
+index=splcompat sourcetype=compat:kv | eval age=_time-1797724800 | stats min(age) max(age) avg(age)
+index=splcompat sourcetype=compat:kv | eval age=round((1797811200-_time)/3600) | stats count by age | sort age | head 4
+index=splcompat sourcetype=compat:kv | stats min(_time) as t | eval t=strftime(t,"%F %T.%3N")
+index=splcompat sourcetype=compat:kv | sort 0 _time | stats first(_time) as a last(_time) as b | eval d=b-a | table d
+index=splcompat sourcetype=compat:kv | sort 0 _time | stats list(user) as u | eval u=mvindex(u,0,4) | table u
+index=splcompat sourcetype=compat:kv | sort 0 _time | streamstats count as n by status | where n=1 | table status user
+index=splcompat sourcetype=compat:kv | sort 0 _time | streamstats sum(duration) as c | where c>1000 | head 1 | table user c
+index=splcompat sourcetype=compat:kv | sort 0 _time | streamstats window=3 max(duration) as m by user | stats sum(m)
+index=splcompat sourcetype=compat:kv | sort 0 _time | streamstats current=f window=1 last(user) as p | eval change=if(user!=p,1,0) | stats sum(change)
+index=splcompat sourcetype=compat:kv | sort 0 _time | streamstats range(_time) as r window=2 | stats max(r) min(r)
+index=splcompat sourcetype=compat:kv | sort 0 _time | dedup user consecutive=true | stats count
+index=splcompat sourcetype=compat:kv | sort 0 _time | delta _time as dt | stats avg(dt) max(dt)
+index=splcompat sourcetype=compat:kv | sort 0 _time | head 5 | eval n=1 | accum n | table user n
+index=splcompat sourcetype=compat:kv | sort 0 _time | head 4 | table user status | transpose
+index=splcompat sourcetype=compat:kv | sort 0 _time | transaction user maxspan=1h | stats count avg(duration) max(eventcount)
+index=splcompat sourcetype=compat:kv | transaction user startswith="action=login" endswith="action=buy" maxevents=4 | stats count avg(eventcount)
+index=splcompat sourcetype=compat:kv | transaction host maxspan=90m maxpause=30m | stats count sum(eventcount)
+index=splcompat sourcetype=compat:kv | transaction user | table user duration eventcount
+index=splcompat sourcetype=compat:kv | transaction user | eval d=tostring(duration,"duration") | sort user | table user d
+index=splcompat sourcetype=compat:kv | transaction user maxevents=2 | search eventcount=2 | stats dc(user) count
+index=splcompat sourcetype=compat:kv | top 2 user by status | stats sum(count)
+index=splcompat sourcetype=compat:kv | top user countfield=n showperc=f | where n>14
+index=splcompat sourcetype=compat:kv | top limit=1 user, path by host
+index=splcompat sourcetype=compat:kv | rare user | head 1
+index=splcompat sourcetype=compat:kv | eventstats dc(path) as p values(status) as s by user | dedup user | sort user | table user p s
+index=splcompat sourcetype=compat:kv | eventstats median(duration) as m | where duration>m | stats count
+index=splcompat sourcetype=compat:kv | eventstats count as n by user, status | where n>=8 | stats count by user status
+index=splcompat sourcetype=compat:kv | fields user, duration | stats avg(duration) as d by user | eval d=floor(d*10)/10
+index=splcompat sourcetype=compat:kv | fields - user | stats count(user) as n
+index=splcompat sourcetype=compat:kv | table user status | dedup user status | sort user status | stats list(status) as s by user | eval s=mvjoin(s,"/")
+index=splcompat sourcetype=compat:kv | table user status duration | sort 3 -status -duration
+index=splcompat sourcetype=compat:kv | sort 0 -duration | head 5 | fields - _* | table user duration
+index=splcompat sourcetype=compat:kv | where duration=99.15 | table user status duration
+index=splcompat sourcetype=compat:kv | where round(duration)=99 | stats count
+index=splcompat sourcetype=compat:kv | where status in (404, 500) | stats count
+index=splcompat sourcetype=compat:kv | where NOT (status=404) AND (user="bob" XOR status=500) | stats count
+index=splcompat sourcetype=compat:kv | search duration<5.6 | stats count
+index=splcompat sourcetype=compat:kv | search user="a*" | stats count
+index=splcompat sourcetype=compat:kv | search status=200 user!=dave | stats count
+index=splcompat sourcetype=compat:kv | search commande | stats count
+index=splcompat sourcetype=compat:kv user=(alice OR bob) | stats count
+index=splcompat sourcetype=compat:kv user = alice | stats count
+index=splcompat sourcetype=compat:kv NOT (user=alice status=200) | stats count
+index=splcompat sourcetype=compat:kv (user=alice AND status=200) OR (user=bob AND status=500) | stats count by user
+index=splcompat sourcetype=compat:json level=info | stats count
+index=splcompat sourcetype=compat:json user.name=a* OR user.name=b* | stats count by user.name
+index=splcompat sourcetype=compat:json ok=false ms>=900 | stats count
+index=splcompat sourcetype=compat:json alice | stats count
+index=splcompat sourcetype=compat:json | eval lent=if(ms>500,"oui","non") | chart count over user.name by lent
+index=splcompat sourcetype=compat:json | eval t=mvjoin('tags{}',"|") | stats count by t
+index=splcompat sourcetype=compat:json | where mvfind('tags{}',"^z$")>=0 | stats count
+index=splcompat sourcetype=compat:json | where 'tags{}'="z" | stats count
+index=splcompat sourcetype=compat:json | stats dc(user.id) as ids by user.name
+index=splcompat sourcetype=compat:json | stats sum(ms) as s by user.id | sort 2 - s
+index=splcompat sourcetype=compat:json | stats perc50(ms) perc99(ms) by ok
+index=splcompat sourcetype=compat:json | fields user.name ms | rename user.* as * | stats max(ms) by name
+index=splcompat sourcetype=compat:json | bin ms bins=4 | stats count by ms
+index=splcompat sourcetype=compat:json | eval ms2=ms/1000 | stats avg(ms2) as m by level | eval m=round(m,3)
+index=splcompat sourcetype=compat:json | spath path=user | stats count by user | sort - count user | head 2
+index=splcompat sourcetype=compat:json | spath path=tags{0} output=premier | stats count by premier
+index=splcompat sourcetype=compat:texte | rex "^(?<verbe>\w+)" | chart count over verbe by host
+index=splcompat sourcetype=compat:texte | rex "for (?<u>\w+) from (?<ip>\S+)" | stats values(ip) as ips by u | eval n=mvcount(ips) | table u n
+index=splcompat sourcetype=compat:texte | rex mode=sed "s/port \d+/port N/" | rex "(?<fin>port \w+)" | stats count by fin
+index=splcompat sourcetype=compat:texte | rex "from (?<ip>\S+)" | stats count by ip | sort ip(ip) | head 3
+index=splcompat sourcetype=compat:texte | rex "from (?<ip>\S+)" | search ip=10.0.1.0/24 | stats count
+index=splcompat sourcetype=compat:texte | regex "port [89]\d{3} " | stats count
+index=splcompat sourcetype=compat:texte | eval mots=mvcount(split(_raw," ")) | stats count by mots
+index=splcompat | stats count by host sourcetype | eval k=host."/".sourcetype | fields k count
+index=splcompat | stats dc(host) as h dc(sourcetype) as s count
+index=splcompat | stats values(host) as h by sourcetype | eval h=mvjoin(h,", ")
+index=splcompat | stats latest(_time) as t by host | eval vieux=if(t<1797808000,"oui","non") | table host vieux
+index=splcompat | chart count over host by sourcetype usenull=f
+index=splcompat | eval type=case(sourcetype="compat:kv","kv",sourcetype="compat:json","json",true(),"autre") | timechart span=8h count by type
+index=splcompat | top sourcetype
+index=splcompat | rare host limit=2
+index=splcompat | head 7 | stats count by sourcetype
+index=splcompat | eval u=coalesce(user,'user.name') | stats count by u
+index=splcompat | eval taille=len(_raw) | stats sum(taille) as o by sourcetype | eval ko=round(o/1024,2) | sort - ko
+| makeresults count=5 | streamstats count as n | eval v=n*10 | stats avg(v) as m stdevp(v) as s | eval z=round((50-m)/s,2)
+| makeresults count=5 | streamstats count as n | eval mois=strftime(relative_time(1797761234,"-".n."mon@mon"),"%Y-%m") | table mois
+| makeresults count=4 | streamstats count as n | eval a=if(n>2,null(),n) | stats count(a) count(eval(isnull(a))) as vides
+| makeresults count=4 | streamstats count as n | eval a=mvrange(0,n) | eval b=mvcount(a) | stats sum(b)
+| makeresults count=4 | streamstats count as n | eval n=if(n=3,"",n) | stats count(n) dc(n) values(n)
+| makeresults count=4 | streamstats count as n | eval a=n/3 | stats sum(a) avg(a) max(a)
+| makeresults count=4 | streamstats count as n | eval a=n/4 | table a | sort - a
+| makeresults count=4 | streamstats count as n | eval a=round(n/3,1) | stats sum(a) values(a) avg(a)
+| makeresults | eval v="1,2;3,4" | makemv delim=";" v | mvexpand v | eval a=mvindex(split(v,","),0), b=mvindex(split(v,","),1) | table a b
+| makeresults | eval a="1.2.3" | eval b=mvcount(split(a,".")), c=tonumber(mvindex(split(a,"."),1))+5 | table b c
+| makeresults | eval s=3725 | eval h=floor(s/3600), m=floor((s%3600)/60), r=s%60 | eval t=h."h".m."m".r."s" | table t
+| makeresults | eval p=0.256 | eval a=round(p*100,1)."%", b=tostring(round(p,2)), c=round(p*1000)/10 | table a b c
+| makeresults | eval x="ERREUR: disque plein (92%)" | rex field=x "\((?<pct>\d+)%\)" | eval alerte=if(pct>90,"critique","ok") | table pct alerte
+| makeresults | eval m=split("b,a,c,a",",") | eval d=mvsort(mvdedup(m)), n=mvcount(mvfilter(m="a")) | table d n
+| makeresults | eval x=10, y=3 | eval a=x/y, b=x%y, c=round(x/y,2), d=floor(x/y), e=x*1.0/y | table a b c d e
+| makeresults | eval x="12", y=" 12" | eval a=if(x=12,1,0), b=if(y=12,1,0), c=x+0, d=y+0 | table a b c d

@@ -1,0 +1,23 @@
+# Recherches de corpus.spl dont la reponse differe de celle de Splunk.
+# Le test splunk_reference echoue si une autre recherche differe, ou si l'une
+# de celles-ci devient identique. Une recherche par ligne.
+
+# Commandes absentes d'urbex.
+index=splcompat sourcetype=compat:kv | cluster t=0.5 showcount=t | table cluster_count | sort 0 cluster_count
+index=splcompat sourcetype=compat:kv | anomalydetection duration | stats count
+# `stats` sans agregat : Splunk calcule toutes les fonctions sur tous les champs.
+index=splcompat | stats
+# Splunk perd une milliseconde en rendant une date qui sort d'un calcul.
+index=splcompat sourcetype=compat:kv | stats max(_time) as _time by user
+# Splunk vide la premiere colonne quand un meme agregat est demande deux fois.
+index=splcompat sourcetype=compat:kv | stats sum(duration) sum(duration) as s
+# Splunk perd ces deux tendances, qu'il calcule bien sans `tail`.
+index=splcompat sourcetype=compat:kv | sort 0 _time | trendline ema2(duration) wma3(duration) | tail 2 | table ema2(duration) wma3(duration)
+# Transactions : comptage des evenements ecartes, et evenements lus dans
+# l'ordre croissant alors que la commande attend l'ordre inverse.
+index=splcompat sourcetype=compat:kv | transaction user maxspan=3h keepevicted=t startswith="login" endswith="logout" | stats count by closed_txn
+index=splcompat sourcetype=compat:kv | sort 0 _time | transaction user maxspan=1h | stats count avg(duration) max(eventcount)
+# Colonnes vides ou renommees que Splunk laisse visibles.
+| makeresults count=2 annotate=t | fields - _time | table *
+| makeresults count=3 | streamstats count as n | eval t="0".n.":30" | convert dur2sec(t) | table t
+| makeresults | eval a=1 | rename a as b, _time as t | fields b

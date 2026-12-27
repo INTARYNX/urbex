@@ -17,6 +17,12 @@ et `bytes` (règle `EXTRACT-1` du sourcetype `access_combined`). Les requêtes
 sont exécutées avec `urbex query '<requête>'` (`--data` et `--etc` valent
 `./data` et `./etc` par défaut).
 
+> **Deux moteurs.** Ce document décrit le dialecte historique, celui de
+> `urbex query`, de l'interface intégrée et des routes `/services/search/jobs`.
+> Les clients écrits pour Splunk passent par `/services/search/v2/jobs` et les
+> recherches planifiées de `/servicesNS` : ils parlent le SPL de Splunk, décrit
+> dans [spl-splunk.md](spl-splunk.md).
+
 ## 1. Forme générale
 
 ```

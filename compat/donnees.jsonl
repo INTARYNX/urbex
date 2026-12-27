@@ -1,0 +1,240 @@
+{"time":1797724807,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=carol action=buy duration=75.31 status=404 msg=\"commande 5 ok\" path=/shop/cart"}
+{"time":1797725167.1,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"alice","id":2},"ms":898,"tags":["x","z"],"ok":true}}
+{"time":1797725527.2,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for bob from 10.0.3.17 port 8557 ssh2"}
+{"time":1797725887.3,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=bob action=login duration=76.61 status=500 msg=\"commande 8 ok\" path=/shop/cart"}
+{"time":1797726247.4,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"bob","id":1},"ms":246,"tags":["x","z"],"ok":true,"note":"rare"}}
+{"time":1797726607.5,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for bob from 10.0.2.12 port 6863 ssh2"}
+{"time":1797726967.6,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=carol action=login duration=83.59 status=200 msg=\"commande 9 ok\" path=/shop/cart"}
+{"time":1797727327.7,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"dave","id":1},"ms":442,"tags":["x","y"],"ok":true}}
+{"time":1797727687.8,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for dave from 10.0.2.15 port 6262 ssh2"}
+{"time":1797728047.9,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=dave action=login duration=26.94 status=200 msg=\"commande 9 ok\" path=/shop/home"}
+{"time":1797728407,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"alice","id":2},"ms":383,"tags":["x","y"],"ok":true}}
+{"time":1797728767.1,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for alice from 10.0.3.9 port 4417 ssh2"}
+{"time":1797729127.2,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=bob action=login duration=75.71 status=200 msg=\"commande 8 ok\" path=/shop/cart"}
+{"time":1797729487.3,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"carol","id":4},"ms":568,"tags":["x","y"],"ok":true}}
+{"time":1797729847.4,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for alice from 10.0.2.6 port 9891 ssh2"}
+{"time":1797730207.5,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=dave action=buy duration=58.49 status=200 msg=\"commande 2 ok\" path=/shop/cart"}
+{"time":1797730567.6,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"dave","id":3},"ms":704,"tags":["x","z"],"ok":false,"note":"rare"}}
+{"time":1797730927.7,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for bob from 10.0.0.19 port 4083 ssh2"}
+{"time":1797731287.8,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=carol action=login duration=53.84 status=200 msg=\"commande 9 ok\" path=/shop/cart"}
+{"time":1797731647.9,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"dave","id":4},"ms":561,"tags":["x","z"],"ok":true}}
+{"time":1797732007,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for carol from 10.0.0.7 port 9916 ssh2"}
+{"time":1797732367.1,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=carol action=login duration=70.73 status=500 msg=\"commande 3 ok\" path=/shop/cart"}
+{"time":1797732727.2,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"carol","id":4},"ms":221,"tags":["x","z"],"ok":false}}
+{"time":1797733087.3,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for alice from 10.0.0.10 port 3171 ssh2"}
+{"time":1797733447.4,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=dave action=login duration=34.21 status=200 msg=\"commande 8 ok\" path=/shop/cart"}
+{"time":1797733807.5,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"dave","id":4},"ms":178,"tags":["x","z"],"ok":true}}
+{"time":1797734167.6,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for bob from 10.0.2.15 port 7039 ssh2"}
+{"time":1797734527.7,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=bob action=buy duration=91.48 status=200 msg=\"commande 1 ok\" path=/shop/cart"}
+{"time":1797734887.8,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"dave","id":3},"ms":808,"tags":["x","z"],"ok":false,"note":"rare"}}
+{"time":1797735247.9,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for dave from 10.0.1.1 port 5256 ssh2"}
+{"time":1797735607,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=carol action=buy duration=66.44 status=200 msg=\"commande 8 ok\" path=/shop/item"}
+{"time":1797735967.1,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"bob","id":1},"ms":21,"tags":["x","y"],"ok":true}}
+{"time":1797736327.2,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for alice from 10.0.0.4 port 1033 ssh2"}
+{"time":1797736687.3,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=alice action=logout duration=38.05 status=404 msg=\"commande 4 ok\" path=/shop/item"}
+{"time":1797737047.4,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"dave","id":3},"ms":9,"tags":["x","y"],"ok":true}}
+{"time":1797737407.5,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for bob from 10.0.2.14 port 4509 ssh2"}
+{"time":1797737767.6,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=alice action=buy duration=16.31 status=404 msg=\"commande 8 ok\" path=/shop/item"}
+{"time":1797738127.7,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"dave","id":4},"ms":97,"tags":["x","z"],"ok":true}}
+{"time":1797738487.8,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for carol from 10.0.2.20 port 1606 ssh2"}
+{"time":1797738847.9,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=alice action=logout duration=19.58 status=404 msg=\"commande 2 ok\" path=/shop/cart"}
+{"time":1797739207,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"carol","id":2},"ms":420,"tags":["x","y"],"ok":true,"note":"rare"}}
+{"time":1797739567.1,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for carol from 10.0.0.18 port 8788 ssh2"}
+{"time":1797739927.2,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=carol action=login duration=90.48 status=404 msg=\"commande 9 ok\" path=/shop/cart"}
+{"time":1797740287.3,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"carol","id":5},"ms":743,"tags":["x","z"],"ok":true}}
+{"time":1797740647.4,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for carol from 10.0.0.13 port 1824 ssh2"}
+{"time":1797741007.5,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=dave action=logout duration=67.39 status=200 msg=\"commande 2 ok\" path=/shop/cart"}
+{"time":1797741367.6,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"carol","id":4},"ms":675,"tags":["x","z"],"ok":false}}
+{"time":1797741727.7,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for dave from 10.0.0.20 port 2211 ssh2"}
+{"time":1797742087.8,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=dave action=login duration=30.09 status=200 msg=\"commande 9 ok\" path=/shop/cart"}
+{"time":1797742447.9,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"bob","id":3},"ms":281,"tags":["x","y"],"ok":true}}
+{"time":1797742807,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for bob from 10.0.3.4 port 3687 ssh2"}
+{"time":1797743167.1,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=bob action=login duration=25.10 status=500 msg=\"commande 3 ok\" path=/shop/item"}
+{"time":1797743527.2,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"dave","id":2},"ms":535,"tags":["x","z"],"ok":true,"note":"rare"}}
+{"time":1797743887.3,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for carol from 10.0.2.1 port 8345 ssh2"}
+{"time":1797744247.4,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=alice action=buy duration=9.64 status=500 msg=\"commande 4 ok\" path=/shop/item"}
+{"time":1797744607.5,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"carol","id":2},"ms":410,"tags":["x","y"],"ok":false}}
+{"time":1797744967.6,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for dave from 10.0.1.4 port 7706 ssh2"}
+{"time":1797745327.7,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=bob action=buy duration=63.41 status=500 msg=\"commande 9 ok\" path=/shop/item"}
+{"time":1797745687.8,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"dave","id":1},"ms":285,"tags":["x","y"],"ok":true}}
+{"time":1797746047.9,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for alice from 10.0.3.18 port 8108 ssh2"}
+{"time":1797746407,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=dave action=buy duration=78.25 status=200 msg=\"commande 8 ok\" path=/shop/item"}
+{"time":1797746767.1,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"bob","id":1},"ms":583,"tags":["x","z"],"ok":true}}
+{"time":1797747127.2,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for carol from 10.0.0.9 port 6155 ssh2"}
+{"time":1797747487.3,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=dave action=buy duration=96.11 status=500 msg=\"commande 7 ok\" path=/shop/cart"}
+{"time":1797747847.4,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"bob","id":5},"ms":836,"tags":["x","z"],"ok":true,"note":"rare"}}
+{"time":1797748207.5,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for bob from 10.0.0.12 port 7555 ssh2"}
+{"time":1797748567.6,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=dave action=buy duration=79.82 status=200 msg=\"commande 9 ok\" path=/shop/home"}
+{"time":1797748927.7,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"carol","id":3},"ms":166,"tags":["x","y"],"ok":false}}
+{"time":1797749287.8,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for bob from 10.0.3.19 port 7256 ssh2"}
+{"time":1797749647.9,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=carol action=buy duration=35.64 status=200 msg=\"commande 5 ok\" path=/shop/cart"}
+{"time":1797750007,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"bob","id":1},"ms":172,"tags":["x","y"],"ok":true}}
+{"time":1797750367.1,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for alice from 10.0.3.1 port 3032 ssh2"}
+{"time":1797750727.2,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=dave action=logout duration=75.33 status=404 msg=\"commande 3 ok\" path=/shop/home"}
+{"time":1797751087.3,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"dave","id":3},"ms":581,"tags":["x","z"],"ok":false}}
+{"time":1797751447.4,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for dave from 10.0.1.4 port 3466 ssh2"}
+{"time":1797751807.5,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=alice action=login duration=54.32 status=200 msg=\"commande 5 ok\" path=/shop/cart"}
+{"time":1797752167.6,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"carol","id":4},"ms":637,"tags":["x","y"],"ok":true,"note":"rare"}}
+{"time":1797752527.7,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for alice from 10.0.1.19 port 8815 ssh2"}
+{"time":1797752887.8,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=carol action=login duration=86.19 status=404 msg=\"commande 7 ok\" path=/shop/home"}
+{"time":1797753247.9,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"carol","id":3},"ms":636,"tags":["x","z"],"ok":true}}
+{"time":1797753607,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for dave from 10.0.3.17 port 2705 ssh2"}
+{"time":1797753967.1,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=carol action=logout duration=99.15 status=200 msg=\"commande 4 ok\" path=/shop/home"}
+{"time":1797754327.2,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"bob","id":1},"ms":185,"tags":["x","z"],"ok":true}}
+{"time":1797754687.3,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for dave from 10.0.1.6 port 5429 ssh2"}
+{"time":1797755047.4,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=dave action=login duration=14.62 status=500 msg=\"commande 6 ok\" path=/shop/item"}
+{"time":1797755407.5,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"dave","id":5},"ms":95,"tags":["x","y"],"ok":true}}
+{"time":1797755767.6,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for dave from 10.0.2.12 port 6283 ssh2"}
+{"time":1797756127.7,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=dave action=buy duration=43.54 status=200 msg=\"commande 3 ok\" path=/shop/home"}
+{"time":1797756487.8,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"bob","id":2},"ms":425,"tags":["x","y"],"ok":true,"note":"rare"}}
+{"time":1797756847.9,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for alice from 10.0.3.10 port 9506 ssh2"}
+{"time":1797757207,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=alice action=login duration=40.86 status=404 msg=\"commande 3 ok\" path=/shop/item"}
+{"time":1797757567.1,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"dave","id":3},"ms":623,"tags":["x","z"],"ok":true}}
+{"time":1797757927.2,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for carol from 10.0.3.3 port 7296 ssh2"}
+{"time":1797758287.3,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=bob action=login duration=36.70 status=200 msg=\"commande 5 ok\" path=/shop/item"}
+{"time":1797758647.4,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"dave","id":2},"ms":468,"tags":["x","y"],"ok":true}}
+{"time":1797759007.5,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for dave from 10.0.0.17 port 9164 ssh2"}
+{"time":1797759367.6,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=bob action=buy duration=7.68 status=200 msg=\"commande 7 ok\" path=/shop/cart"}
+{"time":1797759727.7,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"alice","id":1},"ms":27,"tags":["x","z"],"ok":true}}
+{"time":1797760087.8,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for alice from 10.0.2.10 port 8458 ssh2"}
+{"time":1797760447.9,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=dave action=buy duration=49.19 status=200 msg=\"commande 9 ok\" path=/shop/cart"}
+{"time":1797760807,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"alice","id":4},"ms":411,"tags":["x","y"],"ok":false,"note":"rare"}}
+{"time":1797761167.1,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for bob from 10.0.3.20 port 2235 ssh2"}
+{"time":1797761527.2,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=carol action=login duration=70.99 status=200 msg=\"commande 9 ok\" path=/shop/home"}
+{"time":1797761887.3,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"bob","id":3},"ms":829,"tags":["x","y"],"ok":true}}
+{"time":1797762247.4,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for bob from 10.0.3.7 port 9569 ssh2"}
+{"time":1797762607.5,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=bob action=logout duration=96.52 status=200 msg=\"commande 4 ok\" path=/shop/cart"}
+{"time":1797762967.6,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"dave","id":4},"ms":646,"tags":["x","y"],"ok":true}}
+{"time":1797763327.7,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for dave from 10.0.0.9 port 5753 ssh2"}
+{"time":1797763687.8,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=carol action=buy duration=5.56 status=200 msg=\"commande 1 ok\" path=/shop/item"}
+{"time":1797764047.9,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"bob","id":1},"ms":405,"tags":["x","y"],"ok":true}}
+{"time":1797764407,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for bob from 10.0.3.11 port 7579 ssh2"}
+{"time":1797764767.1,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=bob action=login duration=40.59 status=200 msg=\"commande 1 ok\" path=/shop/cart"}
+{"time":1797765127.2,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"bob","id":1},"ms":75,"tags":["x","y"],"ok":false,"note":"rare"}}
+{"time":1797765487.3,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for dave from 10.0.2.17 port 2340 ssh2"}
+{"time":1797765847.4,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=dave action=buy duration=5.63 status=404 msg=\"commande 8 ok\" path=/shop/home"}
+{"time":1797766207.5,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"bob","id":4},"ms":368,"tags":["x","z"],"ok":false}}
+{"time":1797766567.6,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for carol from 10.0.1.13 port 6402 ssh2"}
+{"time":1797766927.7,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=dave action=buy duration=28.63 status=200 msg=\"commande 3 ok\" path=/shop/item"}
+{"time":1797767287.8,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"dave","id":3},"ms":169,"tags":["x","y"],"ok":true}}
+{"time":1797767647.9,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for dave from 10.0.0.5 port 6923 ssh2"}
+{"time":1797768007,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=bob action=buy duration=2.62 status=404 msg=\"commande 1 ok\" path=/shop/item"}
+{"time":1797768367.1,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"dave","id":3},"ms":827,"tags":["x","y"],"ok":true}}
+{"time":1797768727.2,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for bob from 10.0.3.13 port 9568 ssh2"}
+{"time":1797769087.3,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=dave action=login duration=94.64 status=500 msg=\"commande 4 ok\" path=/shop/cart"}
+{"time":1797769447.4,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"alice","id":4},"ms":843,"tags":["x","y"],"ok":true,"note":"rare"}}
+{"time":1797769807.5,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for alice from 10.0.3.17 port 8880 ssh2"}
+{"time":1797770167.6,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=carol action=buy duration=94.11 status=500 msg=\"commande 5 ok\" path=/shop/home"}
+{"time":1797770527.7,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"dave","id":5},"ms":688,"tags":["x","y"],"ok":false}}
+{"time":1797770887.8,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for carol from 10.0.3.14 port 7417 ssh2"}
+{"time":1797771247.9,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=bob action=buy duration=63.04 status=200 msg=\"commande 7 ok\" path=/shop/cart"}
+{"time":1797771607,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"alice","id":2},"ms":239,"tags":["x","y"],"ok":true}}
+{"time":1797771967.1,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for alice from 10.0.3.1 port 2220 ssh2"}
+{"time":1797772327.2,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=alice action=login duration=42.76 status=200 msg=\"commande 3 ok\" path=/shop/home"}
+{"time":1797772687.3,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"bob","id":1},"ms":62,"tags":["x","y"],"ok":true}}
+{"time":1797773047.4,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for alice from 10.0.3.3 port 6505 ssh2"}
+{"time":1797773407.5,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=alice action=login duration=32.93 status=200 msg=\"commande 6 ok\" path=/shop/item"}
+{"time":1797773767.6,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"alice","id":5},"ms":504,"tags":["x","y"],"ok":true,"note":"rare"}}
+{"time":1797774127.7,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for alice from 10.0.3.20 port 3754 ssh2"}
+{"time":1797774487.8,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=carol action=buy duration=9.73 status=200 msg=\"commande 1 ok\" path=/shop/item"}
+{"time":1797774847.9,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"dave","id":1},"ms":687,"tags":["x","z"],"ok":false}}
+{"time":1797775207,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for bob from 10.0.0.4 port 1867 ssh2"}
+{"time":1797775567.1,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=dave action=buy duration=36.20 status=500 msg=\"commande 2 ok\" path=/shop/home"}
+{"time":1797775927.2,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"carol","id":2},"ms":320,"tags":["x","z"],"ok":true}}
+{"time":1797776287.3,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for dave from 10.0.1.15 port 5712 ssh2"}
+{"time":1797776647.4,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=alice action=login duration=13.16 status=200 msg=\"commande 1 ok\" path=/shop/cart"}
+{"time":1797777007.5,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"bob","id":2},"ms":519,"tags":["x","z"],"ok":true}}
+{"time":1797777367.6,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for carol from 10.0.1.9 port 5364 ssh2"}
+{"time":1797777727.7,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=carol action=logout duration=98.94 status=404 msg=\"commande 3 ok\" path=/shop/item"}
+{"time":1797778087.8,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"carol","id":1},"ms":658,"tags":["x","y"],"ok":true,"note":"rare"}}
+{"time":1797778447.9,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for carol from 10.0.0.8 port 6455 ssh2"}
+{"time":1797778807,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=dave action=buy duration=0.17 status=200 msg=\"commande 1 ok\" path=/shop/item"}
+{"time":1797779167.1,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"alice","id":1},"ms":888,"tags":["x","y"],"ok":true}}
+{"time":1797779527.2,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for carol from 10.0.2.13 port 3861 ssh2"}
+{"time":1797779887.3,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=bob action=login duration=37.56 status=200 msg=\"commande 2 ok\" path=/shop/item"}
+{"time":1797780247.4,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"alice","id":5},"ms":435,"tags":["x","z"],"ok":true}}
+{"time":1797780607.5,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for bob from 10.0.2.17 port 3056 ssh2"}
+{"time":1797780967.6,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=bob action=buy duration=15.68 status=404 msg=\"commande 6 ok\" path=/shop/item"}
+{"time":1797781327.7,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"bob","id":1},"ms":707,"tags":["x","y"],"ok":true}}
+{"time":1797781687.8,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for bob from 10.0.1.9 port 6038 ssh2"}
+{"time":1797782047.9,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=dave action=logout duration=44.32 status=200 msg=\"commande 9 ok\" path=/shop/cart"}
+{"time":1797782407,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"carol","id":1},"ms":439,"tags":["x","z"],"ok":true,"note":"rare"}}
+{"time":1797782767.1,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for alice from 10.0.2.3 port 8105 ssh2"}
+{"time":1797783127.2,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=dave action=logout duration=69.15 status=200 msg=\"commande 1 ok\" path=/shop/cart"}
+{"time":1797783487.3,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"dave","id":5},"ms":712,"tags":["x","z"],"ok":true}}
+{"time":1797783847.4,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for bob from 10.0.0.16 port 1205 ssh2"}
+{"time":1797784207.5,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=bob action=buy duration=12.18 status=200 msg=\"commande 5 ok\" path=/shop/item"}
+{"time":1797784567.6,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"alice","id":3},"ms":649,"tags":["x","y"],"ok":false}}
+{"time":1797784927.7,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for bob from 10.0.3.7 port 9441 ssh2"}
+{"time":1797785287.8,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=alice action=login duration=35.58 status=200 msg=\"commande 4 ok\" path=/shop/home"}
+{"time":1797785647.9,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"carol","id":4},"ms":739,"tags":["x","z"],"ok":true}}
+{"time":1797786007,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for bob from 10.0.2.18 port 6703 ssh2"}
+{"time":1797786367.1,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=alice action=logout duration=2.76 status=200 msg=\"commande 6 ok\" path=/shop/item"}
+{"time":1797786727.2,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"alice","id":2},"ms":230,"tags":["x","z"],"ok":true,"note":"rare"}}
+{"time":1797787087.3,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for alice from 10.0.1.7 port 9486 ssh2"}
+{"time":1797787447.4,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=dave action=login duration=73.79 status=200 msg=\"commande 3 ok\" path=/shop/home"}
+{"time":1797787807.5,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"dave","id":1},"ms":404,"tags":["x","y"],"ok":true}}
+{"time":1797788167.6,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for alice from 10.0.3.20 port 6790 ssh2"}
+{"time":1797788527.7,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=dave action=logout duration=18.78 status=404 msg=\"commande 9 ok\" path=/shop/cart"}
+{"time":1797788887.8,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"alice","id":3},"ms":482,"tags":["x","y"],"ok":true}}
+{"time":1797789247.9,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for bob from 10.0.0.16 port 7869 ssh2"}
+{"time":1797789607,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=dave action=login duration=6.34 status=200 msg=\"commande 3 ok\" path=/shop/item"}
+{"time":1797789967.1,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"bob","id":2},"ms":411,"tags":["x","z"],"ok":false}}
+{"time":1797790327.2,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for bob from 10.0.0.12 port 2327 ssh2"}
+{"time":1797790687.3,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=carol action=buy duration=26.61 status=200 msg=\"commande 1 ok\" path=/shop/home"}
+{"time":1797791047.4,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"alice","id":2},"ms":228,"tags":["x","y"],"ok":true,"note":"rare"}}
+{"time":1797791407.5,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for alice from 10.0.2.17 port 8363 ssh2"}
+{"time":1797791767.6,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=carol action=login duration=40.30 status=500 msg=\"commande 6 ok\" path=/shop/item"}
+{"time":1797792127.7,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"bob","id":1},"ms":511,"tags":["x","y"],"ok":true}}
+{"time":1797792487.8,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for carol from 10.0.3.17 port 8421 ssh2"}
+{"time":1797792847.9,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=dave action=logout duration=27.10 status=404 msg=\"commande 6 ok\" path=/shop/item"}
+{"time":1797793207,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"dave","id":4},"ms":755,"tags":["x","y"],"ok":true}}
+{"time":1797793567.1,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for carol from 10.0.0.2 port 2962 ssh2"}
+{"time":1797793927.2,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=dave action=login duration=33.98 status=200 msg=\"commande 4 ok\" path=/shop/item"}
+{"time":1797794287.3,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"carol","id":3},"ms":585,"tags":["x","z"],"ok":true}}
+{"time":1797794647.4,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for carol from 10.0.0.5 port 3794 ssh2"}
+{"time":1797795007.5,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=carol action=login duration=13.58 status=200 msg=\"commande 8 ok\" path=/shop/home"}
+{"time":1797795367.6,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"bob","id":5},"ms":43,"tags":["x","y"],"ok":true,"note":"rare"}}
+{"time":1797795727.7,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for dave from 10.0.2.9 port 3952 ssh2"}
+{"time":1797796087.8,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=carol action=login duration=42.15 status=404 msg=\"commande 5 ok\" path=/shop/cart"}
+{"time":1797796447.9,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"bob","id":5},"ms":786,"tags":["x","y"],"ok":false}}
+{"time":1797796807,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for dave from 10.0.2.16 port 6832 ssh2"}
+{"time":1797797167.1,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=dave action=buy duration=58.74 status=404 msg=\"commande 2 ok\" path=/shop/cart"}
+{"time":1797797527.2,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"dave","id":3},"ms":811,"tags":["x","y"],"ok":true}}
+{"time":1797797887.3,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for bob from 10.0.1.9 port 3787 ssh2"}
+{"time":1797798247.4,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=alice action=buy duration=53.92 status=404 msg=\"commande 6 ok\" path=/shop/cart"}
+{"time":1797798607.5,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"bob","id":3},"ms":469,"tags":["x","y"],"ok":true}}
+{"time":1797798967.6,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for bob from 10.0.0.12 port 8821 ssh2"}
+{"time":1797799327.7,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=carol action=buy duration=31.11 status=200 msg=\"commande 4 ok\" path=/shop/home"}
+{"time":1797799687.8,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"alice","id":4},"ms":851,"tags":["x","y"],"ok":true,"note":"rare"}}
+{"time":1797800047.9,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for bob from 10.0.3.6 port 5984 ssh2"}
+{"time":1797800407,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=error user=carol action=login duration=3.04 status=500 msg=\"commande 8 ok\" path=/shop/cart"}
+{"time":1797800767.1,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"carol","id":5},"ms":229,"tags":["x","z"],"ok":true}}
+{"time":1797801127.2,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for alice from 10.0.0.9 port 1158 ssh2"}
+{"time":1797801487.3,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=carol action=login duration=89.05 status=500 msg=\"commande 1 ok\" path=/shop/cart"}
+{"time":1797801847.4,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"dave","id":2},"ms":204,"tags":["x","z"],"ok":true}}
+{"time":1797802207.5,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for carol from 10.0.3.6 port 4574 ssh2"}
+{"time":1797802567.6,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=carol action=login duration=46.51 status=500 msg=\"commande 8 ok\" path=/shop/item"}
+{"time":1797802927.7,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"dave","id":3},"ms":190,"tags":["x","z"],"ok":true}}
+{"time":1797803287.8,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for dave from 10.0.3.8 port 8370 ssh2"}
+{"time":1797803647.9,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=carol action=login duration=23.95 status=404 msg=\"commande 2 ok\" path=/shop/item"}
+{"time":1797804007,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"bob","id":3},"ms":304,"tags":["x","y"],"ok":true,"note":"rare"}}
+{"time":1797804367.1,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for carol from 10.0.1.4 port 6272 ssh2"}
+{"time":1797804727.2,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=alice action=logout duration=62.37 status=500 msg=\"commande 1 ok\" path=/shop/item"}
+{"time":1797805087.3,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"dave","id":1},"ms":528,"tags":["x","y"],"ok":false}}
+{"time":1797805447.4,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for bob from 10.0.3.17 port 2387 ssh2"}
+{"time":1797805807.5,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=alice action=login duration=77.21 status=200 msg=\"commande 1 ok\" path=/shop/home"}
+{"time":1797806167.6,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"bob","id":2},"ms":486,"tags":["x","z"],"ok":true}}
+{"time":1797806527.7,"index":"splcompat","host":"db-02","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for carol from 10.0.1.13 port 3866 ssh2"}
+{"time":1797806887.8,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=carol action=buy duration=29.21 status=500 msg=\"commande 5 ok\" path=/shop/item"}
+{"time":1797807247.9,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"bob","id":2},"ms":877,"tags":["x","y"],"ok":true}}
+{"time":1797807607,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for carol from 10.0.1.7 port 4820 ssh2"}
+{"time":1797807967.1,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=info user=dave action=buy duration=39.33 status=200 msg=\"commande 3 ok\" path=/shop/item"}
+{"time":1797808327.2,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"INFO","user":{"name":"dave","id":5},"ms":651,"tags":["x","y"],"ok":true,"note":"rare"}}
+{"time":1797808687.3,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Failed password for bob from 10.0.2.3 port 6026 ssh2"}
+{"time":1797809047.4,"index":"splcompat","host":"web-02","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=bob action=logout duration=82.56 status=500 msg=\"commande 1 ok\" path=/shop/item"}
+{"time":1797809407.5,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"carol","id":1},"ms":154,"tags":["x","y"],"ok":false}}
+{"time":1797809767.6,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for bob from 10.0.0.6 port 1909 ssh2"}
+{"time":1797810127.7,"index":"splcompat","host":"web-01","source":"/var/log/web.log","sourcetype":"compat:kv","event":"level=warn user=carol action=buy duration=38.97 status=404 msg=\"commande 3 ok\" path=/shop/item"}
+{"time":1797810487.8,"index":"splcompat","host":"api-01","source":"api","sourcetype":"compat:json","event":{"level":"ERROR","user":{"name":"carol","id":4},"ms":190,"tags":["x","y"],"ok":false}}
+{"time":1797810847.9,"index":"splcompat","host":"db-01","source":"/var/log/db.log","sourcetype":"compat:texte","event":"Accepted password for alice from 10.0.2.4 port 8411 ssh2"}

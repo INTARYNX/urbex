@@ -21,9 +21,10 @@ use urbex_core::audit::AuditEvent;
 use urbex_core::auth::Identity;
 use urbex_core::datamodel::{pas_automatique, TimeSpan};
 use urbex_core::event::{Event, FieldValue};
-use urbex_core::spl::{Command, Pipeline};
+use urbex_core::spl::{Backend, Command, Pipeline, SearchRequest};
+use urbex_core::splunk::{self as moteur, Periode, Resultat};
 
-use crate::api::{require, run_pipeline, AppState};
+use crate::api::{require, run_pipeline, evenements_du_pair, AppState};
 use crate::jobs::{Job, JobState};
 
 /// Nombre maximal d'evenements lus par une recherche v2. La limite de 10 000
@@ -72,7 +73,11 @@ struct Persistant {
 /// Ce qu'il faut savoir d'un job v2 pour presenter ses resultats.
 #[derive(Debug, Clone)]
 struct Meta {
-    pipeline: Pipeline,
+    /// Pipeline de l'ancien moteur, pour une recherche que le moteur
+    /// `urbex_core::splunk` ne prend pas en charge ; `None` sinon.
+    pipeline: Option<Pipeline>,
+    /// Resultat du moteur `urbex_core::splunk`, une fois le job termine.
+    resultat: Option<Arc<Resultat>>,
     earliest: Option<i64>,
     latest: i64,
     cree: i64,
@@ -245,6 +250,22 @@ fn nommer_comme_splunk(pipeline: &mut Pipeline, requete: &str) {
 /// Analyse la requete et fixe le pas des `timechart` d'apres la periode
 /// demandee, et non d'apres les seules donnees trouvees.
 fn preparer(requete: &str, earliest: &str, latest: &str) -> Result<Meta, String> {
+    if moteur::prise_en_charge(requete) {
+        moteur::verifier(requete).map_err(|e| e.to_string())?;
+        return Ok(Meta {
+            pipeline: None,
+            resultat: None,
+            earliest: None,
+            latest: 0,
+            cree: maintenant_ms(),
+        });
+    }
+    preparer_ancien(requete, earliest, latest)
+}
+
+/// Meme chose pour les commandes propres a urbex (`datamodel`, `crosstab`,
+/// `SELECT`), que seul l'ancien moteur connait.
+fn preparer_ancien(requete: &str, earliest: &str, latest: &str) -> Result<Meta, String> {
     let mut pipeline = urbex_core::spl::parse(requete).map_err(|e| e.to_string())?;
     nommer_comme_splunk(&mut pipeline, requete);
     let earliest = urbex_core::time::parse_borne(earliest).filter(|t| *t > 0);
@@ -259,11 +280,74 @@ fn preparer(requete: &str, earliest: &str, latest: &str) -> Result<Meta, String>
         }
     }
     Ok(Meta {
-        pipeline,
+        pipeline: Some(pipeline),
+        resultat: None,
         earliest,
         latest,
         cree: maintenant_ms(),
     })
+}
+
+/// Magasin local, complete par les pairs du cluster selon le facteur de
+/// recherche. Les copies d'un meme evenement sont dedoublonnees.
+struct Grappe(Arc<AppState>);
+
+impl Backend for Grappe {
+    fn context(&self) -> Option<Arc<urbex_core::context::SplContext>> {
+        self.0.store.context()
+    }
+
+    fn collect(&self, index: &str, events: &[Event]) -> anyhow::Result<()> {
+        self.0.store.collect(index, events)
+    }
+
+    fn search(&self, req: &SearchRequest) -> anyhow::Result<Vec<Event>> {
+        let mut events = self.0.store.search(req)?;
+        let Some(cluster) = self.0.cluster.as_ref().filter(|c| c.is_master() && c.search_factor > 1) else {
+            return Ok(events);
+        };
+        // Les pairs rendent les evenements bruts : le filtrage fin et les
+        // statistiques se font ici, sur l'ensemble.
+        let index = if req.indexes.is_empty() { vec!["*".to_string()] } else { req.indexes.clone() };
+        let secondes = |t: i64| format!("{:.3}", t as f64 / 1000.0);
+        let mut servis = 0;
+        for pair in &cluster.peers {
+            if servis + 1 >= cluster.search_factor as usize {
+                break;
+            }
+            let mut recus = Vec::new();
+            let lu = index.iter().try_for_each(|i| {
+                let corps = json!({
+                    "search": format!("search index={i}"),
+                    "max_count": req.limit,
+                    "earliest": req.earliest.map(secondes),
+                    "latest": req.latest.map(secondes),
+                });
+                recus.extend(evenements_du_pair(cluster, pair, &corps)?);
+                anyhow::Ok(())
+            });
+            match lu {
+                Ok(()) => {
+                    servis += 1;
+                    events.append(&mut recus);
+                }
+                Err(e) => tracing::warn!("recherche sur le pair {pair} impossible : {e:#}"),
+            }
+        }
+        events.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.raw.cmp(&b.raw)));
+        events.dedup_by(|a, b| a.time == b.time && a.raw == b.raw);
+        Ok(events)
+    }
+}
+
+/// Execute une recherche avec le moteur compatible, hors du fil asynchrone.
+async fn executer(app: Arc<AppState>, requete: String, earliest: String, latest: String) -> Result<Resultat, String> {
+    tokio::task::spawn_blocking(move || {
+        let periode = Periode::lire(&earliest, &latest);
+        moteur::executer(&Grappe(app), &requete, periode, MAX_EVENEMENTS).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("recherche interrompue : {e}"))?
 }
 
 fn purger_jobs(ctx: &Ctx) {
@@ -309,12 +393,26 @@ async fn soumettre(State(ctx): State<Ctx>, headers: HeaderMap, Form(form): Form<
 
     let app = ctx.app.clone();
     let numero = sid.clone();
+    let compat = ctx.compat.clone();
     let tache = tokio::spawn(async move {
+        let Some(pipeline) = meta.pipeline else {
+            match executer(app.clone(), requete, earliest, latest).await {
+                Ok(r) => {
+                    // Le resultat est pose avant que le job soit dit termine.
+                    if let Some(m) = compat.jobs.lock().unwrap().get_mut(&numero) {
+                        m.resultat = Some(Arc::new(r));
+                    }
+                    app.jobs.finish(&numero, Vec::new(), None);
+                }
+                Err(e) => app.jobs.finish(&numero, Vec::new(), Some(e)),
+            }
+            return;
+        };
         let issue = run_pipeline(
             &app.store,
             app.cluster.as_ref(),
             &requete,
-            meta.pipeline,
+            pipeline,
             Some(earliest).filter(|t| !t.is_empty() && t != "0"),
             Some(latest).filter(|t| !t.is_empty()),
             MAX_EVENEMENTS,
@@ -365,17 +463,26 @@ async fn etat(State(ctx): State<Ctx>, AxPath(sid): AxPath<String>, headers: Head
     };
     let termine = job.state != JobState::Running;
     let echec = matches!(job.state, JobState::Failed | JobState::Cancelled);
-    let transformante = est_transformante(&meta.pipeline);
-    let lignes = if transformante && termine {
-        tableau(&job.events, &meta).1.len()
-    } else {
-        job.events.len()
+    let transformante = match &meta.pipeline {
+        Some(p) => est_transformante(p),
+        None => moteur::est_transformante(&job.query),
     };
-    let messages: Vec<Value> = job
+    let (lus, lignes) = match (&meta.resultat, &meta.pipeline) {
+        (Some(r), _) => (r.evenements, r.lignes.len()),
+        (None, Some(p)) if transformante && termine => (job.events.len(), tableau(&job.events, &meta, p).1.len()),
+        _ => (job.events.len(), job.events.len()),
+    };
+    let mut messages: Vec<Value> = job
         .error
         .iter()
         .map(|e| json!({ "type": "FATAL", "text": e }))
         .collect();
+    if meta.resultat.as_ref().is_some_and(|r| r.tronque) {
+        messages.push(json!({
+            "type": "WARN",
+            "text": format!("Resultat partiel : la recherche s'est arretee a {MAX_EVENEMENTS} evenements."),
+        }));
+    }
     Json(json!({ "entry": [{
         "name": job.query,
         "content": {
@@ -384,7 +491,7 @@ async fn etat(State(ctx): State<Ctx>, AxPath(sid): AxPath<String>, headers: Head
             "isFailed": echec,
             "doneProgress": if termine { 1.0 } else { 0.0 },
             "reportSearch": if transformante { job.query.as_str() } else { "" },
-            "eventCount": job.events.len(),
+            "eventCount": lus,
             "resultCount": lignes,
             "runDuration": job.elapsed_ms() as f64 / 1000.0,
             "messages": messages,
@@ -503,10 +610,10 @@ fn colonnes(events: &[Event], pipeline: &Pipeline) -> Vec<String> {
 
 /// Un `timechart` final se presente en largeur, comme chez Splunk : une ligne
 /// par instant, une colonne par serie, sur toute la periode demandee.
-fn tableau_temporel(events: &[Event], meta: &Meta) -> Option<(Vec<String>, Vec<Value>)> {
+fn tableau_temporel(events: &[Event], meta: &Meta, pipeline: &Pipeline) -> Option<(Vec<String>, Vec<Value>)> {
     let Some(Command::TimeChart {
         aggs, by, span, ..
-    }) = meta.pipeline.commands.last()
+    }) = pipeline.commands.last()
     else {
         return None;
     };
@@ -575,11 +682,11 @@ fn tableau_temporel(events: &[Event], meta: &Meta) -> Option<(Vec<String>, Vec<V
 }
 
 /// Colonnes et lignes d'un resultat statistique.
-fn tableau(events: &[Event], meta: &Meta) -> (Vec<String>, Vec<Value>) {
-    if let Some(temporel) = tableau_temporel(events, meta) {
+fn tableau(events: &[Event], meta: &Meta, pipeline: &Pipeline) -> (Vec<String>, Vec<Value>) {
+    if let Some(temporel) = tableau_temporel(events, meta, pipeline) {
         return temporel;
     }
-    let noms = colonnes(events, &meta.pipeline);
+    let noms = colonnes(events, pipeline);
     let lignes = events
         .iter()
         .map(|e| {
@@ -617,10 +724,16 @@ async fn evenements(
     if let Err(r) = autorise(&ctx, &headers) {
         return r;
     }
-    let Some((job, _)) = job(&ctx, &sid) else {
+    let Some((job, meta)) = job(&ctx, &sid) else {
         return inconnu();
     };
     let (offset, count) = tranche(&params);
+    if let Some(r) = &meta.resultat {
+        // Une recherche statistique ne garde pas ses evenements.
+        let n = if r.transformante { 0 } else { count };
+        let lignes: Vec<Value> = r.lignes.iter().skip(offset).take(n).map(|l| r.objet(l)).collect();
+        return Json(json!({ "results": lignes })).into_response();
+    }
     let lignes: Vec<Value> = job
         .events
         .iter()
@@ -643,8 +756,17 @@ async fn resultats(
     let Some((job, meta)) = job(&ctx, &sid) else {
         return inconnu();
     };
-    let (noms, lignes) = if est_transformante(&meta.pipeline) {
-        tableau(&job.events, &meta)
+    if let Some(r) = &meta.resultat {
+        let (offset, count) = tranche(&params);
+        return Json(json!({
+            "fields": r.champs.iter().map(|n| json!({ "name": n })).collect::<Vec<_>>(),
+            "results": r.lignes.iter().skip(offset).take(count).map(|l| r.objet(l)).collect::<Vec<_>>(),
+        }))
+        .into_response();
+    }
+    let pipeline = meta.pipeline.as_ref().filter(|p| est_transformante(p));
+    let (noms, lignes) = if let Some(p) = pipeline {
+        tableau(&job.events, &meta, p)
     } else {
         let noms = ["_time", "_raw", "host", "source", "sourcetype", "index"];
         (
@@ -670,7 +792,7 @@ async fn resume(
     if let Err(r) = autorise(&ctx, &headers) {
         return r;
     }
-    let Some((job, _)) = job(&ctx, &sid) else {
+    let Some((job, meta)) = job(&ctx, &sid) else {
         return inconnu();
     };
     let tete = params
@@ -682,25 +804,28 @@ async fn resume(
         .and_then(|v| v.parse().ok())
         .unwrap_or(0.0f64);
 
-    let examines = job.events.iter().take(MAX_RESUME);
     let mut total = 0usize;
     let mut champs: BTreeMap<String, HashMap<String, usize>> = BTreeMap::new();
-    for e in examines {
-        total += 1;
-        let metadonnees = [
-            ("host", &e.host),
-            ("source", &e.source),
-            ("sourcetype", &e.sourcetype),
-            ("index", &e.index),
-        ];
-        let paires = metadonnees
-            .into_iter()
-            .map(|(n, v)| (n.to_string(), v.clone()))
-            .chain(e.fields.iter().map(|(n, v)| (n.clone(), v.to_text())));
-        for (nom, v) in paires {
-            if !v.is_empty() {
-                *champs.entry(nom).or_default().entry(v).or_default() += 1;
+    let mut compter = |nom: &str, v: String| {
+        if !v.is_empty() {
+            *champs.entry(nom.to_string()).or_default().entry(v).or_default() += 1;
+        }
+    };
+    if let Some(r) = &meta.resultat {
+        for l in r.lignes.iter().take(MAX_RESUME) {
+            total += 1;
+            for (nom, v) in l.iter().filter(|(n, _)| !n.starts_with('_')) {
+                v.valeurs().into_iter().for_each(|v| compter(nom, v));
             }
+        }
+    }
+    for e in job.events.iter().take(MAX_RESUME) {
+        total += 1;
+        for (nom, v) in [("host", &e.host), ("source", &e.source), ("sourcetype", &e.sourcetype), ("index", &e.index)] {
+            compter(nom, v.clone());
+        }
+        for (nom, v) in &e.fields {
+            compter(nom, v.to_text());
         }
     }
 
@@ -723,7 +848,8 @@ async fn resume(
             }),
         );
     }
-    Json(json!({ "event_count": job.events.len(), "fields": sortie })).into_response()
+    let nombre = meta.resultat.as_ref().map_or(job.events.len(), |r| r.lignes.len());
+    Json(json!({ "event_count": nombre, "fields": sortie })).into_response()
 }
 
 // ----------------------------------------------------------------- vues
@@ -893,7 +1019,7 @@ async fn supprimer_vue(
 fn valider(params: &BTreeMap<String, String>) -> Result<(), Response> {
     let refus = |texte: String| erreur(StatusCode::BAD_REQUEST, texte);
     let requete = params.get("search").map(String::as_str).unwrap_or("");
-    urbex_core::spl::parse(&completer(requete)).map_err(|e| refus(e.to_string()))?;
+    preparer(&completer(requete), "", "").map_err(refus)?;
     if let Some(cron) = params.get("cron_schedule") {
         urbex_core::saved::parse_cron(cron).map_err(|e| refus(format!("cron invalide : {e}")))?;
     }
@@ -1049,31 +1175,34 @@ fn condition_remplie(comparateur: &str, nombre: usize, seuil: usize) -> bool {
 }
 
 /// Execute une recherche planifiee et compte ses resultats.
-async fn compter(app: &AppState, p: &Planifiee) -> Result<usize, String> {
+async fn compter(app: &Arc<AppState>, p: &Planifiee) -> Result<usize, String> {
     let requete = completer(p.param("search"));
     let earliest = p.param("dispatch.earliest_time").to_string();
     let latest = p.param("dispatch.latest_time").to_string();
     let meta = preparer(&requete, &earliest, &latest)?;
+    let Some(pipeline) = &meta.pipeline else {
+        return Ok(executer(app.clone(), requete, earliest, latest).await?.lignes.len());
+    };
     let events = run_pipeline(
         &app.store,
         app.cluster.as_ref(),
         &requete,
-        meta.pipeline.clone(),
+        pipeline.clone(),
         Some(earliest).filter(|t| !t.is_empty() && t != "0"),
         Some(latest).filter(|t| !t.is_empty()),
         MAX_EVENEMENTS,
     )
     .await
     .map_err(|e| e.to_string())?;
-    Ok(if est_transformante(&meta.pipeline) {
-        tableau(&events, &meta).1.len()
+    Ok(if est_transformante(pipeline) {
+        tableau(&events, &meta, pipeline).1.len()
     } else {
         events.len()
     })
 }
 
 /// Un tour du planificateur : execute les recherches dues a cette minute.
-async fn tour(app: &AppState, compat: &Compat, maintenant: i64) {
+async fn tour(app: &Arc<AppState>, compat: &Compat, maintenant: i64) {
     let minute = maintenant / 60_000;
     let dues: Vec<Planifiee> = {
         let mut donnees = compat.donnees.lock().unwrap();
@@ -1146,8 +1275,8 @@ mod tests {
     use super::*;
 
     fn lignes(requete: &str, events: &[Event], earliest: &str, latest: &str) -> Vec<Value> {
-        let meta = preparer(requete, earliest, latest).unwrap();
-        tableau(events, &meta).1
+        let meta = preparer_ancien(requete, earliest, latest).unwrap();
+        tableau(events, &meta, meta.pipeline.as_ref().unwrap()).1
     }
 
     fn ligne_stat(temps: i64, champs: &[(&str, &str)]) -> Event {
@@ -1167,9 +1296,9 @@ mod tests {
 
     #[test]
     fn les_colonnes_suivent_l_ordre_de_la_commande() {
-        let meta = preparer("search index=a | stats count avg(x) by zone", "0", "now").unwrap();
+        let meta = preparer_ancien("search index=a | stats count avg(x) by zone", "0", "now").unwrap();
         assert_eq!(
-            colonnes(&[], &meta.pipeline),
+            colonnes(&[], meta.pipeline.as_ref().unwrap()),
             ["zone", "count", "avg(x)"]
         );
     }

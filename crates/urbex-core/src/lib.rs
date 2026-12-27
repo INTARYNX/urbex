@@ -20,6 +20,7 @@ pub mod kvstore;
 pub mod saved;
 pub mod segment;
 pub mod spl;
+pub mod splunk;
 pub mod summary;
 pub mod time;
 pub mod tls;

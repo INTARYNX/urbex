@@ -1,0 +1,612 @@
+//! Moteur SPL cale sur le comportement observe de Splunk.
+//!
+//! Il sert l'API compatible Splunk (recherche v2, recherches planifiees).
+//! Le moteur `spl`, qui a son propre dialecte, reste celui des routes
+//! historiques et des commandes propres a urbex : `prise_en_charge` dit
+//! lequel choisir. Le corpus `compat/` compare les reponses a celles d'un
+//! vrai Splunk.
+
+mod agregats;
+mod commandes;
+mod expr;
+mod graphes;
+mod json;
+mod recherche;
+mod temps;
+mod valeur;
+
+use crate::event::{Event, FieldValue};
+use crate::spl::{Backend, SearchRequest};
+use anyhow::{bail, Result};
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+pub use valeur::{Ligne, Val};
+use valeur::Nb;
+
+/// Lignes en cours de traitement et ordre de leurs colonnes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Tab {
+    /// Colonnes dont l'ordre est fixe ; les autres suivent, triees.
+    cols: Vec<String>,
+    lignes: Vec<Ligne>,
+    /// Expressions de `fieldformat`, appliquees a l'affichage.
+    formats: Vec<(String, expr::E)>,
+    /// Separateur d'un champ a plusieurs valeurs, pour `nomv`.
+    delims: HashMap<String, String>,
+}
+
+/// Resultat d'une recherche.
+#[derive(Debug, Clone, Default)]
+pub struct Resultat {
+    pub champs: Vec<String>,
+    pub lignes: Vec<Ligne>,
+    /// Vrai si la recherche produit un tableau et non des evenements.
+    pub transformante: bool,
+    /// Nombre d'evenements lus dans les index.
+    pub evenements: usize,
+    /// Vrai si une lecture a atteint la limite : le resultat est partiel.
+    pub tronque: bool,
+}
+
+impl Resultat {
+    /// Une ligne en objet JSON, sans ses champs nuls.
+    pub fn objet(&self, l: &Ligne) -> serde_json::Value {
+        l.keys().map(|c| (c.clone(), self.json(l, c))).collect::<serde_json::Map<_, _>>().into()
+    }
+
+    /// Valeur affichee : `_time` est une date ISO 8601.
+    pub fn json(&self, l: &Ligne, champ: &str) -> serde_json::Value {
+        match (champ, l.get(champ)) {
+            (_, None) => serde_json::Value::Null,
+            ("_time", Some(v)) => v.f64().map_or_else(|| v.json(), |t| temps::iso(t).into()),
+            (_, Some(v)) => v.json(),
+        }
+    }
+}
+
+/// Bornes et limites d'une recherche.
+#[derive(Debug, Clone, Copy)]
+pub struct Periode {
+    /// Secondes depuis 1970.
+    pub earliest: Option<f64>,
+    pub latest: Option<f64>,
+}
+
+impl Periode {
+    /// Lit des bornes `-24h`, `now`, `1797724800.250`. « 0 » ou vide :
+    /// aucune borne.
+    pub fn lire(earliest: &str, latest: &str) -> Periode {
+        let t = temps::maintenant();
+        Periode {
+            earliest: temps::borne(earliest, t).filter(|t| *t > 0.0),
+            latest: temps::borne(latest, t),
+        }
+    }
+}
+
+/// Compteurs partages avec les sous-recherches.
+#[derive(Default)]
+struct Bilan {
+    lus: Cell<usize>,
+    tronque: Cell<bool>,
+}
+
+pub(crate) struct Moteur<'a> {
+    backend: &'a dyn Backend,
+    bilan: &'a Bilan,
+    periode: Periode,
+    limite: usize,
+    niveau: usize,
+}
+
+const TRANSFORMANTES: &[&str] = &[
+    "stats", "chart", "timechart", "top", "rare", "table", "tstats", "metadata", "eventcount", "transpose",
+    "xyseries", "untable", "contingency", "fieldsummary", "makeresults", "gentimes", "format", "return", "addcoltotals",
+    "correlate", "inputlookup",
+];
+
+/// Vrai si toutes les commandes sont connues de ce moteur, ou si aucun autre
+/// ne les connait (l'erreur doit alors venir d'ici).
+pub fn prise_en_charge(requete: &str) -> bool {
+    const PROPRES: &[&str] = &["datamodel", "crosstab"];
+    let debut = requete.trim_start().to_lowercase();
+    if debut.starts_with("select ") {
+        return false;
+    }
+    match decouper(requete) {
+        Ok(c) => c.iter().all(|(nom, args)| {
+            !PROPRES.contains(&nom.as_str())
+                && !(nom == "tstats" && args.to_lowercase().contains("datamodel"))
+                && crochets(args).iter().all(|(a, b)| prise_en_charge(&args[a + 1..*b]))
+        }),
+        Err(_) => true,
+    }
+}
+
+/// Vrai si la recherche produit un tableau.
+pub fn est_transformante(requete: &str) -> bool {
+    decouper(requete).is_ok_and(|c| c.iter().any(|(n, _)| TRANSFORMANTES.contains(&n.as_str())))
+}
+
+/// Verifie ce qui peut l'etre sans executer : commandes et expressions.
+pub fn verifier(requete: &str) -> Result<()> {
+    for (nom, args) in decouper(requete)? {
+        if !commandes::connue(&nom) {
+            bail!("Unknown search command '{nom}'.");
+        }
+        let libre = crochets(&args).is_empty();
+        match nom.as_str() {
+            "search" if libre => drop(recherche::analyser(&args)?),
+            "where" if libre && !args.is_empty() => drop(expr::analyser(&args).map_err(|e| anyhow::anyhow!("Error in 'where' command: {e}"))?),
+            "eval" if libre => drop(commandes::affectations(&args)?),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Execute une recherche complete.
+pub fn executer(backend: &dyn Backend, requete: &str, periode: Periode, limite: usize) -> Result<Resultat> {
+    let bilan = Bilan::default();
+    let mut m = Moteur { backend, bilan: &bilan, periode, limite, niveau: 0 };
+    let tab = m.pipeline(requete, None)?;
+    let mut r = finir(tab);
+    r.transformante = est_transformante(requete);
+    r.evenements = bilan.lus.get();
+    r.tronque = bilan.tronque.get();
+    Ok(r)
+}
+
+/// Applique les formats et fixe la liste des colonnes.
+fn finir(tab: Tab) -> Resultat {
+    let mut lignes = tab.lignes;
+    for l in &mut lignes {
+        for (nom, e) in &tab.formats {
+            let v = e.calc(l);
+            l.insert(nom.clone(), v);
+        }
+        l.retain(|_, v| !v.est_nul());
+    }
+    let presents: HashSet<&String> = lignes.iter().flat_map(|l| l.keys()).collect();
+    if presents.is_empty() {
+        return Resultat::default();
+    }
+    let mut autres: Vec<String> =
+        presents.into_iter().filter(|c| !tab.cols.contains(c)).cloned().collect();
+    autres.sort();
+    let mut champs = tab.cols;
+    champs.extend(autres);
+    Resultat { champs, lignes, ..Default::default() }
+}
+
+impl Tab {
+    /// Toutes les colonnes, dans l'ordre d'affichage.
+    fn colonnes(&self) -> Vec<String> {
+        let mut vus: HashSet<&String> = self.cols.iter().collect();
+        let mut autres = Vec::new();
+        for l in &self.lignes {
+            for c in l.keys() {
+                if vus.insert(c) {
+                    autres.push(c.clone());
+                }
+            }
+        }
+        autres.sort();
+        let mut out = self.cols.clone();
+        out.extend(autres);
+        out
+    }
+
+    fn de(cols: Vec<String>, lignes: Vec<Ligne>) -> Tab {
+        Tab { cols, lignes, ..Default::default() }
+    }
+}
+
+impl Moteur<'_> {
+    fn pipeline(&mut self, requete: &str, entree: Option<Tab>) -> Result<Tab> {
+        if self.niveau > 8 {
+            bail!("Too many nested subsearches.");
+        }
+        let commandes = decouper(requete)?;
+        let generatrice = entree.is_none();
+        let mut tab = entree.unwrap_or_default();
+        for (i, (nom, args)) in commandes.iter().enumerate() {
+            tab = self.commande(nom, args, tab, i == 0 && generatrice)?;
+        }
+        Ok(tab)
+    }
+
+    /// Execute une sous-recherche, sur sa propre periode.
+    fn sous(&self, requete: &str) -> Result<Tab> {
+        let mut m = Moteur { niveau: self.niveau + 1, ..*self };
+        m.pipeline(requete, None)
+    }
+
+    /// Remplace chaque `[sous-recherche]` par le texte qu'elle rend.
+    fn substituer(&self, args: &str) -> Result<String> {
+        let mut out = String::new();
+        let mut i = 0;
+        for (a, b) in crochets(args) {
+            out += &args[i..a];
+            let tab = self.sous(&args[a + 1..b])?;
+            let direct = tab.lignes.first().and_then(|l| l.get("search")).filter(|_| tab.lignes.len() == 1);
+            out += &match direct {
+                Some(v) => v.texte(),
+                None => commandes::formater(&tab, &commandes::Format::default()),
+            };
+            i = b + 1;
+        }
+        Ok(out + &args[i..])
+    }
+
+    /// Lit les evenements qui satisfont une recherche, du plus recent au
+    /// plus ancien.
+    fn chercher(&mut self, args: &str) -> Result<Tab> {
+        let r = recherche::analyser(&self.substituer(args)?)
+            .map_err(|e| anyhow::anyhow!("Error in 'search' command: {e}"))?;
+        // Les bornes ecrites dans la recherche priment sur la periode.
+        self.periode.earliest = r.earliest.or(self.periode.earliest);
+        self.periode.latest = r.latest.or(self.periode.latest);
+        let lignes = self.lire(&r)?;
+        Ok(Tab { lignes, ..Default::default() })
+    }
+
+    fn lire(&self, r: &recherche::Recherche) -> Result<Vec<Ligne>> {
+        let ms = |t: f64| (t * 1000.0).round() as i64;
+        let mut req = SearchRequest {
+            indexes: r.r.valeurs_imposees("index").unwrap_or_default(),
+            earliest: self.periode.earliest.map(ms),
+            latest: self.periode.latest.map(|t| ms(t) - 1),
+            limit: self.limite,
+            ..Default::default()
+        };
+        let mut mots = Vec::new();
+        r.r.mots_imposes(&mut mots);
+        req.terms = mots.into_iter().map(|m| (0, m)).collect();
+        for champ in ["host", "source", "sourcetype"] {
+            if let Some(v) = r.r.valeurs_imposees(champ) {
+                req.metadata_any.push((champ.to_string(), v));
+            }
+        }
+        let mut events = self.backend.search(&req)?;
+        if events.len() >= self.limite {
+            self.bilan.tronque.set(true);
+        }
+        events.sort_by_key(|e| std::cmp::Reverse(e.time));
+        let lignes: Vec<Ligne> = events.iter().map(ligne).filter(|l| r.accepte(l)).collect();
+        self.bilan.lus.set(self.bilan.lus.get() + lignes.len());
+        Ok(lignes)
+    }
+}
+
+/// Refait un evenement d'une ligne, pour les ressources qui en attendent un.
+pub(crate) fn evenement(l: &Ligne) -> Event {
+    let texte = |c: &str| l.get(c).map(Val::texte).unwrap_or_default();
+    const META: &[&str] = &["_time", "_raw", "host", "source", "sourcetype", "index"];
+    let champ = |v: &Val| match v {
+        Val::Mv(m) => FieldValue::Multi(m.iter().cloned().map(FieldValue::Str).collect()),
+        v => FieldValue::Str(v.texte()),
+    };
+    Event {
+        time: l.get("_time").and_then(Val::f64).map_or(0, |t| (t * 1000.0).round() as i64),
+        index: texte("index"),
+        host: texte("host"),
+        source: texte("source"),
+        sourcetype: texte("sourcetype"),
+        raw: texte("_raw"),
+        fields: l
+            .iter()
+            .filter(|(k, _)| !META.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), champ(v)))
+            .collect(),
+    }
+}
+
+/// Champs d'un evenement tels que Splunk les extrait a la recherche.
+pub fn ligne(e: &Event) -> Ligne {
+    let mut l = Ligne::new();
+    let est_json = e.raw.trim_start().starts_with(['{', '[']);
+    for (k, v) in &e.fields {
+        let v = match v {
+            FieldValue::Null => continue,
+            // Un tableau JSON est nomme `champ{}` par l'extraction.
+            FieldValue::Multi(_) if est_json => continue,
+            FieldValue::Multi(m) => Val::liste(m.iter().map(FieldValue::to_text).collect()),
+            v => Val::Txt(v.to_text()),
+        };
+        l.insert(k.clone(), v);
+    }
+    for (k, v) in extraire(&e.raw) {
+        l.insert(k, v);
+    }
+    let t = e.time as f64 / 1000.0;
+    let dec = [(1000, 0), (100, 1), (10, 2)].iter().find(|(p, _)| e.time % p == 0).map_or(3, |p| p.1);
+    l.insert("_time".into(), Val::Num(if dec == 0 { Nb::exact(t) } else { Nb::avec(t, dec) }));
+    for (k, v) in [
+        ("_raw", &e.raw),
+        ("host", &e.host),
+        ("source", &e.source),
+        ("sourcetype", &e.sourcetype),
+        ("index", &e.index),
+    ] {
+        l.insert(k.into(), Val::txt(v));
+    }
+    l.insert("linecount".into(), Val::nb(e.raw.split('\n').count() as f64));
+    l.insert("splunk_server".into(), Val::txt("urbex"));
+    l
+}
+
+/// Extraction automatique : objet JSON, sinon paires `cle=valeur`.
+pub(crate) fn extraire(raw: &str) -> BTreeMap<String, Val> {
+    let mut out: BTreeMap<String, Val> = BTreeMap::new();
+    let t = raw.trim();
+    if t.starts_with(['{', '[']) {
+        if let Some(j) = json::J::lire(t) {
+            return regrouper(j.aplatir());
+        }
+    }
+    for (k, v) in paires(raw, None, None) {
+        out.entry(k).or_insert(Val::Txt(v));
+    }
+    out
+}
+
+/// Rassemble les valeurs d'un meme champ.
+pub(crate) fn regrouper(l: Vec<(String, String)>) -> BTreeMap<String, Val> {
+    let mut m: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    l.into_iter().for_each(|(k, v)| m.entry(k).or_default().push(v));
+    m.into_iter().map(|(k, v)| (k, Val::liste(v))).collect()
+}
+
+/// Paires cle/valeur d'un texte. Sans separateurs donnes, une valeur
+/// s'arrete a un blanc ou a `,;&|`.
+pub(crate) fn paires(raw: &str, entre: Option<&str>, egal: Option<&str>) -> Vec<(String, String)> {
+    let egal = egal.unwrap_or("=");
+    let est_fin = |c: char| match entre {
+        Some(e) => e.contains(c),
+        None => c.is_whitespace() || ",;&|".contains(c),
+    };
+    let mut out = Vec::new();
+    let mut r = raw;
+    while let Some(i) = r.find(|c: char| egal.contains(c)) {
+        let (avant, apres) = (&r[..i], &r[i + 1..]);
+        let cle_ok = |c: char| c.is_alphanumeric() || "_.:-".contains(c);
+        let debut = match entre {
+            Some(_) => avant.rfind(est_fin).map_or(0, |i| i + 1),
+            None => avant.char_indices().rev().take_while(|(_, c)| cle_ok(*c)).last().map_or(i, |(i, _)| i),
+        };
+        let cle = avant[debut..].trim();
+        let bornee = debut == 0
+            || entre.is_some()
+            || avant[..debut].ends_with(|c: char| c.is_whitespace() || ",;&|?([{\"'".contains(c));
+        let (val, reste) = if let Some(q) = apres.strip_prefix('"') {
+            let mut fin = q.len();
+            let mut echap = false;
+            for (j, c) in q.char_indices() {
+                match c {
+                    '"' if !echap => {
+                        fin = j;
+                        break;
+                    }
+                    c => echap = c == '\\' && !echap,
+                }
+            }
+            (q[..fin].replace("\\\"", "\""), q.get(fin + 1..).unwrap_or(""))
+        } else {
+            let fin = apres.find(est_fin).unwrap_or(apres.len());
+            (apres[..fin].to_string(), &apres[fin..])
+        };
+        let lettre = cle.starts_with(|c: char| c.is_alphabetic() || c == '_');
+        if bornee && lettre && !val.is_empty() {
+            let cle = cle.replace(|c: char| !(c.is_alphanumeric() || "_.:".contains(c)), "_");
+            out.push((cle, val));
+            r = reste;
+        } else {
+            r = apres;
+        }
+    }
+    out
+}
+
+/// Positions des `[...]` de premier niveau, hors guillemets.
+pub(crate) fn crochets(s: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let (mut n, mut debut) = (0usize, 0);
+    balayer(s, |i, c| match c {
+        '[' => {
+            if n == 0 {
+                debut = i;
+            }
+            n += 1;
+        }
+        ']' if n > 0 => {
+            n -= 1;
+            if n == 0 {
+                out.push((debut, i));
+            }
+        }
+        _ => {}
+    });
+    out
+}
+
+/// Parcourt les caracteres hors guillemets. Rend faux si un guillemet reste
+/// ouvert.
+fn balayer(s: &str, mut f: impl FnMut(usize, char)) -> bool {
+    let (mut cite, mut echap) = (false, false);
+    for (i, c) in s.char_indices() {
+        if echap {
+            echap = false;
+        } else if c == '\\' {
+            echap = true;
+        } else if c == '"' {
+            cite = !cite;
+            f(i, c);
+        } else if !cite {
+            f(i, c);
+        }
+    }
+    !cite
+}
+
+/// Retire les commentaires ```...``` et `comment("...")`.
+fn sans_commentaires(s: &str) -> Result<String> {
+    let mut out = String::new();
+    let mut r = s;
+    while let Some(i) = r.find("```") {
+        out += &r[..i];
+        let Some(j) = r[i + 3..].find("```") else { break };
+        r = &r[i + 3 + j + 3..];
+    }
+    out += r;
+    while let Some(i) = out.find('`') {
+        let Some(j) = out[i + 1..].find('`') else { break };
+        let macro_ = out[i + 1..i + 1 + j].to_string();
+        if !macro_.starts_with("comment(") {
+            bail!("Error in 'SearchParser': The search specifies a macro '{macro_}' that cannot be found.");
+        }
+        out.replace_range(i..i + j + 2, "");
+    }
+    Ok(out)
+}
+
+/// Decoupe une recherche en commandes : (nom, arguments).
+pub(crate) fn decouper(requete: &str) -> Result<Vec<(String, String)>> {
+    let q = sans_commentaires(requete)?;
+    let q = q.trim();
+    let mut coupes = Vec::new();
+    let mut n = 0i32;
+    let ferme = balayer(q, |i, c| match c {
+        '[' => n += 1,
+        ']' => n -= 1,
+        '|' if n == 0 => coupes.push(i),
+        _ => {}
+    });
+    if !ferme {
+        bail!("Unbalanced quotes.");
+    }
+    let mut segments = Vec::new();
+    let mut d = 0;
+    for i in coupes.into_iter().chain([q.len()]) {
+        segments.push(q[d..i].trim());
+        d = i + 1;
+    }
+    let implicite = !segments[0].is_empty();
+    if !implicite {
+        segments.remove(0);
+    }
+    let mut out = Vec::new();
+    for (i, s) in segments.iter().enumerate() {
+        let fin = s.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(s.len());
+        let nom = s[..fin].to_lowercase();
+        // La premiere recherche peut omettre « search ».
+        if i == 0 && implicite && !(commandes::connue(&nom) && s[fin..].starts_with([' ', '\n', '\t']) || nom == "search") {
+            out.push(("search".to_string(), s.to_string()));
+        } else if nom.is_empty() {
+            bail!("Error in 'SearchParser': Missing a search command before '|'.");
+        } else {
+            out.push((nom, s[fin..].trim().to_string()));
+        }
+    }
+    Ok(out)
+}
+
+/// Mots separes par des blancs ou des virgules, hors guillemets, parentheses
+/// et crochets. Les blancs autour de `=` sont retires.
+pub(crate) fn mots(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut mot = String::new();
+    let mut colle = false;
+    let (mut cite, mut echap, mut n) = (false, false, 0i32);
+    for c in s.chars() {
+        if cite || echap {
+            mot.push(c);
+            if echap {
+                echap = false;
+            } else if c == '\\' {
+                echap = true;
+            } else if c == '"' {
+                cite = false;
+            }
+            continue;
+        }
+        if n == 0 && (c.is_whitespace() || c == ',') {
+            if !mot.is_empty() && !(mot.ends_with('=') && c != ',') {
+                out.push(std::mem::take(&mut mot));
+            }
+            continue;
+        }
+        if n == 0 && c == '=' && mot.is_empty() && !out.is_empty() {
+            mot = out.pop().unwrap();
+            colle = true;
+        }
+        match c {
+            '"' => cite = true,
+            '\\' => echap = true,
+            '(' | '[' => n += 1,
+            ')' | ']' => n -= 1,
+            _ => {}
+        }
+        mot.push(c);
+    }
+    let _ = colle;
+    if !mot.is_empty() {
+        out.push(mot);
+    }
+    out
+}
+
+/// Retire les guillemets d'un mot.
+pub(crate) fn nu(s: &str) -> String {
+    match s.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        Some(x) => x.replace("\\\"", "\"").replace("\\\\", "\\"),
+        None => s.to_string(),
+    }
+}
+
+/// Options `nom=valeur` d'une commande, separees du reste de ses arguments.
+pub(crate) struct Options {
+    o: HashMap<String, String>,
+    pub reste: Vec<String>,
+}
+
+impl Options {
+    pub fn lire(args: &str, noms: &[&str]) -> Options {
+        Options::des_mots(mots(args), noms)
+    }
+
+    pub fn des_mots(mots: Vec<String>, noms: &[&str]) -> Options {
+        let (mut o, mut reste) = (HashMap::new(), Vec::new());
+        for m in mots {
+            match m.split_once('=') {
+                Some((k, v)) if noms.contains(&k.to_lowercase().as_str()) => {
+                    o.insert(k.to_lowercase(), nu(v));
+                }
+                _ => reste.push(m),
+            }
+        }
+        Options { o, reste }
+    }
+
+    pub fn texte(&self, nom: &str) -> Option<&str> {
+        self.o.get(nom).map(String::as_str)
+    }
+
+    pub fn ou(&self, nom: &str, defaut: &str) -> String {
+        self.texte(nom).unwrap_or(defaut).to_string()
+    }
+
+    pub fn bool(&self, nom: &str, defaut: bool) -> bool {
+        self.texte(nom).map_or(defaut, |v| matches!(v.to_lowercase().as_str(), "t" | "true" | "1" | "yes"))
+    }
+
+    pub fn nombre(&self, nom: &str, defaut: usize) -> Result<usize> {
+        match self.texte(nom) {
+            Some(v) => v.parse().map_err(|_| anyhow::anyhow!("Invalid value '{v}' for option '{nom}'.")),
+            None => Ok(defaut),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
