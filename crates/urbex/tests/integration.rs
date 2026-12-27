@@ -416,6 +416,68 @@ fn le_cli_ingere_et_recherche() {
 }
 
 #[test]
+fn les_jobs_se_controlent_et_les_metriques_sont_exposees() {
+    let rep = rep_test("jobs");
+    ecrire_conf(&rep);
+    let serveur = Serveur::demarrer(&rep);
+    let cle = serveur.connecter("admin", "test");
+    let entete = format!("Urbex {cle}");
+
+    // Un job soumis renvoie un sid.
+    let (code, corps) = serveur.requete(
+        "POST",
+        "/services/search/jobs",
+        &[
+            ("Authorization", entete.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        Some(r#"{"search":"search index=main"}"#),
+    );
+    assert_eq!(code, 201, "soumission refusee : {corps}");
+    let sid = serde_json::from_str::<serde_json::Value>(&corps).unwrap()["sid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Le job est supprime.
+    let (code, corps) = serveur.requete(
+        "POST",
+        &format!("/services/search/jobs/{sid}/control"),
+        &[
+            ("Authorization", entete.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        Some(r#"{"action":"delete"}"#),
+    );
+    assert_eq!(code, 200, "suppression refusee : {corps}");
+
+    // Une action inconnue est refusee.
+    let (code, _) = serveur.requete(
+        "POST",
+        &format!("/services/search/jobs/{sid}/control"),
+        &[
+            ("Authorization", entete.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        Some(r#"{"action":"voler"}"#),
+    );
+    assert_eq!(code, 400, "une action inconnue doit etre refusee");
+
+    // Les metriques Prometheus sont exposees.
+    let (code, corps) = serveur.requete(
+        "GET",
+        "/metrics",
+        &[("Authorization", entete.as_str())],
+        None,
+    );
+    assert_eq!(code, 200);
+    assert!(
+        corps.contains("urbex_uptime_seconds"),
+        "metriques absentes : {corps}"
+    );
+}
+
+#[test]
 fn les_index_et_les_tables_se_gerent_par_l_api() {
     let rep = rep_test("gestion");
     ecrire_conf(&rep);

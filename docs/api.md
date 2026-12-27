@@ -125,6 +125,7 @@ Les droits effectifs d'un compte sont l'union des capacités de ses rôles. Voir
 | GET | `/services/search/jobs` | `list_jobs` | Jobs de recherche, les plus récents d'abord |
 | POST | `/services/search/jobs` | `search` | Soumet une recherche ; renvoie un `sid` |
 | GET | `/services/search/jobs/{sid}` | `list_jobs` | État d'un job (`RUNNING`, `FINISHED`, `FAILED`) |
+| POST | `/services/search/jobs/{sid}/control` | `list_jobs` | Annule (`cancel`) ou supprime (`delete`) un job |
 | GET | `/services/search/jobs/{sid}/results` | `search` | Résultats, en JSON ou en CSV |
 | GET | `/services/search/jobs/{sid}/events` | `search` | Événements paginés (`_time`, `_raw`, `host`) |
 | POST | `/services/collector/event` | jeton HEC | Collecte HEC, un événement JSON |
@@ -176,6 +177,8 @@ message du parseur.
 - `offset` (0) et `count` (30) pilotent la pagination.
 - `output_mode=csv` renvoie du texte `text/csv` avec quatre colonnes :
   `_time,host,sourcetype,_raw`.
+- `output_mode=xml` renvoie du texte `text/xml` : un élément `<event>` par
+  résultat, avec un élément par champ.
 - `output_mode=json` (défaut) renvoie `{"results": [ … ]}`. Chaque objet
   contient `_time`, `host`, `source`, `sourcetype`, `index`, `_raw`
   et les champs extraits.
@@ -186,7 +189,40 @@ apparaît `2.0`, et non `2`.
 `GET /services/search/jobs/{sid}/events?offset=0&count=30` renvoie la forme
 allégée `{"results": [{"_time":…, "_raw":…, "host":…}]}`.
 
-### 4.3 Exemple complet
+### 4.3 Contrôler un job
+
+`POST /services/search/jobs/{sid}/control`, corps JSON :
+
+```json
+{ "action": "cancel" }
+```
+
+| Action | Effet |
+|---|---|
+| `cancel` (ou `stop`, `terminate`) | Interrompt la recherche en cours ; le job passe à l'état `CANCELLED` |
+| `delete` | Interrompt puis supprime le job |
+
+Une action inconnue est refusée en `400`. Le job doit exister et être encore
+en cours pour être annulé ; sinon la réponse est `404`.
+
+### 4.4 Les métriques Prometheus
+
+`GET /metrics` renvoie les compteurs du serveur au format Prometheus :
+
+```
+# HELP urbex_uptime_seconds Temps de fonctionnement du serveur.
+# TYPE urbex_uptime_seconds gauge
+urbex_uptime_seconds 128.374
+urbex_sessions 2
+urbex_jobs 0
+urbex_index_buckets{index="main"} 3
+urbex_index_documents{index="main"} 4
+```
+
+La route exige la capacité `list_server_info`, comme
+`/services/server/metrics`.
+
+### 4.5 Exemple complet
 
 ```bash
 # 1. connexion

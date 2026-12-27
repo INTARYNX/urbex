@@ -121,6 +121,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/services/data/indexes/{name}/buckets", get(index_buckets))
         .route("/services/search/jobs", get(list_jobs).post(submit_job))
         .route("/services/search/jobs/{sid}", get(job_status))
+        .route("/services/search/jobs/{sid}/control", post(job_control))
         .route("/services/search/jobs/{sid}/results", get(job_results))
         .route("/services/search/jobs/{sid}/events", get(job_events))
         .route("/services/collector/event", post(hec_event))
@@ -130,6 +131,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/services/collector/ack", post(hec_ack))
         .route("/services/tags", get(list_tags))
         .route("/services/server/metrics", get(server_metrics))
+        .route("/metrics", get(prometheus_metrics))
         .route(
             "/services/cluster/replicate/{index}/{bucket}",
             post(cluster_replicate),
@@ -532,7 +534,12 @@ async fn list_jobs(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
         "entry": jobs.iter().map(|j| json!({
             "sid": j.sid,
             "search": j.query,
-            "status": match j.state { JobState::Done => "FINISHED", JobState::Failed => "FAILED", JobState::Running => "RUNNING" },
+            "status": match j.state {
+                JobState::Done => "FINISHED",
+                JobState::Failed => "FAILED",
+                JobState::Running => "RUNNING",
+                JobState::Cancelled => "CANCELLED",
+            },
             "elapsed": j.elapsed_ms(),
         })).collect::<Vec<Value>>()
     }))
@@ -563,6 +570,10 @@ async fn submit_job(
     let job = state.jobs.create(&form.search);
     let sid = job.sid.clone();
     let sid_response = sid.clone();
+    // Copie conservee pour enregistrer la tache annulable.
+    let sid_tache = sid.clone();
+    // L etat est copie : la tache de fond le consomme.
+    let state_tache = state.clone();
     let store = state.store.clone();
     let jobs = state.jobs.clone();
     let search = form.search.clone();
@@ -576,10 +587,10 @@ async fn submit_job(
             .with_detail(search.clone()),
     );
 
-    tokio::spawn(async move {
+    let tache = tokio::spawn(async move {
         let outcome = run_search(
             &store,
-            state.cluster.as_ref(),
+            state_tache.cluster.as_ref(),
             &search,
             earliest,
             latest,
@@ -588,7 +599,7 @@ async fn submit_job(
         .await;
         match outcome {
             Ok(events) => {
-                state.audit(
+                state_tache.audit(
                     AuditEvent::new(&identity.username, "search", "success")
                         .with_target(sid.clone())
                         .with_detail(format!("{} evenement(s)", events.len())),
@@ -596,7 +607,7 @@ async fn submit_job(
                 jobs.finish(&sid, events, None)
             }
             Err(e) => {
-                state.audit(
+                state_tache.audit(
                     AuditEvent::new(&identity.username, "search", "failure")
                         .with_target(sid.clone())
                         .with_detail(e.to_string()),
@@ -605,6 +616,8 @@ async fn submit_job(
             }
         }
     });
+    // La tache est enregistree pour qu elle puisse etre interrompue.
+    state.jobs.attach(&sid_tache, tache.abort_handle());
 
     (StatusCode::CREATED, Json(json!({ "sid": sid_response }))).into_response()
 }
@@ -702,6 +715,61 @@ fn event_from_json(value: &Value) -> Option<Event> {
     })
 }
 
+/// Corps de la requete de controle d'un job.
+#[derive(Debug, Deserialize)]
+struct JobControl {
+    #[serde(default)]
+    action: String,
+}
+
+/// Controle un job de recherche : annulation ou suppression.
+async fn job_control(
+    State(state): State<Arc<AppState>>,
+    AxPath(sid): AxPath<String>,
+    headers: HeaderMap,
+    Json(form): Json<JobControl>,
+) -> Response {
+    let identity = match require(&state, &headers, "list_jobs") {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    match form.action.as_str() {
+        "cancel" | "stop" | "terminate" => {
+            if state.jobs.cancel(&sid) {
+                state.audit(
+                    AuditEvent::new(&identity.username, "search", "cancelled").with_target(sid),
+                );
+                Json(json!({ "messages": [], "success": true })).into_response()
+            } else {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "messages": ["job not found or already finished"] })),
+                )
+                    .into_response()
+            }
+        }
+        "delete" => {
+            if state.jobs.delete(&sid) {
+                state.audit(
+                    AuditEvent::new(&identity.username, "search", "deleted").with_target(sid),
+                );
+                Json(json!({ "messages": [], "success": true })).into_response()
+            } else {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "messages": ["job not found"] })),
+                )
+                    .into_response()
+            }
+        }
+        autre => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "messages": [format!("action inconnue « {autre} »")] })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct OutputMode {
     #[serde(default)]
@@ -725,7 +793,12 @@ async fn job_status(
             "entry": [{
                 "sid": job.sid,
                 "search": job.query,
-                "status": match job.state { JobState::Done => "FINISHED", JobState::Failed => "FAILED", JobState::Running => "RUNNING" },
+                "status": match job.state {
+                    JobState::Done => "FINISHED",
+                    JobState::Failed => "FAILED",
+                    JobState::Running => "RUNNING",
+                    JobState::Cancelled => "CANCELLED",
+                },
                 "elapsed": job.elapsed_ms(),
                 "result_count": job.events.len(),
                 "error": job.error,
@@ -774,6 +847,34 @@ async fn job_results(
             }
             ([(axum::http::header::CONTENT_TYPE, "text/csv")], out).into_response()
         }
+        Some("xml") => {
+            let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<results>\n");
+            for e in &slice {
+                out.push_str("  <event>\n");
+                out.push_str(&format!("    <_time>{}</_time>\n", e.time));
+                out.push_str(&format!("    <host>{}</host>\n", xml_echappe(&e.host)));
+                out.push_str(&format!(
+                    "    <source>{}</source>\n",
+                    xml_echappe(&e.source)
+                ));
+                out.push_str(&format!(
+                    "    <sourcetype>{}</sourcetype>\n",
+                    xml_echappe(&e.sourcetype)
+                ));
+                out.push_str(&format!("    <index>{}</index>\n", xml_echappe(&e.index)));
+                out.push_str(&format!("    <_raw>{}</_raw>\n", xml_echappe(&e.raw)));
+                for (nom, valeur) in &e.fields {
+                    let nom = xml_nom(nom);
+                    out.push_str(&format!(
+                        "    <{nom}>{}</{nom}>\n",
+                        xml_echappe(&valeur.to_text())
+                    ));
+                }
+                out.push_str("  </event>\n");
+            }
+            out.push_str("</results>\n");
+            ([(axum::http::header::CONTENT_TYPE, "text/xml")], out).into_response()
+        }
         _ => {
             let rows: Vec<Value> = slice
                 .iter()
@@ -800,6 +901,81 @@ async fn job_results(
             Json(json!({ "results": rows })).into_response()
         }
     }
+}
+
+/// Echappe les caracteres reserves du XML.
+fn xml_echappe(texte: &str) -> String {
+    texte
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Transforme un nom de champ en nom XML valide.
+fn xml_nom(nom: &str) -> String {
+    let valide: String = nom
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if valide.is_empty() || valide.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("_{valide}")
+    } else {
+        valide
+    }
+}
+
+/// Metriques du serveur au format Prometheus.
+async fn prometheus_metrics(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = require(&state, &headers, "list_server_info") {
+        return response;
+    }
+    let mut out = String::new();
+    let uptime = (chrono::Utc::now().timestamp_millis() - state.started) as f64 / 1000.0;
+    out.push_str("# HELP urbex_uptime_seconds Temps de fonctionnement du serveur.\n");
+    out.push_str("# TYPE urbex_uptime_seconds gauge\n");
+    out.push_str(&format!("urbex_uptime_seconds {uptime}\n"));
+
+    let sessions = state.sessions.lock().unwrap().len();
+    out.push_str("# HELP urbex_sessions Sessions ouvertes.\n");
+    out.push_str("# TYPE urbex_sessions gauge\n");
+    out.push_str(&format!("urbex_sessions {sessions}\n"));
+
+    let jobs = state.jobs.list().len();
+    out.push_str("# HELP urbex_jobs Jobs de recherche conserves en memoire.\n");
+    out.push_str("# TYPE urbex_jobs gauge\n");
+    out.push_str(&format!("urbex_jobs {jobs}\n"));
+
+    out.push_str("# HELP urbex_index_buckets Buckets par index.\n");
+    out.push_str("# TYPE urbex_index_buckets gauge\n");
+    out.push_str("# HELP urbex_index_documents Documents par index.\n");
+    out.push_str("# TYPE urbex_index_documents gauge\n");
+    for name in state.store.index_names() {
+        let buckets = state.store.bucket_summary(&name);
+        let documents: u64 = buckets.iter().map(|(_, _, _, _, d)| *d).sum();
+        out.push_str(&format!(
+            "urbex_index_buckets{{index=\"{name}\"}} {}\n",
+            buckets.len()
+        ));
+        out.push_str(&format!(
+            "urbex_index_documents{{index=\"{name}\"}} {documents}\n"
+        ));
+    }
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; version=0.0.4",
+        )],
+        out,
+    )
+        .into_response()
 }
 
 async fn job_events(

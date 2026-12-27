@@ -15,6 +15,8 @@ pub enum JobState {
     Running,
     Done,
     Failed,
+    /// Recherche interrompue a la demande.
+    Cancelled,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +45,8 @@ impl Job {
 pub struct JobManager {
     jobs: Mutex<HashMap<String, Arc<Job>>>,
     counter: Mutex<u64>,
+    /// Taches d execution, pour pouvoir interrompre une recherche en cours.
+    handles: Mutex<HashMap<String, tokio::task::AbortHandle>>,
 }
 
 impl JobManager {
@@ -76,8 +80,50 @@ impl JobManager {
         self.jobs.lock().unwrap().get(sid).cloned()
     }
 
+    /// Enregistre la tache d execution d un job, pour pouvoir l interrompre.
+    pub fn attach(&self, sid: &str, handle: tokio::task::AbortHandle) {
+        self.handles.lock().unwrap().insert(sid.to_string(), handle);
+    }
+
+    /// Interrompt une recherche en cours.
+    ///
+    /// Renvoie false si le job est inconnu ou deja termine.
+    pub fn cancel(&self, sid: &str) -> bool {
+        let en_cours = {
+            let jobs = self.jobs.lock().unwrap();
+            match jobs.get(sid) {
+                Some(job) => job.state == JobState::Running,
+                None => false,
+            }
+        };
+        if !en_cours {
+            return false;
+        }
+        if let Some(handle) = self.handles.lock().unwrap().remove(sid) {
+            handle.abort();
+        }
+        let mut jobs = self.jobs.lock().unwrap();
+        if let Some(job) = jobs.get(sid) {
+            let mut updated = (**job).clone();
+            updated.state = JobState::Cancelled;
+            updated.finished = Some(Utc::now().timestamp_millis());
+            jobs.insert(sid.to_string(), Arc::new(updated));
+        }
+        true
+    }
+
+    /// Supprime un job ; une recherche en cours est d abord interrompue.
+    ///
+    /// Renvoie false si le job est inconnu.
+    pub fn delete(&self, sid: &str) -> bool {
+        self.cancel(sid);
+        self.handles.lock().unwrap().remove(sid);
+        self.jobs.lock().unwrap().remove(sid).is_some()
+    }
+
     /// Met a jour un job termine.
     pub fn finish(&self, sid: &str, events: Vec<Event>, error: Option<String>) {
+        self.handles.lock().unwrap().remove(sid);
         let mut jobs = self.jobs.lock().unwrap();
         if let Some(job) = jobs.get(sid) {
             let mut updated = (**job).clone();
