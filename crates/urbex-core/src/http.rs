@@ -9,10 +9,9 @@
 //! Transfer-Encoding: chunked sont respectes ; sans eux, la reponse est lue
 //! jusqu'a la fermeture de la connexion.
 //!
-//! Une URL https:// etablit une session TLS verifiee par les racines webpki,
-//! completees eventuellement par une CA fournie en PEM (CA interne, test).
+//! Une URL https:// etablit une session TLS verifiee selon `Confiance`.
 
-use crate::tls;
+use crate::tls::{self, Confiance};
 use anyhow::{anyhow, Result};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -39,14 +38,14 @@ pub struct HttpClient {
     pub token: Option<String>,
     pub timeout: Duration,
     pub tls: bool,
-    pub ca_pem: Option<Vec<u8>>,
+    pub confiance: Confiance,
 }
 
 impl HttpClient {
     /// Construit un client a partir d'une URL (http://hote:port ou https://hote:port).
     ///
-    /// Sans schema, http est suppose. Le port par defaut est 8089 en clair et
-    /// 443 en TLS.
+    /// Sans schema, https est suppose, comme entre deux splunkd. Le port par
+    /// defaut est 8089, et 443 apres https://.
     pub fn from_url(url: &str) -> Result<HttpClient> {
         let lower = url.to_ascii_lowercase();
         let (reste, use_tls, port_defaut) = if lower.starts_with("https://") {
@@ -54,7 +53,7 @@ impl HttpClient {
         } else if lower.starts_with("http://") {
             (&url["http://".len()..], false, 8089u16)
         } else {
-            (url, false, 8089u16)
+            (url, true, 8089u16)
         };
         if reste.contains("://") {
             return Err(anyhow!("schema d'URL non pris en charge : {url}"));
@@ -77,7 +76,7 @@ impl HttpClient {
             token: None,
             timeout: Duration::from_secs(30),
             tls: use_tls,
-            ca_pem: None,
+            confiance: Confiance::default(),
         })
     }
 
@@ -86,9 +85,15 @@ impl HttpClient {
         self
     }
 
+    /// Choisit les certificats acceptes.
+    pub fn with_confiance(mut self, confiance: &Confiance) -> Self {
+        self.confiance = confiance.clone();
+        self
+    }
+
     /// Ajoute une autorite de certification PEM en plus des racines webpki.
     pub fn with_ca_pem(mut self, pem: &[u8]) -> Self {
-        self.ca_pem = Some(pem.to_vec());
+        self.confiance.autorite = Some(pem.to_vec());
         self
     }
 
@@ -121,7 +126,7 @@ impl HttpClient {
         stream.set_read_timeout(Some(self.timeout))?;
         stream.set_write_timeout(Some(self.timeout))?;
         if self.tls {
-            let config = tls::config_client(self.ca_pem.as_deref())?;
+            let config = tls::config_client(&self.confiance)?;
             let nom = tls::nom_serveur(&self.host)?;
             let conn = rustls::ClientConnection::new(config, nom)
                 .map_err(|e| anyhow!("handshake TLS impossible : {e}"))?;
@@ -380,7 +385,7 @@ mod tests {
         assert!(!c.tls);
         let c = HttpClient::from_url("indexer.lan").unwrap();
         assert_eq!(c.port, 8089);
-        assert!(!c.tls);
+        assert!(c.tls);
         let c = HttpClient::from_url("https://indexer.lan").unwrap();
         assert_eq!(c.host, "indexer.lan");
         assert_eq!(c.port, 443);
@@ -446,6 +451,20 @@ mod tests {
         assert_eq!(response.body_text(), "ok");
         let request = handle.join().unwrap();
         assert!(request.starts_with(b"POST /test HTTP/1.1"));
+    }
+
+    #[test]
+    fn un_certificat_inconnu_passe_sans_verification() {
+        let (port, _, handle) =
+            serveur_tls_unique(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
+        let https = HttpClient::from_url(&format!("https://127.0.0.1:{port}"))
+            .unwrap()
+            .with_confiance(&Confiance {
+                autorite: None,
+                verifier: false,
+            });
+        assert_eq!(https.post_json("/test", "{}").unwrap().status, 200);
+        handle.join().unwrap();
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! coordonne les pairs, un pair indexe et copie ses buckets.
 
 use crate::api::AppState;
+use crate::objets::Objets;
 use crate::rest::{Appel, Entree, Reponse};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as AxPath, State};
@@ -15,12 +16,14 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use urbex_core::auth::Identity;
-use urbex_core::backend::{Backend, SearchRequest};
+use urbex_core::backend::{Backend, RefJob, SearchRequest};
 use urbex_core::cluster::{pack_dir, Battement, ClusterConfig, Mode, Registre, Reseau};
 use urbex_core::config::ServerSettings;
-use urbex_core::context::SplContext;
+use urbex_core::connaissances::Cles;
+use urbex_core::context::Contexte;
 use urbex_core::event::Event;
 use urbex_core::index::IndexStore;
+use urbex_core::langage::Resultat;
 use urbex_core::time::now_millis;
 
 /// Ce qu'un noeud sait des autres.
@@ -42,11 +45,7 @@ pub struct Noeud {
 
 impl Noeud {
     pub fn new(s: &ServerSettings, guid: String) -> anyhow::Result<Noeud> {
-        let autorite = match &s.autorite {
-            Some(p) => Some(std::fs::read(p)?),
-            None => None,
-        };
-        let schema = if s.tls.is_some() { "https" } else { "http" };
+        let schema = if s.tls { "https" } else { "http" };
         let adresse = s.cluster.adresse.clone().unwrap_or_else(|| {
             // Une ecoute sur toutes les adresses n'en designe aucune : le
             // manager completera par celle d'ou vient l'appel.
@@ -61,7 +60,7 @@ impl Noeud {
             registre: Registre::default(),
             reseau: Reseau {
                 secret: s.cluster.secret.clone(),
-                autorite,
+                confiance: s.confiance()?,
             },
             uri: format!("{schema}://{adresse}"),
             pairs_recherche: s.pairs_recherche.clone(),
@@ -127,33 +126,132 @@ pub struct Grappe {
     /// Sans compte, aucune restriction : recherches du systeme.
     pub id: Option<Identity>,
     pub avis: Mutex<Vec<String>>,
+    objets: Arc<Objets>,
+    /// Absent en ligne de commande : ni jobs ni API.
+    app: Option<Arc<AppState>>,
 }
 
 impl Grappe {
-    pub fn new(store: Arc<IndexStore>, noeud: Arc<Noeud>, id: Option<Identity>) -> Grappe {
+    pub fn new(
+        store: Arc<IndexStore>,
+        noeud: Arc<Noeud>,
+        objets: Arc<Objets>,
+        id: Option<Identity>,
+    ) -> Grappe {
         Grappe {
             store,
             noeud,
             id,
             avis: Mutex::default(),
+            objets,
+            app: None,
         }
+    }
+
+    pub fn du_serveur(app: &Arc<AppState>, id: Option<Identity>) -> Grappe {
+        Grappe {
+            app: Some(app.clone()),
+            ..Grappe::new(app.store.clone(), app.noeud.clone(), app.objets.clone(), id)
+        }
+    }
+
+    /// Objet d'un `.conf` : celui du compte, sinon celui d'une application.
+    fn objet(&self, fichier: &str, nom: &str) -> Option<Cles> {
+        let compte = self.id.as_ref().map(|id| id.username.as_str());
+        self.objets.chercher(fichier, compte, nom)
     }
 }
 
+/// Lit une adresse de l'API, au nom d'un compte, sans passer par le reseau.
+async fn lire_api(
+    app: Arc<AppState>,
+    id: Identity,
+    adresse: &str,
+) -> anyhow::Result<Result<serde_json::Value, String>> {
+    use tower::ServiceExt;
+    let lien = if adresse.contains('?') { '&' } else { '?' };
+    let mut requete = axum::extract::Request::builder()
+        .uri(format!("{adresse}{lien}output_mode=json"))
+        .body(axum::body::Body::empty())?;
+    requete.extensions_mut().insert(id);
+    let reponse = crate::api::router(app).oneshot(requete).await?;
+    let code = reponse.status();
+    if !code.is_success() {
+        let raison = code.canonical_reason().unwrap_or_default();
+        return Ok(Err(format!("code={}, {raison}", code.as_u16())));
+    }
+    let corps = axum::body::to_bytes(reponse.into_body(), usize::MAX).await?;
+    Ok(Ok(serde_json::from_slice(&corps).unwrap_or_default()))
+}
+
 impl Backend for Grappe {
-    fn context(&self) -> Option<Arc<SplContext>> {
+    fn context(&self) -> Option<Arc<Contexte>> {
         self.store.context()
     }
 
     fn index_defaut(&self) -> Vec<String> {
         // Un role sans index par defaut ne cherche rien sans `index=`.
         self.id.as_ref().map_or_else(Vec::new, |id| {
-            if id.index_defaut.is_empty() {
+            if id.droits.index_defaut.is_empty() {
                 vec![String::new()]
             } else {
-                id.index_defaut.iter().cloned().collect()
+                id.droits.index_defaut.iter().cloned().collect()
             }
         })
+    }
+
+    fn filtre(&self) -> Option<String> {
+        self.id.as_ref()?.droits.filtre()
+    }
+
+    fn macro_de(&self, stanza: &str) -> Option<Cles> {
+        self.objet(crate::objets::MACROS, stanza)
+    }
+
+    fn recherche_sauvegardee(&self, nom: &str) -> Option<Cles> {
+        self.objet(crate::objets::RECHERCHES, nom)
+    }
+
+    fn job(&self, job: &RefJob) -> Option<Arc<Resultat>> {
+        let app = self.app.as_ref()?;
+        let j = match *job {
+            RefJob::Sid(sid) => app.jobs.get(sid)?,
+            RefJob::Sauvegardee {
+                compte,
+                app: a,
+                nom,
+                rang,
+            } => {
+                let jobs = app.jobs.list().into_iter().filter(|j| {
+                    let origine = j.origine.as_ref();
+                    j.resultat.is_some()
+                        && origine.is_some_and(|(c, x, n)| c == compte && x == a && n == nom)
+                });
+                jobs.into_iter().nth(rang)?
+            }
+        };
+        let lisible = |id: &Identity| crate::recherche::visible(&j, id);
+        self.id
+            .as_ref()
+            .is_none_or(lisible)
+            .then(|| j.resultat.clone())?
+    }
+
+    fn rest(&self, adresse: &str) -> anyhow::Result<(String, Result<serde_json::Value, String>)> {
+        let (Some(app), Some(id)) = (&self.app, &self.id) else {
+            anyhow::bail!("The rest command needs a running server and a user.");
+        };
+        // Le moteur tourne deja hors des fils asynchrones.
+        let corps = tokio::runtime::Handle::current().block_on(lire_api(
+            app.clone(),
+            id.clone(),
+            adresse,
+        ))?;
+        Ok((self.noeud.nom.clone(), corps))
+    }
+
+    fn avertir(&self, texte: String) {
+        self.avis.lock().unwrap().push(texte);
     }
 
     fn collect(&self, index: &str, events: &[Event]) -> anyhow::Result<()> {
@@ -163,10 +261,11 @@ impl Backend for Grappe {
     fn search(&self, req: &SearchRequest) -> anyhow::Result<Vec<Event>> {
         let mut req = req.clone();
         if let Some(id) = &self.id {
-            if id.index_permis.is_empty() {
+            if id.droits.index_permis.is_empty() {
                 return Ok(Vec::new());
             }
-            req.permis = id.index_permis.iter().cloned().collect();
+            req.permis = id.droits.index_permis.iter().cloned().collect();
+            req.interdits = id.droits.index_interdits.iter().cloned().collect();
         }
         let (uris, avis) = self.noeud.indexeurs();
         self.avis.lock().unwrap().extend(avis);

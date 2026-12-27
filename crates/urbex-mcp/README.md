@@ -34,7 +34,9 @@ fermeture de stdin. Il ne modifie jamais les donnees : il ne fait que lire.
 | `urbex_tags` | aucun | Tags de `tags.conf`, avec leur champ et leur valeur. |
 | `urbex_saved_searches` | aucun | Recherches de `savedsearches.conf`, applications et comptes confondus. |
 
-`urbex_search` attend une requete SPL ; `search` est ajoute s'il manque.
+`urbex_search` attend une requete UPL, le langage d'Urbex, compatible avec le SPL de Splunk ;
+`search` est ajoute s'il manque. Les macros sont developpees ; `rest`, `loadjob` et
+`savedsearch` demandent le serveur.
 
 Le serveur n'applique pas les roles : qui peut le lancer peut tout lire.
 

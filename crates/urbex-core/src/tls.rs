@@ -1,13 +1,34 @@
-//! Utilitaires TLS partages : fournisseur cryptographique et racines.
+//! TLS : fournisseur cryptographique, racines, certificat du premier demarrage.
 //!
 //! Le fournisseur `ring` est installe une seule fois par processus ; les
 //! clients ajoutent leurs racines webpki et, en option, une autorite
 //! personnalisee (CA interne ou certificat de test) fournie en PEM.
 
-use anyhow::{anyhow, Result};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use anyhow::{anyhow, bail, Context, Result};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig, SignatureScheme};
+use std::net::IpAddr;
+use std::path::Path;
 use std::sync::Arc;
+
+/// Ce qu'un client accepte d'un serveur.
+#[derive(Debug, Clone)]
+pub struct Confiance {
+    /// Autorite ajoutee aux racines publiques, en PEM.
+    pub autorite: Option<Vec<u8>>,
+    /// Faux : le certificat n'est pas verifie (`sslVerifyServerCert = false`).
+    pub verifier: bool,
+}
+
+impl Default for Confiance {
+    fn default() -> Self {
+        Confiance {
+            autorite: None,
+            verifier: true,
+        }
+    }
+}
 
 /// Fournisseur cryptographique ring.
 ///
@@ -41,16 +62,61 @@ pub fn racines(ca_pem: Option<&[u8]>) -> Result<RootCertStore> {
     Ok(roots)
 }
 
-/// Configuration TLS cliente (verification par les racines webpki + CA).
-pub fn config_client(ca_pem: Option<&[u8]>) -> Result<Arc<ClientConfig>> {
+/// Configuration TLS cliente.
+pub fn config_client(confiance: &Confiance) -> Result<Arc<ClientConfig>> {
     installer_fournisseur();
-    let roots = racines(ca_pem)?;
-    let config = ClientConfig::builder_with_provider(fournisseur())
+    let builder = ClientConfig::builder_with_provider(fournisseur())
         .with_safe_default_protocol_versions()
-        .map_err(|e| anyhow!("versions TLS non supportees : {e}"))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(Arc::new(config))
+        .map_err(|e| anyhow!("versions TLS non supportees : {e}"))?;
+    let builder = if confiance.verifier {
+        builder.with_root_certificates(racines(confiance.autorite.as_deref())?)
+    } else {
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(SansVerification(fournisseur())))
+    };
+    Ok(Arc::new(builder.with_no_client_auth()))
+}
+
+/// Accepte tout certificat ; la signature de l'echange reste controlee.
+#[derive(Debug)]
+struct SansVerification(Arc<rustls::crypto::CryptoProvider>);
+
+impl ServerCertVerifier for SansVerification {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        let algos = &self.0.signature_verification_algorithms;
+        rustls::crypto::verify_tls12_signature(message, cert, dss, algos)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        let algos = &self.0.signature_verification_algorithms;
+        rustls::crypto::verify_tls13_signature(message, cert, dss, algos)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
 }
 
 /// Configuration TLS serveur a partir d'un certificat et d'une cle DER.
@@ -72,4 +138,144 @@ pub fn config_serveur(
 pub fn nom_serveur(hote: &str) -> Result<ServerName<'static>> {
     ServerName::try_from(hote.to_string())
         .map_err(|_| anyhow!("nom d'hote invalide pour TLS : {hote}"))
+}
+
+/// Ecrit un fichier que seul son proprietaire peut lire.
+fn ecrire_prive(fichier: &Path, texte: &str) -> Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(fichier)
+        .and_then(|mut f| f.write_all(texte.as_bytes()))
+        .with_context(|| format!("ecriture de {}", fichier.display()))
+}
+
+/// Bloc `CERTIFICATE` d'un fichier PEM.
+fn bloc_certificat(pem: &str) -> Option<&str> {
+    const FIN: &str = "-----END CERTIFICATE-----";
+    let debut = pem.find("-----BEGIN CERTIFICATE-----")?;
+    let fin = debut + pem[debut..].find(FIN)? + FIN.len();
+    Some(&pem[debut..fin])
+}
+
+fn parametres(nom: &str, jours: i64) -> rcgen::CertificateParams {
+    use chrono::Datelike;
+    let jour = |decalage: i64| {
+        let d = chrono::Utc::now().date_naive() + chrono::Duration::days(decalage);
+        rcgen::date_time_ymd(d.year(), d.month() as u8, d.day() as u8)
+    };
+    let mut p = rcgen::CertificateParams::default();
+    p.distinguished_name = rcgen::DistinguishedName::new();
+    p.distinguished_name.push(rcgen::DnType::CommonName, nom);
+    p.distinguished_name
+        .push(rcgen::DnType::OrganizationName, "Urbex");
+    p.not_before = jour(-1);
+    p.not_after = jour(jours);
+    p
+}
+
+/// Cree le certificat du serveur a cote d'une autorite propre a
+/// l'installation, comme Splunk au premier demarrage : `ca.pem` (autorite et
+/// sa cle), `cacert.pem` (autorite seule) et `server.pem`.
+///
+/// Un `ca.pem` deja present signe le certificat : des noeuds qui partagent
+/// le meme se font confiance.
+pub fn creer_certificat(auth: &Path, noms: &[String]) -> Result<()> {
+    std::fs::create_dir_all(auth)?;
+    let ca = auth.join("ca.pem");
+    if !ca.exists() {
+        // Le nom porte un tirage : deux autorites ne se confondent pas.
+        let mut tirage = [0u8; 4];
+        getrandom::fill(&mut tirage).map_err(|e| anyhow!("aleatoire indisponible : {e}"))?;
+        let nom = format!("UrbexCA-{:08x}", u32::from_be_bytes(tirage));
+        let mut p = parametres(&nom, 3650);
+        p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        p.key_usages = vec![
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::CrlSign,
+        ];
+        let cle = rcgen::KeyPair::generate()?;
+        let cert = p.self_signed(&cle)?;
+        ecrire_prive(&ca, &format!("{}{}", cert.pem(), cle.serialize_pem()))?;
+    }
+    let pem = std::fs::read_to_string(&ca)?;
+    let autorite = bloc_certificat(&pem)
+        .ok_or_else(|| anyhow!("{} : pas de certificat", ca.display()))?
+        .to_string()
+        + "\n";
+    let cle = cle_du_pem(&pem).with_context(|| ca.display().to_string())?;
+    let signataire = rcgen::Issuer::from_ca_cert_pem(&autorite, cle)
+        .map_err(|e| anyhow!("{} : autorite inutilisable : {e}", ca.display()))?;
+    let publique = auth.join("cacert.pem");
+    if !publique.exists() {
+        ecrire_prive(&publique, &autorite)?;
+    }
+
+    let mut p = parametres("UrbexServerDefaultCert", 3 * 365);
+    for nom in noms {
+        p.subject_alt_names.push(match nom.parse::<IpAddr>() {
+            Ok(ip) => rcgen::SanType::IpAddress(ip),
+            // Un nom qui ne s'ecrit pas en DNS n'identifie aucun hote.
+            Err(_) => match nom.as_str().try_into() {
+                Ok(n) => rcgen::SanType::DnsName(n),
+                Err(_) => continue,
+            },
+        });
+    }
+    p.use_authority_key_identifier_extension = true;
+    p.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    let cle = rcgen::KeyPair::generate()?;
+    let cert = p.signed_by(&cle, &signataire)?;
+    ecrire_prive(
+        &auth.join("server.pem"),
+        &format!("{}{}{autorite}", cert.pem(), cle.serialize_pem()),
+    )
+}
+
+/// Cle privee d'un PEM ; une cle chiffree est refusee.
+fn cle_du_pem(pem: &str) -> Result<rcgen::KeyPair> {
+    refuser_cle_chiffree(pem)?;
+    let der = rustls_pemfile::private_key(&mut pem.as_bytes())?
+        .ok_or_else(|| anyhow!("pas de cle privee"))?;
+    rcgen::KeyPair::try_from(&der).map_err(|e| anyhow!("cle privee inutilisable : {e}"))
+}
+
+/// Splunk chiffre ses cles avec `sslPassword`, qu'urbex ne sait pas lire.
+pub fn refuser_cle_chiffree(pem: &str) -> Result<()> {
+    if pem.contains("ENCRYPTED") {
+        bail!(
+            "la cle privee est chiffree ; la dechiffrer avec 'openssl pkey', \
+             ou retirer le fichier pour qu'urbex en cree un autre"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn une_autorite_partagee_signe_les_deux_noeuds() {
+        let rep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tls");
+        let _ = std::fs::remove_dir_all(&rep);
+        let (a, b) = (rep.join("a"), rep.join("b"));
+        let noms = ["localhost".to_string(), "127.0.0.1".into(), "un nom".into()];
+        creer_certificat(&a, &noms).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::copy(a.join("ca.pem"), b.join("ca.pem")).unwrap();
+        creer_certificat(&b, &noms).unwrap();
+        let lire = |f: std::path::PathBuf| std::fs::read_to_string(f).unwrap();
+        assert_eq!(lire(a.join("cacert.pem")), lire(b.join("cacert.pem")));
+        assert!(!lire(a.join("cacert.pem")).contains("PRIVATE"));
+        assert_ne!(lire(a.join("server.pem")), lire(b.join("server.pem")));
+
+        std::fs::write(b.join("ca.pem"), "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n-----BEGIN ENCRYPTED PRIVATE KEY-----\n").unwrap();
+        std::fs::remove_file(b.join("server.pem")).unwrap();
+        let e = format!("{:#}", creer_certificat(&b, &noms).unwrap_err());
+        assert!(e.contains("chiffree"), "{e}");
+    }
 }

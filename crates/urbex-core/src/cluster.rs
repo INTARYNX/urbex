@@ -13,6 +13,7 @@
 use crate::backend::SearchRequest;
 use crate::config::ConfFile;
 use crate::http::HttpClient;
+use crate::tls::Confiance;
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -345,17 +346,14 @@ fn score(bucket: &str, guid: &str) -> u64 {
 #[derive(Debug, Clone, Default)]
 pub struct Reseau {
     pub secret: Option<String>,
-    /// Autorite de certification des noeuds, en PEM.
-    pub autorite: Option<Vec<u8>>,
+    pub confiance: Confiance,
 }
 
 impl Reseau {
     fn client(&self, uri: &str) -> Result<HttpClient> {
-        let c = HttpClient::from_url(uri)?.with_token(self.secret.clone());
-        Ok(match &self.autorite {
-            Some(pem) => c.with_ca_pem(pem),
-            None => c,
-        })
+        Ok(HttpClient::from_url(uri)?
+            .with_token(self.secret.clone())
+            .with_confiance(&self.confiance))
     }
 
     fn json<T: serde::de::DeserializeOwned>(

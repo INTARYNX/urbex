@@ -2,12 +2,12 @@
 //! models, ecriture, bornes.
 
 use super::*;
-use crate::context::SplContext;
+use crate::context::Contexte;
 use crate::kvstore::KvTable;
 use std::sync::{Arc, Mutex};
 
 struct Faux {
-    contexte: Arc<SplContext>,
+    contexte: Arc<Contexte>,
     events: Vec<Event>,
     ecrits: Mutex<Vec<Event>>,
     demandes: Mutex<Vec<SearchRequest>>,
@@ -18,7 +18,7 @@ impl Backend for Faux {
         self.demandes.lock().unwrap().push(req.clone());
         Ok(self.events.iter().take(req.limit).cloned().collect())
     }
-    fn context(&self) -> Option<Arc<SplContext>> {
+    fn context(&self) -> Option<Arc<Contexte>> {
         Some(self.contexte.clone())
     }
     fn collect(&self, _: &str, events: &[Event]) -> Result<()> {
@@ -28,7 +28,7 @@ impl Backend for Faux {
 }
 
 fn faux() -> Faux {
-    let contexte = SplContext::empty();
+    let contexte = Contexte::empty();
     let csv = "code,sens,gravite\n200,ok,\n404,absent,1\n500,panne,3\n500,urgence,3\n";
     contexte
         .write_table(KvTable::from_csv("codes", csv).unwrap())
@@ -179,15 +179,22 @@ fn les_erreurs_se_voient_avant_l_execution() {
         "index=a \"ouvert",
         "index=a | where (x=1",
     ] {
-        assert!(verifier(&completer(q)).is_err(), "{q}");
+        assert!(verifier(&faux(), &completer(q)).is_err(), "{q}");
     }
     for (q, e) in [
         ("index=a", "Unknown search command 'index'."),
         ("(index=a)", "Missing a search command before '('."),
     ] {
-        assert!(verifier(q).unwrap_err().to_string().contains(e), "{q}");
+        assert!(
+            verifier(&faux(), q).unwrap_err().to_string().contains(e),
+            "{q}"
+        );
     }
-    verifier("search index=a \"un | deux\" | where x=[search index=b | return 1 x]").unwrap();
+    verifier(
+        &faux(),
+        "search index=a \"un | deux\" | where x=[search index=b | return 1 x]",
+    )
+    .unwrap();
 }
 
 fn sachant(etc: &[(&str, &str)], modeles: &[(&str, &str)]) -> Faux {
@@ -201,7 +208,7 @@ fn sachant(etc: &[(&str, &str)], modeles: &[(&str, &str)]) -> Faux {
     }
     let c = crate::connaissances::Connaissances::lire(&arbre);
     Faux {
-        contexte: SplContext::new(c, Default::default()),
+        contexte: Contexte::new(c, Default::default()),
         ..faux()
     }
 }
@@ -500,7 +507,7 @@ fn une_correspondance_automatique_complete_les_evenements() {
 #[test]
 fn les_commandes_etrangeres_a_splunk_sont_refusees() {
     assert_eq!(
-        verifier("search index=a | crosstab x y")
+        verifier(&faux(), "search index=a | crosstab x y")
             .unwrap_err()
             .to_string(),
         "Unknown search command 'crosstab'."
@@ -528,4 +535,139 @@ fn les_paires_respectent_les_blocs() {
             .collect();
         assert_eq!(lu.join(" "), attendu, "{brut}");
     }
+}
+
+const MACROS: &str = r#"
+[simple]
+definition = eval x="a"
+[un(1)]
+args = v
+definition = eval x="$v$", y="$autre$"
+[deux(2)]
+args = a, b
+definition = eval x="$a$-$b$"
+[deux(1)]
+args = a
+definition = eval x="seul $a$"
+[emboite(1)]
+args = v
+definition = `un($v$)` | eval z=1 ```note```
+[boucle]
+definition = `boucle`
+[double]
+definition = `double` `double`
+[nombre(1)]
+args = n
+definition = eval x=$n$
+validation = isnum($n$)
+errormsg = il faut un nombre
+[texte(1)]
+args = n
+definition = eval x="$n$"
+validation = if($n$="ok",null(),"refus")
+[calcul(1)]
+args = n
+definition = "eval x=\"" . upper("$n$") . "\""
+iseval = 1
+[nul]
+definition = 1+2
+iseval = 1
+[vide]
+definition =
+[inactive]
+definition = eval x=1
+disabled = 1
+[filtre]
+definition = status=500
+[tableau]
+definition = search status=200 | stats count
+"#;
+
+/// Reponses relevees sur Splunk 10.
+#[test]
+fn les_macros_se_developpent_comme_chez_splunk() {
+    let b = sachant(&[("macros.conf", MACROS)], &[]);
+    let x = |q: &str| {
+        let r = executer(&b, q, Periode::lire("", ""), 10).unwrap();
+        let v = |c: &str| r.lignes[0].get(c).map(Val::texte).unwrap_or_default();
+        (v("x"), v("y"))
+    };
+    for (appel, attendu) in [
+        ("simple", "a"),
+        ("simple()", "a"),
+        (" simple ", "a"),
+        ("un(b)", "b"),
+        ("un( b )", "b"),
+        ("un(b c)", "b c"),
+        ("un(\"b\" c)", "b c"),
+        ("un(\"q=2\")", "q=2"),
+        ("un(\"a ` b\")", "a ` b"),
+        ("un(v=index=main)", "index=main"),
+        ("un((a=5))", "a=5"),
+        ("un($v$)", "$v$"),
+        ("un(\"\")", ""),
+        ("deux(b, c)", "b-c"),
+        ("deux(\"b,c\", d)", "b,c-d"),
+        ("deux(f(b,c),d)", "f(b,c)-d"),
+        ("deux(b=2, a=1)", "1-2"),
+        ("deux(b,)", "b-"),
+        ("deux(b)", "seul b"),
+        ("emboite(q)", "q"),
+        ("nombre(12)", "12"),
+        ("texte(ok)", "ok"),
+        ("calcul(abc)", "ABC"),
+    ] {
+        let q = format!("| makeresults | `{appel}`");
+        assert_eq!(x(&q).0, attendu, "{appel}");
+    }
+    assert_eq!(x("| makeresults | `un(b)`").1, "$autre$");
+    let q = "| makeresults | eval x=\"`simple`\" ```et `absente` ici```";
+    assert_eq!(x(q).0, "`simple`");
+    // Une sous-recherche, et le texte de `map`, voient aussi les macros.
+    let q = "| makeresults | map search=\"| makeresults | `simple`\"";
+    assert_eq!(x(q).0, "a");
+    assert_eq!(champs(&b, "`filtre` | table u"), ["u"]);
+    assert!(est_transformante(&b, "| `tableau`"));
+    assert!(!est_transformante(&b, "search `filtre`"));
+
+    for (appel, attendu) in [
+        ("absente", "The search specifies a macro 'absente' that cannot be found. Reasons include"),
+        ("un", "macro 'un' that cannot be found"),
+        ("inactive", "macro 'inactive' that cannot be found"),
+        ("un (b)", "The name 'un ' is invalid."),
+        ("un(a>=5)", "The name 'a>' is invalid."),
+        ("un(q=2)", "The macro expression 'un(q=2)' is invalid. The argument list does not match the definition."),
+        ("deux(b, a=1)", "'deux(b, a=1)' is invalid. All arguments must be named or none can be named."),
+        ("un(b", "The macro expression 'un(b' is invalid. Expected closing ')'."),
+        ("", "You must provide a macro expression."),
+        ("boucle", "Reached maximum recursion depth (100) while expanding macros."),
+        ("double", "maximum recursion depth"),
+        ("nombre(ab)", "Encountered the following error while validating macro 'nombre(ab)': il faut un nombre."),
+        ("texte(ko)", "validating macro 'texte(ko)': refus."),
+        ("nul", "The definition of macro 'nul' is expected to be an eval expression that returns a string."),
+        ("vide", "Unable to find a definition for macro 'vide'."),
+    ] {
+        let q = format!("| makeresults | `{appel}`");
+        let e = verifier(&b, &q).unwrap_err().to_string();
+        assert!(e.starts_with("Error in 'SearchParser': ") && e.contains(attendu), "{appel} : {e}");
+    }
+    let e = verifier(&b, "| makeresults | `simple | table x").unwrap_err();
+    assert!(e.to_string().contains("Missing a closing tick mark"), "{e}");
+}
+
+#[test]
+fn les_commandes_du_serveur_ouvrent_la_recherche() {
+    for (q, attendu) in [
+        ("| makeresults | rest /services/server/info", "Error in 'rest' command: This command must be the first command of a search."),
+        ("| makeresults | loadjob 1.2", "Error in 'loadjob' command: This command must be the first command of a search."),
+        ("| makeresults | savedsearch a", "Error in 'SearchParser': The savedsearch command can only be used as the first command on a search"),
+        ("| savedsearch a", "Error in 'savedsearch' command: Unable to find saved search named 'a'."),
+        ("| savedsearch", "Error in 'savedsearch' command: Usage:  <name> [options]."),
+    ] {
+        assert_eq!(verifier(&faux(), q).unwrap_err().to_string(), attendu);
+    }
+    assert_eq!(
+        refus(&faux(), "| loadjob 1234.5"),
+        "Error in 'SearchOperator:loadjob': Cannot find job_id '1234.5'."
+    );
 }

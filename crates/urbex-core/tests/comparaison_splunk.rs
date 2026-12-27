@@ -1,7 +1,7 @@
 //! Compare le moteur `splunk` aux reponses d'un vrai Splunk.
 //!
 //! `compat/reference.json` contient les reponses enregistrees par
-//! `compat/enregistrer.mjs` pour chaque recherche de `compat/corpus.spl`.
+//! `compat/enregistrer.mjs` pour chaque recherche de `compat/corpus.txt`.
 //! `compat/ecarts.txt` liste les recherches dont l'ecart est connu : le test
 //! echoue si une autre recherche differe, ou si un ecart liste a disparu.
 //!
@@ -16,7 +16,7 @@ use std::fmt::Write;
 use std::path::PathBuf;
 use urbex_core::event::Event;
 use urbex_core::index::IndexStore;
-use urbex_core::splunk::{completer, executer, verifier, Periode, Resultat};
+use urbex_core::langage::{completer, executer, verifier, Periode, Resultat};
 
 /// Champs internes de Splunk, sans equivalent.
 const INTERNES: &[&str] = &[
@@ -163,7 +163,7 @@ fn les_reponses_sont_celles_de_splunk() {
     for (q, attendu) in &reference {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let q = &completer(q);
-            verifier(q)?;
+            verifier(&store, q)?;
             executer(&store, q, periode, 1_000_000)
         }));
         let diff = match (attendu.get("erreur"), r) {

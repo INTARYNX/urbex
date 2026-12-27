@@ -367,7 +367,7 @@ mod tests {
 
     #[test]
     fn une_requete_spl_invalide_renvoie_une_erreur_d_outil() {
-        let (dossier, engine) = moteur_de_test("spl-invalide");
+        let (dossier, engine) = moteur_de_test("requete-invalide");
         let reponses = reponses(
             &engine,
             &[

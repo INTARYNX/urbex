@@ -1,5 +1,5 @@
-# Recherches de corpus.spl dont la reponse differe de celle de Splunk.
-# Le test splunk_reference echoue si une autre recherche differe, ou si l'une
+# Recherches de corpus.txt dont la reponse differe de celle de Splunk.
+# Le test comparaison_splunk echoue si une autre recherche differe, ou si l'une
 # de celles-ci devient identique. Une recherche par ligne.
 
 # Commandes absentes d'urbex.

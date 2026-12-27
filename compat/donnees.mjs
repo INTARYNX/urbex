@@ -1,4 +1,4 @@
-// Jeu de donnees fixe de la comparaison SPL : 240 evenements sur la journee
+// Jeu de donnees fixe de la comparaison a Splunk : 240 evenements sur la journee
 // du 2026-12-20 (UTC). Meme sortie a chaque execution.
 //   node compat/donnees.mjs > compat/donnees.jsonl
 let graine = 42;

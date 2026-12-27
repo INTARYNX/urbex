@@ -8,7 +8,7 @@ use crate::engine::{Engine, MAX_ABSOLU, MAX_PAR_DEFAUT};
 use crate::protocol::{ErreurRpc, ERREUR_PARAMETRES};
 use serde_json::{json, Value};
 
-/// Recherche SPL sur les index locaux.
+/// Recherche UPL sur les index locaux.
 pub const OUTIL_RECHERCHE: &str = "urbex_search";
 /// Inventaire des index.
 pub const OUTIL_INDEX: &str = "urbex_list_indexes";
@@ -28,13 +28,13 @@ pub fn catalogue() -> Vec<Value> {
     vec![
         json!({
             "name": OUTIL_RECHERCHE,
-            "description": "Execute une recherche SPL sur les index locaux et renvoie les lignes trouvees au format JSON.",
+            "description": "Execute une recherche en UPL (Urbex Pipeline Language), langage compatible avec le SPL de Splunk, sur les index locaux et renvoie les lignes trouvees au format JSON.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Requete SPL, par exemple « search erreur | stats count by host ». Un terme simple est traite comme une recherche plein texte."
+                        "description": "Requete UPL, par exemple « search erreur | stats count by host ». Un terme simple est traite comme une recherche plein texte."
                     },
                     "max_count": {
                         "type": "integer",
@@ -94,7 +94,7 @@ pub fn catalogue() -> Vec<Value> {
         }),
         json!({
             "name": OUTIL_RECHERCHES,
-            "description": "Liste les recherches de savedsearches.conf, avec leur requete SPL et leur planification cron.",
+            "description": "Liste les recherches de savedsearches.conf, avec leur requete UPL et leur planification cron.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -106,7 +106,7 @@ pub fn catalogue() -> Vec<Value> {
 
 /// Execute un outil et renvoie le resultat au format MCP.
 ///
-/// Une erreur d'execution (requete SPL invalide, index absent...) est
+/// Une erreur d'execution (requete UPL invalide, index absent...) est
 /// signalee dans le contenu, avec « isError » a true : l'appel a bien eu
 /// lieu, c'est son resultat qui est en erreur. Un outil inconnu, en
 /// revanche, est une erreur de protocole (-32602).

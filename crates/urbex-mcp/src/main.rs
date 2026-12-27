@@ -4,7 +4,7 @@
 //! reserve au protocole : tout message de diagnostic part sur stderr.
 //!
 //! Il expose les index locaux d'Urbex a un client MCP sous forme d'outils :
-//! recherche SPL, inventaire des index, informations sur le serveur.
+//! recherche UPL, inventaire des index, informations sur le serveur.
 
 mod engine;
 mod protocol;

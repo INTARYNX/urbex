@@ -192,7 +192,7 @@ impl Regles {
         zone.char_indices()
             .map(|(i, c)| i + c.len_utf8())
             .rev()
-            .find_map(|i| crate::splunk::strptime(&zone[..i], format))
+            .find_map(|i| crate::langage::strptime(&zone[..i], format))
             .map(|t| (t * 1000.0).round() as i64)
     }
 
@@ -548,7 +548,7 @@ fn build_event(raw: &RawLine, regles: &Regles, cfg: &IngestConfig) -> Option<Eve
         fields: raw.fields.clone(),
     };
     for s in &regles.sed {
-        match crate::splunk::sed(s, &e.raw) {
+        match crate::langage::sed(s, &e.raw) {
             Ok(t) => e.raw = t,
             Err(x) => tracing::warn!("SEDCMD ignore : {x}"),
         }

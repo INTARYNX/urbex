@@ -17,8 +17,8 @@ use std::time::Duration;
 use urbex_core::audit::AuditEvent;
 use urbex_core::cron::parse_cron;
 use urbex_core::http::HttpClient;
-use urbex_core::splunk::completer;
-use urbex_core::splunk::Resultat;
+use urbex_core::langage::completer;
+use urbex_core::langage::Resultat;
 
 /// Duree de conservation des declenchements, en secondes.
 const TTL_S: i64 = 7 * 24 * 3600;
@@ -201,8 +201,8 @@ async fn executer(app: &Arc<AppState>, r: &Recherche, instant: i64) {
             r.param("dispatch.latest_time").to_string(),
         ),
     ]);
-    let (sid, resultat) =
-        crate::recherche::executer_job(app, id, r.proprietaire.clone(), params).await;
+    let origine = (r.proprietaire.clone(), r.app.clone(), r.nom.clone());
+    let (sid, resultat) = crate::recherche::executer_job(app, id, origine, params).await;
     let resultat = match resultat {
         Ok(r) => r,
         Err(e) => {

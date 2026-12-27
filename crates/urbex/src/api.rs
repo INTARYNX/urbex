@@ -18,10 +18,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use urbex_core::audit::{self, AuditEvent};
-use urbex_core::auth::{hacher, index_permis, Compte, Comptes, Identity};
+use urbex_core::auth::{hacher, Compte, Comptes, Droits, Identity};
 use urbex_core::cluster::Mode;
 use urbex_core::config::ecrire_stanza;
-use urbex_core::context::SplContext;
+use urbex_core::context::Contexte;
 use urbex_core::index::IndexStore;
 use urbex_core::time::now_millis;
 
@@ -37,9 +37,9 @@ pub struct AppState {
     pub store: Arc<IndexStore>,
     pub jobs: Arc<JobManager>,
     pub comptes: RwLock<Comptes>,
-    pub contexte: Arc<SplContext>,
+    pub contexte: Arc<Contexte>,
     pub noeud: Arc<Noeud>,
-    pub objets: Objets,
+    pub objets: Arc<Objets>,
     pub alertes: Alertes,
     /// Adresse publique du serveur, pour les liens des webhooks.
     pub adresse: String,
@@ -61,7 +61,7 @@ pub struct Options {
 impl AppState {
     pub fn new(
         store: Arc<IndexStore>,
-        contexte: Arc<SplContext>,
+        contexte: Arc<Contexte>,
         noeud: Arc<Noeud>,
         comptes: Comptes,
         o: Options,
@@ -72,7 +72,7 @@ impl AppState {
             comptes: RwLock::new(comptes),
             contexte,
             noeud,
-            objets: Objets::new(o.etc),
+            objets: Arc::new(Objets::new(o.etc)),
             alertes: Alertes::ouvrir(o.data.join("fired_alerts.json")),
             adresse: o.adresse,
             collecte: o.collecte,
@@ -299,7 +299,7 @@ fn entree_compte(app: &AppState, c: &Compte) -> Entree {
             "realname": c.nom_complet,
             "email": c.email,
             "roles": c.roles,
-            "capabilities": id.capabilities,
+            "capabilities": id.droits.capacites,
             "defaultApp": "search",
             "type": "Splunk",
             "tz": "",
@@ -482,6 +482,10 @@ async fn supprimer_compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel
 }
 
 fn entrees_roles(app: &AppState) -> Vec<Entree> {
+    let filtre = |d: &Droits| {
+        let l: Vec<&str> = d.filtres.iter().map(|(_, f)| f.as_str()).collect();
+        l.join(" OR ")
+    };
     let c = app.comptes.read().unwrap();
     c.roles
         .values()
@@ -489,11 +493,17 @@ fn entrees_roles(app: &AppState) -> Vec<Entree> {
             Entree::systeme(
                 r.nom.clone(),
                 json!({
-                    "capabilities": r.capacites,
-                    "imported_capabilities": r.capacites_heritees,
+                    "capabilities": r.propres.capacites,
+                    "srchFilter": filtre(&r.propres),
+                    "srchIndexesAllowed": r.propres.index_permis,
+                    "srchIndexesDisallowed": r.propres.index_interdits,
+                    "srchIndexesDefault": r.propres.index_defaut,
                     "imported_roles": r.herites,
-                    "srchIndexesAllowed": r.index_permis,
-                    "srchIndexesDefault": r.index_defaut,
+                    "imported_capabilities": r.importes.capacites,
+                    "imported_srchFilter": filtre(&r.importes),
+                    "imported_srchIndexesAllowed": r.importes.index_permis,
+                    "imported_srchIndexesDisallowed": r.importes.index_interdits,
+                    "imported_srchIndexesDefault": r.importes.index_defaut,
                 }),
             )
         })
@@ -599,7 +609,7 @@ fn entree_index(app: &AppState, nom: &str) -> Entree {
 /// Index que le compte a le droit de lire.
 fn index_visibles(app: &AppState, a: &Appel) -> Vec<Entree> {
     let mut noms = app.store.index_names();
-    noms.retain(|n| index_permis(&a.id.index_permis, n));
+    noms.retain(|n| a.id.droits.lit(n));
     noms.iter().map(|n| entree_index(app, n)).collect()
 }
 

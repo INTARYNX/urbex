@@ -6,21 +6,22 @@ Clone de Splunk Enterprise ecrit en Rust, avec **Tantivy** comme moteur d'index.
 
 Objectif : reproduire les comportements observables de Splunk — ingestion
 pipelinee avec contre-pression, index inverse par tokens, schema determine a la
-recherche, langage SPL en tubes, execution distribuee, controle d'acces par
+recherche, langage de requete en tubes, execution distribuee, controle d'acces par
 roles, journal d'audit — sans reutiliser ni le code ni les formats binaires de
 l'original.
 
 ## Etat du projet
 
-Urbex reprend les fichiers, les routes et le SPL de Splunk Enterprise 10. Les
-comportements sont releves sur un vrai Splunk, puis testes (156 tests).
+Urbex reprend les fichiers et les routes de Splunk Enterprise 10, et son langage,
+UPL, est compatible avec le SPL. Les comportements sont releves sur un vrai Splunk,
+puis testes (162 tests).
 
 | Domaine | Etat |
 |---|---|
-| SPL | 950 recherches identiques a Splunk sur 961 |
+| Langage UPL | 950 recherches identiques a Splunk sur 961 |
 | Fichiers `.conf`, tags, eventtypes, data models | formats de Splunk |
 | API REST, jobs, alertes, collecte HEC | routes et reponses de Splunk, sous-ensemble |
-| Comptes et roles, index par role, audit dans `_audit` | fait |
+| Comptes et roles, index et filtres par role, audit dans `_audit` | fait |
 | Forwarder | lit des fichiers, envoie en HEC vers urbex ou Splunk |
 | Recherche distribuee, cluster manager / pairs / search head | fait, protocole propre a urbex |
 | Serveur MCP | en plus de Splunk |
@@ -46,7 +47,7 @@ crates/urbex-core/           bibliotheque
   src/datamodel.rs           data models de Splunk
   src/config.rs              lecture des .conf et precedence
   src/auth.rs, audit.rs      comptes, roles, journal
-  src/splunk/                moteur SPL
+  src/langage/                moteur UPL
 
 crates/urbex/                indexeur, search head ou manager
   src/main.rs                ligne de commande
@@ -86,11 +87,12 @@ Schema tantivy :
 La recherche construit un predicat « lispy » : AND des tokens de la requete,
 puis relecture des evenements et filtrage fin sur l'evenement brut.
 
-## Langage SPL
+## Langage UPL
 
-Urbex parle le SPL de Splunk. Sur un corpus de 961 recherches jouees sur un vrai
-Splunk 10.9, 950 reponses sont identiques. Les commandes prises en charge, les
-ecarts connus et la methode de mesure sont dans [docs/spl.md](docs/spl.md).
+UPL (Urbex Pipeline Language) enchaine des commandes separees par `|`. Il est
+compatible avec le SPL de Splunk : sur un corpus de 961 recherches jouees sur un vrai Splunk 10.9, 950 reponses sont
+identiques. Les commandes, les ecarts connus et la methode de mesure sont dans
+[docs/langage.md](docs/langage.md).
 
 ## Demarrer
 
@@ -108,10 +110,12 @@ printf '[user_info]\nUSERNAME = admin\nPASSWORD = motdepasse\n' \
 ./target/release/urbex start
 ```
 
-L'API ecoute sur `127.0.0.1:8089` :
+L'API ecoute en HTTPS sur `127.0.0.1:8089`, avec un certificat cree au premier
+demarrage :
 
 ```bash
-curl -u admin:motdepasse http://127.0.0.1:8089/services/search/jobs/export \
+curl --cacert essai/etc/auth/cacert.pem -u admin:motdepasse \
+  https://127.0.0.1:8089/services/search/jobs/export \
   -d output_mode=json --data-urlencode 'search=search index=main | stats count'
 ```
 
@@ -128,9 +132,11 @@ sourcetype = access_combined
 [httpout]
 httpEventCollectorToken = <jeton>
 uri = https://indexeur:8088
+sslRootCAPath = $SPLUNK_HOME/etc/auth/cacert.pem
 ```
 
 `urbex-forwarder start` n'avance dans un fichier qu'apres l'accord de l'indexeur.
+`cacert.pem` est celui de l'indexeur, a copier.
 
 ## Serveur MCP
 
@@ -147,9 +153,9 @@ et les recherches sauvegardees, en lecture. Detail :
 - Les echanges entre noeuds sont propres a urbex : pas de cluster mixte avec Splunk,
   et pas de protocole S2S (`[tcpout]`).
 - Un bucket hot n'est copie aux autres pairs qu'une fois ferme.
-- Sans `serverCert`, l'API et la collecte sont en clair.
+- `sslVerifyServerCert` vaut `true` par defaut, `false` chez Splunk.
 - Les data models ne sont pas acceleres : `tstats` relit les evenements.
-- `srchFilter` et `srchIndexesDisallowed` sont refuses au demarrage.
+- `rest` interroge le search head seul, pas ses indexeurs.
 
 La liste complete est dans [docs/etat-du-projet.md](docs/etat-du-projet.md).
 
@@ -158,7 +164,7 @@ La liste complete est dans [docs/etat-du-projet.md](docs/etat-du-projet.md).
 - [docs/configuration.md](docs/configuration.md) — les fichiers et les cles appliquees
 - [docs/api.md](docs/api.md) — l'API REST et la collecte HTTP
 - [docs/operations.md](docs/operations.md) — roles, cluster, forwarder, audit
-- [docs/spl.md](docs/spl.md) — le SPL : commandes, mesure contre Splunk, ecarts
+- [docs/langage.md](docs/langage.md) — le langage UPL : commandes, mesure contre Splunk, ecarts
 - [docs/architecture.md](docs/architecture.md) — index, indexation, recherche, cluster
 - [docs/etat-du-projet.md](docs/etat-du-projet.md) — ce qui manque, reprise en local
 - [docs/dossier-splunk.md](docs/dossier-splunk.md) — dossier de reference sur Splunk
@@ -174,5 +180,5 @@ lesquelles s appuient les choix de conception. Les brevets de Splunk (plus de 10
 notamment la generation d'index inverse pilotee par la requete ; l'index
 inverse employe ici est une implementation generique, a verifier avec un
 conseil PI avant toute exploitation. « Splunk » et « SPL » restent des
-marques : le langage de requete de ce projet est un dialecte compatible, pas
-une reproduction.
+marques de leur proprietaire : ce projet n'y est pas lie, et son langage s'appelle
+UPL.
