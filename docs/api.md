@@ -174,6 +174,9 @@ message du parseur.
   contient `_time`, `host`, `source`, `sourcetype`, `index`, `_raw`
   et les champs extraits.
 
+Les valeurs numériques sont rendues en flottants : un compteur de `stats`
+apparaît `2.0`, et non `2`.
+
 `GET /services/search/jobs/{sid}/events?offset=0&count=30` renvoie la forme
 allégée `{"results": [{"_time":…, "_raw":…, "host":…}]}`.
 

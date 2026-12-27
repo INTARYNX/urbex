@@ -155,6 +155,7 @@ provoquent pas d'erreur : le champ vaut `null`.
 | `match(x, "motif")` | Expression régulière | `match(uri, "^/a.*")` |
 | `replace(x, "de", "par")` | Remplacement littéral | `replace(uri, "/", "-")` |
 | `split(x, sep)` | Découpe, recolée par `\|` | `split(uri, "/")` |
+| `substr(x, début[, longueur])` | Sous-chaîne | `substr("/admin", 0, 4)` → `"/adm"` |
 | `now()` | Horodatage courant en ms | |
 
 **Fonctions absentes**, souvent utilisées ailleurs : `floor`, `ceil`,

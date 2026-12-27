@@ -18,20 +18,16 @@ chaîne d'ingestion, la chaîne de recherche et la réplication de cluster.
 serveur, la CLI et le serveur MCP.
 
 ```
-┌─────────────────────────────┐
-│  urbex-mcp (stdio, MCP)     │──┐
-├─────────────────────────────┤  │
-│  urbex (serve / ingest /    │──┤
-│           query / roll)     │  │
-├─────────────────────────────┤  ▼
-│  urbex-forwarder            │  ┌────────────────────────┐
-│  (spool + envoi par lots)   │──▶  urbex-core            │
-└─────────────────────────────┘  │  event, segment, time  │
-                                │  ingest, index, spl/*   │
-                                │  config, auth, audit    │
-                                │  cluster, datamodel     │
-                                │  kvstore, saved         │
-                                └────────────────────────┘
+   urbex            serve / ingest / query / roll / config / hash-password
+   urbex-forwarder  collecte locale, spool sur disque, envoi par lots
+   urbex-mcp        serveur MCP (JSON-RPC 2.0 sur stdio)
+        |              |                |
+        +--------------+----------------+
+                       |
+                       v
+                   urbex-core
+        modele d'evenement, index Tantivy, moteur SPL, configuration
+        .conf, RBAC, audit, data models, KV store, cluster
 ```
 
 ## 2. Le modèle d'index
@@ -98,25 +94,25 @@ contrairement à Splunk.
 ### 2.3 Le roulement
 
 ```
-        écriture
+     écriture
             │
             ▼
-   ┌──────────────────┐   seuils atteints   ┌──────────────────┐
-   │  db/hot_v1_1     │ ──────────────────▶ │  db/<deb>_<fin>_ │
-   │  (écriture active)│                    │  <guid>  (warm)  │
-   └──────────────────┘                    └──────────────────┘
-            │                                      │
-            │ nouveau hot créé                     │ maxAge dépassé
-            ▼                                      ▼
-   ┌──────────────────┐                    ┌──────────────────┐
-   │  db/hot_v1_2     │                    │  colddb/<...>    │
-   └──────────────────┘                    └──────────────────┘
-                                                   │
-                                                   │ maxTotalAge dépassé
-                                                   ▼
-                                            ┌──────────────┐
-                                            │  suppression  │
-                                            └──────────────┘
+   ┌──────────────────┐  seuils atteints     ┌────────────────────┐
+   │  db/hot_v1_1     │────────────────────▶ │  db/<deb>_<fin>_ │
+   │  (écriture act.)│                       │  <guid> (warm)    │
+   └──────────────────┘                      └────────────────────┘
+            │                                          │
+            │ nouveau hot créé                         │ maxAge dépassé
+            ▼                                          ▼
+   ┌──────────────────┐                      │────────────────────│
+   │  db/hot_v1_2     │                      │  colddb/<...>    │
+   └──────────────────┘                      │────────────────────│
+                                                       │
+                                                       │ maxTotalAge dépassé
+                                                       ▼
+                                               ┌──────────────┐
+                                               │  suppression  │
+                                               └──────────────┘
 ```
 
 `roll()` procède en cinq temps : commit et libération du writer, renommage du
@@ -129,29 +125,29 @@ les répertoires de l'index, `db/` comme `colddb/`.
 ## 3. La chaîne d'ingestion
 
 L'ingestion est une suite de quatre tâches Tokio reliées par des canaux bornés.
-Chaque étape a **sa propre file** ; quand une file est pleine, l'étape en
-amont se bloque. C'est le mécanisme de contre-pression : le débit d'entrée
-s'aligne automatiquement sur l'étape la plus lente, et rien n'est perdu.
+Chaque étape a **sa propre file** (1 024 événements par défaut,
+`queue_capacity`) ; quand une file est pleine, l'étape en amont se bloque. C'est
+le mécanisme de contre-pression : le débit d'entrée s'aligne automatiquement
+sur l'étape la plus lente, et rien n'est perdu.
 
 ```
-   source        file bornée        file bornée        file bornée
-     │            (queue_capacity)    (queue_capacity)    (queue_capacity)
-     │                 │                    │                    │
-     ▼                 ▼                    ▼                    ▼
-┌──────────┐     ┌──────────┐         ┌──────────┐         ┌──────────┐
-│  Input   │────▶│ Parsing  │────────▶│ Merging  │────────▶│  Typing  │
-│          │     │          │         │          │         │          │
-│ découpe  │     │ tronque  │         │ recolle  │         │ horodate │
-│ le texte │     │ à 10 000 │         │ les      │         │ extrait  │
-│ en       │     │ octets   │         │ lignes   │         │ indexe   │
-│ lignes   │     │          │         │          │         │          │
-└──────────┘     └──────────┘         └──────────┘         └──────────┘
-                                                              │
-                                                              ▼
-                                                       ┌──────────┐
-                                                       │ Indexing│
-                                                       │ (Tantivy)│
-                                                       └──────────┘
+  source         file 1         file 2         file 3
+     │              │              │              │
+     ▼              ▼              ▼              ▼
+┌──────────┐──▶┌──────────┐──▶┌──────────┐──▶┌──────────┐
+│  Input   │──▶│ Parsing  │──▶│ Merging  │──▶│  Typing  │
+│          │──▶│          │──▶│          │──▶│          │
+│ découpe  │──▶│ tronque  │──▶│ recolle  │──▶│ horodate │
+│ le texte │──▶│ à 10 000 │──▶│ les      │──▶│ extrait  │
+│ en       │──▶│ octets   │──▶│ lignes   │──▶│ indexe   │
+│ lignes   │──▶│          │──▶│          │──▶│          │
+└──────────┘──▶└──────────┘──▶└──────────┘──▶└──────────┘
+                                                   │
+                                                   ▼
+                                             ┌──────────┐
+                                             │ Indexing │
+                                             │(Tantivy) │
+                                             └──────────┘
 ```
 
 1. **Input** (`ingest.rs`) : le texte reçu est découpé sur `\n` ; les lignes
@@ -316,53 +312,53 @@ réplication persistante.
 ## 7. Le parcours d'une requête
 
 ```
-  Client HTTP (curl, script, client Splunk)
+Client HTTP (curl, script, client Splunk)
         │
         │  POST /services/search/jobs
         │  {"search": "search index=main | stats count by status"}
         ▼
   ┌──────────────────────────────────────┐
   │ api.rs :: submit_job                 │  capacité « search »
-  │   jobs.create(query) -> sid         │
-  └──────────────────┬───────────────────┘
+  │   jobs.create(query) -> sid          │
+  └──────────────────────────────────────┘
                      │  tokio::spawn
                      ▼
   ┌──────────────────────────────────────┐
   │ spl::parse(query)                    │  lexer → parser → AST
-  │   erreur ⇒ job « FAILED »           │
-  └──────────────────┬───────────────────┘
+  │   erreur ⇒ job « FAILED »            │
+  └──────────────────────────────────────┘
                      ▼
   ┌──────────────────────────────────────┐
   │ spl::execute(backend, pipeline)      │
   │   build_request()                    │  termes → contraintes
-  └──────────────────┬───────────────────┘
+  └──────────────────────────────────────┘
                      ▼
   ┌──────────────────────────────────────┐
   │ index.rs :: search()                 │  commit des writers
   │   build_query() → BooleanQuery       │
-  └──────────────────┬───────────────────┘
+  └──────────────────────────────────────┘
                      ▼
   ┌──────────────────────────────────────┐
   │ Tantivy : TopDocs                    │  un hit par document
-  └──────────────────┬───────────────────┘
+  └──────────────────────────────────────┘
                      ▼
   ┌──────────────────────────────────────┐
   │ event_from_document()                │  _raw + _fields → Event
-  └──────────────────┬───────────────────┘
+  └──────────────────────────────────────┘
                      ▼
   ┌──────────────────────────────────────┐
-  │ post-filtre                          │  eval_term sur l'événement
-  │   (where implicite de la recherche)  │  brut
-  └──────────────────┬───────────────────┘
+  │ post-filtre                          │  eval_term sur l'événement brut
+  │   (where implicite de la recherche)  │
+  └──────────────────────────────────────┘
                      ▼
   ┌──────────────────────────────────────┐
-  │ commandes suivantes du pipeline       │  where, eval, stats, sort…
-  └──────────────────┬───────────────────┘
+  │ commandes suivantes du pipeline      │  where, eval, stats, sort…
+  └──────────────────────────────────────┘
                      ▼
   ┌──────────────────────────────────────┐
   │ jobs.finish(sid, events)             │  état FINISHED
   │   GET /services/search/jobs/{sid}    │
-  │   GET …/{sid}/results?output_mode=csv │
+  │  GET …/{sid}/results?output_mode=csv │
   └──────────────────────────────────────┘
 ```
 

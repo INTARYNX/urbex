@@ -38,18 +38,18 @@ urbex-forwarder --etc /etc/urbex/etc \
 ### 1.2 Un cluster master / pairs
 
 ```
-┌───────────────────┐   réplication (UPAK1)   ┌───────────────────┐
-│      master       │─────────────────────────▶│       peer       │
-│  mode = master   │                          │   mode = peer     │
-│  index/ history/ │◀─────────────────────────│  index/ history/  │
-└───────────────────┘   recherche distribuée   └───────────────────┘
-        ▲                                              ▲
-        │  requêtes et actions                         │
-        └──────────┬───────────────────────────────────┘
-                   ▼
-            ┌─────────────┐
-            │   clients   │
-            └─────────────┘
+┌──────────────────────┐ réplication (UPAK1)     ┌──────────────────────┐
+│      master          │ ──────────────────────▶ │       peer           │
+│  mode = master       │                         │   mode = peer        │
+│  index/ history/     │ ◀────────────────────── │  index/ history/     │
+└──────────────────────┘ recherche distribuée    └──────────────────────┘
+    ▲                                                ▲
+    │  requêtes et actions                           │
+    └────────────────────────┬────────────────────────┘
+                             ▼
+                     ┌──────────────┐
+                     │   clients   │
+                     └──────────────┘
 ```
 
 Le master possède l'API publique et interroge ses pairs en plus de son
