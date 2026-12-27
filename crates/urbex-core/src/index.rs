@@ -985,6 +985,30 @@ impl Backend for IndexStore {
         out.truncate(req.limit.max(1));
         Ok(out)
     }
+
+    /// Ajoute des evenements a un index de resume (commande collect).
+    fn collect(&self, index: &str, events: &[Event]) -> Result<()> {
+        if !nom_sur(index) {
+            return Err(anyhow::anyhow!("nom d index invalide : {index}"));
+        }
+        for e in events {
+            let mut copie = e.clone();
+            copie.index = index.to_string();
+            if copie.raw.is_empty() {
+                // Un resultat d agregation n a pas de brut : un texte
+                // lisible est compose pour la recherche plein texte.
+                copie.raw = copie
+                    .fields
+                    .iter()
+                    .filter(|(nom, _)| !nom.starts_with('_'))
+                    .map(|(nom, v)| format!("{nom}={}", v.to_text()))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+            }
+            self.write_event(index, &copie)?;
+        }
+        self.commit()
+    }
 }
 
 /// Resultat de recherche agrege sur plusieurs index (utilise par l'API).
@@ -1242,6 +1266,43 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].field("tags"), Some(e.fields["tags"].clone()));
         assert_eq!(out[0].field_text("tags").as_deref(), Some("alpha\nbeta"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collect_ecrit_dans_un_index_de_resume() {
+        let dir = test_dir("collect");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        store.write_event("main", &sample_event()).unwrap();
+        store.commit().unwrap();
+
+        let pipeline =
+            crate::spl::parse("search index=main | eval total=42 | collect index=resume").unwrap();
+        let out = crate::spl::execute(&store, &pipeline, 10).unwrap();
+        // Le flux traverse collect inchange.
+        assert_eq!(out.len(), 1);
+
+        let req = SearchRequest {
+            indexes: vec!["resume".into()],
+            terms: vec![(0, "index".to_string())],
+            limit: 10,
+            ..Default::default()
+        };
+        let resume = store.search(&req).unwrap();
+        assert_eq!(resume.len(), 1);
+        assert_eq!(resume[0].index, "resume");
+        assert_eq!(resume[0].field_num("total"), Some(42.0));
+        assert_eq!(resume[0].raw, sample_event().raw);
+
+        // Un nom d index dangereux est refuse.
+        let err = crate::spl::execute(
+            &store,
+            &crate::spl::parse("search index=main | collect index=\"../evade\"").unwrap(),
+            10,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("invalide"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

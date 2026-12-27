@@ -153,6 +153,12 @@ pub enum Command {
         table: String,
         key: Option<String>,
     },
+    /// Ajoute le flux courant a un index (index de resume).
+    ///
+    /// `collect index=<index>` ; le flux traverse la commande inchange.
+    Collect {
+        index: String,
+    },
     /// Statistiques temporelles sur un data model.
     ///
     /// `tstats count FROM datamodel=Web WHERE ... BY ... span=1h`
@@ -328,6 +334,7 @@ impl Command {
             Command::Lookup { .. } => "lookup",
             Command::InputLookup { .. } => "inputlookup",
             Command::OutputLookup { .. } => "outputlookup",
+            Command::Collect { .. } => "collect",
             Command::TStats { .. } => "tstats",
             Command::DataModel { .. } => "datamodel",
             Command::Tags => "tags",

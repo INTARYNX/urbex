@@ -36,6 +36,16 @@ pub trait Backend {
     fn context(&self) -> Option<Arc<SplContext>> {
         None
     }
+
+    /// Ajoute des evenements a un index (commande `collect`).
+    ///
+    /// Seuls les backends locaux savent ecrire ; les autres refusent.
+    fn collect(&self, index: &str, events: &[Event]) -> Result<()> {
+        let _ = (index, events);
+        Err(anyhow::anyhow!(
+            "collect n est pas disponible sur ce backend"
+        ))
+    }
 }
 
 /// Champs de métadonnée indexés par le moteur.
@@ -779,6 +789,10 @@ fn apply_command<B: Backend>(
             let table = events_to_table(&table, key.as_deref(), events)?;
             context.write_table(table)?;
             Ok(Vec::new())
+        }
+        Command::Collect { index } => {
+            backend.collect(&index, &events)?;
+            Ok(events)
         }
         Command::DataModel { name } => {
             let context = context.ok_or_else(|| anyhow::anyhow!("datamodel sans contexte"))?;

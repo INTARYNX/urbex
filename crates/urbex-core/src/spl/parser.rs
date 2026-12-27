@@ -250,6 +250,29 @@ impl Parser {
                 let key = self.field_name();
                 Ok(Command::OutputLookup { table, key })
             }
+            "collect" => {
+                self.idx += 1;
+                let mut index: Option<String> = None;
+                loop {
+                    let nom = match self.field_name() {
+                        Some(f) => f,
+                        None => break,
+                    };
+                    if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                        return self.err("« = » attendu dans collect");
+                    }
+                    self.idx += 1;
+                    let valeur = self.parse_param()?;
+                    if nom.eq_ignore_ascii_case("index") {
+                        index = Some(valeur);
+                    }
+                }
+                let index = index.ok_or_else(|| ParseError {
+                    message: "« index=... » attendu après collect".into(),
+                    pos: self.pos(),
+                })?;
+                Ok(Command::Collect { index })
+            }
             "tstats" => {
                 self.idx += 1;
                 self.parse_tstats()
