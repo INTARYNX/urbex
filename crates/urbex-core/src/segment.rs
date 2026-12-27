@@ -6,8 +6,8 @@
 //! l'index inversé ; la recherche rejoue ensuite un filtrage sur l'événement
 //! brut, car un token peut n'apparaître qu'en sous-chaîne.
 
-/// Breakers mineurs : / : = @ . - $ # % \ _
-pub const MINOR_BREAKERS: &[char] = &['/', ':', '=', '@', '.', '-', '$', '#', '%', '\\', '_'];
+/// Breakers mineurs : / : = @ . - $ # % \ _ +
+pub const MINOR_BREAKERS: &[char] = &['/', ':', '=', '@', '.', '-', '$', '#', '%', '\\', '_', '+'];
 
 /// Breakers majeurs : séparateurs de mots.
 pub const MAJOR_BREAKERS: &[char] = &[

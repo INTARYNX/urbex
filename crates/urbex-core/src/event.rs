@@ -8,6 +8,8 @@ pub enum FieldValue {
     Str(String),
     Num(f64),
     Bool(bool),
+    /// Valeur absente (champ non renseigné, expression sans résultat).
+    Null,
 }
 
 impl FieldValue {
@@ -23,6 +25,7 @@ impl FieldValue {
             FieldValue::Num(n) => Some(*n),
             FieldValue::Str(s) => s.parse::<f64>().ok(),
             FieldValue::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+            FieldValue::Null => None,
         }
     }
 
@@ -38,6 +41,7 @@ impl FieldValue {
                 }
             }
             FieldValue::Bool(b) => b.to_string(),
+            FieldValue::Null => String::new(),
         }
     }
 }
@@ -59,17 +63,20 @@ pub struct Event {
 
 impl Event {
     /// Résout un nom de champ : métadonnées d'abord, champs extraits ensuite.
-    pub fn field(&self, name: &str) -> Option<&FieldValue> {
+    ///
+    /// La valeur est renvoyée par copie : les métadonnées sont calculées, on
+    /// ne peut donc pas|prêter une référence à un temporaire.
+    pub fn field(&self, name: &str) -> Option<FieldValue> {
         match name {
-            "_time" => return Some(&FieldValue::Num(self.time as f64)),
-            "_raw" => return Some(&FieldValue::Str(self.raw.clone())),
-            "index" => return Some(&FieldValue::Str(self.index.clone())),
-            "host" => return Some(&FieldValue::Str(self.host.clone())),
-            "source" => return Some(&FieldValue::Str(self.source.clone())),
-            "sourcetype" => return Some(&FieldValue::Str(self.sourcetype.clone())),
+            "_time" => return Some(FieldValue::Num(self.time as f64)),
+            "_raw" => return Some(FieldValue::Str(self.raw.clone())),
+            "index" => return Some(FieldValue::Str(self.index.clone())),
+            "host" => return Some(FieldValue::Str(self.host.clone())),
+            "source" => return Some(FieldValue::Str(self.source.clone())),
+            "sourcetype" => return Some(FieldValue::Str(self.sourcetype.clone())),
             _ => {}
         }
-        self.fields.get(name)
+        self.fields.get(name).cloned()
     }
 
     pub fn field_text(&self, name: &str) -> Option<String> {
@@ -80,10 +87,33 @@ impl Event {
         self.field(name).and_then(|v| v.as_f64())
     }
 
-    /// Copie l'événement en_CHANGEANT ses champs extraits (commande eval).
+    /// Copie l'événement en CHANGEANT ses champs extraits (commande eval).
     pub fn with_fields(&self, new_fields: BTreeMap<String, FieldValue>) -> Event {
         let mut e = self.clone();
         e.fields = new_fields;
         e
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_resolved_before_extracted_fields() {
+        let mut fields = BTreeMap::new();
+        fields.insert("host".to_string(), FieldValue::Str("extrait".to_string()));
+        let e = Event {
+            time: 42,
+            index: "main".into(),
+            host: "web01".into(),
+            source: "src".into(),
+            sourcetype: "st".into(),
+            raw: "brut".into(),
+            fields,
+        };
+        assert_eq!(e.field("host").map(|v| v.to_text()), Some("web01".to_string()));
+        assert_eq!(e.field("autre"), None);
+        assert_eq!(e.field("_time").map(|v| v.to_text()), Some("42".to_string()));
     }
 }

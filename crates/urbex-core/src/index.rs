@@ -18,13 +18,14 @@ use anyhow::{Context, Result};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use tantivy::collector::TopDocs;
 use tantivy::query::{AllQuery, BooleanQuery, Occur, Query, TermQuery};
 use tantivy::schema::{
-    Field, IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions,
+    IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions,
+    Value as TantivyValue,
 };
-use tantivy::{doc, Index, IndexWriter, TantivyDocument, Term};
+use tantivy::{Index, IndexWriter, TantivyDocument, Term};
 
 pub const F_TIME: &str = "_time";
 pub const F_HOST: &str = "host";
@@ -50,8 +51,12 @@ fn build_schema() -> Schema {
         );
     }
     // Le texte pretokenise par nos soins (segmentation Splunk) : chaque token
-    // devient un terme de l'index inverse.
-    sb.add_text_field(F_ALL, TextOptions::default());
+    // devient un terme de l'index inverse. Depuis tantivy 0.27, un champ texte
+    // n'est plus indexe par defaut : il faut le demander explicitement.
+    sb.add_text_field(
+        F_ALL,
+        TextOptions::default().set_indexing_options(TextFieldIndexing::default()),
+    );
     sb.add_text_field(F_RAW, TextOptions::default().set_stored());
     sb.add_text_field(F_FIELDS, TextOptions::default().set_stored());
     sb.build()
@@ -66,12 +71,21 @@ pub enum BucketKind {
 }
 
 impl BucketKind {
+    /// Repertoire de stockage de l'etat du bucket.
     fn dir_name(self) -> &'static str {
         match self {
-            BucketKind::Hot => "db",
-            BucketKind::Warm => "db",
+            BucketKind::Hot | BucketKind::Warm => "db",
             BucketKind::Cold => "colddb",
             BucketKind::Thawed => "thaweddb",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            BucketKind::Hot => "hot",
+            BucketKind::Warm => "warm",
+            BucketKind::Cold => "cold",
+            BucketKind::Thawed => "thawed",
         }
     }
 }
@@ -89,12 +103,24 @@ pub struct Bucket {
 }
 
 impl Bucket {
-    fn open(path: &Path, kind: BucketKind, id: String, start_ms: i64, end_ms: i64, schema: &Schema) -> Result<Bucket> {
+    fn open(
+        path: &Path,
+        kind: BucketKind,
+        id: String,
+        start_ms: i64,
+        end_ms: i64,
+        schema: &Schema,
+    ) -> Result<Bucket> {
         let index = if path.join("meta.json").exists() {
             Index::open_in_dir(path).with_context(|| format!("ouverture de l'index {}", path.display()))?
         } else {
             Index::create_in_dir(path, schema.clone())
                 .with_context(|| format!("creation de l'index {}", path.display()))?
+        };
+        // Nombre de documents deja presents : on le relit a l'ouverture.
+        let docs = match index.reader() {
+            Ok(reader) => reader.searcher().num_docs(),
+            Err(_) => 0,
         };
         Ok(Bucket {
             id,
@@ -102,7 +128,7 @@ impl Bucket {
             path: path.to_path_buf(),
             start_ms,
             end_ms,
-            docs: 0,
+            docs,
             index,
             writer: None,
         })
@@ -110,9 +136,21 @@ impl Bucket {
 
     fn writer_mut(&mut self, mem_budget: u64) -> Result<&mut IndexWriter> {
         if self.writer.is_none() {
-            self.writer = Some(self.index.writer_with_num_threads(1, mem_budget)?);
+            self.writer = Some(
+                self.index
+                    .writer_with_num_threads(1, mem_budget as usize)
+                    .with_context(|| format!("ouverture du writer de {}", self.path.display()))?,
+            );
         }
         Ok(self.writer.as_mut().unwrap())
+    }
+
+    /// Commit du writer puis liberation du verrou sur le repertoire.
+    fn close_writer(&mut self) -> Result<()> {
+        if let Some(mut w) = self.writer.take() {
+            w.commit()?;
+        }
+        Ok(())
     }
 }
 
@@ -143,7 +181,7 @@ impl Default for BucketConfig {
     }
 }
 
-/// Magasin d'index : plusieurs index Splunk, chacun avec ses buckets.
+/// Magasin d'index : plusieurs index Urbex, chacun avec ses buckets.
 pub struct IndexStore {
     root: PathBuf,
     config: BucketConfig,
@@ -184,17 +222,18 @@ impl IndexStore {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
             let mut buckets = Vec::new();
-            for (kind, sub) in [
-                (BucketKind::Hot, "db"),
-                (BucketKind::Warm, "db"),
-                (BucketKind::Cold, "colddb"),
-                (BucketKind::Thawed, "thaweddb"),
+            // Un repertoire par etat : db (hot et warm), colddb, thaweddb.
+            for (sub, dir_kind) in [
+                ("db", BucketKind::Hot),
+                ("colddb", BucketKind::Cold),
+                ("thaweddb", BucketKind::Thawed),
             ] {
                 let dir = index_dir.join(sub);
                 if !dir.is_dir() {
                     continue;
                 }
-                let mut children: Vec<_> = std::fs::read_dir(&dir)?.filter_map(|e| e.ok()).collect();
+                let mut children: Vec<_> =
+                    std::fs::read_dir(&dir)?.filter_map(|e| e.ok()).collect();
                 children.sort_by_key(|e| e.file_name());
                 for child in children {
                     let path = child.path();
@@ -206,11 +245,22 @@ impl IndexStore {
                         (fname.clone(), i64::MIN, i64::MAX, BucketKind::Hot)
                     } else {
                         let parts: Vec<&str> = fname.split('_').collect();
-                        let start = parts.first().and_then(|s| s.parse::<i64>().ok()).unwrap_or(i64::MIN);
-                        let end = parts.get(1).and_then(|s| s.parse::<i64>().ok()).unwrap_or(i64::MAX);
-                        let kind = match kind {
+                        // Le nom du bucket porte des secondes : on les convertit en
+                        // millisecondes, comme les bornes internes.
+                        let start = parts
+                            .first()
+                            .and_then(|s| s.parse::<i64>().ok())
+                            .map(|s| s * 1000)
+                            .unwrap_or(i64::MIN);
+                        let end = parts
+                            .get(1)
+                            .and_then(|s| s.parse::<i64>().ok())
+                            .map(|s| s * 1000)
+                            .unwrap_or(i64::MAX);
+                        let kind = match dir_kind {
                             BucketKind::Cold => BucketKind::Cold,
                             BucketKind::Thawed => BucketKind::Thawed,
+                            // Sous db/, un bucket qui n'est pas chaud est warm.
                             _ => BucketKind::Warm,
                         };
                         (fname.clone(), start, end, kind)
@@ -235,17 +285,19 @@ impl IndexStore {
         names
     }
 
-    /// Crée un bucket hot pour un index et renvoie son chemin.
+    /// Cree un bucket hot pour un index.
     fn ensure_hot(&self, name: &str) -> Result<()> {
         let mut state = self.state.lock().unwrap();
         let buckets = state.entry(name.to_string()).or_default();
         if buckets.iter().any(|b| b.kind == BucketKind::Hot) {
             return Ok(());
         }
-        let dir = self.root.join(name).join("db");
+        let dir = self.root.join(name).join(BucketKind::Hot.dir_name());
         std::fs::create_dir_all(&dir)?;
         let id = format!("hot_v1_{}", buckets.len() + 1);
         let path = dir.join(&id);
+        // Tantivy exige que le repertoire du bucket existe deja.
+        std::fs::create_dir_all(&path)?;
         let bucket = Bucket::open(&path, BucketKind::Hot, id, i64::MIN, i64::MAX, &self.schema)?;
         buckets.push(bucket);
         Ok(())
@@ -255,70 +307,79 @@ impl IndexStore {
     /// bucket si les seuils sont atteints.
     pub fn write_event(&self, name: &str, event: &Event) -> Result<()> {
         self.ensure_hot(name)?;
-        let mut state = self.state.lock().unwrap();
-        let buckets = state.get_mut(name).unwrap();
-        let idx = buckets
-            .iter()
-            .position(|b| b.kind == BucketKind::Hot)
-            .ok_or_else(|| anyhow::anyhow!("bucket hot absent"))?;
-        {
+        let should_roll = {
+            let mut state = self.state.lock().unwrap();
+            let buckets = state
+                .get_mut(name)
+                .ok_or_else(|| anyhow::anyhow!("index inconnu : {name}"))?;
+            let idx = buckets
+                .iter()
+                .position(|b| b.kind == BucketKind::Hot)
+                .ok_or_else(|| anyhow::anyhow!("bucket hot absent"))?;
             let bucket = &mut buckets[idx];
-            let writer = bucket.writer_mut(self.config.mem_budget_bytes)?;
-            let doc = build_document(&self.schema, event)?;
-            writer.add_document(doc)?;
-            bucket.docs += 1;
-            let should_roll = bucket.docs >= self.config.max_bucket_docs;
-            let writer = bucket.writer.take();
-            if should_roll {
-                if let Some(w) = writer {
-                    w.commit()?;
-                }
-                drop(state);
-                self.roll(name)?;
+            {
+                let writer = bucket.writer_mut(self.config.mem_budget_bytes)?;
+                let doc = build_document(&self.schema, event)?;
+                writer.add_document(doc)?;
             }
+            bucket.docs += 1;
+            bucket.docs >= self.config.max_bucket_docs
+        };
+        if should_roll {
+            self.roll(name)?;
         }
         Ok(())
     }
 
     /// Fait rouler le bucket hot : il devient warm, un nouveau hot est cree.
     pub fn roll(&self, name: &str) -> Result<()> {
-        let (old_path, new_id, start_ms, end_ms) = {
+        // 1. On retire le bucket hot de l'etat : son writer est committe puis
+        //    libere, ce qui rend le repertoire au systeme de fichiers.
+        let old = {
             let mut state = self.state.lock().unwrap();
-            let buckets = state.get_mut(name).ok_or_else(|| anyhow::anyhow!("index inconnu : {name}"))?;
+            let buckets = state
+                .get_mut(name)
+                .ok_or_else(|| anyhow::anyhow!("index inconnu : {name}"))?;
             let pos = buckets
                 .iter()
                 .position(|b| b.kind == BucketKind::Hot)
                 .ok_or_else(|| anyhow::anyhow!("bucket hot absent"))?;
-            let bucket = &mut buckets[pos];
-            if let Some(w) = bucket.writer.take() {
-                w.commit()?;
-            }
-            let path = bucket.path.clone();
-            let id = bucket.id.clone();
-            (path, id, bucket.start_ms, bucket.end_ms)
+            let mut bucket = buckets.remove(pos);
+            bucket.close_writer()?;
+            bucket
         };
 
-        // Nommage a la Splunk : <debut>_<fin>_<guid>
-        let stamp = crate::time::now_millis() / 1000;
-        let new_name = format!("{}_{}_{}", stamp.max(start_ms), stamp, new_id);
-        let target = old_path.with_file_name(new_name.clone());
-        std::fs::rename(&old_path, &target)?;
+        // 2. Renommage a la Splunk : <debut>_<fin>_<guid>. Le nom porte des
+        //    secondes (convention Splunk), les bornes internes des millisecondes.
+        let now_ms = crate::time::now_millis();
+        let stamp_sec = now_ms / 1000;
+        let new_name = format!(
+            "{}_{}_{}",
+            stamp_sec.max(old.start_ms / 1000),
+            stamp_sec,
+            old.id
+        );
+        let target = old.path.with_file_name(&new_name);
+        std::fs::rename(&old.path, &target)?;
 
-        let mut state = self.state.lock().unwrap();
-        let buckets = state.get_mut(name).unwrap();
-        let pos = buckets
-            .iter()
-            .position(|b| b.kind == BucketKind::Hot)
-            .unwrap();
-        buckets[pos].path = target.clone();
-        buckets[pos].id = new_name.clone();
-        buckets[pos].kind = BucketKind::Warm;
-        buckets[pos].start_ms = start_ms.max(stamp);
-        buckets[pos].end_ms = end_ms.min(stamp);
-        buckets[pos].writer = None;
-        drop(state);
+        // 3. Reouverture de l'index au nouvel emplacement.
+        let mut warm = Bucket::open(
+            &target,
+            BucketKind::Warm,
+            new_name,
+            now_ms,
+            now_ms,
+            &self.schema,
+        )?;
+        warm.docs = old.docs;
+        drop(old);
 
-        // Nouveau bucket hot
+        {
+            let mut state = self.state.lock().unwrap();
+            state.get_mut(name).unwrap().push(warm);
+        }
+
+        // 4. Nouveau bucket hot pour la suite des ecritures.
         self.ensure_hot(name)?;
         Ok(())
     }
@@ -326,56 +387,83 @@ impl IndexStore {
     /// Bascule les buckets warm trop vieux vers colddb, supprime les cold
     /// au-dela de la retention (freeze).
     pub fn age_buckets(&self, name: &str) -> Result<()> {
-        let now = crate::time::now_millis() / 1000;
-        let mut state = self.state.lock().unwrap();
-        let buckets = state.get_mut(name).unwrap();
-        let mut to_freeze: Vec<(PathBuf, PathBuf)> = Vec::new();
-        let mut to_cold: Vec<(PathBuf, PathBuf, String, i64, i64)> = Vec::new();
-        for b in buckets.iter_mut() {
-            match b.kind {
-                BucketKind::Warm => {
-                    let age = now - b.end_ms / 1000;
-                    if age > self.config.warm_retention_secs {
-                        let target = self
-                            .root
-                            .join(name)
-                            .join("colddb")
-                            .join(&b.id);
-                        to_cold.push((b.path.clone(), target, b.id.clone(), b.start_ms, b.end_ms));
+        let now_ms = crate::time::now_millis();
+        let warm_cutoff_ms = self.config.warm_retention_secs * 1000;
+        let cold_cutoff_ms = self.config.cold_retention_secs * 1000;
+
+        // 1. Decision, sous verrou : quels buckets deplacer ou supprimer.
+        let mut to_cold: Vec<PathBuf> = Vec::new();
+        let mut to_freeze: Vec<PathBuf> = Vec::new();
+        {
+            let state = self.state.lock().unwrap();
+            let Some(buckets) = state.get(name) else {
+                return Ok(());
+            };
+            for b in buckets.iter() {
+                match b.kind {
+                    BucketKind::Warm if now_ms - b.end_ms > warm_cutoff_ms => {
+                        to_cold.push(b.path.clone())
                     }
-                }
-                BucketKind::Cold => {
-                    let age = now - b.end_ms / 1000;
-                    if age > self.config.cold_retention_secs {
-                        to_freeze.push((b.path.clone(), b.path.clone()));
+                    BucketKind::Cold if now_ms - b.end_ms > cold_cutoff_ms => {
+                        to_freeze.push(b.path.clone())
                     }
+                    _ => {}
                 }
-                _ => {}
             }
         }
-        drop(state);
 
-        for (from, to, id, start, end) in to_cold {
-            if let Some(parent) = to.parent() {
+        // 2. Deplacement des buckets warm vers colddb.
+        for from in to_cold {
+            let id = from
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let target = self.root.join(name).join("colddb").join(&id);
+            if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::rename(&from, &to)?;
-            let mut state = self.state.lock().unwrap();
-            if let Some(buckets) = state.get_mut(name) {
-                if let Some(b) = buckets.iter_mut().find(|b| b.id == id) {
-                    b.kind = BucketKind::Cold;
-                    b.path = to;
-                    b.start_ms = start;
-                    b.end_ms = end;
+            // On retire le bucket de l'etat avant de deplacer le repertoire.
+            let bucket = {
+                let mut state = self.state.lock().unwrap();
+                let Some(buckets) = state.get_mut(name) else {
+                    continue;
+                };
+                match buckets.iter().position(|b| b.path == from) {
+                    Some(pos) => Some(buckets.remove(pos)),
+                    None => None,
                 }
+            };
+            let Some(bucket) = bucket else { continue };
+            let (docs, start_ms, end_ms) = (bucket.docs, bucket.start_ms, bucket.end_ms);
+            // On libere le handle d'index avant de deplacer le repertoire.
+            drop(bucket);
+            std::fs::rename(&from, &target)?;
+            // Reouverture au nouvel emplacement : l'ancien handle pointait le
+            // chemin d'origine (son watcher de fichiers y cherchait encore).
+            let mut cold =
+                Bucket::open(&target, BucketKind::Cold, id, start_ms, end_ms, &self.schema)?;
+            cold.docs = docs;
+            {
+                let mut state = self.state.lock().unwrap();
+                state.get_mut(name).unwrap().push(cold);
             }
         }
-        for (from, _) in to_freeze {
+
+        // 3. Gel : suppression des buckets cold au-dela de la retention.
+        for from in to_freeze {
+            let bucket = {
+                let mut state = self.state.lock().unwrap();
+                let Some(buckets) = state.get_mut(name) else {
+                    continue;
+                };
+                match buckets.iter().position(|b| b.path == from) {
+                    Some(pos) => Some(buckets.remove(pos)),
+                    None => None,
+                }
+            };
+            // Le handle d'index doit etre libere avant la suppression.
+            drop(bucket);
             let _ = std::fs::remove_dir_all(&from);
-            let mut state = self.state.lock().unwrap();
-            if let Some(buckets) = state.get_mut(name) {
-                buckets.retain(|b| b.path != from);
-            }
         }
         Ok(())
     }
@@ -385,15 +473,13 @@ impl IndexStore {
         let mut state = self.state.lock().unwrap();
         for buckets in state.values_mut() {
             for b in buckets.iter_mut() {
-                if let Some(w) = b.writer.as_mut() {
-                    w.commit()?;
-                }
+                b.close_writer()?;
             }
         }
         Ok(())
     }
 
-    /// Liste des buckets d'un index (pour l'API de diagnostic).
+    /// Liste les buckets d'un index (pour l'API de diagnostic).
     pub fn bucket_summary(&self, name: &str) -> Vec<(String, &'static str, i64, i64, u64)> {
         let state = self.state.lock().unwrap();
         state
@@ -404,12 +490,7 @@ impl IndexStore {
                     .map(|b| {
                         (
                             b.id.clone(),
-                            match b.kind {
-                                BucketKind::Hot => "hot",
-                                BucketKind::Warm => "warm",
-                                BucketKind::Cold => "cold",
-                                BucketKind::Thawed => "thawed",
-                            },
+                            b.kind.label(),
                             b.start_ms,
                             b.end_ms,
                             b.docs,
@@ -436,13 +517,13 @@ impl EventSink for IndexStore {
 
 /// Construit le document tantivy a partir d'un evenement.
 fn build_document(schema: &Schema, event: &Event) -> Result<TantivyDocument> {
-    let time = schema.get_field(F_TIME);
-    let host = schema.get_field(F_HOST);
-    let source = schema.get_field(F_SOURCE);
-    let sourcetype = schema.get_field(F_SOURCETYPE);
-    let all = schema.get_field(F_ALL);
-    let raw = schema.get_field(F_RAW);
-    let fields = schema.get_field(F_FIELDS);
+    let time = schema.get_field(F_TIME)?;
+    let host = schema.get_field(F_HOST)?;
+    let source = schema.get_field(F_SOURCE)?;
+    let sourcetype = schema.get_field(F_SOURCETYPE)?;
+    let all = schema.get_field(F_ALL)?;
+    let raw = schema.get_field(F_RAW)?;
+    let fields = schema.get_field(F_FIELDS)?;
 
     // Segmentation Splunk : les tokens sont deja pretokenises, tantivy les
     // re-tokenise avec son tokenizer par defaut (minuscules).
@@ -459,6 +540,7 @@ fn build_document(schema: &Schema, event: &Event) -> Result<TantivyDocument> {
                 .map(Value::Number)
                 .unwrap_or(Value::Null),
             FieldValue::Bool(b) => Value::Bool(*b),
+            FieldValue::Null => Value::Null,
         };
         map.insert(k.clone(), value);
     }
@@ -521,7 +603,7 @@ fn build_query(schema: &Schema, req: &SearchRequest) -> Box<dyn Query> {
     let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
 
     for (field, value, negate) in &req.field_filters {
-        let Some(f) = schema.get_field(field) else { continue };
+        let Ok(f) = schema.get_field(field) else { continue };
         let term = Term::from_field_text(f, value);
         let q: Box<dyn Query> = Box::new(TermQuery::new(term, IndexRecordOption::Basic));
         clauses.push((
@@ -533,7 +615,7 @@ fn build_query(schema: &Schema, req: &SearchRequest) -> Box<dyn Query> {
     for term in &req.terms {
         // AND de tokens : c'est le predicat « lispy » de Splunk.
         for token in segment::tokenize(term) {
-            let Some(f) = schema.get_field(F_ALL) else { continue };
+            let Ok(f) = schema.get_field(F_ALL) else { continue };
             let t = Term::from_field_text(f, &token.to_lowercase());
             clauses.push((
                 Occur::Must,
@@ -551,6 +633,10 @@ fn build_query(schema: &Schema, req: &SearchRequest) -> Box<dyn Query> {
 
 impl Backend for IndexStore {
     fn search(&self, req: &SearchRequest) -> Result<Vec<Event>> {
+        // Les evenements recents resident dans le writer non committe : on
+        // commit avant d'interroger les index.
+        self.commit()?;
+
         let names: Vec<String> = if req.indexes.is_empty() {
             self.index_names()
         } else {
@@ -560,21 +646,21 @@ impl Backend for IndexStore {
         let mut out: Vec<Event> = Vec::new();
 
         for name in names {
-            let buckets: Vec<(PathBuf, String)> = {
+            let buckets: Vec<PathBuf> = {
                 let state = self.state.lock().unwrap();
                 state
                     .get(&name)
-                    .map(|bs| bs.iter().map(|b| (b.path.clone(), b.id.clone())).collect())
+                    .map(|bs| bs.iter().map(|b| b.path.clone()).collect())
                     .unwrap_or_default()
             };
-            for (path, id) in buckets {
+            for path in buckets {
                 let index = match Index::open_in_dir(&path) {
                     Ok(i) => i,
                     Err(_) => continue,
                 };
                 let reader = index.reader()?;
                 let searcher = reader.searcher();
-                let top = TopDocs::with_limit(req.limit.max(1));
+                let top = TopDocs::with_limit(req.limit.max(1)).order_by_score();
                 let hits = searcher.search(&query, &top)?;
                 for (_score, addr) in hits {
                     if let Ok(doc) = searcher.doc::<TantivyDocument>(addr) {
@@ -583,7 +669,6 @@ impl Backend for IndexStore {
                         out.push(ev);
                     }
                 }
-                let _ = id;
             }
         }
 
@@ -604,4 +689,98 @@ impl Backend for IndexStore {
 /// Resultat de recherche agrege sur plusieurs index (utilise par l'API).
 pub fn search_store(store: &IndexStore, req: &SearchRequest) -> Result<Vec<Event>> {
     store.search(req)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Repertoire de test, sous le repertoire de compilation (jamais /tmp).
+    fn test_dir(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-index")
+            .join(name)
+    }
+
+    fn sample_event() -> Event {
+        Event {
+            time: 1_466_784_663_404,
+            index: "main".into(),
+            host: "web01".into(),
+            source: "access.log".into(),
+            sourcetype: "access".into(),
+            raw: "127.0.0.1 - mm GET /index.html 200".into(),
+            fields: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn ecrit_puis_relit_un_evenement() {
+        let dir = test_dir("ecriture");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        store.write_event("main", &sample_event()).unwrap();
+        store.commit().unwrap();
+
+        let req = SearchRequest {
+            indexes: vec!["main".into()],
+            terms: vec!["index".into()],
+            limit: 10,
+            ..Default::default()
+        };
+        let out = store.search(&req).unwrap();
+        assert_eq!(out.len(), 1, "un evenement doit etre relu");
+        assert_eq!(out[0].host, "web01");
+        assert_eq!(out[0].time, 1_466_784_663_404);
+    }
+
+    #[test]
+    fn filtre_par_metadonnee() {
+        let dir = test_dir("metadonnee");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        store.write_event("main", &sample_event()).unwrap();
+        store.commit().unwrap();
+
+        let req = SearchRequest {
+            indexes: vec!["main".into()],
+            field_filters: vec![("host".into(), "web01".into(), false)],
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(store.search(&req).unwrap().len(), 1);
+
+        let req = SearchRequest {
+            indexes: vec!["main".into()],
+            field_filters: vec![("host".into(), "autre".into(), false)],
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(store.search(&req).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn roulement_cree_un_bucket_chaud_et_un_chaud_archives() {
+        let dir = test_dir("roulement");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        store.write_event("main", &sample_event()).unwrap();
+        store.roll("main").unwrap();
+        store.commit().unwrap();
+
+        let buckets = store.bucket_summary("main");
+        assert_eq!(buckets.len(), 2, "un bucket warm et un bucket hot");
+        let hot = buckets.iter().filter(|b| b.1 == "hot").count();
+        let warm = buckets.iter().filter(|b| b.1 == "warm").count();
+        assert_eq!(hot, 1);
+        assert_eq!(warm, 1);
+
+        // L'evenement reste interrogeable apres roulement.
+        let req = SearchRequest {
+            indexes: vec!["main".into()],
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(store.search(&req).unwrap().len(), 1);
+    }
 }

@@ -78,6 +78,11 @@ impl Parser {
             if matches!(self.peek(), Tok::Eof) {
                 break;
             }
+            // Un tube peut commencer la requete : « | stats count ».
+            if matches!(self.peek(), Tok::Pipe) {
+                self.idx += 1;
+                continue;
+            }
             commands.push(self.parse_command()?);
             if matches!(self.peek(), Tok::Pipe) {
                 self.idx += 1;

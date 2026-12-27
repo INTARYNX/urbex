@@ -80,14 +80,16 @@ fn build_request(terms: &[SearchTerm], default_limit: usize) -> (SearchRequest, 
                     crate::time::parse_timestamp(&t.value)
                 });
             }
+            // Le nom d'index selectionne les index a interroger : ce n'est
+            // pas un champ indexe.
+            (Some(f), TermOp::Eq) if f == "index" => {
+                req.indexes.push(t.value.clone());
+            }
             (Some(f), TermOp::Eq) if METADATA_FIELDS.contains(&f.as_str()) => {
                 req.field_filters.push((f.clone(), t.value.clone(), false));
             }
             (Some(f), TermOp::Ne) if METADATA_FIELDS.contains(&f.as_str()) => {
                 req.field_filters.push((f.clone(), t.value.clone(), true));
-            }
-            (Some(f), TermOp::Eq) if f == "index" => {
-                req.indexes.push(t.value.clone());
             }
             (None, TermOp::Keyword) => {
                 req.terms.push(t.value.clone());
@@ -111,7 +113,7 @@ fn apply_command(events: Vec<Event>, cmd: Command) -> Result<Vec<Event>> {
                 let mut fields = BTreeMap::new();
                 for name in &keep {
                     if let Some(v) = e.field(name) {
-                        fields.insert(name.clone(), v.clone());
+                        fields.insert(name.clone(), v);
                     }
                 }
                 e.with_fields(fields)
@@ -168,7 +170,7 @@ fn apply_command(events: Vec<Event>, cmd: Command) -> Result<Vec<Event>> {
                     continue;
                 }
                 seen.push(key);
-                kept.push(e);
+                kept.push(e.clone());
                 if keep_last {
                     buffer.push(e);
                 }
@@ -209,7 +211,7 @@ fn apply_command(events: Vec<Event>, cmd: Command) -> Result<Vec<Event>> {
                 let mut fields = BTreeMap::new();
                 for name in &cols {
                     if let Some(v) = e.field(name) {
-                        fields.insert(name.clone(), v.clone());
+                        fields.insert(name.clone(), v);
                     }
                 }
                 e.with_fields(fields)
@@ -219,7 +221,7 @@ fn apply_command(events: Vec<Event>, cmd: Command) -> Result<Vec<Event>> {
             let mut events = events;
             events.sort_by(|a, b| {
                 for (name, dir) in &keys {
-                    let ord = compare_values(a.field(name), b.field(name));
+                    let ord = compare_values(a.field(name).as_ref(), b.field(name).as_ref());
                     let ord = match dir {
                         SortDir::Asc => ord,
                         SortDir::Desc => ord.reverse(),
@@ -390,7 +392,7 @@ pub fn eval_expr(e: &Event, expr: &Expr) -> Option<FieldValue> {
         Expr::Num(n) => Some(FieldValue::Num(*n)),
         Expr::Bool(b) => Some(FieldValue::Bool(*b)),
         Expr::Null => Some(FieldValue::Null),
-        Expr::Field(name) => e.field(name).cloned(),
+        Expr::Field(name) => e.field(name),
         Expr::Neg(inner) => eval_expr(e, inner).and_then(|v| v.as_f64()).map(|n| FieldValue::Num(-n)),
         Expr::Not(inner) => Some(FieldValue::Bool(!truthy(&eval_expr(e, inner)))),
         Expr::Bin(op, l, r) => eval_bin(e, *op, l, r),

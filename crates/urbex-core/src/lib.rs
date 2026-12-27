@@ -1,7 +1,8 @@
-//! splunk-core : modèle de données, indexation Tantivy, moteur SPL, pipeline d'ingestion.
+//! urbex-core : modèle de données, indexation Tantivy, moteur SPL,
+//! pipeline d'ingestion.
 //!
 //! Objectif : réimplémenter les comportements observables de Splunk Enterprise
-//! (indexation orientée tokens, schémadetermined par la recherche, SPL en tubes)
+//! (indexation orientée tokens, schéma déterminé par la recherche, SPL en tubes)
 //! sans copier ni le code ni les formats binaires de l'original.
 
 pub mod config;
