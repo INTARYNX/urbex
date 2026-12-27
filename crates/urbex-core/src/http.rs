@@ -94,6 +94,27 @@ impl HttpClient {
 
     /// Envoie une requete POST et renvoie la reponse.
     pub fn post(&self, path: &str, content_type: &str, body: &[u8]) -> Result<HttpResponse> {
+        self.request("POST", path, Some(content_type), body)
+    }
+
+    /// Envoie une requete GET et renvoie la reponse.
+    pub fn get(&self, path: &str) -> Result<HttpResponse> {
+        self.request("GET", path, None, &[])
+    }
+
+    /// Envoie une requete DELETE et renvoie la reponse.
+    pub fn delete(&self, path: &str) -> Result<HttpResponse> {
+        self.request("DELETE", path, None, &[])
+    }
+
+    /// Etablit la connexion (TLS si besoin) et envoie la requete.
+    fn request(
+        &self,
+        methode: &str,
+        path: &str,
+        content_type: Option<&str>,
+        body: &[u8],
+    ) -> Result<HttpResponse> {
         let addr = format!("{}:{}", self.host, self.port);
         let stream = TcpStream::connect(&addr)
             .map_err(|e| anyhow!("connexion a {addr} impossible : {e}"))?;
@@ -105,10 +126,10 @@ impl HttpClient {
             let conn = rustls::ClientConnection::new(config, nom)
                 .map_err(|e| anyhow!("handshake TLS impossible : {e}"))?;
             let mut flux = rustls::StreamOwned::new(conn, stream);
-            self.envoyer(&mut flux, path, content_type, body)
+            self.envoyer(&mut flux, methode, path, content_type, body)
         } else {
             let mut flux = stream;
-            self.envoyer(&mut flux, path, content_type, body)
+            self.envoyer(&mut flux, methode, path, content_type, body)
         }
     }
 
@@ -116,16 +137,18 @@ impl HttpClient {
     fn envoyer<S: Read + Write>(
         &self,
         flux: &mut S,
+        methode: &str,
         path: &str,
-        content_type: &str,
+        content_type: Option<&str>,
         body: &[u8],
     ) -> Result<HttpResponse> {
-        let mut request = format!(
-            "POST {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n",
-            self.host,
-            content_type,
-            body.len()
-        );
+        let mut request = format!("{methode} {path} HTTP/1.1\r\nHost: {}\r\n", self.host);
+        if let Some(content_type) = content_type {
+            request.push_str(&format!(
+                "Content-Type: {content_type}\r\nContent-Length: {}\r\n",
+                body.len()
+            ));
+        }
         if let Some(token) = &self.token {
             request.push_str(&format!("Authorization: Urbex {token}\r\n"));
         }

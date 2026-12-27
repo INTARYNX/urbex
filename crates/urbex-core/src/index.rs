@@ -17,7 +17,7 @@ use crate::event::{Event, FieldValue};
 use crate::ingest::EventSink;
 use crate::segment;
 use crate::spl::{Backend, SearchRequest};
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Bound;
@@ -574,6 +574,18 @@ impl IndexStore {
             .index_dir(index)
             .join(BucketKind::Hot.dir_name())
             .join(bucket_id);
+        // Si une copie du meme bucket est deja ouverte, on la retire de
+        // l'etat et on libere son handle avant de reecrire le repertoire
+        // (Windows refuse de supprimer des fichiers encore ouverts).
+        {
+            let mut state = self.state.lock().unwrap();
+            if let Some(buckets) = state.get_mut(index) {
+                if let Some(pos) = buckets.iter().position(|b| b.id == bucket_id) {
+                    let old = buckets.remove(pos);
+                    drop(old);
+                }
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
         crate::cluster::unpack_dir(archive, &dir)
             .with_context(|| format!("decompression du bucket {bucket_id}"))?;
@@ -591,9 +603,6 @@ impl IndexStore {
             .map(|s| s * 1000)
             .unwrap_or(i64::MAX);
 
-        let mut state = self.state.lock().unwrap();
-        let buckets = state.entry(index.to_string()).or_default();
-        buckets.retain(|b| b.id != bucket_id);
         let bucket = Bucket::open(
             &dir,
             BucketKind::Warm,
@@ -602,7 +611,10 @@ impl IndexStore {
             end,
             &self.schema,
         )?;
-        buckets.push(bucket);
+        {
+            let mut state = self.state.lock().unwrap();
+            state.entry(index.to_string()).or_default().push(bucket);
+        }
         Ok(dir)
     }
 
@@ -720,6 +732,60 @@ impl IndexStore {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Buckets immuables (warm, cold ou thawed) : index, identifiant et
+    /// repertoire. Sert a la repartition du cluster et a l'inventaire d'un
+    /// pair.
+    pub fn immutable_buckets(&self) -> Vec<(String, String, PathBuf)> {
+        let state = self.state.lock().unwrap();
+        let mut out = Vec::new();
+        for (index, buckets) in state.iter() {
+            for b in buckets {
+                if b.kind != BucketKind::Hot {
+                    out.push((index.clone(), b.id.clone(), b.path.clone()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Identifiants des buckets immuables, par index.
+    pub fn bucket_ids(&self) -> Vec<(String, String)> {
+        self.immutable_buckets()
+            .into_iter()
+            .map(|(index, id, _)| (index, id))
+            .collect()
+    }
+
+    /// Supprime une copie de bucket (repartition du cluster).
+    ///
+    /// Refuse un bucket chaud et renvoie false si le bucket est inconnu.
+    pub fn remove_bucket(&self, index: &str, bucket_id: &str) -> Result<bool> {
+        if !nom_sur(index) || !nom_sur(bucket_id) {
+            bail!("nom d'index ou de bucket invalide : {index}/{bucket_id}");
+        }
+        let bucket = {
+            let mut state = self.state.lock().unwrap();
+            let Some(buckets) = state.get_mut(index) else {
+                return Ok(false);
+            };
+            let Some(pos) = buckets.iter().position(|b| b.id == bucket_id) else {
+                return Ok(false);
+            };
+            if buckets[pos].kind == BucketKind::Hot {
+                bail!("un bucket chaud ne peut pas etre supprime : {bucket_id}");
+            }
+            buckets.remove(pos)
+        };
+        let path = bucket.path.clone();
+        drop(bucket);
+        if path.exists() {
+            std::fs::remove_dir_all(&path)
+                .with_context(|| format!("suppression de {}", path.display()))?;
+        }
+        Ok(true)
     }
 }
 
@@ -1303,6 +1369,42 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("invalide"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn un_bucket_replique_peut_etre_remplace_puis_supprime() {
+        let dir = test_dir("replique");
+        let _ = std::fs::remove_dir_all(&dir);
+        let source = IndexStore::open(dir.join("source"), BucketConfig::default()).unwrap();
+        source.write_event("main", &sample_event()).unwrap();
+        source.roll("main").unwrap();
+        source.commit().unwrap();
+        let buckets = source.immutable_buckets();
+        assert_eq!(buckets.len(), 1);
+        let (index, id, path) = &buckets[0];
+        let archive = crate::cluster::pack_dir(path).unwrap();
+
+        let dest = IndexStore::open(dir.join("dest"), BucketConfig::default()).unwrap();
+        dest.receive_bucket(index, id, &archive).unwrap();
+        assert_eq!(dest.bucket_ids(), vec![(index.clone(), id.clone())]);
+        // Un second envoi remplace la copie sans erreur ni doublon.
+        dest.receive_bucket(index, id, &archive).unwrap();
+        assert_eq!(dest.bucket_ids().len(), 1);
+        assert_eq!(dest.immutable_buckets().len(), 1);
+
+        // Un bucket chaud local ne peut pas etre supprime ; la copie oui.
+        dest.write_event("main", &sample_event()).unwrap();
+        let hot = dest
+            .bucket_summary("main")
+            .into_iter()
+            .find(|b| b.1 == "hot")
+            .unwrap()
+            .0;
+        assert!(dest.remove_bucket("main", &hot).is_err());
+        assert!(dest.remove_bucket(index, id).unwrap());
+        assert!(!dest.remove_bucket(index, id).unwrap());
+        assert!(dest.immutable_buckets().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

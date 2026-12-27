@@ -165,10 +165,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/metrics", get(prometheus_metrics))
         .route(
             "/services/cluster/replicate/{index}/{bucket}",
-            post(cluster_replicate),
+            post(cluster_replicate).delete(cluster_delete),
         )
         .route("/services/cluster/search", post(cluster_search))
         .route("/services/cluster/peers", get(cluster_peers))
+        .route("/services/cluster/buckets", get(cluster_buckets))
+        .route("/services/cluster/rebalance", post(cluster_rebalance))
         .with_state(state)
 }
 
@@ -328,6 +330,25 @@ fn require(state: &AppState, headers: &HeaderMap, capability: &str) -> Result<Id
         return Err(forbidden(capability));
     }
     Ok(id)
+}
+
+/// Comme `require`, mais accepte aussi le secret partage du cluster
+/// (pass4SymmKey) presente comme cle Authorization par les autres noeuds.
+fn require_cluster(
+    state: &AppState,
+    headers: &HeaderMap,
+    capability: &str,
+) -> Result<(), Response> {
+    if let Some(secret) = state.cluster.as_ref().and_then(|c| c.secret.as_deref()) {
+        if !secret.is_empty() {
+            if let Some(key) = session_key(headers) {
+                if key == secret {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    require(state, headers, capability).map(|_| ())
 }
 
 /// Reponse 401 homogeneous pour les routes protegees.
@@ -727,9 +748,16 @@ async fn run_search(
             })
             .to_string();
             let wanted = cluster.search_factor.saturating_sub(1) as usize;
-            for peer in cluster.peers.iter().take(wanted) {
-                match urbex_core::cluster::search_peer(peer, &body, None) {
+            let mut interroges = 0usize;
+            // Un pair indisponible (arret pour mise a jour) est saute : on
+            // poursuit avec les suivants jusqu'a obtenir SF - 1 reponses.
+            for peer in &cluster.peers {
+                if interroges >= wanted {
+                    break;
+                }
+                match urbex_core::cluster::search_peer(peer, &body, cluster.secret.clone()) {
                     Ok(text) => {
+                        interroges += 1;
                         if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) {
                             if let Some(Value::Array(rows)) = map.get("results") {
                                 for row in rows {
@@ -743,7 +771,9 @@ async fn run_search(
                     Err(e) => tracing::warn!("recherche sur le pair {peer} impossible : {e:#}"),
                 }
             }
-            events.sort_by_key(|a| std::cmp::Reverse(a.time));
+            // Tri et dedoublonnage sur (temps, brut) : les copies d'un meme
+            // evenement sont identiques.
+            events.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.raw.cmp(&b.raw)));
             events.dedup_by(|a, b| a.time == b.time && a.raw == b.raw);
         }
     }
@@ -1385,7 +1415,7 @@ async fn cluster_replicate(
     AxPath((index, bucket)): AxPath<(String, String)>,
     body: axum::body::Bytes,
 ) -> Response {
-    if let Err(response) = require(&state, &headers, "edit_server_config") {
+    if let Err(response) = require_cluster(&state, &headers, "edit_server_config") {
         return response;
     }
     match state.store.receive_bucket(&index, &bucket, &body) {
@@ -1410,7 +1440,7 @@ async fn cluster_search(
     headers: HeaderMap,
     Json(body): Json<ClusterSearch>,
 ) -> Response {
-    if let Err(response) = require(&state, &headers, "search") {
+    if let Err(response) = require_cluster(&state, &headers, "search") {
         return response;
     }
     let mut pipeline = match urbex_core::spl::parse(&body.search) {
@@ -1449,7 +1479,7 @@ async fn cluster_search(
 
 /// Pairs connus du cluster.
 async fn cluster_peers(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require(&state, &headers, "list_server_info") {
+    if let Err(response) = require_cluster(&state, &headers, "list_server_info") {
         return response;
     }
     let cluster = state.cluster.clone().unwrap_or_default();
@@ -1461,6 +1491,85 @@ async fn cluster_peers(State(state): State<Arc<AppState>>, headers: HeaderMap) -
         "peers": cluster.peers,
     }))
     .into_response()
+}
+
+/// Inventaire des buckets immuables d'un noeud (pour la repartition).
+async fn cluster_buckets(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_cluster(&state, &headers, "list_server_info") {
+        return response;
+    }
+    let buckets: Vec<Value> = state
+        .store
+        .bucket_ids()
+        .into_iter()
+        .map(|(index, bucket)| json!({ "index": index, "bucket": bucket }))
+        .collect();
+    Json(json!({ "buckets": buckets })).into_response()
+}
+
+/// Suppression d'une copie de bucket sur un pair (repartition).
+async fn cluster_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxPath((index, bucket)): AxPath<(String, String)>,
+) -> Response {
+    if let Err(response) = require_cluster(&state, &headers, "edit_server_config") {
+        return response;
+    }
+    match state.store.remove_bucket(&index, &bucket) {
+        Ok(deleted) => Json(json!({
+            "text": "Success",
+            "code": 0,
+            "bucket": bucket,
+            "deleted": deleted,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "text": format!("{e:#}"), "code": 1 })),
+        )
+            .into_response(),
+    }
+}
+
+/// Rebalancement de la repartition des buckets sur les pairs.
+async fn cluster_rebalance(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_cluster(&state, &headers, "edit_server_config") {
+        return response;
+    }
+    let Some(cluster) = state.cluster.clone().filter(|c| c.is_master()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "text": "le noeud n'est pas un master de cluster",
+                "code": 1,
+            })),
+        )
+            .into_response();
+    };
+    let store = state.store.clone();
+    let resultat =
+        tokio::task::spawn_blocking(move || urbex_core::cluster::rebalance(&store, &cluster)).await;
+    match resultat {
+        Ok(Ok(rapport)) => Json(json!({
+            "buckets": rapport.buckets,
+            "copies": rapport.copies,
+            "sent": rapport.sent,
+            "deleted": rapport.deleted,
+            "unavailable": rapport.unavailable,
+        }))
+        .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "text": format!("{e:#}"), "code": 1 })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "text": format!("tache interrompue : {e}"), "code": 1 })),
+        )
+            .into_response(),
+    }
 }
 
 /// Requete de recherche interne (pair vers master).

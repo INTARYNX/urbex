@@ -334,6 +334,20 @@ impl ServerSettings {
         if let Some(site) = server.get("clustering", "site") {
             settings.cluster.site = site.trim().to_string();
         }
+        // pass4SymmKey : la casse de la cle est tolerée, comme chez Splunk.
+        if let Some(secret) = server
+            .stanzas
+            .get("clustering")
+            .and_then(|kv| {
+                kv.iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("pass4symmkey"))
+                    .map(|(_, v)| v.as_str())
+            })
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            settings.cluster.secret = Some(secret.to_string());
+        }
 
         // server.conf : [ssl] cert et key, certificat et cle du serveur en
         // PEM. Les deux sont exiges ensemble.
@@ -540,6 +554,27 @@ mod tests {
         assert_eq!(settings.indexes[0].max_bucket_bytes, 10 * 1024 * 1024);
         assert_eq!(settings.indexes[0].max_age_secs, 3 * 24 * 3600);
         assert_eq!(settings.indexes[0].home_path, db.join("main"));
+    }
+
+    #[test]
+    fn settings_read_cluster_secret() {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-config-cluster");
+        let dir = base.join("etc");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(dir.join("system/default")).unwrap();
+        std::fs::write(
+            dir.join("system/default/server.conf"),
+            "[clustering]\nmode = master\npeers = http://p1:8089, http://p2:8089\nreplication_factor = 2\nsearch_factor = 2\npass4SymmKey = s3cret\n",
+        )
+        .unwrap();
+        let db = base.join("db");
+        let settings = ServerSettings::load(&dir, &db).unwrap();
+        assert_eq!(settings.cluster.mode, "master");
+        assert_eq!(settings.cluster.peers.len(), 2);
+        assert_eq!(settings.cluster.replication_factor, 2);
+        assert_eq!(settings.cluster.search_factor, 2);
+        assert_eq!(settings.cluster.secret.as_deref(), Some("s3cret"));
     }
 
     #[test]

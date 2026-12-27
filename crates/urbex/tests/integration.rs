@@ -73,6 +73,11 @@ impl Serveur {
     /// Demarre le serveur et attend qu'il reponde.
     fn demarrer(rep: &Path) -> Serveur {
         let port = port_libre();
+        Serveur::demarrer_sur(rep, port)
+    }
+
+    /// Demarre le serveur sur un port impose (redemarrage d'un noeud).
+    fn demarrer_sur(rep: &Path, port: u16) -> Serveur {
         let mut enfant = Command::new(binaire())
             .args([
                 "--data",
@@ -100,6 +105,12 @@ impl Serveur {
         let _ = enfant.kill();
         let _ = enfant.wait();
         panic!("le serveur n'a pas demarre");
+    }
+
+    /// Arrete le processus (rolling upgrade) ; le port peut etre reutilise.
+    fn arreter(&mut self) {
+        let _ = self.enfant.kill();
+        let _ = self.enfant.wait();
     }
 
     /// Demarre le serveur en HTTPS avec un certificat auto-signe localhost.
@@ -255,6 +266,56 @@ fn port_libre() -> u16 {
     let port = ecouteur.local_addr().unwrap().port();
     drop(ecouteur);
     port
+}
+
+/// Configuration d'un noeud de cluster : compte admin, index qui roule a
+/// chaque ecriture (maxBuckets = 0) et stanza [clustering].
+fn ecrire_conf_cluster(rep: &Path, clustering: &str) {
+    ecrire_conf(rep);
+    let etc = rep.join("etc/system/default");
+    std::fs::write(
+        etc.join("server.conf"),
+        format!("[clustering]\n{clustering}"),
+    )
+    .unwrap();
+    std::fs::write(
+        etc.join("indexes.conf"),
+        "[main]\nhomePath = $SPLUNK_DB/main\nmaxBucketSize = 64\nmaxBuckets = 0\n",
+    )
+    .unwrap();
+}
+
+/// Identifiants des buckets immuables d'un serveur (etat different de hot).
+fn buckets_immuables(serveur: &Serveur, cle: &str, index: &str) -> Vec<String> {
+    let (code, corps) = serveur.requete(
+        "GET",
+        &format!("/services/data/indexes/{index}/buckets"),
+        &[("Authorization", &format!("Urbex {cle}"))],
+        None,
+    );
+    assert_eq!(code, 200, "buckets refuses : {corps}");
+    let v: Value = serde_json::from_str(&corps).unwrap();
+    v["entry"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter(|r| r["state"] != "hot")
+                .filter_map(|r| r["id"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Attend qu'une condition soit vraie (au plus `secondes`).
+fn attendre(secondes: u64, mut condition: impl FnMut() -> bool) -> bool {
+    let debut = Instant::now();
+    while debut.elapsed() < Duration::from_secs(secondes) {
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    condition()
 }
 
 /// Envoie des evenements par la collecte HEC.
@@ -901,4 +962,160 @@ fn le_serveur_sert_l_api_en_https() {
     clair.timeout = Duration::from_secs(3);
     let err = clair.post_json("/services/auth/login", "{}").unwrap_err();
     assert!(!err.to_string().is_empty());
+}
+
+/// Verifie que chaque pair detient exactement les buckets que le placement
+/// RF=1 lui attribue.
+#[allow(clippy::too_many_arguments)]
+fn placement_respecte(
+    buckets: &[String],
+    config: &urbex_core::cluster::ClusterConfig,
+    peer1_url: &str,
+    peer1: &Serveur,
+    cle_peer1: &str,
+    peer2_url: &str,
+    peer2: &Serveur,
+    cle_peer2: &str,
+) -> bool {
+    use std::collections::HashSet;
+    let attendu_p1: HashSet<String> = buckets
+        .iter()
+        .filter(|id| urbex_core::cluster::choose_peers(config, id) == [peer1_url])
+        .cloned()
+        .collect();
+    let attendu_p2: HashSet<String> = buckets
+        .iter()
+        .filter(|id| urbex_core::cluster::choose_peers(config, id) == [peer2_url])
+        .cloned()
+        .collect();
+    let actuel_p1: HashSet<String> = buckets_immuables(peer1, cle_peer1, "main")
+        .into_iter()
+        .collect();
+    let actuel_p2: HashSet<String> = buckets_immuables(peer2, cle_peer2, "main")
+        .into_iter()
+        .collect();
+    actuel_p1 == attendu_p1 && actuel_p2 == attendu_p2
+}
+
+#[test]
+fn le_cluster_repartit_et_survit_a_une_mise_a_jour_roulante() {
+    use std::collections::HashSet;
+    let rep = rep_test("cluster");
+    let master_rep = rep.join("master");
+    let peer1_rep = rep.join("peer1");
+    let peer2_rep = rep.join("peer2");
+    let master_port = port_libre();
+    let peer1_port = port_libre();
+    let peer2_port = port_libre();
+    let peer1_url = format!("http://127.0.0.1:{peer1_port}");
+    let peer2_url = format!("http://127.0.0.1:{peer2_port}");
+    let secret = "s3cret-cluster";
+
+    ecrire_conf_cluster(
+        &master_rep,
+        &format!(
+            "mode = master\npeers = {peer1_url}, {peer2_url}\nreplication_factor = 1\nsearch_factor = 1\npass4SymmKey = {secret}\n"
+        ),
+    );
+    for peer_rep in [&peer1_rep, &peer2_rep] {
+        ecrire_conf_cluster(
+            peer_rep,
+            &format!(
+                "mode = peer\nmaster_uri = http://127.0.0.1:{master_port}\npass4SymmKey = {secret}\n"
+            ),
+        );
+    }
+
+    let master = Serveur::demarrer_sur(&master_rep, master_port);
+    let cle_master = master.connecter("admin", "test");
+    // Le pair 2 reste arrete au depart : les buckets qui lui sont designes
+    // doivent partir en repli chez le pair 1.
+    let mut peer1 = Serveur::demarrer_sur(&peer1_rep, peer1_port);
+    let cle_peer1 = peer1.connecter("admin", "test");
+
+    collecter(&master, 6);
+    // Le roulement suit l'ingestion asynchrone et la replication synchrone.
+    assert!(
+        attendre(20, || {
+            buckets_immuables(&master, &cle_master, "main").len() == 6
+        }),
+        "le master doit avoir six buckets immuables"
+    );
+    let buckets_initiaux = buckets_immuables(&master, &cle_master, "main");
+    assert!(
+        attendre(15, || {
+            buckets_immuables(&peer1, &cle_peer1, "main").len() >= 6
+        }),
+        "le pair 1 doit recevoir toutes les copies en repli"
+    );
+
+    // Le pair 2 arrive : son demarrage demande au master un rebalancement.
+    let peer2 = Serveur::demarrer_sur(&peer2_rep, peer2_port);
+    let cle_peer2 = peer2.connecter("admin", "test");
+    let config = urbex_core::cluster::ClusterConfig {
+        mode: "master".into(),
+        peers: vec![peer1_url.clone(), peer2_url.clone()],
+        replication_factor: 1,
+        secret: Some(secret.to_string()),
+        ..Default::default()
+    };
+    assert!(
+        attendre(15, || placement_respecte(
+            &buckets_initiaux,
+            &config,
+            &peer1_url,
+            &peer1,
+            &cle_peer1,
+            &peer2_url,
+            &peer2,
+            &cle_peer2
+        )),
+        "le rebalancement doit appliquer le placement RF=1"
+    );
+    assert_eq!(master.rechercher(&cle_master, "search index=main"), 6);
+
+    // Rolling upgrade : on arrete le pair 1, on continue d'ingerer, puis on
+    // le redemarre ; les copies manquees doivent etre rattrapees.
+    peer1.arreter();
+    collecter(&master, 4);
+    assert!(
+        attendre(20, || {
+            buckets_immuables(&master, &cle_master, "main").len() == 10
+        }),
+        "le master doit avoir dix buckets immuables"
+    );
+    let buckets_apres = buckets_immuables(&master, &cle_master, "main");
+    let anciens: HashSet<String> = buckets_initiaux.into_iter().collect();
+    let nouveaux: Vec<String> = buckets_apres
+        .iter()
+        .filter(|id| !anciens.contains(*id))
+        .cloned()
+        .collect();
+    assert_eq!(nouveaux.len(), 4);
+    assert!(
+        attendre(15, || {
+            let copie_p2: HashSet<String> = buckets_immuables(&peer2, &cle_peer2, "main")
+                .into_iter()
+                .collect();
+            nouveaux.iter().all(|id| copie_p2.contains(id))
+        }),
+        "le pair 2 doit recevoir les nouveaux buckets pendant l'arret du pair 1"
+    );
+
+    let peer1 = Serveur::demarrer_sur(&peer1_rep, peer1_port);
+    let cle_peer1 = peer1.connecter("admin", "test");
+    assert!(
+        attendre(20, || placement_respecte(
+            &buckets_apres,
+            &config,
+            &peer1_url,
+            &peer1,
+            &cle_peer1,
+            &peer2_url,
+            &peer2,
+            &cle_peer2
+        )),
+        "le redemarrage du pair doit retablir la repartition"
+    );
+    assert_eq!(master.rechercher(&cle_master, "search index=main"), 10);
 }
