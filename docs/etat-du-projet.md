@@ -5,7 +5,7 @@
 Urbex vise le comportement de Splunk Enterprise 10 : mêmes fichiers, mêmes routes,
 langage compatible. Ce qui était propre à urbex a été retiré ou converti.
 
-**162 tests** : 100 dans `urbex-core` et 1 de comparaison à Splunk, 16 unitaires et 14
+**166 tests** : 104 dans `urbex-core` et 1 de comparaison à Splunk, 16 unitaires et 14
 d'intégration dans `urbex`, 8 pour le forwarder, 23 pour le serveur MCP. La CI
 (`.github/workflows/ci.yml`) rejoue tests, `clippy` et `fmt`.
 
@@ -56,23 +56,27 @@ d'aperçu (`objectSearch`, `previewSearch`…).
 ### Vitesse et volume
 
 Mesure du 2026-12-27, version release, 2 millions d'événements (211 Mo) dans un index,
-sur la même machine que Splunk 10.9 (lui dans un container) :
+sur la même machine que Splunk 10.9 (lui dans un container). Les résultats sont
+identiques, sauf que `head 50` rend en plus les champs extraits des mêmes événements :
 
 | Opération | urbex | Splunk |
 |---|---|---|
-| Collecte HEC des 2 millions | 41 s | 9,4 s |
-| Mot rare, 10 trouvés | 0,18 s | 0,11 s |
-| `stats` par champ, 400 000 lus | 4,7 s | 0,87 s |
-| `timechart`, 400 000 lus | 4,6 s | 0,81 s |
-| `tstats count`, 2 millions | faux | 0,09 s |
-| `champ=valeur`, 393 trouvés | faux | 0,13 s |
-| `head 50` | faux | 0,11 s |
+| Collecte HEC des 2 millions, jusqu'à les trouver tous | 22 s | 11 s |
+| Mot rare, 10 trouvés | 0,08 s | 0,13 s |
+| `champ=valeur`, 400 trouvés | 0,10 s | 0,16 s |
+| `top` des erreurs, 400 000 événements | 0,11 s | 0,16 s |
+| `stats` par champ, 400 000 lus | 1,0 s | 0,8 s |
+| `timechart`, 400 000 lus | 0,9 s | 0,8 s |
+| `stats` par champ, 2 millions lus | 4,6 s | 3,5 s |
+| `head 50` | 0,19 s | 0,10 s |
+| `tstats count`, 2 millions | 1,6 s | 0,10 s |
 
-**Au-delà de 500 000 événements candidats, la réponse est fausse**, avec un avertissement
-« Resultat partiel » dans le job. Les candidats sont ceux de la période, des index et des
-mots cherchés ; urbex en garde 500 000 dans l'ordre de l'index, pas les plus récents :
-`head 50` ne rend donc pas les derniers. `champ=valeur`, `head` et `tstats count` ne
-sont pas traités par l'index, et chaque événement est relu en entier.
+Restent plus lents : la collecte, et `tstats`, qui parcourt les événements un par un
+là où Splunk lit un compte tout fait.
+
+Les calculs n'ont pas de limite de volume. Les commandes qui veulent toutes les lignes
+à la fois (`eventstats`, `transaction`, `join`, `sort 0`…) et les data models n'en
+gardent que les 500 000 plus récentes, avec un avertissement dans le job.
 
 ## 4. Pièges
 

@@ -10,7 +10,7 @@
 //! index par repertoire, ce qui permet de router, comprimer ou deplacer les
 //! buckets independamment l'un de l'autre.
 
-use crate::backend::{Backend, SearchRequest};
+use crate::backend::{Backend, Mots, SearchRequest};
 use crate::config::IndexConfig;
 use crate::context::Contexte;
 use crate::event::{Event, FieldValue};
@@ -22,15 +22,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tantivy::collector::TopDocs;
-use tantivy::query::{
-    AllQuery, BooleanQuery, FastFieldRangeQuery, Occur, Query, RegexQuery, TermQuery,
-};
+use tantivy::collector::{Collector, SegmentCollector};
+use tantivy::query::{BooleanQuery, FastFieldRangeQuery, Occur, Query, RegexQuery, TermQuery};
 use tantivy::schema::{
     IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions,
     Value as TantivyValue,
 };
-use tantivy::{Index, IndexWriter, TantivyDocument, Term};
+use tantivy::{
+    DocAddress, DocId, Index, IndexWriter, ReloadPolicy, Score, Searcher, SegmentOrdinal,
+    SegmentReader, TantivyDocument, Term,
+};
 
 pub const F_TIME: &str = "_time";
 pub const F_HOST: &str = "host";
@@ -39,6 +40,9 @@ pub const F_SOURCETYPE: &str = "sourcetype";
 pub const F_ALL: &str = "_all";
 pub const F_RAW: &str = "_raw";
 pub const F_FIELDS: &str = "_fields";
+/// Mots de valeurs que le texte brut n'ecrit pas ainsi : champs indexes, JSON
+/// echappe, nombres. Absent des buckets d'avant ce champ.
+pub const F_VALEURS: &str = "_valeurs";
 
 /// Schema de l'index : metadonnees indexees exactement, texte plein pretokenise,
 /// evenement brut et champs extraits stockes.
@@ -48,22 +52,32 @@ fn build_schema() -> Schema {
     for name in [F_HOST, F_SOURCE, F_SOURCETYPE] {
         sb.add_text_field(
             name,
-            TextOptions::default().set_stored().set_indexing_options(
-                TextFieldIndexing::default()
-                    .set_tokenizer("raw")
-                    .set_index_option(IndexRecordOption::Basic),
-            ),
+            TextOptions::default()
+                .set_stored()
+                .set_fast("raw")
+                .set_indexing_options(
+                    TextFieldIndexing::default()
+                        .set_tokenizer("raw")
+                        .set_index_option(IndexRecordOption::Basic),
+                ),
         );
     }
-    // Le texte pretokenise par nos soins (segmentation Splunk) : chaque token
-    // devient un terme de l'index inverse. Depuis tantivy 0.27, un champ texte
-    // n'est plus indexe par defaut : il faut le demander explicitement.
+    // Chaque suite de lettres et de chiffres devient un terme, en minuscules ;
+    // voir `segment`.
     sb.add_text_field(
         F_ALL,
         TextOptions::default().set_indexing_options(TextFieldIndexing::default()),
     );
     sb.add_text_field(F_RAW, TextOptions::default().set_stored());
     sb.add_text_field(F_FIELDS, TextOptions::default().set_stored());
+    sb.add_text_field(
+        F_VALEURS,
+        TextOptions::default().set_indexing_options(
+            TextFieldIndexing::default()
+                .set_tokenizer("raw")
+                .set_index_option(IndexRecordOption::Basic),
+        ),
+    );
     sb.build()
 }
 
@@ -282,7 +296,7 @@ fn numero(id: &str) -> u64 {
 }
 
 /// Nombre d'evenements non commites conserves en memoire par bucket.
-const MAX_EN_ATTENTE: usize = 10_000;
+const MAX_EN_ATTENTE: usize = 50_000;
 
 /// Jeton unique d'un commit, dans ce processus et d'une execution a l'autre.
 fn rand_jeton() -> u128 {
@@ -514,26 +528,34 @@ impl IndexStore {
         if !nom_sur(name) {
             anyhow::bail!("nom d'index invalide : {name}");
         }
-        self.ensure_index(name)?;
         let should_roll = {
+            let hot = |s: &HashMap<String, Vec<Bucket>>| {
+                s.get(name)?.iter().position(|b| b.kind == BucketKind::Hot)
+            };
             let mut state = self.state.lock().unwrap();
-            let buckets = state
-                .get_mut(name)
-                .ok_or_else(|| anyhow::anyhow!("index inconnu : {name}"))?;
-            let idx = buckets
-                .iter()
-                .position(|b| b.kind == BucketKind::Hot)
-                .ok_or_else(|| anyhow::anyhow!("bucket hot absent"))?;
-            let cfg = self.config_for(name);
-            let bucket = &mut buckets[idx];
-            let doc = build_document(&self.schema, event)?;
+            if hot(&state).is_none() {
+                drop(state);
+                self.ensure_index(name)?;
+                state = self.state.lock().unwrap();
+            }
+            let idx = hot(&state).ok_or_else(|| anyhow::anyhow!("bucket hot absent"))?;
+            let (max_octets, max_duree) = match self.per_index.get(name) {
+                Some(c) => (c.max_data_bytes, c.max_hot_span_secs),
+                None => {
+                    let c = self.config_for(name);
+                    (c.max_data_bytes, c.max_hot_span_secs)
+                }
+            };
+            let bucket = &mut state.get_mut(name).unwrap()[idx];
+            // Un bucket garde le schema de sa creation.
+            let doc = build_document(&bucket.index.schema(), event)?;
             bucket.ajouter(doc, self.config.mem_budget_bytes)?;
             bucket.docs += 1;
             bucket.bytes += event.raw.len() as u64 + 64;
             bucket.start_ms = bucket.start_ms.min(event.time);
             bucket.end_ms = bucket.end_ms.max(event.time);
-            bucket.bytes >= cfg.max_data_bytes
-                || bucket.end_ms - bucket.start_ms > cfg.max_hot_span_secs.saturating_mul(1000)
+            bucket.bytes >= max_octets
+                || bucket.end_ms - bucket.start_ms > max_duree.saturating_mul(1000)
         };
         if should_roll {
             // L'evenement est ecrit : rendre une erreur le ferait resoumettre.
@@ -552,23 +574,21 @@ impl IndexStore {
             return Ok(());
         }
         drop(etat);
-        // 1. On retire le bucket hot de l'etat : son writer est committe puis
-        //    libere, ce qui rend le repertoire au systeme de fichiers.
-        let old = {
-            let mut state = self.state.lock().unwrap();
-            let buckets = state
-                .get_mut(name)
-                .ok_or_else(|| anyhow::anyhow!("index inconnu : {name}"))?;
-            let pos = buckets
-                .iter()
-                .position(|b| b.kind == BucketKind::Hot)
-                .ok_or_else(|| anyhow::anyhow!("bucket hot absent"))?;
-            // Fermer avant de retirer : un echec ne doit pas perdre le bucket.
-            buckets[pos].close_writer(self.config.mem_budget_bytes)?;
-            buckets.remove(pos)
-        };
+        // L'etat reste verrouille jusqu'a la reouverture : une recherche ne doit
+        // pas passer pendant que le bucket n'y figure plus.
+        let mut state = self.state.lock().unwrap();
+        let buckets = state
+            .get_mut(name)
+            .ok_or_else(|| anyhow::anyhow!("index inconnu : {name}"))?;
+        let pos = buckets
+            .iter()
+            .position(|b| b.kind == BucketKind::Hot)
+            .ok_or_else(|| anyhow::anyhow!("bucket hot absent"))?;
+        // Fermer avant de retirer : un echec ne doit pas perdre le bucket.
+        buckets[pos].close_writer(self.config.mem_budget_bytes)?;
+        let old = buckets.remove(pos);
 
-        // 2. Renommage : db_<fin>_<debut>_<numero>[_<guid>], en secondes.
+        // Renommage : db_<fin>_<debut>_<numero>[_<guid>], en secondes.
         let mut id = format!(
             "{}_{}_{}",
             old.end_ms.div_euclid(1000),
@@ -578,23 +598,16 @@ impl IndexStore {
         if let Some(guid) = &self.guid {
             id += &format!("_{guid}");
         }
-        let new_name = format!("db_{id}");
-        let target = old.path.with_file_name(&new_name);
+        let target = old.path.with_file_name(format!("db_{id}"));
         if let Err(e) = reessayer(|| Ok(std::fs::rename(&old.path, &target)?)) {
-            let mut state = self.state.lock().unwrap();
-            state.entry(name.to_string()).or_default().push(old);
+            buckets.push(old);
             return Err(e);
         }
-
-        // 3. Reouverture de l'index au nouvel emplacement.
-        let warm = Bucket::open(&target, BucketKind::Warm, id, &self.schema)?;
+        buckets.push(Bucket::open(&target, BucketKind::Warm, id, &self.schema)?);
         drop(old);
-        {
-            let mut state = self.state.lock().unwrap();
-            state.get_mut(name).unwrap().push(warm);
-        }
+        drop(state);
 
-        // 4. Nouveau bucket hot pour la suite des ecritures.
+        // Nouveau bucket hot pour la suite des ecritures.
         self.ensure_index(name)?;
         Ok(())
     }
@@ -873,13 +886,6 @@ fn build_document(schema: &Schema, event: &Event) -> Result<TantivyDocument> {
     let raw = schema.get_field(F_RAW)?;
     let fields = schema.get_field(F_FIELDS)?;
 
-    // Segmentation Splunk : les tokens sont deja pretokenises, tantivy les
-    // re-tokenise avec son tokenizer par defaut (minuscules).
-    let tokens: Vec<String> = segment::tokenize(&event.raw)
-        .into_iter()
-        .map(|t| t.to_lowercase())
-        .collect();
-
     let mut map = Map::new();
     for (k, v) in &event.fields {
         map.insert(k.clone(), v.to_json());
@@ -890,10 +896,38 @@ fn build_document(schema: &Schema, event: &Event) -> Result<TantivyDocument> {
     d.add_text(host, &event.host);
     d.add_text(source, &event.source);
     d.add_text(sourcetype, &event.sourcetype);
-    d.add_text(all, tokens.join(" "));
+    d.add_text(all, &event.raw);
     d.add_text(raw, &event.raw);
     d.add_text(fields, serde_json::to_string(&Value::Object(map))?);
+    if let Ok(valeurs) = schema.get_field(F_VALEURS) {
+        for mot in valeurs_hors_texte(event) {
+            d.add_text(valeurs, mot);
+        }
+    }
     Ok(d)
+}
+
+/// Mots et nombres des valeurs qu'une recherche `champ=valeur` ne trouverait
+/// pas dans les mots du texte brut.
+fn valeurs_hors_texte(event: &Event) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = segment::nombres(&event.raw).collect();
+    let mut ajouter = |texte: &str| {
+        out.extend(segment::jetons(texte));
+        out.extend(segment::nombres(texte));
+    };
+    for v in event.fields.values() {
+        match v {
+            FieldValue::Multi(l) => l.iter().for_each(|v| ajouter(&v.to_text())),
+            v => ajouter(&v.to_text()),
+        }
+    }
+    // Un JSON peut ecrire « \\u00e9 » pour « e accent aigu ».
+    if event.raw.contains('\\') && event.raw.trim_start().starts_with(['{', '[']) {
+        for v in crate::langage::extraire(&event.raw).values() {
+            v.valeurs().iter().for_each(|v| ajouter(v));
+        }
+    }
+    out
 }
 
 /// Reconstruit un evenement depuis un document tantivy.
@@ -915,9 +949,12 @@ fn event_from_document(schema: &Schema, doc: &TantivyDocument) -> Event {
         .unwrap_or(0);
 
     let mut fields = BTreeMap::new();
-    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&get_text(F_FIELDS)) {
-        for (k, v) in map {
-            fields.insert(k, FieldValue::from_json(&v));
+    let texte = get_text(F_FIELDS);
+    if texte.len() > 2 {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&texte) {
+            for (k, v) in map {
+                fields.insert(k, FieldValue::from_json(&v));
+            }
         }
     }
 
@@ -932,7 +969,6 @@ fn event_from_document(schema: &Schema, doc: &TantivyDocument) -> Event {
     }
 }
 
-/// Construit la requete tantivy pour un ensemble de contraintes.
 /// Expression reguliere qui accepte `v` dans toutes les casses ; `*` y vaut
 /// n'importe quelle suite.
 fn motif_sans_casse(v: &str) -> String {
@@ -950,28 +986,9 @@ fn motif_sans_casse(v: &str) -> String {
     format!("({out})")
 }
 
+/// Construit la requete tantivy pour un ensemble de contraintes.
 fn build_query(schema: &Schema, req: &SearchRequest) -> Box<dyn Query> {
     let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
-
-    for (field, value, negate) in &req.field_filters {
-        let Ok(f) = schema.get_field(field) else {
-            continue;
-        };
-        let q: Box<dyn Query> = if crate::joker::contient_joker(value) {
-            // Un joker sur une metadonnee devient une expression
-            // reguliere : les valeurs sont indexees telles quelles.
-            let motif = crate::joker::joker_vers_regex(value);
-            match RegexQuery::from_pattern(&motif, f) {
-                Ok(q) => Box::new(q),
-                Err(_) => continue,
-            }
-        } else {
-            let term = Term::from_field_text(f, value);
-            Box::new(TermQuery::new(term, IndexRecordOption::Basic))
-        };
-        clauses.push((if *negate { Occur::MustNot } else { Occur::Must }, q));
-    }
-
     for (field, valeurs) in &req.metadata_any {
         let Ok(f) = schema.get_field(field) else {
             continue;
@@ -982,77 +999,193 @@ fn build_query(schema: &Schema, req: &SearchRequest) -> Box<dyn Query> {
             clauses.push((Occur::Must, Box::new(q)));
         }
     }
-
-    // Bornes temporelles : appliquees par l'index, sur le fast field _time.
-    // C'est ce que fait Splunk : le filtre temporel ne parcourt pas les
-    // evenements qui ne peuvent pas correspondre.
+    clauses.extend(requete_de_mots(schema, &req.mots).map(|q| (Occur::Must, q)));
     if let Ok(f) = schema.get_field(F_TIME) {
-        let lower = req
-            .earliest
-            .map(|t| Bound::Included(Term::from_field_i64(f, t)))
-            .unwrap_or(Bound::Unbounded);
-        let upper = req
-            .latest
-            .map(|t| Bound::Included(Term::from_field_i64(f, t)))
-            .unwrap_or(Bound::Unbounded);
+        let borne = |t: Option<i64>| {
+            t.map_or(Bound::Unbounded, |t| {
+                Bound::Included(Term::from_field_i64(f, t))
+            })
+        };
         clauses.push((
             Occur::Must,
-            Box::new(FastFieldRangeQuery::new(lower, upper)) as Box<dyn Query>,
+            Box::new(FastFieldRangeQuery::new(
+                borne(req.earliest),
+                borne(req.latest),
+            )),
         ));
     }
+    Box::new(BooleanQuery::new(clauses))
+}
 
-    // Termes plein texte : groupes separes par OR. Dans un groupe, les termes
-    // sont cumules (ET) ; les groupes sont cumules entre eux (OU).
-    let mut groups: BTreeMap<usize, Vec<Box<dyn Query>>> = BTreeMap::new();
-    for (group, term) in &req.terms {
-        let Ok(f) = schema.get_field(F_ALL) else {
-            continue;
-        };
-        if crate::joker::contient_joker(term) {
-            // Un terme plein texte a joker devient une expression
-            // reguliere sur le dictionnaire des mots indexes. L'index est
-            // en minuscules : le motif l'est aussi.
-            let motif = crate::joker::joker_vers_regex(&term.to_lowercase());
-            if let Ok(q) = RegexQuery::from_pattern(&motif, f) {
-                groups.entry(*group).or_default().push(Box::new(q));
-            }
-            continue;
+/// Traduit une condition sur les mots ; `None` si elle n'ecarte rien.
+fn requete_de_mots(schema: &Schema, mots: &Mots) -> Option<Box<dyn Query>> {
+    let tous = |champ: &str, l: &[String]| -> Option<Box<dyn Query>> {
+        let f = schema.get_field(champ).ok()?;
+        let termes = l.iter().map(|m| {
+            let t = Term::from_field_text(f, m);
+            let q: Box<dyn Query> = Box::new(TermQuery::new(t, IndexRecordOption::Basic));
+            (Occur::Must, q)
+        });
+        (!l.is_empty()).then(|| Box::new(BooleanQuery::new(termes.collect())) as _)
+    };
+    match mots {
+        Mots::Tout => None,
+        Mots::Texte(l) => tous(F_ALL, l),
+        // Un bucket sans ce champ ne sait pas ecarter une valeur.
+        Mots::Valeur(l) => {
+            let q = [tous(F_VALEURS, l)?, tous(F_ALL, l)?];
+            Some(Box::new(BooleanQuery::union(q.into())))
         }
-        for token in segment::tokenize(term) {
-            let t = Term::from_field_text(f, &token.to_lowercase());
-            groups
-                .entry(*group)
-                .or_default()
-                .push(Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>);
+        Mots::Nombre(n) => tous(F_VALEURS, std::slice::from_ref(n)),
+        Mots::Meta(champ, motif) => {
+            let f = schema.get_field(champ).ok()?;
+            let q = RegexQuery::from_pattern(&motif_sans_casse(motif), f).ok()?;
+            Some(Box::new(q))
         }
-    }
-    if !groups.is_empty() {
-        let mut group_queries: Vec<(Occur, Box<dyn Query>)> = Vec::new();
-        for (_, mut group) in groups.into_iter() {
-            let q: Box<dyn Query> = if group.len() == 1 {
-                group.pop().unwrap()
-            } else {
-                let subs: Vec<(Occur, Box<dyn Query>)> =
-                    group.into_iter().map(|q| (Occur::Must, q)).collect();
-                Box::new(BooleanQuery::new(subs))
-            };
-            group_queries.push((Occur::Should, q));
+        Mots::Et(l) => {
+            let q: Vec<_> = l
+                .iter()
+                .filter_map(|m| requete_de_mots(schema, m))
+                .collect();
+            (!q.is_empty()).then(|| Box::new(BooleanQuery::intersection(q)) as _)
         }
-        if group_queries.len() == 1 {
-            clauses.push((Occur::Must, group_queries.pop().unwrap().1));
-        } else {
-            // Les groupes sont cumules entre eux : il suffit qu'un groupe
-            // corresponde.
-            clauses.push((Occur::Must, Box::new(BooleanQuery::new(group_queries))));
+        Mots::Ou(l) => {
+            let q: Option<Vec<_>> = l.iter().map(|m| requete_de_mots(schema, m)).collect();
+            q.map(|q| Box::new(BooleanQuery::union(q)) as _)
         }
-    }
-
-    if clauses.is_empty() {
-        Box::new(AllQuery)
-    } else {
-        Box::new(BooleanQuery::new(clauses))
     }
 }
+
+/// Releve la date et l'adresse de chaque document trouve.
+struct Dates;
+
+struct DatesDuSegment {
+    segment: SegmentOrdinal,
+    dates: tantivy::columnar::Column<i64>,
+    trouves: Vec<(i64, DocAddress)>,
+}
+
+impl Collector for Dates {
+    type Fruit = Vec<(i64, DocAddress)>;
+    type Child = DatesDuSegment;
+
+    fn for_segment(
+        &self,
+        segment: SegmentOrdinal,
+        lecteur: &SegmentReader,
+    ) -> tantivy::Result<DatesDuSegment> {
+        Ok(DatesDuSegment {
+            segment,
+            dates: lecteur.fast_fields().i64(F_TIME)?,
+            trouves: Vec::new(),
+        })
+    }
+
+    fn requires_scoring(&self) -> bool {
+        false
+    }
+
+    fn merge_fruits(&self, l: Vec<Self::Fruit>) -> tantivy::Result<Self::Fruit> {
+        Ok(l.concat())
+    }
+}
+
+impl SegmentCollector for DatesDuSegment {
+    type Fruit = Vec<(i64, DocAddress)>;
+
+    fn collect(&mut self, doc: DocId, _: Score) {
+        let t = self.dates.first(doc).unwrap_or(0);
+        self.trouves.push((t, DocAddress::new(self.segment, doc)));
+    }
+
+    fn harvest(self) -> Self::Fruit {
+        self.trouves
+    }
+}
+
+/// Un evenement trouve, pas encore lu.
+struct Repere {
+    time: i64,
+    /// Rang du bucket dans la liste, puis place dans le bucket : l'ordre de
+    /// deux evenements de meme date.
+    bucket: usize,
+    adresse: DocAddress,
+}
+
+/// Garde les `limite` plus recents, et ceux de la meme date que le dernier.
+fn garder_recents(l: &mut Vec<Repere>, limite: usize) {
+    if l.len() > limite {
+        let (_, dernier, _) =
+            l.select_nth_unstable_by_key(limite - 1, |r| std::cmp::Reverse(r.time));
+        let seuil = dernier.time;
+        l.retain(|r| r.time >= seuil);
+    }
+}
+
+/// Lit des evenements dans l'ordre des reperes. `leger` : sans leur texte.
+fn lire_reperes(
+    ouverts: &BTreeMap<usize, (String, Searcher)>,
+    reperes: &[Repere],
+    leger: bool,
+) -> Result<Vec<Event>> {
+    /// Metadonnees d'un segment, si elles y sont en colonnes.
+    type Colonnes = [Option<(tantivy::columnar::StrColumn, HashMap<u64, String>)>; 3];
+    let mut colonnes: HashMap<(usize, SegmentOrdinal), Colonnes> = HashMap::new();
+    let mut textes = HashMap::new();
+    let mut out = Vec::with_capacity(reperes.len());
+    for r in reperes {
+        let (index, chercheur) = &ouverts[&r.bucket];
+        let cle = (r.bucket, r.adresse.segment_ord);
+        let segment = chercheur.segment_reader(r.adresse.segment_ord);
+        if leger {
+            let c = colonnes.entry(cle).or_insert_with(|| {
+                [F_HOST, F_SOURCE, F_SOURCETYPE].map(|n| {
+                    let c = segment.fast_fields().str(n).ok()??;
+                    Some((c, HashMap::new()))
+                })
+            });
+            let mut lire = |i: usize| -> Option<String> {
+                let (c, connus) = c[i].as_mut()?;
+                let Some(ord) = c.term_ords(r.adresse.doc_id).next() else {
+                    return Some(String::new());
+                };
+                if let Some(t) = connus.get(&ord) {
+                    return Some(t.clone());
+                }
+                let mut t = String::new();
+                c.ord_to_str(ord, &mut t).ok()?;
+                connus.insert(ord, t.clone());
+                Some(t)
+            };
+            if let (Some(host), Some(source), Some(sourcetype)) = (lire(0), lire(1), lire(2)) {
+                out.push(Event {
+                    time: r.time,
+                    index: index.clone(),
+                    host,
+                    source,
+                    sourcetype,
+                    raw: String::new(),
+                    fields: BTreeMap::new(),
+                });
+                continue;
+            }
+        }
+        let lecteur = match textes.entry(cle) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(segment.get_store_reader(BLOCS_EN_CACHE)?)
+            }
+        };
+        let doc: TantivyDocument = lecteur.get(r.adresse.doc_id)?;
+        let mut ev = event_from_document(chercheur.schema(), &doc);
+        ev.index = index.clone();
+        out.push(ev);
+    }
+    Ok(out)
+}
+
+/// Blocs de textes gardes decompresses, par segment et par fil.
+const BLOCS_EN_CACHE: usize = 20;
 
 impl Backend for IndexStore {
     fn context(&self) -> Option<Arc<Contexte>> {
@@ -1077,57 +1210,59 @@ impl Backend for IndexStore {
                 && (permis.is_empty() || crate::auth::index_permis(&permis, n))
                 && !crate::auth::index_permis(&interdits, n)
         });
-        let query = build_query(&self.schema, req);
-        let mut out: Vec<Event> = Vec::new();
-
-        let secondaires = self.secondaires.lock().unwrap().clone();
-        for name in names {
-            let buckets: Vec<PathBuf> = {
-                let state = self.state.lock().unwrap();
-                state
-                    .get(&name)
-                    .map(|bs| {
-                        bs.iter()
-                            .filter(|b| !secondaires.contains(&(name.clone(), b.id.clone())))
-                            // Un bucket hors de la periode n'est pas ouvert.
-                            .filter(|b| {
-                                req.earliest.is_none_or(|t| b.end_ms >= t)
-                                    && req.latest.is_none_or(|t| b.start_ms <= t)
-                            })
-                            .map(|b| b.path.clone())
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            };
-            for path in buckets {
-                let index = match Index::open_in_dir(&path) {
-                    Ok(i) => i,
-                    Err(_) => continue,
-                };
-                let reader = index.reader()?;
-                let searcher = reader.searcher();
-                let top = TopDocs::with_limit(req.limit.max(1)).order_by_score();
-                let hits = searcher.search(&query, &top)?;
-                for (_score, addr) in hits {
-                    if let Ok(doc) = searcher.doc::<TantivyDocument>(addr) {
-                        let mut ev = event_from_document(&self.schema, &doc);
-                        ev.index = name.clone();
-                        out.push(ev);
+        let limite = req.limit.max(1);
+        let mut buckets: Vec<(String, PathBuf, i64)> = Vec::new();
+        {
+            let secondaires = self.secondaires.lock().unwrap();
+            let state = self.state.lock().unwrap();
+            for name in names {
+                for b in state.get(&name).into_iter().flatten() {
+                    // Un bucket hors de la periode n'est pas ouvert.
+                    if !secondaires.contains(&(name.clone(), b.id.clone()))
+                        && req.earliest.is_none_or(|t| b.end_ms >= t)
+                        && req.latest.is_none_or(|t| b.start_ms <= t)
+                    {
+                        buckets.push((name.clone(), b.path.clone(), b.end_ms));
                     }
                 }
             }
         }
-
-        // Filtre temporel applique cote moteur (la version 0 ne s'appuie pas
-        // encore sur les fast fields pour les bornes de temps).
-        if req.earliest.is_some() || req.latest.is_some() {
-            out.retain(|e| {
-                req.earliest.map(|t| e.time >= t).unwrap_or(true)
-                    && req.latest.map(|t| e.time <= t).unwrap_or(true)
-            });
+        // Du plus recent au plus ancien : la page se remplit sans ouvrir les
+        // buckets qui la precedent tous.
+        let mut ordre: Vec<usize> = (0..buckets.len()).collect();
+        ordre.sort_by_key(|i| std::cmp::Reverse(buckets[*i].2));
+        let mut ouverts: BTreeMap<usize, (String, Searcher)> = BTreeMap::new();
+        let mut reperes: Vec<Repere> = Vec::new();
+        for i in ordre {
+            let (nom, chemin, fin) = &buckets[i];
+            if reperes.len() >= limite && reperes.iter().all(|r| r.time > *fin) {
+                break;
+            }
+            let Ok(index) = Index::open_in_dir(chemin) else {
+                continue;
+            };
+            let lecteur = index
+                .reader_builder()
+                .reload_policy(ReloadPolicy::Manual)
+                .try_into()?;
+            let chercheur = lecteur.searcher();
+            let trouves = chercheur.search(&build_query(&index.schema(), req), &Dates)?;
+            reperes.extend(trouves.into_iter().map(|(time, adresse)| Repere {
+                time,
+                bucket: i,
+                adresse,
+            }));
+            garder_recents(&mut reperes, limite);
+            ouverts.insert(i, (nom.clone(), chercheur));
         }
-        out.sort_by_key(|a| std::cmp::Reverse(a.time));
-        out.truncate(req.limit.max(1));
+        reperes.sort_unstable_by_key(|r| (std::cmp::Reverse(r.time), r.bucket, r.adresse));
+        let lots = crate::parallele::sur_les_lots(&reperes, 2_000, |lot| {
+            lire_reperes(&ouverts, lot, req.leger)
+        });
+        let mut out = Vec::with_capacity(reperes.len());
+        for lot in lots {
+            out.append(&mut lot?);
+        }
         Ok(out)
     }
 
@@ -1154,11 +1289,6 @@ impl Backend for IndexStore {
         }
         self.commit()
     }
-}
-
-/// Resultat de recherche agrege sur plusieurs index (utilise par l'API).
-pub fn search_store(store: &IndexStore, req: &SearchRequest) -> Result<Vec<Event>> {
-    store.search(req)
 }
 
 #[cfg(test)]
@@ -1265,7 +1395,7 @@ mod tests {
 
         let req = SearchRequest {
             indexes: vec!["main".into()],
-            terms: vec![(0, "index".to_string())],
+            mots: Mots::Texte(vec!["index".into()]),
             limit: 10,
             ..Default::default()
         };
@@ -1275,41 +1405,129 @@ mod tests {
         assert_eq!(out[0].time, 1_466_784_663_404);
     }
 
+    /// Lit un index page par page.
+    fn tout_lire(store: &IndexStore, mut req: SearchRequest) -> Vec<Event> {
+        let mut out: Vec<Event> = Vec::new();
+        loop {
+            let page = store.search(&req).unwrap();
+            let Some(dernier) = page.last() else {
+                return out;
+            };
+            req.latest = Some(dernier.time - 1);
+            out.extend(page);
+        }
+    }
+
     #[test]
-    fn un_joker_selectionne_les_evenements() {
-        let dir = test_dir("joker");
+    fn les_pages_se_suivent_du_plus_recent_au_plus_ancien() {
+        let dir = test_dir("pages");
         let _ = std::fs::remove_dir_all(&dir);
         let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
-        store.write_event("main", &sample_event()).unwrap();
+        // Trois buckets qui se recouvrent, et des dates partagees.
+        for b in 0..3 {
+            for i in 0..40 {
+                let e = event_at(&format!("n{b}x{i}"), 1_000 * b + i / 4 * 100);
+                store.write_event("main", &e).unwrap();
+            }
+            store.commit().unwrap();
+            if b < 2 {
+                store.roll("main").unwrap();
+            }
+        }
+        for limit in [1, 7, 50, 120, 500] {
+            let req = SearchRequest {
+                limit,
+                ..Default::default()
+            };
+            let premiere = store.search(&req).unwrap();
+            assert!(premiere.len() >= limit.min(120));
+            assert_eq!(premiere[0].time, 2_900);
+            let tous = tout_lire(&store, req);
+            assert!(tous.is_sorted_by_key(|e| std::cmp::Reverse(e.time)));
+            let distincts: HashSet<&String> = tous.iter().map(|e| &e.raw).collect();
+            assert_eq!((tous.len(), distincts.len()), (120, 120), "limite {limit}");
+        }
+        // Sans le texte, les memes evenements.
+        let leger = SearchRequest {
+            limit: 7,
+            leger: true,
+            ..Default::default()
+        };
+        let l = tout_lire(&store, leger);
+        assert_eq!(l.len(), 120);
+        assert!(l.iter().all(|e| e.host == "web01" && e.index == "main"));
+    }
+
+    #[test]
+    fn une_valeur_se_cherche_sous_toutes_ses_ecritures() {
+        let dir = test_dir("valeurs");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        let mut indexe = event_at("texte", 1);
+        let region = FieldValue::Str("eu-ouest".into());
+        indexe.fields.insert("region".into(), region);
+        store.write_event("main", &indexe).unwrap();
+        for raw in [
+            "a=200.0",
+            "a=200",
+            "a=2e2",
+            r#"{"nom":"caf\u00e9 noir"}"#,
+            "a=2000",
+        ] {
+            store.write_event("main", &event_at(raw, 2)).unwrap();
+        }
         store.commit().unwrap();
+        let n = |mots: Mots| {
+            let req = SearchRequest {
+                mots,
+                limit: 100,
+                ..Default::default()
+            };
+            store.search(&req).unwrap().len()
+        };
+        let mots = |l: &[&str]| l.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+        assert_eq!(n(Mots::Valeur(mots(&["eu", "ouest"]))), 1);
+        assert_eq!(n(Mots::Texte(mots(&["eu"]))), 0);
+        assert_eq!(n(Mots::Valeur(mots(&["café", "noir"]))), 1);
+        let deux_cents = [Mots::Valeur(mots(&["200"])), Mots::Nombre("200".into())];
+        assert_eq!(n(Mots::Ou(deux_cents.into())), 3);
+        let meta = |m: &str| Mots::Meta("sourcetype".into(), m.into());
+        assert_eq!(n(meta("S*")), 6);
+        assert_eq!(n(meta("autre")), 0);
+        // Une branche qui n'ecarte rien annule les autres.
+        assert_eq!(n(Mots::Ou(vec![Mots::Tout, Mots::Texte(mots(&["eu"]))])), 6);
+    }
 
-        // Un joker sur une metadonnee : le motif de l index est large, la
-        // verification exacte se fait sur l evenement.
+    #[test]
+    fn un_bucket_d_avant_les_valeurs_reste_lisible() {
+        let dir = test_dir("ancien-schema");
+        let _ = std::fs::remove_dir_all(&dir);
+        let hot = dir.join("main/db/hot_v1_1");
+        std::fs::create_dir_all(&hot).unwrap();
+        // Le schema d'alors : ni valeurs, ni metadonnees en colonnes.
+        let mut sb = Schema::builder();
+        sb.add_i64_field(F_TIME, NumericOptions::default().set_stored().set_fast());
+        for nom in [F_HOST, F_SOURCE, F_SOURCETYPE] {
+            sb.add_text_field(nom, tantivy::schema::STRING | tantivy::schema::STORED);
+        }
+        sb.add_text_field(F_ALL, tantivy::schema::TEXT);
+        sb.add_text_field(F_RAW, tantivy::schema::STORED);
+        sb.add_text_field(F_FIELDS, tantivy::schema::STORED);
+        Index::create_in_dir(&hot, sb.build()).unwrap();
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        for raw in ["a=200.0", "a=300"] {
+            store.write_event("main", &event_at(raw, 1)).unwrap();
+        }
+        store.commit().unwrap();
         let req = SearchRequest {
-            indexes: vec!["main".into()],
-            field_filters: vec![("host".into(), "web0*".into(), false)],
+            mots: Mots::Valeur(vec!["200".into()]),
+            leger: true,
             limit: 10,
             ..Default::default()
         };
-        assert_eq!(store.search(&req).unwrap().len(), 1);
-
-        // Un joker sur un terme plein texte.
-        let req = SearchRequest {
-            indexes: vec!["main".into()],
-            terms: vec![(0, "inde*".to_string())],
-            limit: 10,
-            ..Default::default()
-        };
-        assert_eq!(store.search(&req).unwrap().len(), 1);
-
-        // Un joker qui ne correspond a rien.
-        let req = SearchRequest {
-            indexes: vec!["main".into()],
-            terms: vec![(0, "zzz*".to_string())],
-            limit: 10,
-            ..Default::default()
-        };
-        assert_eq!(store.search(&req).unwrap().len(), 0);
+        let l = store.search(&req).unwrap();
+        assert_eq!(l.len(), 2, "rien n'est ecarte a tort");
+        assert_eq!(l[0].host, "web01");
     }
 
     #[test]
@@ -1322,7 +1540,7 @@ mod tests {
 
         let req = SearchRequest {
             indexes: vec!["main".into()],
-            field_filters: vec![("host".into(), "web01".into(), false)],
+            metadata_any: vec![("host".into(), vec!["web01".into()])],
             limit: 10,
             ..Default::default()
         };
@@ -1330,7 +1548,7 @@ mod tests {
 
         let req = SearchRequest {
             indexes: vec!["main".into()],
-            field_filters: vec![("host".into(), "autre".into(), false)],
+            metadata_any: vec![("host".into(), vec!["autre".into()])],
             limit: 10,
             ..Default::default()
         };
@@ -1366,7 +1584,10 @@ mod tests {
         // Deux groupes : l'un OU l'autre.
         let req = SearchRequest {
             indexes: vec!["main".into()],
-            terms: vec![(0, "alpha".to_string()), (1, "beta".to_string())],
+            mots: Mots::Ou(vec![
+                Mots::Texte(vec!["alpha".into()]),
+                Mots::Texte(vec!["beta".into()]),
+            ]),
             limit: 10,
             ..Default::default()
         };
@@ -1376,7 +1597,7 @@ mod tests {
         // Un seul groupe : les deux termes sont cumules.
         let req = SearchRequest {
             indexes: vec!["main".into()],
-            terms: vec![(0, "alpha".to_string()), (0, "beta".to_string())],
+            mots: Mots::Texte(vec!["alpha".into(), "beta".into()]),
             limit: 10,
             ..Default::default()
         };
@@ -1474,7 +1695,7 @@ mod tests {
 
         let req = SearchRequest {
             indexes: vec!["main".into()],
-            terms: vec![(0, "index".to_string())],
+            mots: Mots::Texte(vec!["index".into()]),
             limit: 10,
             ..Default::default()
         };
@@ -1502,7 +1723,7 @@ mod tests {
 
         let req = SearchRequest {
             indexes: vec!["resume".into()],
-            terms: vec![(0, "index".to_string())],
+            mots: Mots::Texte(vec!["index".into()]),
             limit: 10,
             ..Default::default()
         };

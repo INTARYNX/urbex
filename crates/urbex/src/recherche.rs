@@ -267,7 +267,7 @@ fn entree(job: &Job) -> Entree {
     let mut avertir = |texte: String| messages.push(json!({ "type": "WARN", "text": texte }));
     if job.resultat.as_ref().is_some_and(|r| r.tronque) {
         avertir(format!(
-            "Resultat partiel : la recherche s'est arretee a {MAX_EVENEMENTS} evenements."
+            "Resultat partiel : seuls les {MAX_EVENEMENTS} evenements les plus recents sont pris en compte."
         ));
     }
     for avis in job.resultat.iter().flat_map(|r| &r.avis) {

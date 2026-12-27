@@ -1,0 +1,489 @@
+//! Lecture au fil de l'eau : les evenements arrivent par pages, du plus recent au
+//! plus ancien, et chaque page est traitee en parallele. Les commandes qui
+//! suivent la recherche sont appliquees a mesure tant qu'elles le permettent ;
+//! seul leur resultat reste en memoire.
+
+use super::agregats::{Plan, Reduit};
+use super::commandes::{self, sur_erreur};
+use super::enrichir::{produits, Produits};
+use super::graphes::Intervalle;
+use super::recherche::{self, Recherche, R};
+use super::valeur::{Ligne, Val};
+use super::{crochets, graphes, mots, Moteur, Options, Tab};
+use crate::backend::SearchRequest;
+use crate::event::Event;
+use crate::parallele::sur_les_lots;
+use anyhow::{bail, Result};
+use std::sync::atomic::Ordering;
+
+/// Taille d'une page : de quoi occuper tous les coeurs, sans tout charger.
+/// Les tests la reduisent pour en traverser plusieurs.
+const PAGE: usize = if cfg!(test) { 7 } else { 200_000 };
+
+/// En dessous, un lot ne vaut pas un fil d'execution.
+const LOT: usize = if cfg!(test) { 3 } else { 500 };
+
+/// Champs que l'index connait sans lire le texte des evenements.
+const METADONNEES: &[&str] = &["_time", "index", "host", "source", "sourcetype"];
+
+/// Ce qu'une premiere lecture a appris des donnees.
+#[derive(Default)]
+pub struct Connu {
+    /// Etendue du champ demande ; `Some(None)` s'il n'a aucun nombre.
+    pub etendue: Option<Option<(f64, f64)>>,
+    pub colonnes: Option<Vec<String>>,
+}
+
+type Finir<'a> = Box<dyn FnOnce(Reduit) -> Result<Tab> + 'a>;
+
+/// Commande prete a se calculer par morceaux, ou ce qu'il lui faut d'abord
+/// savoir des donnees.
+pub enum Prepare<'a> {
+    Pret(Plan, Finir<'a>),
+    Etendue(String),
+    Colonnes,
+}
+
+impl<'a> Prepare<'a> {
+    pub fn pret(plan: Plan, finir: impl FnOnce(Reduit) -> Result<Tab> + 'a) -> Prepare<'a> {
+        Prepare::Pret(plan, Box::new(finir))
+    }
+}
+
+/// Prepare une commande, relit les donnees autant de fois qu'il le faut, puis
+/// construit son resultat. `passe` calcule un plan sur toutes les lignes.
+pub fn reduire_avec<'a>(
+    preparer: impl Fn(&Connu) -> Result<(Prepare<'a>, Option<Intervalle>)>,
+    mut passe: impl FnMut(&Plan, Option<&Intervalle>) -> Result<Reduit>,
+) -> Result<Tab> {
+    let mut connu = Connu::default();
+    loop {
+        let (p, i) = preparer(&connu)?;
+        match p {
+            Prepare::Pret(plan, finir) => return finir(passe(&plan, i.as_ref())?),
+            Prepare::Etendue(c) => {
+                let r = passe(&Plan::releve(Some(c)), i.as_ref())?;
+                connu.etendue = Some(r.etendue);
+            }
+            Prepare::Colonnes => {
+                let r = passe(&Plan::releve(None), i.as_ref())?;
+                connu.colonnes = Some(r.colonnes.into_iter().collect());
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Lecture {
+    /// Ignore le filtre du role.
+    pub sans_filtre: bool,
+    /// Taille de la premiere page ; les suivantes grandissent.
+    pub page: usize,
+}
+
+impl Default for Lecture {
+    fn default() -> Self {
+        Lecture {
+            sans_filtre: false,
+            page: PAGE,
+        }
+    }
+}
+
+/// Comment reduire les lignes gardees, quand la commande suivante le permet.
+enum Tri<'a> {
+    /// La commande, appliquee a des morceaux puis au tout, donne le meme
+    /// resultat qu'une seule fois sur le tout.
+    Commande(&'a str, &'a str),
+    /// Les `n` premieres lignes suffisent.
+    Debut(usize),
+    /// Les `n` dernieres.
+    Fin(usize),
+    Rien,
+}
+
+impl<'a> Tri<'a> {
+    fn de(commande: Option<&'a (String, String)>) -> Tri<'a> {
+        let Some((nom, args)) = commande else {
+            return Tri::Rien;
+        };
+        let nombre = |s: &str| {
+            if s.is_empty() {
+                Some(10)
+            } else {
+                s.parse().ok()
+            }
+        };
+        match nom.as_str() {
+            "head" => {
+                let a = args.trim().trim_start_matches("limit=");
+                nombre(a).map_or(Tri::Rien, Tri::Debut)
+            }
+            "tail" => nombre(args.trim()).map_or(Tri::Rien, Tri::Fin),
+            "dedup" => {
+                let o = Options::lire(args, &["keepevents", "consecutive"]);
+                let trie = o.reste.iter().any(|m| m.eq_ignore_ascii_case("sortby"));
+                if trie || o.bool("keepevents", false) || o.bool("consecutive", false) {
+                    Tri::Rien
+                } else {
+                    Tri::Commande(nom, args)
+                }
+            }
+            "sort" => {
+                let o = Options::lire(args, &["limit"]);
+                let premier = o.reste.first().and_then(|m| m.parse::<usize>().ok());
+                match premier.or(o.nombre("limit", 10_000).ok()) {
+                    None | Some(0) => Tri::Rien,
+                    Some(_) => Tri::Commande(nom, args),
+                }
+            }
+            _ => Tri::Rien,
+        }
+    }
+
+    fn appliquer(&self, m: &mut Moteur, tab: &mut Tab) -> Result<()> {
+        match *self {
+            Tri::Commande(nom, args) => {
+                *tab = m.commande(nom, args, std::mem::take(tab), false)?;
+            }
+            Tri::Debut(n) => tab.lignes.truncate(n),
+            Tri::Fin(n) => drop(tab.lignes.drain(..tab.lignes.len().saturating_sub(n))),
+            Tri::Rien => {}
+        }
+        Ok(())
+    }
+}
+
+/// Vrai si la commande traite chaque ligne sans regarder les autres.
+fn ligne_a_ligne(nom: &str, args: &str) -> bool {
+    match nom {
+        "search" | "where" | "eval" | "regex" | "rex" | "spath" | "extract" | "kv" | "xmlkv"
+        | "strcat" | "makemv" | "mvexpand" | "rangemap" | "highlight" | "iconify" | "abstract"
+        | "lookup" | "tags" => true,
+        // Un joker se developpe d'apres les champs de toutes les lignes.
+        "fields" | "table" | "rename" | "convert" | "replace" => !args.contains('*'),
+        "fillnull" => !Options::lire(args, &["value"]).reste.is_empty(),
+        "bin" | "bucket" | "discretize" => mots(args).iter().any(|m| m.starts_with("span=")),
+        _ => false,
+    }
+}
+
+/// Ligne d'un evenement dont seules les metadonnees servent.
+fn ligne_legere(e: &Event) -> Ligne {
+    Ligne::from([
+        ("_time".to_string(), Val::nb(e.time as f64 / 1000.0)),
+        ("host".into(), Val::txt(&e.host)),
+        ("index".into(), Val::txt(&e.index)),
+        ("source".into(), Val::txt(&e.source)),
+        ("sourcetype".into(), Val::txt(&e.sourcetype)),
+    ])
+}
+
+impl Moteur<'_> {
+    /// Execute la recherche de tete et les commandes qui peuvent la suivre au
+    /// fil de la lecture. Rend le resultat et le nombre de commandes faites.
+    pub(super) fn au_fil(&mut self, commandes: &[(String, String)]) -> Result<(Tab, usize)> {
+        let mut r = recherche::analyser(&self.substituer(&commandes[0].1)?)
+            .map_err(|e| anyhow::anyhow!("Error in 'search' command: {e}"))?;
+        r.r = r.r.avec_index(&self.backend.index_defaut());
+        if let Some(c) = self.backend.context() {
+            r.r = r.r.avec_tags(&c.connaissances.tags);
+        }
+        // Les bornes ecrites dans la recherche priment sur la periode.
+        self.periode.earliest = r.earliest.or(self.periode.earliest);
+        self.periode.latest = r.latest.or(self.periode.latest);
+
+        let mut suite: Vec<(&str, String)> = Vec::new();
+        for (nom, args) in &commandes[1..] {
+            if !ligne_a_ligne(nom, args) {
+                break;
+            }
+            let args = match nom.as_str() {
+                "search" | "where" | "eval" if !crochets(args).is_empty() => {
+                    self.substituer(args).map_err(sur_erreur(nom))?
+                }
+                _ => args.clone(),
+            };
+            suite.push((nom, args));
+        }
+        let faites = 1 + suite.len();
+        let appliquer = |m: &mut Moteur, lignes: Vec<Ligne>| -> Result<Tab> {
+            let mut tab = Tab::de(Vec::new(), lignes);
+            for (nom, args) in &suite {
+                tab = m.commande(nom, args, tab, false)?;
+            }
+            Ok(tab)
+        };
+
+        let suivante = commandes.get(faites);
+        if let Some((nom, args)) = suivante {
+            if est_reductible(nom) {
+                let mut lus = 0;
+                let tab = reduire_avec(
+                    |connu| {
+                        Ok((
+                            self.preparer(nom, args, connu).map_err(sur_erreur(nom))?,
+                            None,
+                        ))
+                    },
+                    |plan, _| {
+                        let leger = suite.is_empty() && self.suffit_de_metadonnees(&r, plan);
+                        let mut total = Reduit::default();
+                        lus = self.parcourir(
+                            &r,
+                            Lecture::default(),
+                            leger,
+                            |m, lignes| Ok(plan.reduire(&appliquer(m, lignes)?.lignes)),
+                            |x| {
+                                total.fusionner(x);
+                                Ok(true)
+                            },
+                        )?;
+                        Ok(total)
+                    },
+                )
+                .map_err(sur_erreur(nom))?;
+                self.bilan.lus.fetch_add(lus, Ordering::Relaxed);
+                return Ok((tab, faites + 1));
+            }
+        }
+
+        // Les lignes restent en memoire : la commande suivante en limite le
+        // nombre si elle le peut, et passera une derniere fois sur le tout.
+        let tri = Tri::de(suivante);
+        let page = match tri {
+            Tri::Debut(n) => n.clamp(100.min(PAGE), PAGE),
+            _ => PAGE,
+        };
+        let lecture = Lecture {
+            page,
+            ..Default::default()
+        };
+        let tab = self.garder(&r, lecture, &tri, appliquer)?;
+        Ok((tab, faites))
+    }
+
+    /// Lignes d'une recherche, dans la limite de la memoire.
+    pub(super) fn lire(&self, r: &Recherche) -> Result<Vec<Ligne>> {
+        let traiter = |_: &mut Moteur, l| Ok(Tab::de(Vec::new(), l));
+        Ok(self
+            .garder(r, Lecture::default(), &Tri::Rien, traiter)?
+            .lignes)
+    }
+
+    fn garder(
+        &self,
+        r: &Recherche,
+        lecture: Lecture,
+        tri: &Tri,
+        traiter: impl Fn(&mut Moteur, Vec<Ligne>) -> Result<Tab> + Sync,
+    ) -> Result<Tab> {
+        let mut total: Option<Tab> = None;
+        let mut a_reduire = 0;
+        let mut m = Moteur { ..*self };
+        let lus = self.parcourir(
+            r,
+            lecture,
+            false,
+            |m, lignes| {
+                let mut tab = traiter(m, lignes)?;
+                tri.appliquer(m, &mut tab)?;
+                Ok(tab)
+            },
+            |tab| {
+                let Some(t) = &mut total else {
+                    total = Some(tab);
+                    return Ok(true);
+                };
+                t.lignes.extend(tab.lignes);
+                if matches!(tri, Tri::Debut(n) if t.lignes.len() >= *n) {
+                    return Ok(false);
+                }
+                if t.lignes.len() > a_reduire {
+                    tri.appliquer(&mut m, t)?;
+                    a_reduire = (2 * t.lignes.len() + 10_000).min(self.limite);
+                }
+                Ok(t.lignes.len() <= self.limite)
+            },
+        )?;
+        self.bilan.lus.fetch_add(lus, Ordering::Relaxed);
+        let mut tab = total.unwrap_or_default();
+        if tab.lignes.len() > self.limite {
+            tab.lignes.truncate(self.limite);
+            self.bilan.tronque.store(true, Ordering::Relaxed);
+        }
+        Ok(tab)
+    }
+
+    /// Prepare une commande qui se calcule par morceaux.
+    fn preparer<'a>(&self, nom: &str, args: &str, connu: &Connu) -> Result<Prepare<'a>> {
+        match nom {
+            "stats" => {
+                let (aggs, by) = commandes::arguments_de_stats(args)?;
+                self.preparer_stats(aggs, by, connu)
+            }
+            "chart" => graphes::chart(args, connu),
+            "timechart" => self.timechart(args, connu),
+            "top" | "rare" => commandes::frequences(nom, args),
+            _ => bail!("Unknown search command '{nom}'."),
+        }
+    }
+
+    /// La meme commande, sur des lignes deja en memoire.
+    pub(super) fn reduire(&self, nom: &str, args: &str, tab: &Tab) -> Result<Tab> {
+        reduire_avec(
+            |connu| Ok((self.preparer(nom, args, connu)?, None)),
+            |plan, _| {
+                let mut r = plan.reduire(&tab.lignes);
+                if plan.colonnes {
+                    r.colonnes.extend(tab.cols.iter().cloned());
+                }
+                Ok(r)
+            },
+        )
+    }
+
+    /// Calcule un regroupement sur toute une recherche. `ajuster` retouche
+    /// les lignes avant le calcul, et ne lit que leurs metadonnees.
+    pub(super) fn reduire_la_lecture<'a>(
+        &self,
+        r: &Recherche,
+        lecture: Lecture,
+        preparer: impl Fn(&Connu) -> Result<(Prepare<'a>, Option<Intervalle>)>,
+        ajuster: impl Fn(&mut Vec<Ligne>, Option<&Intervalle>) + Sync,
+    ) -> Result<Tab> {
+        let mut lus = 0;
+        let tab = reduire_avec(preparer, |plan, i| {
+            let mut total = Reduit::default();
+            lus = self.parcourir(
+                r,
+                lecture,
+                self.suffit_de_metadonnees(r, plan),
+                |_, mut lignes| {
+                    ajuster(&mut lignes, i);
+                    Ok(plan.reduire(&lignes))
+                },
+                |x| {
+                    total.fusionner(x);
+                    Ok(true)
+                },
+            )?;
+            Ok(total)
+        })?;
+        self.bilan.lus.fetch_add(lus, Ordering::Relaxed);
+        Ok(tab)
+    }
+
+    fn produits(&self) -> Produits {
+        let c = self.backend.context();
+        c.map_or_else(Default::default, |c| produits(&c.connaissances))
+    }
+
+    /// Vrai si l'index repond sans relire le texte des evenements.
+    fn suffit_de_metadonnees(&self, r: &Recherche, plan: &Plan) -> bool {
+        let meta = |c: &str| METADONNEES.contains(&c);
+        let intactes = |p: Produits| {
+            p.partout.is_empty() && !METADONNEES.iter().any(|c| p.par_champ.contains_key(*c))
+        };
+        plan.champs_lus(meta) && r.r.champs_lus(&meta) && intactes(self.produits())
+    }
+
+    /// Joint a la recherche le filtre des roles du compte.
+    fn avec_filtre(&self, r: &Recherche) -> Result<Recherche> {
+        let Some(filtre) = self.backend.filtre() else {
+            return Ok(r.clone());
+        };
+        let f = recherche::analyser(&filtre)
+            .map_err(|e| anyhow::anyhow!("Error in 'search' command: srchFilter: {e}"))?;
+        if f.earliest.is_some() || f.latest.is_some() {
+            bail!("Error in 'search' command: srchFilter cannot contain time operators.");
+        }
+        let f = match self.backend.context() {
+            Some(c) => f.r.avec_tags(&c.connaissances.tags),
+            None => f.r,
+        };
+        Ok(Recherche {
+            r: R::Et(vec![r.r.clone(), f]),
+            ..*r
+        })
+    }
+
+    /// Lit une recherche page par page. `traiter` recoit les lignes acceptees
+    /// d'un lot, en parallele ; `recevoir` ses resultats, dans l'ordre, et
+    /// rend faux pour s'arreter la. Rend le nombre d'evenements acceptes.
+    fn parcourir<T: Send>(
+        &self,
+        r: &Recherche,
+        lecture: Lecture,
+        leger: bool,
+        traiter: impl Fn(&mut Moteur, Vec<Ligne>) -> Result<T> + Sync,
+        mut recevoir: impl FnMut(T) -> Result<bool>,
+    ) -> Result<usize> {
+        let r = if lecture.sans_filtre {
+            r.clone()
+        } else {
+            self.avec_filtre(r)?
+        };
+        // Le filtre peut lire plus que des metadonnees.
+        let leger = leger && r.r.champs_lus(&|c| METADONNEES.contains(&c));
+        let ms = |t: f64| (t * 1000.0).round() as i64;
+        let mut req = SearchRequest {
+            indexes: r.r.valeurs_imposees("index").unwrap_or_default(),
+            earliest: self.periode.earliest.map(ms),
+            latest: self.periode.latest.map(|t| ms(t) - 1),
+            limit: lecture.page,
+            leger,
+            ..Default::default()
+        };
+        let produits = self.produits();
+        req.mots = r.r.mots(&|c| {
+            const AJOUTES: &[&str] = &["linecount", "splunk_server", "eventtype", "tag"];
+            let ajoute = METADONNEES.contains(&c)
+                || AJOUTES.contains(&c)
+                || c.starts_with('_')
+                || c.starts_with("tag::");
+            // La ou une regle produit ce champ, sa valeur peut ne pas etre un
+            // mot du texte : ces evenements sont tous lus.
+            let ici = produits.par_champ.get(c).into_iter().flatten();
+            (!ajoute).then(|| produits.partout.iter().chain(ici).cloned().collect())
+        });
+        for champ in ["host", "source", "sourcetype"] {
+            if let Some(v) = r.r.valeurs_imposees(champ) {
+                req.metadata_any.push((champ.to_string(), v));
+            }
+        }
+        let mut lus = 0;
+        loop {
+            let events = self.backend.search(&req)?;
+            let lots = sur_les_lots(&events, LOT, |lot| -> Result<(usize, T)> {
+                let mut m = Moteur { ..*self };
+                let mut lignes = if leger {
+                    lot.iter().map(ligne_legere).collect()
+                } else {
+                    m.enrichir(lot)?
+                };
+                lignes.retain(|l| r.accepte(l));
+                Ok((lignes.len(), traiter(&mut m, lignes)?))
+            });
+            for lot in lots {
+                let (n, x) = lot?;
+                lus += n;
+                if !recevoir(x)? {
+                    return Ok(lus);
+                }
+            }
+            let Some(dernier) = events.last().filter(|_| events.len() >= req.limit) else {
+                return Ok(lus);
+            };
+            req.latest = Some(dernier.time - 1);
+            if req.earliest.is_some_and(|e| e >= dernier.time) {
+                return Ok(lus);
+            }
+            req.limit = (req.limit * 8).min(PAGE);
+        }
+    }
+}
+
+fn est_reductible(nom: &str) -> bool {
+    matches!(nom, "stats" | "chart" | "timechart" | "top" | "rare")
+}

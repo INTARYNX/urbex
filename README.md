@@ -14,7 +14,7 @@ l'original.
 
 Urbex reprend les fichiers et les routes de Splunk Enterprise 10, et son langage,
 UPL, est compatible avec le SPL. Les comportements sont releves sur un vrai Splunk,
-puis testes (162 tests).
+puis testes (166 tests).
 
 | Domaine | Etat |
 |---|---|
@@ -47,7 +47,7 @@ crates/urbex-core/           bibliotheque
   src/datamodel.rs           data models de Splunk
   src/config.rs              lecture des .conf et precedence
   src/auth.rs, audit.rs      comptes, roles, journal
-  src/langage/                moteur UPL
+  src/langage/               moteur UPL
 
 crates/urbex/                indexeur, search head ou manager
   src/main.rs                ligne de commande
@@ -79,13 +79,16 @@ Schema tantivy :
 | Champ | Type | Role |
 |---|---|---|
 | `_time` | i64 (fast + stored) | horodatage, filtre temporel |
-| `host`, `source`, `sourcetype` | texte, tokenizer "raw" | metadonnees indexees exactement |
-| `_all` | texte | tokens pretokenises par nos soins (segmentation Splunk) |
+| `host`, `source`, `sourcetype` | texte entier (fast + stored) | metadonnees indexees exactement |
+| `_all` | texte | les mots de l'evenement |
 | `_raw` | texte stored | evenement brut, relecture au post-filtrage |
 | `_fields` | texte stored (JSON) | champs indexes (HEC, `WRITE_META`) |
+| `_valeurs` | texte entier | valeurs que le texte n'ecrit pas ainsi |
 
 La recherche construit un predicat « lispy » : AND des tokens de la requete,
-puis relecture des evenements et filtrage fin sur l'evenement brut.
+puis relecture des evenements et filtrage fin sur l'evenement brut. Elle les lit
+par pages, du plus recent au plus ancien, et calcule `stats` ou `timechart` au fil
+de la lecture, sur tous les coeurs.
 
 ## Langage UPL
 

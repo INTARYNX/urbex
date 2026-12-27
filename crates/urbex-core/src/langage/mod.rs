@@ -5,6 +5,7 @@ mod agregats;
 mod commandes;
 mod enrichir;
 mod expr;
+mod flux;
 mod graphes;
 mod json;
 mod macros;
@@ -14,14 +15,14 @@ mod serveur;
 mod temps;
 mod valeur;
 
-use crate::backend::{Backend, SearchRequest};
+use crate::backend::Backend;
 use crate::event::{Event, FieldValue};
 use anyhow::{bail, Result};
 pub(crate) use commandes::sed;
-use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 pub(crate) use temps::strptime;
-use valeur::Nb;
+pub use valeur::Nb;
 pub use valeur::{Ligne, Val};
 
 /// Lignes en cours de traitement et ordre de leurs colonnes.
@@ -45,7 +46,7 @@ pub struct Resultat {
     pub transformante: bool,
     /// Nombre d'evenements lus dans les index.
     pub evenements: usize,
-    /// Vrai si une lecture a atteint la limite : le resultat est partiel.
+    /// Vrai si une commande a manque des evenements : le resultat est partiel.
     pub tronque: bool,
     /// Messages pour l'utilisateur, par exemple un indexeur injoignable.
     pub avis: Vec<String>,
@@ -70,7 +71,8 @@ impl Resultat {
     }
 }
 
-/// Nombre maximal d'evenements lus par une recherche.
+/// Nombre maximal d'evenements gardes en memoire. `stats`, `chart` et les
+/// commandes qui se calculent au fil de la lecture n'y sont pas soumises.
 pub const MAX_EVENEMENTS: usize = 500_000;
 
 /// Bornes et limites d'une recherche.
@@ -96,8 +98,8 @@ impl Periode {
 /// Compteurs partages avec les sous-recherches.
 #[derive(Default)]
 struct Bilan {
-    lus: Cell<usize>,
-    tronque: Cell<bool>,
+    lus: AtomicUsize,
+    tronque: AtomicBool,
 }
 
 pub(crate) struct Moteur<'a> {
@@ -196,8 +198,8 @@ pub fn executer(
     let tab = m.pipeline(requete, None)?;
     let mut r = finir(tab);
     r.transformante = est_transformante(backend, requete);
-    r.evenements = bilan.lus.get();
-    r.tronque = bilan.tronque.get();
+    r.evenements = bilan.lus.load(Ordering::Relaxed);
+    r.tronque = bilan.tronque.load(Ordering::Relaxed);
     Ok(r)
 }
 
@@ -267,7 +269,11 @@ impl Moteur<'_> {
         self.periode.earliest = self.periode.earliest.or(p.earliest);
         self.periode.latest = self.periode.latest.or(p.latest);
         let mut tab = entree.unwrap_or_default();
-        for (i, (nom, args)) in commandes.iter().enumerate() {
+        let mut faites = 0;
+        if generatrice && commandes.first().is_some_and(|c| c.0 == "search") {
+            (tab, faites) = self.au_fil(&commandes)?;
+        }
+        for (i, (nom, args)) in commandes.iter().enumerate().skip(faites) {
             tab = self.commande(nom, args, tab, i == 0 && generatrice)?;
         }
         Ok(tab)
@@ -301,73 +307,6 @@ impl Moteur<'_> {
             i = b + 1;
         }
         Ok(out + &args[i..])
-    }
-
-    /// Lit les evenements qui satisfont une recherche, du plus recent au
-    /// plus ancien.
-    fn chercher(&mut self, args: &str) -> Result<Tab> {
-        let mut r = recherche::analyser(&self.substituer(args)?)
-            .map_err(|e| anyhow::anyhow!("Error in 'search' command: {e}"))?;
-        r.r = r.r.avec_index(&self.backend.index_defaut());
-        if let Some(c) = self.backend.context() {
-            r.r = r.r.avec_tags(&c.connaissances.tags);
-        }
-        // Les bornes ecrites dans la recherche priment sur la periode.
-        self.periode.earliest = r.earliest.or(self.periode.earliest);
-        self.periode.latest = r.latest.or(self.periode.latest);
-        let lignes = self.lire(&r)?;
-        Ok(Tab {
-            lignes,
-            ..Default::default()
-        })
-    }
-
-    /// Lit les evenements d'une recherche que le role laisse voir.
-    fn lire(&self, r: &recherche::Recherche) -> Result<Vec<Ligne>> {
-        let Some(filtre) = self.backend.filtre() else {
-            return self.lire_sans_filtre(r);
-        };
-        let f = recherche::analyser(&filtre)
-            .map_err(|e| anyhow::anyhow!("Error in 'search' command: srchFilter: {e}"))?;
-        if f.earliest.is_some() || f.latest.is_some() {
-            bail!("Error in 'search' command: srchFilter cannot contain time operators.");
-        }
-        let f = match self.backend.context() {
-            Some(c) => f.r.avec_tags(&c.connaissances.tags),
-            None => f.r,
-        };
-        self.lire_sans_filtre(&recherche::Recherche {
-            r: recherche::R::Et(vec![r.r.clone(), f]),
-            ..*r
-        })
-    }
-
-    fn lire_sans_filtre(&self, r: &recherche::Recherche) -> Result<Vec<Ligne>> {
-        let ms = |t: f64| (t * 1000.0).round() as i64;
-        let mut req = SearchRequest {
-            indexes: r.r.valeurs_imposees("index").unwrap_or_default(),
-            earliest: self.periode.earliest.map(ms),
-            latest: self.periode.latest.map(|t| ms(t) - 1),
-            limit: self.limite,
-            ..Default::default()
-        };
-        let mut mots = Vec::new();
-        r.r.mots_imposes(&mut mots);
-        req.terms = mots.into_iter().map(|m| (0, m)).collect();
-        for champ in ["host", "source", "sourcetype"] {
-            if let Some(v) = r.r.valeurs_imposees(champ) {
-                req.metadata_any.push((champ.to_string(), v));
-            }
-        }
-        let mut events = self.backend.search(&req)?;
-        if events.len() >= self.limite {
-            self.bilan.tronque.set(true);
-        }
-        events.sort_by_key(|e| std::cmp::Reverse(e.time));
-        let mut lignes = self.enrichir(&events)?;
-        lignes.retain(|l| r.accepte(l));
-        self.bilan.lus.set(self.bilan.lus.get() + lignes.len());
-        Ok(lignes)
     }
 }
 

@@ -24,7 +24,7 @@ Le partage du travail suit celui de Splunk :
 | lire et envoyer du texte brut | forwarder | `urbex-forwarder` |
 | découper, horodater, router | indexeur | `ingest.rs` |
 | stocker, faire vieillir, copier | indexeur | `index.rs`, `cluster.rs` |
-| extraire champs, tags, eventtypes ; calculer | search head | `connaissances.rs`, `splunk/` |
+| extraire champs, tags, eventtypes ; calculer | search head | `connaissances.rs`, `langage/` |
 | suivre les pairs, décider des copies | manager | `cluster.rs` (`Registre`), `noeud.rs` |
 
 ## 2. Le modèle d'index
@@ -75,41 +75,30 @@ découpage et la fusion. Aucun champ n'est extrait ici, hors champs indexés de
 
 ### 3.1 La segmentation
 
-`segment.rs` découpe le texte sur les séparateurs de Splunk pour alimenter l'index
-inversé :
-
-- **mineurs** : `/ : = @ . - $ # % \ _ +`
-- **majeurs** : blancs, `[ ] < > ( ) { } | ! ; , ' "`
+Chaque suite de lettres et de chiffres devient un mot, en minuscules ; tout autre
+caractère sépare. Un mot de 40 octets ou plus n'est pas indexé, et la recherche ne
+compte pas dessus.
 
 L'index ne sert qu'à écarter vite : la recherche rejoue toujours ses conditions sur
 l'événement lu.
 
 ## 4. Le schéma Tantivy
 
-Un seul schéma est appliqué à tous les buckets :
-
 | Champ | Type Tantivy | Rôle |
 |---|---|---|
-| `_time` | `i64`, `stored` + `fast` | Horodatage en millisecondes, borne du filtre temporel |
-| `host`, `source`, `sourcetype` | texte, tokenizer `raw`, `stored` + indexé | Métadonnées indexées, recherche exacte |
-| `_all` | texte indexé | Texte prétokenisé par `segment::tokenize()` |
-| `_raw` | texte `stored` | Événement brut, relu au post-filtrage |
-| `_fields` | texte `stored` (JSON) | Champs extraits, au format JSON |
+| `_time` | `i64`, `stored` + `fast` | horodatage en millisecondes : bornes et ordre |
+| `host`, `source`, `sourcetype` | texte entier, `stored` + `fast` + indexé | métadonnées |
+| `_all` | texte indexé | les mots du texte brut |
+| `_raw` | texte `stored` | l'événement |
+| `_fields` | texte `stored` (JSON) | champs indexés (HEC, `WRITE_META`) |
+| `_valeurs` | texte entier, indexé | les valeurs que le texte n'écrit pas ainsi |
 
-**`build_document()`** sérialise un événement : les métadonnées vont dans
-leurs champs, `_all` reçoit les tokens du texte brut en minuscules, `_raw`
-reçoit le texte brut, `_fields` reçoit les champs extraits sérialisés en JSON
-objet.
+`_valeurs` rend `champ=valeur` cherchable par l'index sans rien manquer : mots des champs
+indexés, valeurs d'un JSON échappé (`caf\u00e9`), forme courte des nombres. Comme chez
+Splunk, `a=200` trouve `200.0` et `2e2`.
 
-**`event_from_document()` fait l'opération inverse** : il relit `_time`,
-`host`, `source`, `sourcetype` et `_raw`, désérialise `_fields` en une
-carte de champs typés, et reconstruit un `Event`.
-
-Le **fast field `_time`** permet d'appliquer les bornes temporelles au niveau
-de l'index : `FastFieldRangeQuery` parcourt les tranches de temps sans lire
-les documents. L'implémentation complète double ce filtre côté moteur
-(`retain()`), car la version 0 ne s'appuie pas encore complètement sur les
-fast fields.
+Un bucket garde le schéma de sa création. Ceux d'avant `_valeurs` se lisent toujours,
+plus lentement.
 
 ## 5. La recherche
 
@@ -117,15 +106,25 @@ fast fields.
 2. `langage::executer` développe les macros et découpe le pipeline. La recherche de tête reçoit les index par
    défaut du rôle dans ses branches sans `index=`, et `tag=x` y est remplacé par les
    valeurs étiquetées.
-3. `Moteur::lire()` en tire ce que l'index sait faire : index, période, `host`,
-   `source`, `sourcetype` et mots simples.
-4. `Grappe` interroge le nœud et, en parallèle, chaque indexeur
+3. `flux.rs` en tire ce que l'index sait vérifier : index, période, `host`, `source`,
+   `sourcetype`, mots et valeurs de champ. Une valeur que `props.conf` calcule ou
+   extrait n'y est pas cherchée.
+4. Il lit les événements par pages, du plus récent au plus ancien. `Grappe` interroge le nœud et, en parallèle, chaque indexeur
    (`/services/streams/search`), dans la limite des index permis au compte et de ses
    filtres (`srchFilter`).
 5. `enrichir.rs` ajoute les connaissances, dans l'ordre de Splunk : `EXTRACT`, `REPORT`,
    `KV_MODE`, `FIELDALIAS`, `EVAL`, `LOOKUP`, eventtypes, tags.
-6. La recherche de tête filtre ces événements, puis les commandes suivantes
-   s'enchaînent sur le search head.
+6. Chaque page est répartie entre les cœurs. Les commandes qui traitent une ligne à la
+   fois (`eval`, `where`, `rex`…) s'y appliquent aussitôt.
+7. `stats`, `chart`, `timechart`, `top` et `rare` calculent un résultat partiel par lot,
+   puis les fusionnent (`Plan`, `Reduit`) : seuls les groupes restent en mémoire.
+   `head`, `tail`, `dedup` et `sort` ne gardent que les lignes utiles, et `head`
+   arrête la lecture. Devant toute autre commande, au plus 500 000 lignes sont gardées,
+   les plus récentes, avec un avertissement.
+
+Un calcul qui dépend de l'étendue des données (`timechart` sans période, `bins`) ou de
+leurs champs (`avg(*)`) lit les données deux fois. Un calcul qui ne porte que sur
+`_time`, `index`, `host`, `source` et `sourcetype` ne lit pas le texte des événements.
 
 Splunk calcule une partie des statistiques sur les indexeurs. Urbex y transporte les
 événements : le résultat est le même, le coût réseau plus élevé.

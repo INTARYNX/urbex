@@ -152,5 +152,5 @@ Voir [crates/urbex-mcp/README.md](../crates/urbex-mcp/README.md).
 - Sauvegarder `etc` (certificats, comptes, recherches, tableaux de bord) et `$SPLUNK_DB`.
 - Poser `coldToFrozenDir` si les données gelées doivent être gardées.
 - Un bucket gelé remis dans `thaweddb` redevient cherchable au redémarrage.
-- Borner les recherches dans le temps : une recherche lit au plus 500 000 événements,
-  puis porte un avertissement.
+- Borner les recherches dans le temps : tout ce qui n'est pas réduit au fil de la lecture
+  se limite à 500 000 lignes, avec un avertissement (voir [langage.md](langage.md)).

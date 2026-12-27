@@ -21,6 +21,7 @@ pub mod ingest;
 pub mod joker;
 pub mod kvstore;
 pub mod langage;
+mod parallele;
 pub mod segment;
 pub mod time;
 pub mod tls;

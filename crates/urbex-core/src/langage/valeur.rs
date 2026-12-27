@@ -100,6 +100,11 @@ impl Nb {
         })
     }
 
+    /// Ecriture la plus courte de la valeur : la meme pour `200` et `200.0`.
+    pub fn court(&self) -> String {
+        court(self.v)
+    }
+
     pub fn texte(&self) -> String {
         if let Some(t) = &self.txt {
             return t.clone();

@@ -1,10 +1,12 @@
 //! Fonctions d'agregation de `stats` et des commandes voisines.
 
 use super::expr::{self, E};
-use super::valeur::{arrondir, comparer, fixe, Ligne, Nb, Val};
+use super::graphes::Intervalle;
+use super::temps::Pas;
+use super::valeur::{arrondir, comparer, court, fixe, Ligne, Nb, Val};
 use super::{mots, nu};
 use anyhow::{bail, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum F {
@@ -96,10 +98,20 @@ impl F {
         matches!(self, F::Count | F::Dc)
     }
 
-    fn garde_valeurs(&self) -> bool {
+    /// Calcule sur les valeurs distinctes et leur nombre.
+    fn compte_les_valeurs(&self) -> bool {
+        matches!(self, F::Dc | F::Mode | F::Values)
+    }
+
+    fn est_un_centile(&self) -> bool {
+        matches!(self, F::Median | F::Perc(_) | F::ExactPerc(_))
+    }
+
+    /// Depend de la date de chaque valeur.
+    fn est_date(&self) -> bool {
         matches!(
             self,
-            F::Dc | F::Mode | F::Median | F::Perc(_) | F::ExactPerc(_) | F::Values | F::List
+            F::Earliest | F::Latest | F::EarliestTime | F::LatestTime | F::Rate
         )
     }
 }
@@ -234,13 +246,40 @@ impl Agregat {
     }
 }
 
+/// Somme compensee (Neumaier) : elle ne depend pas, a l'affichage, de l'ordre
+/// ni du decoupage des additions.
+#[derive(Debug, Clone, Copy, Default)]
+struct Somme {
+    total: f64,
+    reste: f64,
+}
+
+impl Somme {
+    fn ajouter(&mut self, v: f64) {
+        let t = self.total + v;
+        self.reste += if self.total.abs() >= v.abs() {
+            (self.total - t) + v
+        } else {
+            (v - t) + self.total
+        };
+        self.total = t;
+    }
+
+    fn valeur(&self) -> f64 {
+        self.total + self.reste
+    }
+}
+
+/// Nombre de valeurs que garde `list`.
+const MAX_LISTE: usize = 100;
+
 /// Etat d'une agregation en cours.
 #[derive(Debug, Clone, Default)]
 pub struct Accu {
     f: Option<F>,
     n: u64,
     nombres: u64,
-    somme: f64,
+    somme: Somme,
     carres: f64,
     /// Moyenne et ecarts cumules (methode de Welford).
     moy: f64,
@@ -252,7 +291,10 @@ pub struct Accu {
     max: Option<Nb>,
     min_t: Option<String>,
     max_t: Option<String>,
-    valeurs: Vec<String>,
+    /// Valeurs de `list`, dans l'ordre.
+    liste: Vec<String>,
+    comptes: HashMap<String, u64>,
+    centiles: Vec<f64>,
     premier: Option<String>,
     dernier: Option<String>,
     tot: Option<(f64, String)>,
@@ -275,20 +317,42 @@ impl Accu {
 
     fn un(&mut self, s: &str, nb: Option<Nb>, t: f64) {
         self.n += 1;
-        if self.f.is_some_and(|f| f.garde_valeurs()) {
-            self.valeurs.push(s.to_string());
-        }
-        if self.premier.is_none() {
-            self.premier = Some(s.to_string());
-        }
-        if self.f == Some(F::Last) {
-            self.dernier = Some(s.to_string());
-        }
-        if self.tot.as_ref().is_none_or(|x| t < x.0) {
-            self.tot = Some((t, s.to_string()));
-        }
-        if self.tard.as_ref().is_none_or(|x| t > x.0) {
-            self.tard = Some((t, s.to_string()));
+        let Some(f) = self.f else { return };
+        match f {
+            F::Count => return,
+            F::List => {
+                if self.liste.len() < MAX_LISTE {
+                    self.liste.push(s.to_string());
+                }
+                return;
+            }
+            F::First => {
+                if self.premier.is_none() {
+                    self.premier = Some(s.to_string());
+                }
+                return;
+            }
+            F::Last => {
+                self.dernier = Some(s.to_string());
+                return;
+            }
+            f if f.compte_les_valeurs() => {
+                match self.comptes.get_mut(s) {
+                    Some(n) => *n += 1,
+                    None => drop(self.comptes.insert(s.to_string(), 1)),
+                }
+                return;
+            }
+            f if f.est_date() => {
+                if self.tot.as_ref().is_none_or(|x| t < x.0) {
+                    self.tot = Some((t, s.to_string()));
+                }
+                if self.tard.as_ref().is_none_or(|x| t > x.0) {
+                    self.tard = Some((t, s.to_string()));
+                }
+                return;
+            }
+            _ => {}
         }
         let Some(nb) = nb else {
             if self.min_t.as_deref().is_none_or(|m| s < m) {
@@ -300,7 +364,10 @@ impl Accu {
             return;
         };
         self.nombres += 1;
-        self.somme += nb.v;
+        if f.est_un_centile() {
+            self.centiles.push(nb.v);
+        }
+        self.somme.ajouter(nb.v);
         self.carres += nb.v * nb.v;
         let d = nb.v - self.moy;
         self.moy += d / self.nombres as f64;
@@ -317,8 +384,65 @@ impl Accu {
         }
     }
 
+    pub fn compte(&self) -> u64 {
+        self.n
+    }
+
     pub fn vide(&self) -> bool {
         self.n == 0
+    }
+
+    /// Ajoute les valeurs d'un accumulateur qui suit celui-ci.
+    pub fn fusionner(&mut self, b: Accu) {
+        if self.vide() {
+            *self = b;
+            return;
+        }
+        if b.vide() {
+            return;
+        }
+        if b.nombres > 0 {
+            let (na, nb) = (self.nombres as f64, b.nombres as f64);
+            let d = b.moy - self.moy;
+            self.ecarts += b.ecarts + d * d * na * nb / (na + nb);
+            self.moy += d * nb / (na + nb);
+        }
+        self.n += b.n;
+        self.nombres += b.nombres;
+        self.somme.ajouter(b.somme.reste);
+        self.somme.ajouter(b.somme.total);
+        self.carres += b.carres;
+        self.dec = self.dec.max(b.dec);
+        self.exact |= b.exact;
+        let prendre = |a: &mut Option<Nb>, b: Option<Nb>, mieux: fn(f64, f64) -> bool| {
+            if let Some(y) = b {
+                if a.as_ref().is_none_or(|x| mieux(y.v, x.v)) {
+                    *a = Some(y);
+                }
+            }
+        };
+        prendre(&mut self.min, b.min, |y, x| y < x);
+        prendre(&mut self.max, b.max, |y, x| y > x);
+        self.min_t = [self.min_t.take(), b.min_t].into_iter().flatten().min();
+        self.max_t = self.max_t.take().max(b.max_t);
+        self.liste.extend(b.liste);
+        self.liste.truncate(MAX_LISTE);
+        for (v, n) in b.comptes {
+            *self.comptes.entry(v).or_default() += n;
+        }
+        self.centiles.extend(b.centiles);
+        self.premier = self.premier.take().or(b.premier);
+        self.dernier = b.dernier.or(self.dernier.take());
+        let dater = |a: &mut Option<(f64, String)>, b: Option<(f64, String)>, sens: f64| {
+            if let Some(y) = b {
+                if a.as_ref().is_none_or(|x| sens * y.0 > sens * x.0) {
+                    *a = Some(y);
+                }
+            }
+        };
+        dater(&mut self.tot, b.tot, -1.0);
+        dater(&mut self.tard, b.tard, 1.0);
+        self.temps.extend(b.temps);
     }
 
     fn avec_dec(&self, v: f64) -> Val {
@@ -341,12 +465,7 @@ impl Accu {
         };
         let variance = |d: f64| if d > 0.0 { self.ecarts / d } else { 0.0 };
         let tries = || {
-            let mut l: Vec<f64> = self
-                .valeurs
-                .iter()
-                .filter_map(|s| Nb::lire(s))
-                .map(|n| n.v)
-                .collect();
+            let mut l = self.centiles.clone();
             l.sort_by(f64::total_cmp);
             l
         };
@@ -358,17 +477,12 @@ impl Accu {
         };
         match self.f.unwrap_or(F::Count) {
             F::Count => Val::nb(self.n as f64),
-            F::Dc => {
-                let mut l: Vec<&String> = self.valeurs.iter().collect();
-                l.sort_unstable();
-                l.dedup();
-                Val::nb(l.len() as f64)
-            }
+            F::Dc => Val::nb(self.comptes.len() as f64),
             F::Sum | F::Par(_) if self.nombres == 0 => Val::Nul,
-            F::Sum => self.avec_dec(self.somme),
+            F::Sum => self.avec_dec(self.somme.valeur()),
             // Divise par la largeur du seau dans `timechart`.
-            F::Par(u) => Val::nb(self.somme * u),
-            F::Avg => nombres(self.somme / n),
+            F::Par(u) => Val::nb(self.somme.valeur() * u),
+            F::Avg => nombres(self.somme.valeur() / n),
             // Les bornes prennent les decimales du groupe : 10 et 2.5 ont
             // pour maximum 10.0.
             F::Min => match &self.min {
@@ -391,14 +505,12 @@ impl Accu {
             F::Varp => nombres(variance(n)),
             F::Sumsq => nombres(self.carres),
             F::Mode => {
-                let mut m: BTreeMap<&str, usize> = BTreeMap::new();
-                self.valeurs
+                // A egalite, la premiere valeur dans l'ordre des textes.
+                let mode = self
+                    .comptes
                     .iter()
-                    .for_each(|v| *m.entry(v).or_default() += 1);
-                let max = m.values().max().copied().unwrap_or(0);
-                m.iter()
-                    .find(|(_, n)| **n == max)
-                    .map_or(Val::Nul, |(v, _)| Val::txt(*v))
+                    .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)));
+                mode.map_or(Val::Nul, |(v, _)| Val::txt(v))
             }
             F::Median => interpole(50.0).map_or(Val::Nul, |v| {
                 if self.exact {
@@ -415,12 +527,11 @@ impl Accu {
                     .map_or(Val::Nul, |v| Val::nb(*v))
             }
             F::Values => {
-                let mut l = self.valeurs.clone();
+                let mut l: Vec<String> = self.comptes.keys().cloned().collect();
                 l.sort();
-                l.dedup();
                 Val::liste(l)
             }
-            F::List => Val::liste(self.valeurs.iter().take(100).cloned().collect()),
+            F::List => Val::liste(self.liste.clone()),
             F::First => texte(&self.premier),
             F::Last => texte(&self.dernier),
             F::Earliest => self.tot.as_ref().map_or(Val::Nul, |x| Val::txt(&x.1)),
@@ -470,22 +581,211 @@ pub fn cles(l: &Ligne, by: &[String]) -> Vec<Vec<String>> {
     out
 }
 
-/// `stats` : une ligne par groupe, groupes tries comme des textes.
-pub fn stats(lignes: &[Ligne], aggs: &[Agregat], by: &[String]) -> Vec<(Vec<String>, Vec<Accu>)> {
-    let neuf = || aggs.iter().map(Agregat::accu).collect::<Vec<_>>();
-    let mut groupes: BTreeMap<Vec<String>, Vec<Accu>> = BTreeMap::new();
-    if by.is_empty() {
-        groupes.insert(Vec::new(), neuf());
-    }
-    for l in lignes {
-        for k in cles(l, by) {
-            let g = groupes.entry(k).or_insert_with(neuf);
-            aggs.iter()
-                .zip(g.iter_mut())
-                .for_each(|(a, x)| a.pousser(x, l));
+/// Regroupement a calculer sur des lignes. Il se calcule par morceaux, dans
+/// l'ordre des lignes, puis les morceaux se fusionnent.
+pub struct Plan {
+    pub cle: Cle,
+    pub aggs: Vec<Agregat>,
+    /// Champ dont on releve la plus petite et la plus grande valeur.
+    pub etendue: Option<String>,
+    /// Releve aussi les noms des champs.
+    pub colonnes: bool,
+}
+
+pub enum Cle {
+    Champs(Vec<String>),
+    /// Case d'un tableau : son abscisse et sa serie.
+    Case {
+        x: Axe,
+        serie: Serie,
+    },
+}
+
+pub enum Axe {
+    Aucun,
+    Champ(String),
+    Decoupe(String, Intervalle),
+    /// Debut de l'intervalle qui contient `_time`.
+    Temps(Pas),
+}
+
+/// Series d'un tableau : le champ, et le nom des lignes qui ne l'ont pas.
+pub struct Serie {
+    pub champ: Option<String>,
+    pub sans_valeur: Option<String>,
+}
+
+/// Serie d'une ligne qui n'en a pas : son abscisse compte quand meme.
+pub const SANS_SERIE: &str = "\0";
+
+pub type Groupes = HashMap<Vec<String>, Vec<Accu>>;
+
+/// Resultat d'un plan sur une partie des lignes.
+#[derive(Default)]
+pub struct Reduit {
+    pub groupes: Groupes,
+    pub etendue: Option<(f64, f64)>,
+    pub colonnes: BTreeSet<String>,
+    pub lignes: usize,
+}
+
+impl Cle {
+    fn de(&self, l: &Ligne) -> Vec<Vec<String>> {
+        match self {
+            Cle::Champs(by) => cles(l, by),
+            Cle::Case { x, serie } => {
+                let xs = match x {
+                    Axe::Aucun => vec![String::new()],
+                    Axe::Champ(c) => l.get(c).map(Val::valeurs).unwrap_or_default(),
+                    Axe::Decoupe(c, i) => {
+                        l.get(c).map(|v| i.placer(v).valeurs()).unwrap_or_default()
+                    }
+                    Axe::Temps(pas) => {
+                        let t = l.get("_time").and_then(Val::f64);
+                        t.map(|t| court(pas.plancher(t))).into_iter().collect()
+                    }
+                };
+                let series = match &serie.champ {
+                    None => vec![String::new()],
+                    Some(c) => match l.get(c).map(Val::valeurs).filter(|v| !v.is_empty()) {
+                        Some(v) => v,
+                        None => {
+                            vec![serie.sans_valeur.clone().unwrap_or(SANS_SERIE.into())]
+                        }
+                    },
+                };
+                xs.iter()
+                    .flat_map(|x| series.iter().map(move |s| vec![x.clone(), s.clone()]))
+                    .collect()
+            }
         }
     }
-    groupes.into_iter().collect()
+}
+
+impl Plan {
+    /// `stats <aggs> by <champs>`.
+    pub fn par_champs(aggs: Vec<Agregat>, by: Vec<String>) -> Plan {
+        Plan {
+            etendue: aggs
+                .iter()
+                .any(|a| a.f == F::Sparkline)
+                .then(|| "_time".into()),
+            cle: Cle::Champs(by),
+            aggs,
+            colonnes: false,
+        }
+    }
+
+    /// Ne releve que l'etendue d'un champ, ou les noms des champs.
+    pub fn releve(etendue: Option<String>) -> Plan {
+        Plan {
+            cle: Cle::Champs(Vec::new()),
+            aggs: Vec::new(),
+            colonnes: etendue.is_none(),
+            etendue,
+        }
+    }
+
+    /// Vrai si `f` accepte tous les champs lus.
+    pub fn champs_lus(&self, f: impl Fn(&str) -> bool) -> bool {
+        let cle = match &self.cle {
+            Cle::Champs(by) => by.iter().all(|c| f(c)),
+            Cle::Case { x, serie } => {
+                let x = match x {
+                    Axe::Aucun => true,
+                    Axe::Champ(c) | Axe::Decoupe(c, _) => f(c),
+                    Axe::Temps(_) => f("_time"),
+                };
+                x && serie.champ.iter().all(|c| f(c))
+            }
+        };
+        cle && !self.colonnes
+            && self.etendue.iter().all(|c| f(c))
+            && self.aggs.iter().all(|a| match &a.arg {
+                Arg::Rien => true,
+                Arg::Champ(c) => f(c),
+                Arg::Eval(_) => false,
+            })
+    }
+
+    pub fn reduire(&self, lignes: &[Ligne]) -> Reduit {
+        let mut r = Reduit {
+            lignes: lignes.len(),
+            ..Default::default()
+        };
+        for l in lignes {
+            if let Some(v) = self.etendue.as_ref().and_then(|c| l.get(c)?.f64()) {
+                r.elargir(v, v);
+            }
+            if self.colonnes {
+                for c in l.keys() {
+                    if !r.colonnes.contains(c) {
+                        r.colonnes.insert(c.clone());
+                    }
+                }
+            }
+            if self.aggs.is_empty() {
+                continue;
+            }
+            for k in self.cle.de(l) {
+                let g = r
+                    .groupes
+                    .entry(k)
+                    .or_insert_with(|| self.aggs.iter().map(Agregat::accu).collect());
+                for (a, x) in self.aggs.iter().zip(g) {
+                    a.pousser(x, l);
+                }
+            }
+        }
+        r
+    }
+}
+
+/// Fusionne des accumulateurs avec ceux de la meme cle.
+pub fn verser(groupes: &mut Groupes, k: Vec<String>, accus: Vec<Accu>) {
+    match groupes.entry(k) {
+        std::collections::hash_map::Entry::Vacant(e) => drop(e.insert(accus)),
+        std::collections::hash_map::Entry::Occupied(mut e) => {
+            for (a, b) in e.get_mut().iter_mut().zip(accus) {
+                a.fusionner(b);
+            }
+        }
+    }
+}
+
+impl Reduit {
+    fn elargir(&mut self, min: f64, max: f64) {
+        let (a, b) = self.etendue.unwrap_or((min, max));
+        self.etendue = Some((a.min(min), b.max(max)));
+    }
+
+    /// Ajoute le resultat des lignes qui suivent.
+    pub fn fusionner(&mut self, b: Reduit) {
+        self.lignes += b.lignes;
+        self.colonnes.extend(b.colonnes);
+        if let Some((min, max)) = b.etendue {
+            self.elargir(min, max);
+        }
+        for (k, accus) in b.groupes {
+            verser(&mut self.groupes, k, accus);
+        }
+    }
+
+    /// Groupes tries comme des textes.
+    pub fn tries(self) -> BTreeMap<Vec<String>, Vec<Accu>> {
+        self.groupes.into_iter().collect()
+    }
+}
+
+/// Une ligne par groupe ; sans `by`, un groupe meme sans ligne.
+pub fn stats(lignes: &[Ligne], aggs: &[Agregat], by: &[String]) -> Vec<(Vec<String>, Vec<Accu>)> {
+    let plan = Plan::par_champs(aggs.to_vec(), by.to_vec());
+    let mut g = plan.reduire(lignes).tries();
+    if by.is_empty() {
+        g.entry(Vec::new())
+            .or_insert_with(|| aggs.iter().map(Agregat::accu).collect());
+    }
+    g.into_iter().collect()
 }
 
 /// Compare deux cles de regroupement de `chart`.

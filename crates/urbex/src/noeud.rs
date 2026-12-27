@@ -269,7 +269,7 @@ impl Backend for Grappe {
         }
         let (uris, avis) = self.noeud.indexeurs();
         self.avis.lock().unwrap().extend(avis);
-        let mut events = self.store.search(&req)?;
+        let events = self.store.search(&req)?;
         if uris.is_empty() {
             return Ok(events);
         }
@@ -282,12 +282,13 @@ impl Backend for Grappe {
                 .map(|(uri, f)| (uri, f.join()))
                 .collect::<Vec<_>>()
         });
+        let mut pages = vec![events];
         for (uri, recu) in recus {
             let recu = recu.unwrap_or_else(|_| Err(anyhow::anyhow!("recherche interrompue")));
             let mut etats = self.noeud.etats.lock().unwrap();
             etats.insert(uri.clone(), recu.is_ok());
             match recu {
-                Ok(mut l) => events.append(&mut l),
+                Ok(l) => pages.push(l),
                 Err(e) => {
                     tracing::warn!("indexeur {uri} : {e:#}");
                     self.avis.lock().unwrap().push(format!(
@@ -296,8 +297,17 @@ impl Backend for Grappe {
                 }
             }
         }
+        // Une page pleine s'arrete a une date : en deca, ce noeud a encore des
+        // evenements que la page suivante demandera.
+        let limite = req.limit.max(1);
+        let seuil = pages
+            .iter()
+            .filter(|p| p.len() >= limite)
+            .filter_map(|p| Some(p.last()?.time))
+            .max();
+        let mut events = pages.concat();
+        events.retain(|e| seuil.is_none_or(|t| e.time >= t));
         events.sort_by_key(|e| std::cmp::Reverse(e.time));
-        events.truncate(req.limit.max(1));
         Ok(events)
     }
 }
