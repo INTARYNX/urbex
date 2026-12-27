@@ -306,6 +306,34 @@ impl Parser {
                     field,
                 })
             }
+            "transaction" => {
+                self.idx += 1;
+                let mut conditions: Vec<(String, String)> = Vec::new();
+                let mut maxspan = None;
+                loop {
+                    let nom = match self.field_name() {
+                        Some(f) => f,
+                        None => break,
+                    };
+                    if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                        return self.err("« = » attendu dans transaction");
+                    }
+                    self.idx += 1;
+                    let valeur = self.parse_string()?;
+                    if nom.eq_ignore_ascii_case("maxspan") {
+                        maxspan = Some(valeur);
+                        continue;
+                    }
+                    conditions.push((nom, valeur));
+                }
+                if conditions.is_empty() {
+                    return self.err("transaction sans condition");
+                }
+                Ok(Command::Transaction {
+                    conditions,
+                    maxspan,
+                })
+            }
             "makeresults" => {
                 self.idx += 1;
                 let mut count = 1usize;

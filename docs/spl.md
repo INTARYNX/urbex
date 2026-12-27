@@ -258,6 +258,20 @@ compatibilité, seul le type interne existe.
 urbex query 'search index=main | join host [search index=autre | stats count by host]'
 ```
 
+### `transaction` — regrouper des événements
+
+`transaction <champ>=<valeur> [<champ>=<valeur> …] [maxspan=<durée>]` regroupe
+les événements qui portent les valeurs indiquées. Chaque groupe devient un
+événement : il porte les champs de regroupement, les champs du premier
+événement et le nombre d'événements regroupés dans `eventcount`.
+
+```bash
+urbex query 'search index=main | transaction utilisateur=alice'
+```
+
+`maxspan` borne la durée d'une transaction : au-delà, le groupe est découpé
+en plusieurs transactions.
+
 ### `sort` — trier
 
 `sort champ [asc|desc] [limit N]`. Plusieurs critères sont séparés par des

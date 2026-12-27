@@ -251,6 +251,68 @@ fn apply_command<B: Backend>(
             }
             Ok(out)
         }
+        Command::Transaction {
+            conditions,
+            maxspan,
+        } => {
+            // Les evenements qui portent toutes les conditions sont regroupes
+            // par valeurs de ces conditions.
+            let mut groupes: Vec<(Vec<String>, Vec<Event>)> = Vec::new();
+            for e in events {
+                let mut cle = Vec::new();
+                let mut convient = true;
+                for (nom, valeur) in &conditions {
+                    match e.field_text(nom) {
+                        Some(v) if v == *valeur => cle.push(v),
+                        _ => {
+                            convient = false;
+                            break;
+                        }
+                    }
+                }
+                if !convient {
+                    continue;
+                }
+                match groupes.iter_mut().find(|(k, _)| *k == cle) {
+                    Some((_, lignes)) => lignes.push(e),
+                    None => groupes.push((cle, vec![e])),
+                }
+            }
+            let span = maxspan
+                .as_deref()
+                .and_then(crate::datamodel::TimeSpan::parse)
+                .map(|s| s.millis);
+            let mut out = Vec::new();
+            for (_, lignes) in groupes {
+                for morceau in decouper_transaction(lignes, span) {
+                    let premier = morceau.first();
+                    let mut fields: BTreeMap<String, FieldValue> = BTreeMap::new();
+                    for (nom, valeur) in &conditions {
+                        fields.insert(nom.clone(), FieldValue::Str(valeur.clone()));
+                    }
+                    // Les champs du premier evenement completent le resultat.
+                    if let Some(p) = premier {
+                        for (nom, valeur) in &p.fields {
+                            fields.entry(nom.clone()).or_insert_with(|| valeur.clone());
+                        }
+                    }
+                    fields.insert(
+                        "eventcount".to_string(),
+                        FieldValue::Num(morceau.len() as f64),
+                    );
+                    out.push(Event {
+                        time: premier.map(|e| e.time).unwrap_or(0),
+                        index: premier.map(|e| e.index.clone()).unwrap_or_default(),
+                        host: premier.map(|e| e.host.clone()).unwrap_or_default(),
+                        source: premier.map(|e| e.source.clone()).unwrap_or_default(),
+                        sourcetype: premier.map(|e| e.sourcetype.clone()).unwrap_or_default(),
+                        raw: premier.map(|e| e.raw.clone()).unwrap_or_default(),
+                        fields,
+                    });
+                }
+            }
+            Ok(out)
+        }
         Command::MakeResults { count, fields } => {
             let mut out = Vec::new();
             for _ in 0..count {
@@ -879,6 +941,38 @@ fn fusionner_communs(jeux: Vec<Vec<Event>>) -> Vec<Event> {
         }
     }
     out
+}
+
+/// Decoupe une transaction en morceaux qui ne depassent pas la duree maximale.
+///
+/// Sans `maxspan`, la transaction reste entiere.
+fn decouper_transaction(lignes: Vec<Event>, span: Option<i64>) -> Vec<Vec<Event>> {
+    let Some(span) = span else {
+        return vec![lignes];
+    };
+    // Les evenements sont ranges du plus ancien au plus recent : une
+    // transaction se mesure dans le temps.
+    let mut lignes = lignes;
+    lignes.sort_by_key(|e| e.time);
+    let mut morceaux: Vec<Vec<Event>> = Vec::new();
+    let mut courant: Vec<Event> = Vec::new();
+    let mut debut = 0i64;
+    for l in lignes {
+        if courant.is_empty() {
+            debut = l.time;
+            courant.push(l);
+            continue;
+        }
+        if l.time - debut > span {
+            morceaux.push(std::mem::take(&mut courant));
+            debut = l.time;
+        }
+        courant.push(l);
+    }
+    if !courant.is_empty() {
+        morceaux.push(courant);
+    }
+    morceaux
 }
 
 /// Etat cumulatif d'un groupe pour `streamstats`.
@@ -1704,6 +1798,25 @@ mod tests {
         // Les champs de gauche l'emportent, ceux de droite sont ajoutes.
         assert_eq!(out[0].field_text("uri").as_deref(), Some("/a"));
         assert_eq!(out[0].field_text("droite").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn transaction_regroupe_les_evenements() {
+        struct Fake;
+        impl Backend for Fake {
+            fn search(&self, _req: &SearchRequest) -> Result<Vec<Event>> {
+                Ok(vec![
+                    ev("a", "h1", &[("utilisateur", "alice")]),
+                    ev("b", "h1", &[("utilisateur", "bob")]),
+                    ev("c", "h1", &[("utilisateur", "alice")]),
+                ])
+            }
+        }
+        let p = crate::spl::parse("search x | transaction utilisateur=alice").unwrap();
+        let out = execute(&Fake, &p, 100).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].field_num("eventcount"), Some(2.0));
+        assert_eq!(out[0].field_text("utilisateur").as_deref(), Some("alice"));
     }
 
     #[test]

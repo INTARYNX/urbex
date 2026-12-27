@@ -198,6 +198,13 @@ pub enum Command {
         /// Champ de jointure.
         field: String,
     },
+    /// Regroupe les evenements qui partagent les memes valeurs de champ.
+    Transaction {
+        /// Conditions de regroupement (champ, valeur).
+        conditions: Vec<(String, String)>,
+        /// Duree maximale d'une transaction (`maxspan`).
+        maxspan: Option<String>,
+    },
     /// Genere des evenements synthetiques : `makeresults count=5 statut=ok`.
     MakeResults {
         count: usize,
