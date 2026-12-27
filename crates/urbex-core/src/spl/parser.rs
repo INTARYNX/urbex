@@ -160,13 +160,7 @@ impl Parser {
             }
             "regex" => {
                 self.idx += 1;
-                let field = self.field_name().ok_or_else(|| ParseError {
-                    message: "champ attendu".into(),
-                    pos: self.pos(),
-                })?;
-                self.expect_ident("max")?;
-                let pattern = self.parse_string()?;
-                Ok(Command::Regex { field, pattern })
+                self.parse_regex()
             }
             "dedup" => {
                 self.idx += 1;
@@ -884,6 +878,33 @@ impl Parser {
         }
     }
 
+    /// Analyse `regex <champ>="<motif>"`.
+    ///
+    /// La forme historique `regex <champ> max <motif>` est acceptee, ainsi que
+    /// l'option `max=N` de Splunk : elle n'a pas d'effet ici, `regex` filtrant
+    /// les evenements au lieu d'extraire les correspondances.
+    fn parse_regex(&mut self) -> Result<Command, ParseError> {
+        // L'option « max=N » peut preceder le champ.
+        if self.mange_ident("max") && self.est_egal(self.idx + 1) {
+            self.idx += 2;
+            let _ = self.parse_usize()?;
+        }
+        let field = self.field_name().ok_or_else(|| ParseError {
+            message: "champ attendu".into(),
+            pos: self.pos(),
+        })?;
+        // « regex <champ> max <motif> » : la forme historique.
+        let historique = self.mange_ident("max") && !self.est_egal(self.idx + 1);
+        if historique {
+            self.idx += 1;
+        } else if matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+            // Le motif est colle au champ : « regex status="^2" ».
+            self.idx += 1;
+        }
+        let pattern = self.parse_string()?;
+        Ok(Command::Regex { field, pattern })
+    }
+
     /// Analyse `fields <champs>` et `fields - <champs>`.
     ///
     /// Le signe « - » retire les champs au lieu de les garder.
@@ -940,6 +961,14 @@ impl Parser {
             break;
         }
         champs
+    }
+
+    /// Vrai si le jeton situe a l'index donne est l'operateur « = ».
+    fn est_egal(&self, index: usize) -> bool {
+        match self.toks.get(index).map(|t| &t.tok) {
+            Some(Tok::Op(o)) => o == "=",
+            _ => false,
+        }
     }
 
     /// Vrai si le jeton courant est un mot cle qui introduit la suite de la
@@ -1631,6 +1660,37 @@ mod tests {
         let p = parse("search index=main | streamstats count").unwrap();
         match &p.commands[1] {
             Command::StreamStats { window, .. } => assert!(window.is_none()),
+            other => panic!("commande inattendue : {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_les_formes_de_regex() {
+        // La forme standard : le motif est colle au champ.
+        let p = parse("search x | regex status=\"^2\"").unwrap();
+        match &p.commands[1] {
+            Command::Regex { field, pattern } => {
+                assert_eq!(field, "status");
+                assert_eq!(pattern, "^2");
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // La forme historique.
+        let p = parse("search x | regex status max \"^2\"").unwrap();
+        match &p.commands[1] {
+            Command::Regex { field, pattern } => {
+                assert_eq!(field, "status");
+                assert_eq!(pattern, "^2");
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // L'option « max=N » est acceptee.
+        let p = parse("search x | regex max=10 status=\"^2\"").unwrap();
+        match &p.commands[1] {
+            Command::Regex { field, pattern } => {
+                assert_eq!(field, "status");
+                assert_eq!(pattern, "^2");
+            }
             other => panic!("commande inattendue : {other:?}"),
         }
     }

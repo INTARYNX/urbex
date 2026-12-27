@@ -406,10 +406,18 @@ Exemple : `urbex query 'search index=main | tail 2 | table uri'`.
 
 ### `regex` — filtrer par expression régulière
 
-`regex <champ> max "<motif>"`. Le mot-clé `max` est **obligatoire** et
-n'est **pas** suivi d'un signe `=`.
-Exemple : `urbex query 'search index=main | regex uri max "/(index|health)"'`
+`regex <champ>="<motif>"` ne garde que les événements dont le champ correspond
+au motif.
+
+```bash
+urbex query 'search index=main | regex uri="/(index|health)"'
+```
+
 → 2 événements (`/index.html` et `/health`).
+
+La forme `regex <champ> max "<motif>"` est aussi acceptée, ainsi que
+l'option `max=N` de Splunk : elle n'a pas d'effet ici, `regex` filtrant les
+événements au lieu d'extraire les correspondances.
 
 ### `dedup` — dédoublonner
 
