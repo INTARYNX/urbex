@@ -406,6 +406,52 @@ impl Parser {
                     field,
                 })
             }
+            "selfjoin" => {
+                self.idx += 1;
+                let mut overwrite = true;
+                let mut max = 1usize;
+                let mut keepsingle = false;
+                let mut fields: Vec<String> = Vec::new();
+                loop {
+                    let nom = match self.peek().clone() {
+                        Tok::Ident(s) => s,
+                        _ => break,
+                    };
+                    let option = matches!(
+                        nom.to_ascii_lowercase().as_str(),
+                        "overwrite" | "max" | "keepsingle"
+                    ) && matches!(
+                        self.toks.get(self.idx + 1).map(|t| &t.tok),
+                        Some(Tok::Op(o)) if o == "="
+                    );
+                    if option {
+                        self.idx += 2;
+                        match nom.to_ascii_lowercase().as_str() {
+                            "overwrite" => overwrite = self.parse_bool()?,
+                            "keepsingle" => keepsingle = self.parse_bool()?,
+                            "max" => max = self.parse_usize()?,
+                            _ => {}
+                        }
+                        continue;
+                    }
+                    match self.field_name() {
+                        Some(f) => fields.push(f),
+                        None => break,
+                    }
+                    if matches!(self.peek(), Tok::Comma) {
+                        self.idx += 1;
+                    }
+                }
+                if fields.is_empty() {
+                    return self.err("champ attendu après selfjoin");
+                }
+                Ok(Command::Selfjoin {
+                    fields,
+                    overwrite,
+                    max,
+                    keepsingle,
+                })
+            }
             "map" => {
                 self.idx += 1;
                 let field = self.field_name().ok_or_else(|| ParseError {
@@ -1021,6 +1067,18 @@ impl Parser {
             by,
             span,
         })
+    }
+
+    fn parse_bool(&mut self) -> Result<bool, ParseError> {
+        let texte = self.parse_string()?;
+        match texte.to_ascii_lowercase().as_str() {
+            "true" | "t" | "1" | "yes" => Ok(true),
+            "false" | "f" | "0" | "no" => Ok(false),
+            autre => Err(ParseError {
+                message: format!("booléen attendu, trouvé {autre}"),
+                pos: self.pos(),
+            }),
+        }
     }
 
     fn parse_usize(&mut self) -> Result<usize, ParseError> {

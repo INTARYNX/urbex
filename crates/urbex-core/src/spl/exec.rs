@@ -366,6 +366,49 @@ fn apply_command<B: Backend>(
             }
             Ok(out)
         }
+        Command::Selfjoin {
+            fields,
+            overwrite,
+            max,
+            keepsingle,
+        } => {
+            // Cle de jointure : les valeurs textuelles des champs demandes.
+            let cle = |e: &Event| -> String {
+                fields
+                    .iter()
+                    .map(|f| e.field_text(f).unwrap_or_default())
+                    .collect::<Vec<_>>()
+                    .join("\u{1}")
+            };
+            let cles: Vec<String> = events.iter().map(cle).collect();
+            let mut out = Vec::new();
+            for (i, principal) in events.iter().enumerate() {
+                let mut joints = 0usize;
+                for (j, autre) in events.iter().enumerate() {
+                    if i == j || cles[i] != cles[j] {
+                        continue;
+                    }
+                    if max > 0 && joints >= max {
+                        break;
+                    }
+                    joints += 1;
+                    // Le resultat principal est la base ; les champs des
+                    // autres resultats le completent, overwrite decidant qui
+                    // l emporte en cas de conflit.
+                    let mut champs = principal.fields.clone();
+                    for (nom, valeur) in &autre.fields {
+                        if overwrite || !champs.contains_key(nom) {
+                            champs.insert(nom.clone(), valeur.clone());
+                        }
+                    }
+                    out.push(principal.with_fields(champs));
+                }
+                if joints == 0 && keepsingle {
+                    out.push(principal.clone());
+                }
+            }
+            Ok(out)
+        }
         Command::Spath { field } => Ok(events
             .into_iter()
             .map(|e| {
@@ -2601,6 +2644,36 @@ mod tests {
         assert_eq!(e.field_num("idx"), Some(1.0));
         // Le rendu texte d une liste separe par des lignes.
         assert_eq!(e.field_text("mv").as_deref(), Some("a\nb\na"));
+    }
+
+    #[test]
+    fn selfjoin_joint_les_resultats_sur_le_champ() {
+        struct Trois;
+        impl Backend for Trois {
+            fn search(&self, _req: &SearchRequest) -> Result<Vec<Event>> {
+                Ok(vec![
+                    ev("e1", "a", &[("v", "1")]),
+                    ev("e2", "a", &[("v", "2")]),
+                    ev("e3", "b", &[("v", "3")]),
+                ])
+            }
+        }
+        // Par defaut : overwrite=true, max=1, keepsingle=false.
+        let pipeline = crate::spl::parse("search x | selfjoin host").unwrap();
+        let out = execute(&Trois, &pipeline, 10).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].field_text("v").as_deref(), Some("2"));
+        assert_eq!(out[1].field_text("v").as_deref(), Some("1"));
+
+        // overwrite=false : les valeurs du resultat principal sont gardees.
+        let pipeline =
+            crate::spl::parse("search x | selfjoin overwrite=false keepsingle=true host").unwrap();
+        let out = execute(&Trois, &pipeline, 10).unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].field_text("v").as_deref(), Some("1"));
+        assert_eq!(out[1].field_text("v").as_deref(), Some("2"));
+        // Le resultat sans equivalent est conserve tel quel.
+        assert_eq!(out[2].field_text("v").as_deref(), Some("3"));
     }
 
     #[test]

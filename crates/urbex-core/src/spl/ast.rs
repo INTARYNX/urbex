@@ -281,6 +281,16 @@ pub enum Command {
         /// Champ de jointure.
         field: String,
     },
+    /// Joint les resultats avec eux-memes sur un ou plusieurs champs.
+    ///
+    /// `selfjoin [overwrite=bool] [max=N] [keepsingle=bool] <champ>...`
+    Selfjoin {
+        fields: Vec<String>,
+        overwrite: bool,
+        /// Nombre maximal d autres resultats joints ; 0 = sans limite.
+        max: usize,
+        keepsingle: bool,
+    },
     /// Extrait les segments d'un chemin dans des champs numerotes :
     /// `spath uri` produit `uri1`, `uri2`, …
     Spath {
@@ -367,6 +377,7 @@ impl Command {
             Command::Union { .. } => "union",
             Command::MultiSearch { .. } => "multisearch",
             Command::Join { .. } => "join",
+            Command::Selfjoin { .. } => "selfjoin",
             Command::Map { .. } => "map",
         }
     }
