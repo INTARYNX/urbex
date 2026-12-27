@@ -205,7 +205,13 @@ provoquent pas d'erreur : le champ vaut `null`.
 | `endswith(x, y)` | Suffixe | `endswith(uri, ".html")` |
 | `match(x, "motif")` | Expression régulière | `match(uri, "^/a.*")` |
 | `replace(x, "de", "par")` | Remplacement littéral | `replace(uri, "/", "-")` |
-| `split(x, sep)` | Découpe, recolée par `\|` | `split(uri, "/")` |
+| `split(x, sep)` | Découpe en champ multi-valeur | `split(uri, "/")` |
+| `mvappend(a, b, …)` | Concatène des valeurs en champ multi-valeur | `mvappend(tags, "nouveau")` |
+| `mvcount(x)` | Nombre de valeurs (0 si vide, 1 si valeur simple) | `mvcount(split(uri, "/"))` |
+| `mvindex(x, début[, fin])` | Valeur(s) par indice ; indices négatifs depuis la fin | `mvindex(mv, -1)` |
+| `mvjoin(x, sep)` | Joint les valeurs par un séparateur | `mvjoin(mv, ", ")` |
+| `mvdedup(x)` | Supprime les doublons en gardant l'ordre | |
+| `mvfind(x, "motif")` | Indice de la première valeur qui correspond | `mvfind(mv, "^/api")` |
 | `substr(x, début[, longueur])` | Sous-chaîne | `substr("/admin", 0, 4)` → `"/adm"` |
 | `floor(x)` | Partie entière inférieure | `floor(1.9)` → `1` |
 | `ceil(x)`, `ceiling(x)` | Partie entière supérieure | `ceil(1.1)` → `2` |
@@ -228,8 +234,13 @@ provoquent pas d'erreur : le champ vaut `null`.
 | `true()`, `false()` | Valeurs booléennes | |
 
 **Fonctions absentes**, souvent utilisées ailleurs : `md5`, `sha1`,
-`random`, `uuid`, `mvcount`, `mvindex`. Une fonction inconnue ne provoque
+`random`, `uuid`, `mvfilter`. Une fonction inconnue ne provoque
 pas d'erreur : l'expression vaut `null`.
+
+Un champ multi-valeur est une liste (`FieldValue::Multi`) : son rendu
+textuel sépare les valeurs par des lignes, le JSON produit un tableau, et un
+terme `champ=valeur` correspond si **au moins une** valeur convient
+(`champ!=valeur` exige qu'aucune ne convienne).
 
 Exemple : `urbex query 'search index=main | eval etat = if(status >= 400, "erreur", "ok") | fields etat, status'`.
 
@@ -244,7 +255,7 @@ Exemple : `urbex query 'search index=main | eval etat = if(status >= 400, "erreu
 | `avg <champ>` | Moyenne (champ vide si aucune valeur numérique) |
 | `min <champ>` | Minimum |
 | `max <champ>` | Maximum |
-| `values <champ>` | Valeurs distinctes, séparées par des virgules |
+| `values <champ>` | Valeurs distinctes, en champ multi-valeur |
 | `distinct <champ>` | Nombre de valeurs distinctes |
 | `dc <champ>` | Idem `distinct` |
 
@@ -482,6 +493,18 @@ occurrence est conservée ; `keep_last` conserve la dernière.
 Exemple : `urbex query 'search index=main | dedup status | table uri, status'`
 → 3 événements (les deux `200` sont fusionnés).
 
+### `mvexpand` — développer un champ multi-valeur
+
+`mvexpand [limit=N] <champ>` (le `limit=` peut précéder ou suivre le
+champ). Un événement est produit pour chaque valeur du champ, les autres
+champs restant inchangés. Un champ absent ou nul écarte l'événement ; un
+champ simple passe tel quel. `limit=0` (défaut) développe toutes les
+valeurs ; les valeurs au-delà de la limite sont abandonnées.
+
+```bash
+urbex query 'search index=main | eval tags=split(uri, "/") | mvexpand tags | table tags'
+```
+
 ### `table` — ne montrer que des colonnes
 
 Syntaxe identique à `fields` ; `table` est l'alias utilisé pour un résultat
@@ -653,8 +676,9 @@ fait pas**.
   il doit suivre directement la recherche, sinon la commande est refusée.
 - **`gentimes` remplace le flux courant**, comme toute commande
   génératrice : le flux produit ne porte que `_time`.
-- **Pas de champs multi-valeurs** : ni `mvexpand`, ni `collect`, ni
-  `mvcount`. Un champ multi-valeur reste une chaîne.
+- **Les champs multi-valeurs viennent du pipeline** (`split`,
+  `mvappend`, `stats values`, …) : ils ne sont pas extraits à l'indexation,
+  et `collect` n'existe pas. `mvfilter` n'est pas implémenté.
 
 ## 6. Exemples complets
 
