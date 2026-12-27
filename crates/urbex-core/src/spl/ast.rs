@@ -119,6 +119,43 @@ pub enum Command {
         value: Expr,
         fields: Vec<String>,
     },
+    /// Recherche de correspondance dans une table KV.
+    ///
+    /// `lookup table champ AS sortie`
+    Lookup {
+        table: String,
+        field: String,
+        output: String,
+    },
+    /// Lit une table KV et produit un evenement par ligne.
+    InputLookup {
+        table: String,
+    },
+    /// Ecrit le flux courant dans une table KV.
+    OutputLookup {
+        table: String,
+        key: Option<String>,
+    },
+    /// Statistiques temporelles sur un data model.
+    ///
+    /// `tstats count FROM datamodel=Web WHERE ... BY ... span=1h`
+    TStats {
+        aggs: Vec<(String, AggOp, Option<String>)>,
+        /// Data model source (`FROM datamodel=...`).
+        from: Option<String>,
+        /// Contraintes supplementaires (`WHERE ...`).
+        where_terms: Vec<SearchTerm>,
+        /// Regroupement (`BY ...`).
+        by: Vec<String>,
+        /// Largeur des seaux de temps (`span=1h`).
+        span: Option<String>,
+    },
+    /// Restreint le flux aux evenements d'un data model.
+    DataModel {
+        name: String,
+    },
+    /// Ajoute les tags de l'evenement.
+    Tags,
 }
 
 #[derive(Debug, Clone, Default)]

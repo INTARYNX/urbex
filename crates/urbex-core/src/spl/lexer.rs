@@ -83,6 +83,19 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
                 s.push(chars[i]);
                 i += 1;
             }
+            // Une durée (« 1h », « 30s ») mêle chiffres et lettres : elle
+            // forme un seul jeton, sinon le nombre et l'unite seraient
+            // analyses separement.
+            if i < chars.len() && chars[i].is_ascii_alphabetic() {
+                while i < chars.len()
+                    && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '.')
+                {
+                    s.push(chars[i]);
+                    i += 1;
+                }
+                out.push(Token { tok: Tok::Ident(s), pos: start });
+                continue;
+            }
             let v: f64 = s.parse().map_err(|_| format!("nombre invalide « {s} »"))?;
             out.push(Token { tok: Tok::Num(v), pos: start });
             continue;
@@ -133,5 +146,16 @@ mod tests {
     fn lexes_quoted_strings() {
         let toks = lex("| eval x=\"a b\"").unwrap();
         assert!(toks.iter().any(|t| matches!(&t.tok, Tok::Str(s) if s == "a b")));
+    }
+
+    #[test]
+    fn lexes_une_duree_comme_un_seul_jeton() {
+        let toks = lex("| tstats count span=1h").unwrap();
+        assert!(toks.iter().any(|t| matches!(&t.tok, Tok::Ident(s) if s == "1h")));
+        let toks = lex("| tstats count span=30s").unwrap();
+        assert!(toks.iter().any(|t| matches!(&t.tok, Tok::Ident(s) if s == "30s")));
+        // Un nombre seul reste un nombre.
+        let toks = lex("search 404").unwrap();
+        assert!(toks.iter().any(|t| matches!(t.tok, Tok::Num(404.0))));
     }
 }

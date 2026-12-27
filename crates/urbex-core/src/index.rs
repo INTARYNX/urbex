@@ -12,6 +12,7 @@
 
 use crate::cluster::ClusterConfig;
 use crate::config::IndexConfig;
+use crate::context::SplContext;
 use crate::event::{Event, FieldValue};
 use crate::ingest::EventSink;
 use crate::segment;
@@ -20,7 +21,7 @@ use anyhow::{Context, Result};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::ops::Bound;
 use tantivy::collector::TopDocs;
 use tantivy::query::{AllQuery, BooleanQuery, FastFieldRangeQuery, Occur, Query, TermQuery};
@@ -199,6 +200,8 @@ pub struct IndexStore {
     per_index: HashMap<String, IndexConfig>,
     /// Cluster : replication des buckets vers les pairs (le cas echeant).
     cluster: Option<ClusterConfig>,
+    /// Ressources annexes du moteur SPL (tables, data models, tags).
+    context: Option<Arc<SplContext>>,
     schema: Schema,
     state: Mutex<HashMap<String, Vec<Bucket>>>,
 }
@@ -234,11 +237,17 @@ impl IndexStore {
             config,
             per_index,
             cluster,
+            context: None,
             schema,
             state: Mutex::new(HashMap::new()),
         };
         store.reload()?;
         Ok(store)
+    }
+
+    /// Attache un contexte SPL (tables de correspondance, data models, tags).
+    pub fn set_context(&mut self, context: Arc<SplContext>) {
+        self.context = Some(context);
     }
 
     /// Repertoire des buckets d'un index (homePath).
@@ -844,6 +853,10 @@ fn build_query(schema: &Schema, req: &SearchRequest) -> Box<dyn Query> {
 }
 
 impl Backend for IndexStore {
+    fn context(&self) -> Option<Arc<SplContext>> {
+        self.context.clone()
+    }
+
     fn search(&self, req: &SearchRequest) -> Result<Vec<Event>> {
         // Les evenements recents resident dans le writer non committe : on
         // commit avant d'interroger les index.

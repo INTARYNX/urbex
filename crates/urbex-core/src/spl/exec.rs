@@ -1,10 +1,14 @@
 #![allow(clippy::too_many_arguments)]
 use super::ast::*;
+use crate::context::SplContext;
+use crate::datamodel::TimeSpan;
 use crate::event::{Event, FieldValue};
+use crate::kvstore::{KvTable, apply_lookup};
 use anyhow::Result;
 use regex::Regex;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Contraintes indexables transmises au moteur de recherche.
 #[derive(Debug, Clone, Default)]
@@ -25,6 +29,13 @@ pub struct SearchRequest {
 /// (Tantivy) ou distante.
 pub trait Backend {
     fn search(&self, req: &SearchRequest) -> Result<Vec<Event>>;
+
+    /// Ressources annexes : tables de correspondance, data models, tags.
+    /// L'absence de contexte n'est pas une erreur, les commandes qui en
+    /// ont besoin echouent alors avec un message explicite.
+    fn context(&self) -> Option<Arc<SplContext>> {
+        None
+    }
 }
 
 /// Champs de métadonnée indexés par le moteur.
@@ -59,8 +70,9 @@ pub fn execute<B: Backend>(
     }
 
     // 4. Commandes suivantes.
+    let context = backend.context();
     for cmd in commands {
-        events = apply_command(events, cmd)?;
+        events = apply_command(backend, context.as_deref(), events, cmd, default_limit)?;
     }
     Ok(events)
 }
@@ -101,7 +113,13 @@ fn build_request(terms: &[SearchTerm], default_limit: usize) -> (SearchRequest, 
     (req, residual)
 }
 
-fn apply_command(events: Vec<Event>, cmd: Command) -> Result<Vec<Event>> {
+fn apply_command<B: Backend>(
+    backend: &B,
+    context: Option<&SplContext>,
+    events: Vec<Event>,
+    cmd: Command,
+    default_limit: usize,
+) -> Result<Vec<Event>> {
     match cmd {
         Command::Search { .. } => Ok(events),
         Command::Where(expr) => Ok(events
@@ -259,7 +277,246 @@ fn apply_command(events: Vec<Event>, cmd: Command) -> Result<Vec<Event>> {
                 e.with_fields(new_fields)
             })
             .collect()),
+        Command::Lookup { table, field, output } => {
+            let context = context.ok_or_else(|| anyhow::anyhow!("lookup sans contexte de tables"))?;
+            let table = context.table(&table).ok_or_else(|| {
+                anyhow::anyhow!("table de correspondance « {table} » introuvable")
+            })?;
+            Ok(apply_lookup(&table, &field, &output, events, None))
+        }
+        Command::InputLookup { table } => {
+            let context = context.ok_or_else(|| anyhow::anyhow!("inputlookup sans contexte de tables"))?;
+            let table = context.table(&table).ok_or_else(|| {
+                anyhow::anyhow!("table de correspondance « {table} » introuvable")
+            })?;
+            Ok(table_to_events(&table))
+        }
+        Command::OutputLookup { table, key } => {
+            let context = context.ok_or_else(|| anyhow::anyhow!("outputlookup sans contexte de tables"))?;
+            let table = events_to_table(&table, key.as_deref(), events)?;
+            context.write_table(table)?;
+            Ok(Vec::new())
+        }
+        Command::DataModel { name } => {
+            let context = context.ok_or_else(|| anyhow::anyhow!("datamodel sans contexte"))?;
+            let model = context
+                .models
+                .get(&name)
+                .ok_or_else(|| anyhow::anyhow!("data model « {name} » inconnu"))?;
+            // Le data model retient les evenements qui portent tous les champs
+            // declares, et y pose le nom du modele.
+            let required: Vec<String> = model.fields.iter().map(|f| f.source.clone()).collect();
+            Ok(events
+                .into_iter()
+                .filter(|e| required.iter().all(|f| e.field(f).is_some()))
+                .map(|e| {
+                    let mut fields = e.fields.clone();
+                    fields.insert("datamodel".to_string(), FieldValue::Str(name.clone()));
+                    e.with_fields(fields)
+                })
+                .collect())
+        }
+        Command::Tags => {
+            let context = context.ok_or_else(|| anyhow::anyhow!("tags sans contexte"))?;
+            Ok(events
+                .into_iter()
+                .map(|e| {
+                    let tags = context.tags.tags_for(&e);
+                    let mut fields = e.fields.clone();
+                    fields.insert(
+                        "tags".to_string(),
+                        FieldValue::Str(tags.join(",")),
+                    );
+                    e.with_fields(fields)
+                })
+                .collect())
+        }
+        Command::TStats { aggs, from, where_terms, by, span } => {
+            let mut events = match &from {
+                Some(name) => {
+                    // Le data model porte sa propre recherche : on l'execute
+                    // comme une tete de pipeline.
+                    let context = context.ok_or_else(|| anyhow::anyhow!("tstats sans contexte"))?;
+                    let model = context
+                        .models
+                        .get(name)
+                        .ok_or_else(|| anyhow::anyhow!("data model « {name} » inconnu"))?;
+                    let pipeline = crate::spl::parse(&model.search)?;
+                    execute(backend, &pipeline, default_limit)?
+                }
+                None => events,
+            };
+            for pred in &where_terms {
+                events.retain(|e| eval_term(e, pred));
+            }
+            let span = match &span {
+                Some(text) => Some(
+                    TimeSpan::parse(text)
+                        .ok_or_else(|| anyhow::anyhow!("durée « {text} » invalide"))?,
+                ),
+                None => None,
+            };
+            Ok(compute_tstats(&events, &aggs, &by, span))
+        }
     }
+}
+
+/// Transforme une table de correspondance en événements, un par ligne.
+fn table_to_events(table: &KvTable) -> Vec<Event> {
+    table
+        .rows
+        .iter()
+        .map(|row| {
+            let mut fields = BTreeMap::new();
+            for (i, name) in table.columns.iter().enumerate() {
+                if let Some(value) = row.get(i) {
+                    fields.insert(name.clone(), FieldValue::Str(value.clone()));
+                }
+            }
+            Event {
+                time: 0,
+                index: String::new(),
+                host: String::new(),
+                source: String::new(),
+                sourcetype: String::new(),
+                raw: String::new(),
+                fields,
+            }
+        })
+        .collect()
+}
+
+/// Transforme le flux d'événements en table de correspondance.
+fn events_to_table(name: &str, key: Option<&str>, events: Vec<Event>) -> Result<KvTable> {
+    // Collecte des colonnes : l'ordre d'apparition des champs est conserve.
+    let mut columns: Vec<String> = Vec::new();
+    for e in &events {
+        for k in e.fields.keys() {
+            if !columns.contains(k) {
+                columns.push(k.clone());
+            }
+        }
+    }
+    // La cle est toujours presente, meme si aucun evenement ne la porte.
+    if let Some(k) = key {
+        if !columns.contains(&k.to_string()) {
+            columns.insert(0, k.to_string());
+        }
+    }
+    let mut table = KvTable::new(name);
+    for c in &columns {
+        table.add_column(c.clone());
+    }
+    for e in events {
+        let row: Vec<String> = columns
+            .iter()
+            .map(|c| e.field_text(c).unwrap_or_default())
+            .collect();
+        table.add_row(row)?;
+    }
+    Ok(table)
+}
+
+/// Statistiques temporelles : agrégation par champs, avec découpage du
+/// temps en seaux quand une durée est donnée.
+fn compute_tstats(
+    events: &[Event],
+    aggs: &[(String, AggOp, Option<String>)],
+    by: &[String],
+    span: Option<TimeSpan>,
+) -> Vec<Event> {
+    // Le temps est un groupe supplementaire quand un « span » est demande.
+    let mut groups: Vec<(Vec<String>, Vec<Event>)> = Vec::new();
+    for e in events {
+        let mut key: Vec<String> = by
+            .iter()
+            .map(|f| e.field_text(f).unwrap_or_default())
+            .collect();
+        if span.is_some() {
+            key.push(span.unwrap().bucket(e.time).to_string());
+        }
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, v)) => v.push(e.clone()),
+            None => groups.push((key, vec![e.clone()])),
+        }
+    }
+    let mut out = Vec::new();
+    for (key, rows) in groups {
+        let mut fields: BTreeMap<String, FieldValue> = BTreeMap::new();
+        for (i, name) in by.iter().enumerate() {
+            fields.insert(name.clone(), FieldValue::Str(key[i].clone()));
+        }
+        // Le seau de temps est expose dans « _time ».
+        if let Some(s) = span {
+            if let Some(bucket) = key.last().and_then(|v| v.parse::<i64>().ok()) {
+                fields.insert("_time".to_string(), FieldValue::Num(bucket as f64));
+            }
+            let _ = s;
+        }
+        for (alias, op, arg) in aggs {
+            let value = match op {
+                AggOp::Count => FieldValue::Num(rows.len() as f64),
+                AggOp::Sum => {
+                    let f = arg.as_deref().unwrap_or("_raw");
+                    FieldValue::Num(rows.iter().filter_map(|r| r.field_num(f)).sum())
+                }
+                AggOp::Avg => {
+                    let f = arg.as_deref().unwrap_or("_raw");
+                    let vals: Vec<f64> = rows.iter().filter_map(|r| r.field_num(f)).collect();
+                    if vals.is_empty() {
+                        FieldValue::Null
+                    } else {
+                        FieldValue::Num(vals.iter().sum::<f64>() / vals.len() as f64)
+                    }
+                }
+                AggOp::Min => {
+                    let f = arg.as_deref().unwrap_or("_raw");
+                    let vals: Vec<f64> = rows.iter().filter_map(|r| r.field_num(f)).collect();
+                    vals
+                        .iter()
+                        .cloned()
+                        .fold(None::<f64>, |acc, v| Some(acc.map_or(v, |a| a.min(v))))
+                        .map(FieldValue::Num)
+                        .unwrap_or(FieldValue::Null)
+                }
+                AggOp::Max => {
+                    let f = arg.as_deref().unwrap_or("_raw");
+                    let vals: Vec<f64> = rows.iter().filter_map(|r| r.field_num(f)).collect();
+                    vals
+                        .iter()
+                        .cloned()
+                        .fold(None::<f64>, |acc, v| Some(acc.map_or(v, |a| a.max(v))))
+                        .map(FieldValue::Num)
+                        .unwrap_or(FieldValue::Null)
+                }
+                AggOp::Values => {
+                    let f = arg.as_deref().unwrap_or("_raw");
+                    let mut vals: Vec<String> = rows.iter().filter_map(|r| r.field_text(f)).collect();
+                    vals.sort();
+                    vals.dedup();
+                    FieldValue::Str(vals.join(","))
+                }
+                AggOp::Distinct | AggOp::Dc => {
+                    let f = arg.as_deref().unwrap_or("_raw");
+                    let mut vals: Vec<String> = rows.iter().filter_map(|r| r.field_text(f)).collect();
+                    vals.sort();
+                    vals.dedup();
+                    FieldValue::Num(vals.len() as f64)
+                }
+            };
+            fields.insert(alias.clone(), value);
+        }
+        out.push(Event {
+            time: rows.first().map(|r| r.time).unwrap_or(0),
+            index: rows.first().map(|r| r.index.clone()).unwrap_or_default(),
+            host: String::new(),
+            source: String::new(),
+            sourcetype: String::new(),
+            raw: String::new(),
+            fields,
+        });
+    }
+    out
 }
 
 fn compare_values(a: Option<&FieldValue>, b: Option<&FieldValue>) -> Ordering {
@@ -650,7 +907,7 @@ mod tests {
             Box::new(Expr::Field("status".into())),
             Box::new(Expr::Num(200.0)),
         );
-        let out = apply_command(events, Command::Where(expr)).unwrap();
+        let out = apply_command(&EmptyBackend, None, events, Command::Where(expr), 100).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].host, "h2");
     }
@@ -659,11 +916,14 @@ mod tests {
     fn fillnull_comble_les_champs_absents() {
         let events = vec![ev("a", "h1", &[("status", "200")])];
         let out = apply_command(
+            &EmptyBackend,
+            None,
             events,
             Command::FillNull {
                 value: Expr::Num(0.0),
                 fields: vec!["status".to_string(), "code".to_string()],
             },
+            100,
         )
         .unwrap();
         assert_eq!(out[0].field_text("status").as_deref(), Some("200"));
@@ -699,4 +959,163 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].fields.get("count"), Some(&FieldValue::Num(1.0)));
     }
+
+    /// Backend de test qui renvoie des evenements fixes et expose un contexte.
+    struct AvecContexte {
+        context: Arc<SplContext>,
+        events: Vec<Event>,
+    }
+
+    impl Backend for AvecContexte {
+        fn search(&self, _req: &SearchRequest) -> Result<Vec<Event>> {
+            Ok(self.events.clone())
+        }
+
+        fn context(&self) -> Option<Arc<SplContext>> {
+            Some(self.context.clone())
+        }
+    }
+
+    /// Construit un contexte avec une table de correspondance.
+    fn contexte_avec_table() -> Arc<SplContext> {
+        let mut table = KvTable::new("vendeurs");
+        table.add_column("code");
+        table.add_column("nom");
+        table.add_row(vec!["1".to_string(), "Alice".to_string()]).unwrap();
+        table.add_row(vec!["2".to_string(), "Bob".to_string()]).unwrap();
+        let mut store = crate::kvstore::KvStore::new();
+        store.put(table).unwrap();
+        SplContext::new(
+            crate::datamodel::DataModelRegistry::default(),
+            crate::datamodel::TagStore::default(),
+            store,
+        )
+    }
+
+    #[test]
+    fn lookup_enrichit_les_evenements() {
+        let ctx = contexte_avec_table();
+        let backend = AvecContexte {
+            context: ctx.clone(),
+            events: vec![ev("a", "h1", &[("code", "1")])],
+        };
+        let p = crate::spl::parse("search a | lookup vendeurs code AS nom").unwrap();
+        let out = execute(&backend, &p, 100).unwrap();
+        assert_eq!(out[0].field_text("nom").as_deref(), Some("Alice"));
+    }
+
+    #[test]
+    fn lookup_sur_table_inconnue_echoue() {
+        let ctx = contexte_avec_table();
+        let backend = AvecContexte {
+            context: ctx.clone(),
+            events: vec![ev("a", "h1", &[])],
+        };
+        let p = crate::spl::parse("search a | lookup absents code AS nom").unwrap();
+        assert!(execute(&backend, &p, 100).is_err());
+    }
+
+    #[test]
+    fn inputlookup_produit_un_evenement_par_ligne() {
+        let ctx = contexte_avec_table();
+        let backend = AvecContexte {
+            context: ctx.clone(),
+            events: Vec::new(),
+        };
+        let p = crate::spl::parse("search a | inputlookup vendeurs").unwrap();
+        let out = execute(&backend, &p, 100).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].field_text("nom").as_deref(), Some("Alice"));
+    }
+
+    #[test]
+    fn outputlookup_ecrit_une_table() {
+        let ctx = contexte_avec_table();
+        let backend = AvecContexte {
+            context: ctx.clone(),
+            events: vec![ev("a", "h1", &[("code", "1")])],
+        };
+        let p = crate::spl::parse("search a | outputlookup resultats code").unwrap();
+        execute(&backend, &p, 100).unwrap();
+        let table = ctx.table("resultats").unwrap();
+        assert_eq!(table.len(), 1);
+        assert_eq!(table.rows[0][0], "1");
+    }
+
+    #[test]
+    fn tstats_decoupe_le_temps_en_seaux() {
+        let events = vec![
+            Event {
+                time: 0,
+                index: "main".into(),
+                host: "h1".into(),
+                source: "s".into(),
+                sourcetype: "st".into(),
+                raw: "a".into(),
+                fields: BTreeMap::new(),
+            },
+            Event {
+                time: 3_600_000,
+                index: "main".into(),
+                host: "h1".into(),
+                source: "s".into(),
+                sourcetype: "st".into(),
+                raw: "b".into(),
+                fields: BTreeMap::new(),
+            },
+        ];
+        let aggs = vec![("count".to_string(), AggOp::Count, None)];
+        let span = TimeSpan::parse("1h");
+        let out = compute_tstats(&events, &aggs, &[], span);
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().all(|e| e.fields.get("count") == Some(&FieldValue::Num(1.0))));
+    }
+
+    #[test]
+    fn datamodel_et_tags_ajoutent_leurs_champs() {
+        let conf = crate::config::parse_conf("[Web]\nsearch = search a\n\n[Web.fields]\nuri = uri\n");
+        let registry = crate::datamodel::DataModelRegistry::from_conf(&conf);
+        let tags_conf = crate::config::parse_conf("[eventtype]\nweb = uri\n");
+        let tag_store = crate::datamodel::TagStore::from_conf(&tags_conf);
+        let ctx = SplContext::new(
+            registry,
+            tag_store,
+            crate::kvstore::KvStore::new(),
+        );
+        let backend = AvecContexte {
+            context: ctx,
+            events: vec![ev("a", "h1", &[("uri", "/index.html")])],
+        };
+        let p = crate::spl::parse("search a | datamodel Web | tags").unwrap();
+        let out = execute(&backend, &p, 100).unwrap();
+        assert_eq!(out[0].field_text("datamodel").as_deref(), Some("Web"));
+        assert_eq!(out[0].field_text("tags").as_deref(), Some("web"));
+    }
+
+    #[test]
+    fn parse_les_nouvelles_commandes() {
+        let p = crate::spl::parse(
+            "search a | lookup t c AS d | tstats count FROM datamodel=Web WHERE x=1 BY h span=1h",
+        )
+        .unwrap();
+        assert_eq!(p.commands.len(), 3);
+        match &p.commands[1] {
+            Command::Lookup { table, field, output } => {
+                assert_eq!(table, "t");
+                assert_eq!(field, "c");
+                assert_eq!(output, "d");
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        match &p.commands[2] {
+            Command::TStats { from, by, span, where_terms, .. } => {
+                assert_eq!(from.as_deref(), Some("Web"));
+                assert_eq!(by, &["h".to_string()]);
+                assert_eq!(span.as_deref(), Some("1h"));
+                assert_eq!(where_terms.len(), 1);
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+    }
 }
+

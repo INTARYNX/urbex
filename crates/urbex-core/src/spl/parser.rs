@@ -195,8 +195,155 @@ impl Parser {
                 }
                 Ok(Command::FillNull { value, fields })
             }
+            "lookup" => {
+                self.idx += 1;
+                let table = self
+                    .field_name()
+                    .ok_or_else(|| ParseError { message: "table attendue".into(), pos: self.pos() })?;
+                let field = self
+                    .field_name()
+                    .ok_or_else(|| ParseError { message: "champ attendu".into(), pos: self.pos() })?;
+                // « AS sortie » est facultatif : sans lui, la sortie porte
+                // le nom du champ de la table.
+                self.eat_ident("as");
+                let output = self
+                    .field_name()
+                    .ok_or_else(|| ParseError { message: "champ de sortie attendu".into(), pos: self.pos() })?;
+                Ok(Command::Lookup { table, field, output })
+            }
+            "inputlookup" => {
+                self.idx += 1;
+                let table = self
+                    .field_name()
+                    .ok_or_else(|| ParseError { message: "table attendue".into(), pos: self.pos() })?;
+                Ok(Command::InputLookup { table })
+            }
+            "outputlookup" => {
+                self.idx += 1;
+                let table = self
+                    .field_name()
+                    .ok_or_else(|| ParseError { message: "table attendue".into(), pos: self.pos() })?;
+                // Un second mot peut designer le champ cle.
+                let key = self.field_name();
+                Ok(Command::OutputLookup { table, key })
+            }
+            "tstats" => {
+                self.idx += 1;
+                self.parse_tstats()
+            }
+            "datamodel" => {
+                self.idx += 1;
+                let name = self
+                    .field_name()
+                    .ok_or_else(|| ParseError { message: "data model attendu".into(), pos: self.pos() })?;
+                Ok(Command::DataModel { name })
+            }
+            "tags" => {
+                self.idx += 1;
+                Ok(Command::Tags)
+            }
             _ => self.err(&format!("commande inconnue « {name} »")),
         }
+    }
+
+    /// Analyse `tstats <aggs> FROM datamodel=X [WHERE ...] BY ... [span=1h]`.
+    fn parse_tstats(&mut self) -> Result<Command, ParseError> {
+        let mut aggs = Vec::new();
+        loop {
+            let fname = match self.field_name() {
+                Some(f) => f.to_ascii_lowercase(),
+                None => break,
+            };
+            let (op, field) = match fname.as_str() {
+                "count" => (AggOp::Count, None),
+                "sum" | "avg" | "min" | "max" | "values" | "distinct" | "dc" => {
+                    let arg = match self.next() {
+                        Tok::Ident(s) => s,
+                        Tok::Str(s) => s,
+                        other => {
+                            return Err(ParseError {
+                                message: format!("champ attendu, trouvé {other:?}"),
+                                pos: self.pos(),
+                            })
+                        }
+                    };
+                    let op = match fname.as_str() {
+                        "sum" => AggOp::Sum,
+                        "avg" => AggOp::Avg,
+                        "min" => AggOp::Min,
+                        "max" => AggOp::Max,
+                        "values" => AggOp::Values,
+                        "distinct" => AggOp::Distinct,
+                        _ => AggOp::Dc,
+                    };
+                    (op, Some(arg))
+                }
+                _ => return self.err(&format!("agrégation inconnue « {fname} »")),
+            };
+            let mut alias = fname.clone();
+            if self.eat_ident("as") {
+                alias = self
+                    .field_name()
+                    .ok_or_else(|| ParseError { message: "alias attendu".into(), pos: self.pos() })?;
+            }
+            aggs.push((alias, op, field));
+            if matches!(self.peek(), Tok::Comma) {
+                self.idx += 1;
+                continue;
+            }
+            break;
+        }
+        if aggs.is_empty() {
+            return self.err("tstats sans agrégation");
+        }
+
+        // FROM datamodel=Nom
+        let mut from = None;
+        if self.eat_ident("from") {
+            if self.eat_ident("datamodel") {
+                if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                    return self.err("« = » attendu après datamodel");
+                }
+                self.idx += 1;
+                from = Some(self.parse_string()?);
+            } else {
+                return self.err("seul « FROM datamodel=... » est supported");
+            }
+        }
+
+        // WHERE ...
+        let mut where_terms = Vec::new();
+        if self.eat_ident("where") {
+            where_terms = self.parse_search_terms()?;
+        }
+
+        // BY ...
+        let mut by = Vec::new();
+        if self.eat_ident("by") {
+            loop {
+                match self.field_name() {
+                    Some(f) => by.push(f),
+                    None => break,
+                }
+                if matches!(self.peek(), Tok::Comma) {
+                    self.idx += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        // span=1h
+        let mut span = None;
+        if self.eat_ident("span") {
+            if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                return self.err("« = » attendu après span");
+            }
+            self.idx += 1;
+            span = Some(self.parse_string()?);
+        }
+
+        Ok(Command::TStats { aggs, from, where_terms, by, span })
     }
 
     fn parse_usize(&mut self) -> Result<usize, ParseError> {
@@ -406,6 +553,18 @@ impl Parser {
                 if low == "and" {
                     self.idx += 1;
                     continue;
+                }
+                // Un mot-clé qui introduit la suite de la commande arrete
+                // la liste des termes, sauf s'il est suivi d'un operateur
+                // (le champ pourrait s'appeler « by »).
+                if matches!(
+                    low.as_str(),
+                    "by" | "span" | "from" | "where" | "as"
+                ) && !matches!(
+                    self.toks.get(self.idx + 1).map(|t| &t.tok),
+                    Some(Tok::Op(_))
+                ) {
+                    break;
                 }
             }
             let (field, op, value) = self.parse_term()?;
