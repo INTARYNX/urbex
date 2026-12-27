@@ -119,38 +119,47 @@ async fn main() -> Result<()> {
         .iter()
         .map(|c| (c.name.clone(), c.clone()))
         .collect();
-    // Contexte SPL : tables de correspondance, data models et tags.
-    let kvstore = match urbex_core::kvstore::KvStore::open(cli.data.join("kvstore")) {
-        Ok(store) => store,
-        Err(e) => {
-            tracing::warn!("magasin de correspondances indisponible : {e:#}");
-            urbex_core::kvstore::KvStore::new()
+    // Le magasin d'index et les tables de correspondance ne sont ouverts que
+    // par les commandes qui en ont besoin : « hash-password » ou « spl » ne
+    // doivent ni creer de repertoire de donnees ni prendre le verrou des
+    // index.
+    let data_dir = cli.data.clone();
+    let ouvrir_magasin = || -> Result<(Arc<IndexStore>, Arc<urbex_core::context::SplContext>)> {
+        // Contexte SPL : tables de correspondance, data models et tags.
+        let kvstore = match urbex_core::kvstore::KvStore::open(data_dir.join("kvstore")) {
+            Ok(store) => store,
+            Err(e) => {
+                tracing::warn!("magasin de correspondances indisponible : {e:#}");
+                urbex_core::kvstore::KvStore::new()
+            }
+        };
+        let spl_context = urbex_core::context::SplContext::new(
+            settings.data_models.clone(),
+            settings.tags.clone(),
+            kvstore,
+        );
+        // Duree de validite des resumes tstats.
+        spl_context
+            .summaries
+            .set_ttl(std::time::Duration::from_secs(settings.summary_ttl_secs));
+        let mut store = IndexStore::open_clustered(
+            &data_dir,
+            BucketConfig::default(),
+            per_index.clone(),
+            Some(settings.cluster.clone()),
+        )?;
+        store.set_context(spl_context.clone());
+        let store = Arc::new(store);
+        // Les index declares doivent exister, meme vides.
+        for cfg in &settings.indexes {
+            store.ensure_index(&cfg.name)?;
         }
+        Ok((store, spl_context))
     };
-    let spl_context = urbex_core::context::SplContext::new(
-        settings.data_models.clone(),
-        settings.tags.clone(),
-        kvstore,
-    );
-    // Duree de validite des resumes tstats.
-    spl_context
-        .summaries
-        .set_ttl(std::time::Duration::from_secs(settings.summary_ttl_secs));
-    let mut store = IndexStore::open_clustered(
-        &cli.data,
-        BucketConfig::default(),
-        per_index,
-        Some(settings.cluster.clone()),
-    )?;
-    store.set_context(spl_context.clone());
-    let store = Arc::new(store);
-    // Les index declares doivent exister, meme vides.
-    for cfg in &settings.indexes {
-        store.ensure_index(&cfg.name)?;
-    }
 
     match cli.command {
         Command::Serve { bind } => {
+            let (store, spl_context) = ouvrir_magasin()?;
             let bind = bind.unwrap_or_else(|| settings.bind.clone());
             let pipeline = Arc::new(IngestPipeline::start(
                 store.clone() as Arc<dyn EventSink>,
@@ -211,6 +220,7 @@ async fn main() -> Result<()> {
             sourcetype,
             host,
         } => {
+            let (store, _) = ouvrir_magasin()?;
             let pipeline = IngestPipeline::start(
                 store.clone() as Arc<dyn EventSink>,
                 ingest_config(&settings),
@@ -243,6 +253,7 @@ async fn main() -> Result<()> {
             println!("index {index} : {} bucket(s)", buckets.len());
         }
         Command::Query { query, max, output } => {
+            let (store, _) = ouvrir_magasin()?;
             let pipeline = urbex_core::spl::parse(&query)?;
             let events = urbex_core::spl::execute(store.as_ref(), &pipeline, max)?;
             if output == "csv" {
@@ -279,6 +290,7 @@ async fn main() -> Result<()> {
         }
         Command::List { what } => match what.as_str() {
             "indexes" => {
+                let (store, _) = ouvrir_magasin()?;
                 for name in store.index_names() {
                     let buckets = store.bucket_summary(&name);
                     let documents: u64 = buckets.iter().map(|(_, _, _, _, d)| *d).sum();
@@ -307,6 +319,7 @@ async fn main() -> Result<()> {
             }
         },
         Command::Roll { index } => {
+            let (store, _) = ouvrir_magasin()?;
             store.roll(&index)?;
             store.commit()?;
             println!("bucket hot de l'index {index} roule");
