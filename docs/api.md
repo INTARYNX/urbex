@@ -174,6 +174,8 @@ Les droits effectifs d'un compte sont l'union des capacités de ses rôles. Voir
 | POST | `/services/search/jobs/{sid}/control` | `list_jobs` | Annule (`cancel`) ou supprime (`delete`) un job |
 | GET | `/services/search/jobs/{sid}/results` | `search` | Résultats, en JSON ou en CSV |
 | GET | `/services/search/jobs/{sid}/events` | `search` | Événements paginés (`_time`, `_raw`, `host`) |
+| GET | `/services/search/jobs/export` | `search` | Export direct des résultats, sans job |
+| POST | `/services/search/jobs/export` | `search` | Export direct des résultats, corps JSON |
 | POST | `/services/collector/event` | jeton HEC | Collecte HEC, un événement JSON |
 | POST | `/services/collector/batch` | jeton HEC | Collecte HEC, un lot d'événements JSON |
 | POST | `/services/collector/raw` | jeton HEC | Collecte HEC, du texte brut (une ligne = un événement) |
@@ -239,7 +241,31 @@ apparaît `2.0`, et non `2`.
 `GET /services/search/jobs/{sid}/events?offset=0&count=30` renvoie la forme
 allégée `{"results": [{"_time":…, "_raw":…, "host":…}]}`.
 
-### 4.3 Contrôler un job
+### 4.3 Exporter sans job
+
+`GET /services/search/jobs/export?search=<requête>` — ou la même route en
+`POST` avec le corps JSON `{"search": …, "output_mode": …}` — exécute la
+recherche et renvoie les résultats **directement**, sans créer de job.
+
+```bash
+curl -s -G -H "Authorization: Urbex $SESSION" \
+  --data-urlencode 'search=search index=main | stats count by host' \
+  http://127.0.0.1:8089/services/search/jobs/export
+```
+
+→ le même CSV que `/services/search/jobs/{sid}/results?output_mode=csv` :
+l'export rend du **CSV par défaut**, `output_mode=xml` et
+`output_mode=json` restant disponibles.
+
+Les paramètres `earliest`, `latest` et `max_count` sont acceptés comme
+sur la soumission d'un job. Une recherche absente ou invalide répond
+`400 {"messages": [ … ]}` ; sans session, la réponse est `401`.
+
+**Divergence assumée :** Splunk fait couler la réponse au fur et à mesure
+que la recherche avance. Urbex termine la recherche avant d'envoyer quoi
+que ce soit : le contenu arrive en un bloc, jamais par morceaux.
+
+### 4.4 Contrôler un job
 
 `POST /services/search/jobs/{sid}/control`, corps JSON :
 
@@ -255,7 +281,7 @@ allégée `{"results": [{"_time":…, "_raw":…, "host":…}]}`.
 Une action inconnue est refusée en `400`. Le job doit exister et être encore
 en cours pour être annulé ; sinon la réponse est `404`.
 
-### 4.4 Les métriques Prometheus
+### 4.5 Les métriques Prometheus
 
 `GET /metrics` renvoie les compteurs du serveur au format Prometheus :
 
@@ -272,7 +298,7 @@ urbex_index_documents{index="main"} 4
 La route exige la capacité `list_server_info`, comme
 `/services/server/metrics`.
 
-### 4.5 Exemple complet
+### 4.6 Exemple complet
 
 ```bash
 # 1. connexion

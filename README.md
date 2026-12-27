@@ -139,6 +139,7 @@ Le detail, avec les limites connues, est dans [docs/spl.md](docs/spl.md).
 | `GET /services/search/jobs/{sid}` | etat d'un job |
 | `GET /services/search/jobs/{sid}/results` | resultats (json ou csv) |
 | `GET /services/search/jobs/{sid}/events` | evenements pagines |
+| `GET /services/search/jobs/export` | export direct des resultats, sans job |
 | `POST /services/collector/event` | HEC JSON |
 | `POST /services/collector/batch` | HEC lot |
 | `POST /services/collector/raw` | HEC brut |

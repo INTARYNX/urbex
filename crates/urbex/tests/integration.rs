@@ -478,6 +478,64 @@ fn les_jobs_se_controlent_et_les_metriques_sont_exposees() {
 }
 
 #[test]
+fn l_export_renvoie_les_resultats_sans_job() {
+    let rep = rep_test("export");
+    ecrire_conf(&rep);
+    let serveur = Serveur::demarrer(&rep);
+
+    collecter(&serveur, 3);
+    let cle = serveur.connecter("admin", "test");
+    let entete = format!("Urbex {cle}");
+
+    // L'export renvoie du CSV par defaut, comme chez Splunk.
+    let (code, corps) = serveur.requete(
+        "GET",
+        "/services/search/jobs/export?search=search%20index%3Dmain",
+        &[("Authorization", entete.as_str())],
+        None,
+    );
+    assert_eq!(code, 200, "export refuse : {corps}");
+    assert!(corps.starts_with("_time,"), "en-tete CSV absent : {corps}");
+    assert_eq!(
+        corps.lines().count(),
+        4,
+        "trois evenements attendus : {corps}"
+    );
+
+    // Le format JSON est demandable.
+    let (code, corps) = serveur.requete(
+        "POST",
+        "/services/search/jobs/export",
+        &[
+            ("Authorization", entete.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        Some(r#"{"search":"search index=main","output_mode":"json"}"#),
+    );
+    assert_eq!(code, 200, "export refuse : {corps}");
+    let reponse: Value = serde_json::from_str(&corps).unwrap();
+    assert_eq!(reponse["results"].as_array().unwrap().len(), 3);
+
+    // Sans session, l'export est refuse.
+    let (code, _) = serveur.requete(
+        "GET",
+        "/services/search/jobs/export?search=search%20index%3Dmain",
+        &[],
+        None,
+    );
+    assert_eq!(code, 401, "un export sans session doit etre refuse");
+
+    // Sans requete, l'export est refuse.
+    let (code, _) = serveur.requete(
+        "GET",
+        "/services/search/jobs/export",
+        &[("Authorization", entete.as_str())],
+        None,
+    );
+    assert_eq!(code, 400, "un export sans requete doit etre refuse");
+}
+
+#[test]
 fn le_cli_verifie_une_requete_et_liste_les_index() {
     let rep = rep_test("cli");
     ecrire_conf(&rep);

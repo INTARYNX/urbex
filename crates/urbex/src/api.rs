@@ -146,6 +146,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/services/data/indexes/{name}/fields", get(index_fields))
         .route("/services/data/indexes/{name}/buckets", get(index_buckets))
         .route("/services/search/jobs", get(list_jobs).post(submit_job))
+        .route(
+            "/services/search/jobs/export",
+            get(export_search_get).post(export_search_post),
+        )
         .route("/services/search/jobs/{sid}", get(job_status))
         .route("/services/search/jobs/{sid}/control", post(job_control))
         .route("/services/search/jobs/{sid}/results", get(job_results))
@@ -897,16 +901,23 @@ async fn job_results(
     let count = params.count.unwrap_or(30);
     let slice: Vec<&Event> = job.events.iter().skip(offset).take(count).collect();
 
-    match params.output_mode.as_deref() {
+    render_events(&slice, params.output_mode.as_deref())
+}
+
+/// Rend un jeu de resultats dans le format demande.
+///
+/// Le rendu est partage par les resultats de job et par l'export direct.
+fn render_events(events: &[&Event], output_mode: Option<&str>) -> Response {
+    match output_mode {
         Some("csv") => {
             // Le meme rendu que le CLI : en-tete puis une ligne par
             // resultat, avec tous les champs.
-            let out = crate::csv::evenements_csv(&slice);
+            let out = crate::csv::evenements_csv(events);
             ([(axum::http::header::CONTENT_TYPE, "text/csv")], out).into_response()
         }
         Some("xml") => {
             let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<results>\n");
-            for e in &slice {
+            for e in events {
                 out.push_str("  <event>\n");
                 out.push_str(&format!("    <_time>{}</_time>\n", e.time));
                 out.push_str(&format!("    <host>{}</host>\n", xml_echappe(&e.host)));
@@ -933,7 +944,7 @@ async fn job_results(
             ([(axum::http::header::CONTENT_TYPE, "text/xml")], out).into_response()
         }
         _ => {
-            let rows: Vec<Value> = slice
+            let rows: Vec<Value> = events
                 .iter()
                 .map(|e| {
                     let mut fields = serde_json::Map::new();
@@ -958,6 +969,88 @@ async fn job_results(
             Json(json!({ "results": rows })).into_response()
         }
     }
+}
+
+/// Parametres d'une requete d'export.
+#[derive(Debug, Default, Deserialize)]
+struct ExportParams {
+    /// Requete SPL a executer.
+    #[serde(default)]
+    search: String,
+    #[serde(default)]
+    earliest: Option<String>,
+    #[serde(default)]
+    latest: Option<String>,
+    #[serde(default)]
+    max_count: Option<usize>,
+    /// Format de sortie : `csv` (defaut), `xml` ou `json`.
+    #[serde(default)]
+    output_mode: Option<String>,
+}
+
+/// Export d'une recherche : les resultats sont renvoyes directement.
+///
+/// Splunk fait couler la reponse au fur et a mesure que la recherche
+/// avance ; ici la recherche est terminee avant que la reponse ne parte,
+/// le contenu est donc complet d'un bloc.
+async fn export_search(state: Arc<AppState>, params: ExportParams, headers: HeaderMap) -> Response {
+    let identity = match require(&state, &headers, "search") {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    if params.search.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "messages": ["missing search parameter"] })),
+        )
+            .into_response();
+    }
+    let max_count = params.max_count.unwrap_or(10_000);
+    state.audit(
+        AuditEvent::new(&identity.username, "search", "export").with_detail(params.search.clone()),
+    );
+    match run_search(
+        &state.store,
+        state.cluster.as_ref(),
+        &params.search,
+        params.earliest,
+        params.latest,
+        max_count,
+    )
+    .await
+    {
+        Ok(events) => {
+            let refs: Vec<&Event> = events.iter().collect();
+            // L'export renvoie du CSV par defaut, comme chez Splunk.
+            let mode = params.output_mode.as_deref().unwrap_or("csv");
+            render_events(&refs, Some(mode))
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "messages": [e.to_string()] })),
+        )
+            .into_response(),
+    }
+}
+
+/// Export par `GET`, comme le fait la ligne de commande Splunk.
+async fn export_search_get(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<ExportParams>,
+    headers: HeaderMap,
+) -> Response {
+    export_search(state, params, headers).await
+}
+
+/// Export par `POST`, avec le corps de la requete en JSON.
+///
+/// Le corps JSON est le dernier extracteur : il consomme la requete.
+async fn export_search_post(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(params): Json<ExportParams>,
+) -> Response {
+    export_search(state, params, headers).await
 }
 
 /// Echappe les caracteres reserves du XML.
