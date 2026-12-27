@@ -2084,6 +2084,68 @@ fn eval_call(e: &Event, name: &str, args: &[Expr]) -> Option<FieldValue> {
                 None => Some(FieldValue::Null),
             }
         }
+        "nullif" => {
+            // Comme chez Splunk : la valeur si les deux operandes
+            // different, la valeur nulle sinon.
+            let a1 = args.get(1).and_then(|a| eval_expr(e, a));
+            Some(match (a0, a1) {
+                (Some(x), Some(y)) if x == y => FieldValue::Null,
+                (Some(x), _) => x,
+                (None, _) => FieldValue::Null,
+            })
+        }
+        "exact" => {
+            // La valeur telle quelle, sans conversion de type.
+            a0
+        }
+        "tointeger" => Some(match a0.as_ref().and_then(|v| v.as_f64()) {
+            Some(n) => FieldValue::Num(n.trunc()),
+            None => FieldValue::Null,
+        }),
+        "pi" => Some(FieldValue::Num(std::f64::consts::PI)),
+        "strptime" => {
+            // « strptime(<format>, <texte>) » : l'instant en millisecondes.
+            let format = args
+                .first()
+                .and_then(|a| eval_expr(e, a))
+                .map(|v| v.to_text())
+                .unwrap_or_default();
+            let texte = args
+                .get(1)
+                .and_then(|a| eval_expr(e, a))
+                .map(|v| v.to_text())
+                .unwrap_or_default();
+            let millis = chrono::NaiveDateTime::parse_from_str(&texte, &format)
+                .ok()
+                .map(|dt| dt.and_utc().timestamp_millis())
+                .or_else(|| {
+                    // Un format sans heure : le jour commence a minuit.
+                    chrono::NaiveDate::parse_from_str(&texte, &format)
+                        .ok()
+                        .and_then(|d| d.and_hms_opt(0, 0, 0))
+                        .map(|dt| dt.and_utc().timestamp_millis())
+                });
+            Some(match millis {
+                Some(v) => FieldValue::Num(v as f64),
+                None => FieldValue::Null,
+            })
+        }
+        "relative_time" => {
+            // « relative_time(<instant>, <decalage>) » : l'instant decale.
+            let base = match a0.as_ref().and_then(|v| v.as_f64()) {
+                Some(n) => n as i64,
+                None => crate::time::now_millis(),
+            };
+            let decalage = args
+                .get(1)
+                .and_then(|a| eval_expr(e, a))
+                .map(|v| v.to_text())
+                .unwrap_or_default();
+            Some(match crate::time::parse_borne_temporelle(&decalage, base) {
+                Some(v) => FieldValue::Num(v as f64),
+                None => FieldValue::Null,
+            })
+        }
         "sha256" => {
             use sha2::{Digest, Sha256};
             let texte = a0.map(|v| v.to_text()).unwrap_or_default();
@@ -2936,6 +2998,63 @@ mod tests {
         let out = execute(&UnEvenement, &p, 100).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].time, 1_699_999_200_000);
+    }
+
+    #[test]
+    fn les_fonctions_de_nombre_et_de_date_repondent() {
+        let e = ev("x", "h", &[("duree", "12.5")]);
+
+        // nullif : la valeur si les operandes different, la valeur nulle
+        // sinon.
+        let expr = Expr::Call(
+            "nullif".into(),
+            vec![Expr::Str("a".into()), Expr::Str("b".into())],
+        );
+        assert_eq!(eval_expr(&e, &expr), Some(FieldValue::Str("a".into())));
+        let expr = Expr::Call(
+            "nullif".into(),
+            vec![Expr::Str("a".into()), Expr::Str("a".into())],
+        );
+        assert_eq!(eval_expr(&e, &expr), Some(FieldValue::Null));
+
+        // exact : la valeur telle quelle, sans conversion.
+        let expr = Expr::Call("exact".into(), vec![Expr::Field("duree".into())]);
+        assert_eq!(eval_expr(&e, &expr), Some(FieldValue::Str("12.5".into())));
+
+        // tointeger : la partie entiere.
+        let expr = Expr::Call("tointeger".into(), vec![Expr::Field("duree".into())]);
+        assert_eq!(eval_expr(&e, &expr), Some(FieldValue::Num(12.0)));
+
+        // pi.
+        let expr = Expr::Call("pi".into(), vec![]);
+        assert_eq!(
+            eval_expr(&e, &expr),
+            Some(FieldValue::Num(std::f64::consts::PI))
+        );
+
+        // strptime : l'instant en millisecondes.
+        let expr = Expr::Call(
+            "strptime".into(),
+            vec![
+                Expr::Str("%Y-%m-%d %H:%M:%S".into()),
+                Expr::Str("2020-03-04 05:06:07".into()),
+            ],
+        );
+        let attendu = chrono::DateTime::parse_from_rfc3339("2020-03-04T05:06:07Z")
+            .unwrap()
+            .timestamp_millis() as f64;
+        assert_eq!(eval_expr(&e, &expr), Some(FieldValue::Num(attendu)));
+
+        // relative_time : un instant decale d'une heure.
+        let base = 1_700_000_000_000i64;
+        let expr = Expr::Call(
+            "relative_time".into(),
+            vec![Expr::Num(base as f64), Expr::Str("-1h".into())],
+        );
+        assert_eq!(
+            eval_expr(&e, &expr),
+            Some(FieldValue::Num((base - 3_600_000) as f64))
+        );
     }
 
     /// Backend de test qui honore les metadonnees poussees a l index.

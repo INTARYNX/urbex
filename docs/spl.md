@@ -216,14 +216,20 @@ provoquent pas d'erreur : le champ vaut `null`.
 | `case(c1, v1, c2, v2, …[, défaut])` | Première condition vraie | `case(s>100, "haut", "bas")` |
 | `isnum(x)`, `isint(x)`, `isstr(x)` | Test du type de la valeur | |
 | `strftime(temps, "format")` | Date formatée (spécificateurs de `strftime`) | `strftime(_time, "%Y-%m-%d")` |
+| `strptime("format", texte)` | Texte de date en instant (ms) | `strptime("%Y-%m-%d", "2020-03-04")` |
+| `relative_time(instant, "decalage")` | Instant décalé | `relative_time(now(), "-1h")` |
+| `nullif(a, b)` | `a` si `a` ≠ `b`, sinon nul | |
+| `exact(x)` | La valeur sans conversion de type | |
+| `tointeger(x)` | Partie entière | `tointeger(12.5)` → `12` |
+| `pi()` | Le nombre π | |
 | `sha256(x)` | Empreinte SHA-256 en hexadécimal | |
 | `printf("format", …)` | Mise en forme (`%s`, `%d`, `%f`, `%%`) | `printf("%s=%d", uri, status)` |
 | `now()` | Horodatage courant en ms | |
 | `true()`, `false()` | Valeurs booléennes | |
 
 **Fonctions absentes**, souvent utilisées ailleurs : `md5`, `sha1`,
-`relative_time`, `strptime`, `random`. Une fonction inconnue ne provoque pas
-d'erreur : l'expression vaut `null`.
+`random`, `uuid`, `mvcount`, `mvindex`. Une fonction inconnue ne provoque
+pas d'erreur : l'expression vaut `null`.
 
 Exemple : `urbex query 'search index=main | eval etat = if(status >= 400, "erreur", "ok") | fields etat, status'`.
 

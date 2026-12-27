@@ -116,7 +116,8 @@ Fonctions d'eval : `len`, `lower`, `upper`, `trim`, `substr`,
 `coalesce`, `if`, `case`, `isnull`, `isnotnull`, `abs`, `round`,
 `floor`, `ceil`, `sqrt`, `pow`, `like`, `tonumber`, `tostring`,
 `contains`, `startswith`, `endswith`, `match`, `replace`, `split`,
-`strftime`, `sha256`, `printf`, `now`.
+`strftime`, `strptime`, `relative_time`, `sha256`, `printf`, `now`,
+`nullif`, `exact`, `tointeger`, `pi`.
 
 Le detail, avec les limites connues, est dans [docs/spl.md](docs/spl.md).
 
