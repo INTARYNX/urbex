@@ -96,10 +96,11 @@ async fn main() -> Result<()> {
         .iter()
         .map(|c| (c.name.clone(), c.clone()))
         .collect();
-    let store = Arc::new(IndexStore::open_with(
+    let store = Arc::new(IndexStore::open_clustered(
         &cli.data,
         BucketConfig::default(),
         per_index,
+        Some(settings.cluster.clone()),
     )?);
     // Les index declares doivent exister, meme vides.
     for cfg in &settings.indexes {
@@ -114,7 +115,12 @@ async fn main() -> Result<()> {
                 ingest_config(&settings),
             ));
             let jobs = jobs::JobManager::new();
-            let state = api::AppState::new(store.clone(), pipeline, jobs);
+            let state = api::AppState::new(
+                store.clone(),
+                pipeline,
+                jobs,
+                Some(settings.cluster.clone()),
+            );
             let bg = state.clone();
             tokio::spawn(async move { api::maintenance(bg).await });
             let listener = tokio::net::TcpListener::bind(&bind).await?;

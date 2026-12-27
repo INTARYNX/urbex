@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use urbex_core::cluster::ClusterConfig;
 use urbex_core::event::{Event, FieldValue};
 use urbex_core::index::IndexStore;
 use urbex_core::ingest::{EventMeta, IngestPipeline, RawLine};
@@ -27,6 +28,8 @@ pub struct AppState {
     pub sessions: Arc<Mutex<HashMap<String, String>>>,
     pub started: i64,
     pub hec_counter: AtomicU64,
+    /// Configuration du cluster, si le noeud en fait partie.
+    pub cluster: Option<ClusterConfig>,
 }
 
 impl AppState {
@@ -34,6 +37,7 @@ impl AppState {
         store: Arc<IndexStore>,
         pipeline: Arc<IngestPipeline>,
         jobs: Arc<JobManager>,
+        cluster: Option<ClusterConfig>,
     ) -> Arc<AppState> {
         Arc::new(AppState {
             store,
@@ -42,6 +46,7 @@ impl AppState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             started: chrono::Utc::now().timestamp_millis(),
             hec_counter: AtomicU64::new(0),
+            cluster,
         })
     }
 }
@@ -65,6 +70,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/services/collector/raw", post(hec_raw))
         .route("/services/collector/health", get(hec_health))
         .route("/services/collector/ack", post(hec_ack))
+        .route("/services/cluster/replicate/{index}/{bucket}", post(cluster_replicate))
+        .route("/services/cluster/search", post(cluster_search))
+        .route("/services/cluster/peers", get(cluster_peers))
         .with_state(state)
 }
 
@@ -281,7 +289,15 @@ async fn submit_job(
     let max_count = form.max_count.unwrap_or(10_000);
 
     tokio::spawn(async move {
-        let outcome = run_search(&store, &search, earliest, latest, max_count).await;
+        let outcome = run_search(
+            &store,
+            state.cluster.as_ref(),
+            &search,
+            earliest,
+            latest,
+            max_count,
+        )
+        .await;
         match outcome {
             Ok(events) => jobs.finish(&sid, events, None),
             Err(e) => jobs.finish(&sid, Vec::new(), Some(e.to_string())),
@@ -294,6 +310,7 @@ async fn submit_job(
 /// Execute une recherche SPL : parsing, puis execution sur l'index.
 async fn run_search(
     store: &IndexStore,
+    cluster: Option<&ClusterConfig>,
     query: &str,
     earliest: Option<String>,
     latest: Option<String>,
@@ -310,8 +327,71 @@ async fn run_search(
     if let Some(ts) = latest.as_deref().and_then(urbex_core::time::parse_timestamp) {
         req.latest = Some(ts);
     }
-    let events = urbex_core::spl::execute(store, &pipeline, max_count)?;
+    let mut events = urbex_core::spl::execute(store, &pipeline, max_count)?;
+
+    // Recherche distribuee : le master interroge aussi ses pairs, selon le
+    // facteur de recherche (SF). Les copies sont identiques, on deduplique.
+    if let Some(cluster) = cluster {
+        if cluster.is_master() && cluster.search_factor > 1 {
+            let body = json!({ "search": query, "max_count": max_count }).to_string();
+            let wanted = cluster.search_factor.saturating_sub(1) as usize;
+            for peer in cluster.peers.iter().take(wanted) {
+                match urbex_core::cluster::search_peer(peer, &body, None) {
+                    Ok(text) => {
+                        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) {
+                            if let Some(Value::Array(rows)) = map.get("results") {
+                                for row in rows {
+                                    if let Some(event) = event_from_json(row) {
+                                        events.push(event);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => tracing::warn!("recherche sur le pair {peer} impossible : {e:#}"),
+                }
+            }
+            events.sort_by(|a, b| b.time.cmp(&a.time));
+            events.dedup_by(|a, b| a.time == b.time && a.raw == b.raw);
+        }
+    }
     Ok(events)
+}
+
+/// Reconstruit un evenement a partir de sa forme JSON.
+fn event_from_json(value: &Value) -> Option<Event> {
+    let obj = value.as_object()?;
+    let mut fields = std::collections::BTreeMap::new();
+    for (key, val) in obj {
+        if matches!(
+            key.as_str(),
+            "_time" | "host" | "source" | "sourcetype" | "index" | "_raw"
+        ) {
+            continue;
+        }
+        let fv = match val {
+            Value::String(s) => FieldValue::Str(s.clone()),
+            Value::Number(n) => FieldValue::Num(n.as_f64().unwrap_or(0.0)),
+            Value::Bool(b) => FieldValue::Bool(*b),
+            _ => FieldValue::Null,
+        };
+        fields.insert(key.clone(), fv);
+    }
+    let text = |name: &str| {
+        obj.get(name)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    Some(Event {
+        time: obj.get("_time").and_then(|v| v.as_i64()).unwrap_or(0),
+        index: text("index"),
+        host: text("host"),
+        source: text("source"),
+        sourcetype: text("sourcetype"),
+        raw: text("_raw"),
+        fields,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -535,6 +615,82 @@ async fn hec_ack(Json(body): Json<Value>) -> Response {
         .map(|a| a.len())
         .unwrap_or(0);
     Json(json!({ "acks": { "status": "done", "count": acks } })).into_response()
+}
+
+/// Reception d'un bucket replique par un master.
+async fn cluster_replicate(
+    State(state): State<Arc<AppState>>,
+    AxPath((index, bucket)): AxPath<(String, String)>,
+    body: axum::body::Bytes,
+) -> Response {
+    match state.store.receive_bucket(&index, &bucket, &body) {
+        Ok(dir) => Json(json!({
+            "text": "Success",
+            "code": 0,
+            "bucket": bucket,
+            "path": dir.display().to_string(),
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "text": format!("{e:#}"), "code": 1 })),
+        )
+            .into_response(),
+    }
+}
+
+/// Recherche executee par un pair pour le compte du master.
+async fn cluster_search(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ClusterSearch>,
+) -> Response {
+    let pipeline = match urbex_core::spl::parse(&body.search) {
+        Ok(p) => p,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "text": e.to_string(), "code": 1 })),
+            )
+                .into_response()
+        }
+    };
+    match urbex_core::spl::execute(
+        state.store.as_ref(),
+        &pipeline,
+        body.max_count.unwrap_or(10_000),
+    ) {
+        Ok(events) => Json(json!({ "results": events })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "text": e.to_string(), "code": 1 })),
+        )
+            .into_response(),
+    }
+}
+
+/// Pairs connus du cluster.
+async fn cluster_peers(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !authorized(&state, &headers) {
+        return unauthorized();
+    }
+    let cluster = state.cluster.clone().unwrap_or_default();
+    Json(json!({
+        "mode": cluster.mode,
+        "site": cluster.site,
+        "replication_factor": cluster.replication_factor,
+        "search_factor": cluster.search_factor,
+        "peers": cluster.peers,
+    }))
+    .into_response()
+}
+
+/// Requete de recherche interne (pair vers master).
+#[derive(Debug, Deserialize)]
+struct ClusterSearch {
+    #[serde(default)]
+    search: String,
+    #[serde(default)]
+    max_count: Option<usize>,
 }
 
 /// Taches de maintenance : roulement des buckets et rotation des retention.
