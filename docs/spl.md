@@ -646,6 +646,15 @@ fait pas**.
 - **Une commande inconnue est une erreur**, mais un **champ** inconnu n'en est
   pas une : il vaut `null` et les filtres correspondants ne sélectionnent
   rien.
+- **Un `search` en milieu de pipeline ne change pas d'index** : il filtre
+  les événements déjà produits. Le choix de l'index ne se fait qu'en tête
+  de recherche.
+- **`map` rejoue la recherche de tête**, pas les commandes qui précèdent :
+  il doit suivre directement la recherche, sinon la commande est refusée.
+- **`gentimes` remplace le flux courant**, comme toute commande
+  génératrice : le flux produit ne porte que `_time`.
+- **Pas de champs multi-valeurs** : ni `mvexpand`, ni `collect`, ni
+  `mvcount`. Un champ multi-valeur reste une chaîne.
 
 ## 6. Exemples complets
 
