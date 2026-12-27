@@ -7,6 +7,7 @@
 
 use crate::bases::Bases;
 use crate::connaissances::Connaissances;
+use crate::geoip::Geoip;
 use crate::kvstore::{KvStore, KvTable};
 use anyhow::Result;
 use std::sync::{Arc, Mutex};
@@ -20,6 +21,8 @@ pub struct Contexte {
     pub kvstore: Mutex<KvStore>,
     /// Bases de donnees externes.
     pub bases: Bases,
+    /// Lieux des adresses IP, pour `iplocation`.
+    pub geoip: Geoip,
 }
 
 impl Contexte {
@@ -29,15 +32,22 @@ impl Contexte {
             connaissances: Connaissances::default(),
             kvstore: Mutex::new(KvStore::new()),
             bases: Bases::default(),
+            geoip: Geoip::default(),
         })
     }
 
     /// Construit un contexte a partir de ses ressources.
-    pub fn new(connaissances: Connaissances, kvstore: KvStore, bases: Bases) -> Arc<Contexte> {
+    pub fn new(
+        connaissances: Connaissances,
+        kvstore: KvStore,
+        bases: Bases,
+        geoip: Geoip,
+    ) -> Arc<Contexte> {
         Arc::new(Contexte {
             connaissances,
             kvstore: Mutex::new(kvstore),
             bases,
+            geoip,
         })
     }
 

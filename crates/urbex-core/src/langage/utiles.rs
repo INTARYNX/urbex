@@ -70,7 +70,7 @@ fn lus_par(nom: &str, args: &str, lus: &mut Noms) -> bool {
         "fields" if args.trim_start().starts_with('-') => true,
         "fields" | "table" | "rename" | "convert" | "replace" | "fillnull" | "bin" | "bucket"
         | "discretize" | "rangemap" | "strcat" | "makemv" | "mvexpand" | "lookup" | "sort"
-        | "dedup" => mots(args).iter().all(|m| lire_mot(m, lus)),
+        | "dedup" | "iplocation" => mots(args).iter().all(|m| lire_mot(m, lus)),
         _ => false,
     }
 }

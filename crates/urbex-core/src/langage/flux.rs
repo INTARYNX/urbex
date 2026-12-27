@@ -157,7 +157,7 @@ fn ligne_a_ligne(nom: &str, args: &str) -> bool {
     match nom {
         "search" | "where" | "eval" | "regex" | "rex" | "spath" | "extract" | "kv" | "xmlkv"
         | "strcat" | "makemv" | "mvexpand" | "rangemap" | "highlight" | "iconify" | "abstract"
-        | "lookup" | "tags" => true,
+        | "lookup" | "tags" | "iplocation" => true,
         // Un joker se developpe d'apres les champs de toutes les lignes.
         "fields" | "table" | "rename" | "convert" | "replace" => !args.contains('*'),
         "fillnull" => !Options::lire(args, &["value"]).reste.is_empty(),
@@ -312,7 +312,12 @@ impl Moteur<'_> {
     }
 
     /// Prepare une commande qui se calcule par morceaux.
-    pub(super) fn preparer<'a>(&self, nom: &str, args: &str, connu: &Connu) -> Result<Prepare<'a>> {
+    pub(super) fn preparer<'a>(
+        &'a self,
+        nom: &str,
+        args: &str,
+        connu: &Connu,
+    ) -> Result<Prepare<'a>> {
         match nom {
             "stats" => {
                 let (aggs, by) = commandes::arguments_de_stats(args)?;
@@ -320,6 +325,7 @@ impl Moteur<'_> {
             }
             "chart" => graphes::chart(args, connu),
             "timechart" => self.timechart(args, connu),
+            "geostats" => self.geostats(args, connu),
             "top" | "rare" => commandes::frequences(nom, args),
             _ => bail!("Unknown search command '{nom}'."),
         }
@@ -482,5 +488,8 @@ impl Moteur<'_> {
 }
 
 pub(super) fn est_reductible(nom: &str) -> bool {
-    matches!(nom, "stats" | "chart" | "timechart" | "top" | "rare")
+    matches!(
+        nom,
+        "stats" | "chart" | "timechart" | "top" | "rare" | "geostats"
+    )
 }

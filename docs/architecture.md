@@ -116,7 +116,7 @@ plus lentement.
    `KV_MODE`, `FIELDALIAS`, `EVAL`, `LOOKUP`, eventtypes, tags.
 6. Chaque page est répartie entre les cœurs. Les commandes qui traitent une ligne à la
    fois (`eval`, `where`, `rex`…) s'y appliquent aussitôt.
-7. `stats`, `chart`, `timechart`, `top` et `rare` calculent un résultat partiel par lot,
+7. `stats`, `chart`, `timechart`, `geostats`, `top` et `rare` calculent un résultat partiel par lot,
    puis les fusionnent (`Plan`, `Reduit`) : seuls les groupes restent en mémoire.
    `head`, `tail`, `dedup` et `sort` ne gardent que les lignes utiles, et `head`
    arrête la lecture. Devant toute autre commande, au plus 500 000 lignes sont gardées,

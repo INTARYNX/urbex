@@ -7,6 +7,7 @@ mod commandes;
 mod enrichir;
 mod expr;
 mod flux;
+mod geo;
 mod graphes;
 mod json;
 mod macros;
@@ -118,6 +119,7 @@ const TRANSFORMANTES: &[&str] = &[
     "stats",
     "chart",
     "timechart",
+    "geostats",
     "top",
     "rare",
     "table",

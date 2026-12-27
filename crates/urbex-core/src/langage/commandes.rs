@@ -16,16 +16,16 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 const CONNUES: &str = " abstract accum addcoltotals addinfo addtotals append appendcols appendpipe autoregress bin \
 bucket chart collect contingency convert correlate datamodel dbxlookup dbxquery dedup delta discretize eval eventcount \
-eventstats extract fieldformat fields fieldsummary filldown fillnull foreach format from gentimes head highlight iconify \
-inputlookup join kv loadjob lookup makecontinuous makemv makeresults map metadata multikv multisearch mvcombine mvexpand \
+eventstats extract fieldformat fields fieldsummary filldown fillnull foreach format from gentimes geostats head highlight iconify \
+inputlookup iplocation join kv loadjob lookup makecontinuous makemv makeresults map metadata multikv multisearch mvcombine mvexpand \
 nomv outlier outputlookup rangemap rare regex rename replace rest return reverse rex savedsearch search selfjoin set sichart sirare sistats sitimechart sitop sort spath \
 stats strcat streamstats table tags tail timechart timewrap top transaction transpose trendline tstats union \
 untable where xmlkv xyseries ";
 
 /// Commandes de Splunk qu'urbex n'offre pas.
 const ABSENTES: &str = " dbxoutput analyzefields anomalies anomalousvalue anomalydetection arules associate audit \
-bucketdir cluster cofilter dbinspect diff dump erex findtypes folderize gauge geom geomfilter geostats \
-history input iplocation kmeans localize localop mcatalog mcollect meventcollect mpreview msearch mstats \
+bucketdir cluster cofilter dbinspect diff dump erex findtypes folderize gauge geom geomfilter \
+history input kmeans localize localop mcatalog mcollect meventcollect mpreview msearch mstats \
 nearestneighbor outputcsv inputcsv outputtext overlap pivot predict rawstats redistribute relevancy reltime require \
 run script scrub searchtxn sendalert sendemail setfields \
 tscollect typeahead typelearner typer walklex x11 xpath ";
@@ -1739,7 +1739,7 @@ pub(super) fn arguments_de_stats(args: &str) -> Result<(Vec<Agregat>, Vec<String
 }
 
 /// Nombre d'evenements par tranche de temps, dans l'ecriture de Splunk.
-fn sparkline(a: &Accu, etendue: Option<(f64, f64)>, periode: super::Periode) -> Val {
+pub(super) fn sparkline(a: &Accu, etendue: Option<(f64, f64)>, periode: super::Periode) -> Val {
     let Some((min, max)) = etendue else {
         return Val::Nul;
     };
@@ -1967,7 +1967,7 @@ impl Moteur<'_> {
             }
             "dedup" => dedup(args, &mut tab)?,
 
-            "stats" | "chart" | "timechart" | "top" | "rare" => {
+            "stats" | "chart" | "timechart" | "top" | "rare" | "geostats" => {
                 return self.reduire(nom, args, &tab)
             }
             "eventstats" => {
@@ -2439,6 +2439,7 @@ impl Moteur<'_> {
             "tstats" => return self.tstats(args),
             "metadata" | "eventcount" => return self.metadonnees(nom, args),
             "lookup" => return self.lookup(args, tab),
+            "iplocation" => return self.iplocation(args, tab),
             "dbxlookup" => return self.dbxlookup(args, tab),
             "inputlookup" => return self.inputlookup(args, tab),
             "outputlookup" => {
@@ -2559,7 +2560,7 @@ impl Moteur<'_> {
         Ok(tab)
     }
 
-    fn contexte(&self) -> Result<std::sync::Arc<crate::context::Contexte>> {
+    pub(super) fn contexte(&self) -> Result<std::sync::Arc<crate::context::Contexte>> {
         self.backend
             .context()
             .ok_or_else(|| anyhow!("Lookup tables are not available."))

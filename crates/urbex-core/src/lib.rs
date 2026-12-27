@@ -16,6 +16,7 @@ pub mod context;
 pub mod cron;
 pub mod datamodel;
 pub mod event;
+pub mod geoip;
 pub mod http;
 pub mod index;
 pub mod ingest;

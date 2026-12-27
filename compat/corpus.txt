@@ -983,3 +983,254 @@ index=splcompat | eval taille=len(_raw) | stats sum(taille) as o by sourcetype |
 | makeresults | eval m=split("b,a,c,a",",") | eval d=mvsort(mvdedup(m)), n=mvcount(mvfilter(m="a")) | table d n
 | makeresults | eval x=10, y=3 | eval a=x/y, b=x%y, c=round(x/y,2), d=floor(x/y), e=x*1.0/y | table a b c d e
 | makeresults | eval x="12", y=" 12" | eval a=if(x=12,1,0), b=if(y=12,1,0), c=x+0, d=y+0 | table a b c d
+# --- geostats
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=2 count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3, g="g".(n%2) | geostats maxzoomlevel=2 count by g
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3, g="g".(n%2) | geostats maxzoomlevel=1 count sum(n) avg(n) as m
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3, g="g".(n%2) | geostats maxzoomlevel=1 count sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=0 translatetoxy=false count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=0 translatetoxy=true count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=1 outputlatfield=la outputlongfield=lo count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=1 outlatfield=la outlongfield=lo count
+| makeresults count=4 | streamstats count as n | eval a=48.8566+n, b=2.3522+n*3 | geostats maxzoomlevel=1 latfield=a longfield=b count
+| makeresults count=4 | streamstats count as n | eval a=48.8566+n, b=2.3522+n*3 | geostats maxzoomlevel=1 count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=2 binspanlat=10 binspanlong=10 count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=2 binspanlat=10 count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=2 binspanlong=10 count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=1
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats
+| makeresults count=6 | streamstats count as n | eval lat=case(n=1,-33.9,n=2,90,n=3,-90,n=4,0,n=5,95,n=6,-91), lon=case(n=1,-70.7,n=2,180,n=3,-180,n=4,0,n=5,5,n=6,5) | geostats maxzoomlevel=1 count values(n)
+| makeresults count=8 | streamstats count as n | eval lat=1, lon=case(n=1,181,n=2,-181,n=3,360,n=4,"abc",n=5,"",n=6,179.99,n=7,-200,n=8,540) | geostats maxzoomlevel=0 count values(n)
+| makeresults count=5 | streamstats count as n | eval lon=1, lat=case(n=1,"12.5N",n=2,"",n=3," 7 ",n=4,"1e1",n=5,"0x10") | geostats maxzoomlevel=0 count values(n)
+| makeresults count=3 | streamstats count as n | eval lon=split("1,50",","), lat=split("1,30",",") | geostats maxzoomlevel=0 count values(n)
+| makeresults count=3 | streamstats count as n | eval lon=split("1,50",","), lat=5 | geostats maxzoomlevel=0 count values(n)
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 count by g
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 globallimit=3 count by g
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 globallimit=0 count by g
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 locallimit=3 count by g
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 locallimit=2 globallimit=4 count by g
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 locallimit=2 globallimit=0 count by g
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 globallimit=3 avg(n) by g
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 globallimit=3 sum(n) by g
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 globallimit=2 count sum(n) max(n) by g
+| makeresults count=6 | streamstats count as n | eval lat=10, lon=20, g=if(n<3,null(),"g".(n%2)) | geostats maxzoomlevel=0 count by g
+| makeresults count=6 | streamstats count as n | eval lat=10, lon=20, g="g".(n%2), h="h".(n%3) | geostats maxzoomlevel=0 count by g h
+| makeresults count=6 | streamstats count as n | eval lat=10, lon=20, g="g".(n%2), h="h".(n%3) | geostats maxzoomlevel=0 count by absent
+| makeresults count=6 | streamstats count as n | eval lat=10, lon=20, g="g".(n%2) | geostats maxzoomlevel=0 translatetoxy=false count by g
+| makeresults count=6 | streamstats count as n | eval lat=10, lon=20, g="g".(n%2) | geostats maxzoomlevel=1 translatetoxy=false count sum(n) as s by g
+| makeresults count=6 | streamstats count as n | eval lat=10, lon=20, g="g".(n%2) | geostats maxzoomlevel=0 translatetoxy=false globallimit=1 count by g
+| makeresults count=6 | streamstats count as n | eval lat=10, lon=20, g="g".(n%2) | geostats maxzoomlevel=-1 count
+| makeresults count=6 | streamstats count as n | eval lat=10, lon=20, g="g".(n%2) | geostats maxzoomlevel=x count
+| makeresults count=2 | streamstats count as n | eval lat=10+n/1000, lon=20 | geostats maxzoomlevel=11 count
+| makeresults count=2 | streamstats count as n | eval lat=10+n/1000, lon=20 | geostats maxzoomlevel=25 count
+| makeresults count=2 | streamstats count as n | eval lat=10, lon=20 | geostats binspanlat=0 binspanlong=0 count
+| makeresults count=2 | streamstats count as n | eval lat=10, lon=20 | geostats binspanlat=-1 binspanlong=5 count
+| makeresults count=2 | streamstats count as n | eval lat=10, lon=20 | geostats binspanlat=200 binspanlong=400 maxzoomlevel=1 count
+| makeresults count=2 | streamstats count as n | eval lat=10, lon=20 | geostats binspanlat=x binspanlong=5 count
+| makeresults count=2 | streamstats count as n | eval lat=10, lon=20 | geostats binspanlat=7 binspanlong=11 maxzoomlevel=2 count
+| makeresults count=2 | streamstats count as n | eval lat=10, lon=20 | geostats binspanlat=0.5 binspanlong=0.3 maxzoomlevel=1 count
+| makeresults count=7 | streamstats count as n | eval lat=n, lon=n*2, g=case(n=1,"z",n=2,"a",n<5,"m",n<6,"b") | geostats maxzoomlevel=0 count by g
+| makeresults count=7 | streamstats count as n | eval lat=n, lon=n*2, g=case(n=1,"z",n=2,"a",n<5,"m",n<6,"b") | geostats maxzoomlevel=0 globallimit=2 list(n) by g
+| makeresults count=7 | streamstats count as n | eval lat=if(n<3,-60,40)+n, lon=n*2, g=case(n=1,"z",n=2,"y",n<5,"m",n<6,"b",n<8,"a") | geostats maxzoomlevel=1 globallimit=2 list(n) by g
+| makeresults count=7 | streamstats count as n | eval lat=if(n<3,-60,40)+n, lon=n*2, g=case(n=1,"z",n=2,"y",n<5,"m",n<6,"b",n<8,"a") | geostats maxzoomlevel=1 globallimit=2 list(n) first(n) sum(n) by g
+| makeresults count=7 | streamstats count as n | eval lat=n, lon=n*2, g=if(n<6,"a","b") | geostats maxzoomlevel=0 translatetoxy=false sum(n) count by g
+| makeresults count=7 | streamstats count as n | eval lat=n, lon=n*2, g=if(n<6,"a","b") | geostats maxzoomlevel=0 sum(n) as z count as a by g
+| makeresults count=7 | streamstats count as n | eval lat=n, lon=n*2, g=if(n<6,"a","b"), h=n%2 | geostats maxzoomlevel=0 translatetoxy=f sum(n) count by h g
+| makeresults count=7 | streamstats count as n | eval lat=n, lon=n*2, g=if(n<6,"a","b"), h=if(n>2,n%2,null()) | geostats maxzoomlevel=0 translatetoxy=f sum(n) count by h g
+| makeresults count=3 | streamstats count as n | eval lat=n, lon=n*2, g=split("a,b",",") | geostats maxzoomlevel=0 count by g
+| makeresults count=14 | streamstats count as n | eval lat=n, lon=n*2, g=n | geostats maxzoomlevel=0 globallimit=0 count by g
+| makeresults count=14 | streamstats count as n | eval lat=n, lon=n*2, g=n | geostats maxzoomlevel=0 globallimit=5 sum(n) by g
+| makeresults count=14 | streamstats count as n | eval lat=n, lon=n*2, g=n | geostats maxzoomlevel=0 translatetoxy=f sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a" | geostats maxzoomlevel=0 z=1 count
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a" | geostats maxzoomlevel=0 count by
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a" | geostats maxzoomlevel=0 by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a" | geostats count maxzoomlevel=0
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a" | geostats count by g maxzoomlevel=0
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a" | geostats maxzoomlevel=0 count(eval(n>2)) as gros dc(n) values(n) max(n) range(n) stdev(n) median(n) perc90(n) mode(n)
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a" | geostats maxzoomlevel=0 count count(absent) sum(absent) max(absent)
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a".(n%2), k=if(n=1,5,null()) | geostats maxzoomlevel=0 sum(k) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a".(n%2), k=if(n=1,5,null()) | geostats maxzoomlevel=0 count(k) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, m=n*n | geostats maxzoomlevel=0 sum(*)
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, m=n*n | geostats maxzoomlevel=0 avg(n) avg(m)
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, m=n*n | geostats maxzoomlevel=0 toto(n)
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, m=n*n | geostats maxzoomlevel=0 sparkline(count)
+| makeresults count=2 | streamstats count as n | eval lat=89.9, lon=179.9 | geostats binspanlat=7 binspanlong=11 maxzoomlevel=1 count
+| makeresults count=9 | streamstats count as n | eval lat=n/10, lon=n/10 | geostats binspanlat=0.1 binspanlong=0.1 maxzoomlevel=1 count
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats binspanlat=180 binspanlong=360 maxzoomlevel=1 count
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats binspanlat=180 binspanlong=361 maxzoomlevel=1 count
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=18 count | tail 1
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=19 count
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=0 globallimit=-1 count by n
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=0 globallimit=x count by n
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=0 locallimit=x count by n
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=0 locallimit=-1 count by n
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=0 translatetoxy=x count by n
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=0 latfield=lat longfield=lat outputlatfield=lat outputlongfield=lat count
+| makeresults count=3 | streamstats count as n | eval lat=n, lon=n*2, g=if(n=1,split("a,b",","),"a") | geostats maxzoomlevel=0 count by g
+| makeresults count=3 | streamstats count as n | eval lat=n, lon=n*2, g=if(n=1,split("a,b",","),"a") | geostats maxzoomlevel=0 translatetoxy=f count by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2 | geostats maxzoomlevel=0 sum(lat) avg(lon) count(lat) values(lat)
+| makeresults count=4 | streamstats count as n | eval la=n, lo=n*2 | geostats latfield=la longfield=lo maxzoomlevel=0 max(la) count(*)
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="g".n, k=if(n=4,null(),n) | geostats maxzoomlevel=0 globallimit=1 sum(k) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="g".n, k=if(n=4,null(),n) | geostats maxzoomlevel=0 globallimit=1 sum(k) count by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="g".n | geostats maxzoomlevel=0 globallimit=3 sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g=case(n=1,"OTHER",n=2,"P",n=3,"A",n=4,"B") | geostats maxzoomlevel=0 globallimit=2 sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g=case(n=1,"OTHER",n=2,"P",n=3,"A",n=4,"B") | geostats maxzoomlevel=0 globallimit=3 sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g=case(n=1,"é",n=2,"Z",n=3,"a",n=4,"") | geostats maxzoomlevel=0 globallimit=0 sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g=case(n=1,"é",n=2,"Z",n=3,"a",n=4,"") | geostats maxzoomlevel=0 globallimit=2 sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 count as a by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(n) as z count by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(n) as z count as y by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 count as y sum(n) as z by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(n) as z count as y
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(n) as z max(n) as y by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 translatetoxy=f by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 translatetoxy=f
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 translatetoxy=f count by g outputlatfield=a outputlongfield=b
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 count by g outputlatfield=a outputlongfield=B
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats binspanlat=179.9 binspanlong=360 maxzoomlevel=1 count
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats binspanlat=179.9 binspanlong=359.9 maxzoomlevel=1 count
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats binspanlat=1e1 binspanlong=.5 maxzoomlevel=0 count
+| makeresults count=3 | streamstats count as n | eval lat=0.000005*n, lon=-0.000003*n | geostats maxzoomlevel=0 count
+| makeresults count=3 | streamstats count as n | eval lat=0.000005, lon=-0.000003 | geostats maxzoomlevel=0 count
+| makeresults count=2 | eval lat="+12.5", lon="-5" | geostats maxzoomlevel=0 count
+| makeresults count=2 | eval lat="12.5 ", lon="5" | geostats maxzoomlevel=0 count
+| makeresults count=2 | eval lat=12, lon=5 | geostats maxzoomlevel=0 count | table *
+| makeresults count=2 | eval lat=12, lon=5 | geostats maxzoomlevel=0 count | fields - _geo*
+| makeresults count=2 | eval lat=12, lon=5 | geostats maxzoomlevel=0 count | fields - _*
+| makeresults count=2 | eval lat=12, lon=5, latitude=3 | geostats maxzoomlevel=0 avg(latitude) as latitude count
+| makeresults count=0 | eval lat=12, lon=5 | geostats maxzoomlevel=0 count
+| geostats count
+| makeresults count=2 | eval lat=12, lon=5 | geostats maxzoomlevel=0 count count
+| makeresults count=2 | eval lat=12, lon=5 | geostats maxzoomlevel=0 count max()
+| makeresults count=2 | eval lat=12, lon=5 | geostats maxzoomlevel=0 c mean(lat)
+index=splcompat sourcetype=compat:kv | eval lat=duration, lon=duration/2 | geostats maxzoomlevel=1 globallimit=2 count sum(duration) by user
+index=splcompat sourcetype=compat:kv | eval lat=duration, lon=duration/2 | geostats maxzoomlevel=1 latest(user) earliest(user) sparkline
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=0 count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 locallimit=1 count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 max(absent) count by g
+index=splcompat sourcetype=compat:kv | eval lat=duration, lon=duration/2 | geostats maxzoomlevel=1 globallimit=0 count by user
+index=splcompat sourcetype=compat:kv | eval lat=duration, lon=duration/2 | geostats maxzoomlevel=1 globallimit=1 count by user
+index=splcompat sourcetype=compat:kv | eval lat=duration, lon=duration/2 | geostats maxzoomlevel=0 globallimit=1 count by user
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 count sum(n) as s by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 count as a sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 translatetoxy=f count as a by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(lat) as s count
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(lat) count(lon) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(lat) count by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(lat) as s count by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 translatetoxy=f sum(lat) count by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(n) as z max(n) as z
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 count by lat
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 translatetoxy=f count by lat
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 translatetoxy=f count by g g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 translatetoxy=f count by g*
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="latitude" | geostats maxzoomlevel=0 count by g
+| makeresults count=1 | eval lat=1, lon=1 | geostats binspanlat=10 binspanlong=10 maxzoomlevel=18 count | tail 1
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 avg(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 avg(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 avg(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 list(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 list(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 list(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 dc(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 dc(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 dc(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 count(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 count(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 c by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 c by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 c by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count(eval(n>2)) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 count(eval(n>2)) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 count(eval(n>2)) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 count sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 count sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 sum(n) count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 sum(n) count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 sum(n) max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 sum(n) max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) avg(n) count(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 sum(n) avg(n) count(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 sum(n) avg(n) count(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 max(n) sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 max(n) sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 max(n) sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as count max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 sum(n) as count max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 sum(n) as count max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as c max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 max(n) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 max(n) as z sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 max(n) as z sum(n) as y by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as z sum(count) as y by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 avg(n) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 avg(n) as z avg(count) as y max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count(n) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count(eval(n>2)) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count(eval(n>2)) as z count(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as latitude by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as "count" by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as countx by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count as count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count AS a by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count(n) as y count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 c as a by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 dc(n) as d by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 dc(n) as d max(n) as e by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 first(n) as f last(n) as l by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 max(n) as f max(n) as l by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 max(n) as abc max(count) as def by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count as abc by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count as abc
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as abc sum(n) as def by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as a b by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 translatetoxy=f count as a sum(n) as s by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 avg(z) sum(n) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=2 avg(z) sum(n) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 min(z) sum(n) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 sum(z) count as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 max(g) sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=0 count as a by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=0 sum(k) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 sum(k) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 max(k) sum(k) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 sum(*) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 sum(lat) sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 count(lat) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 values(g) sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2 | geostats maxzoomlevel=0 max(*) by n
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g=1 | geostats maxzoomlevel=0 count(*) max(*) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g=1 | geostats maxzoomlevel=0 max(*) as m_*
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g=1 | geostats maxzoomlevel=0 sum(x)
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g=1 | geostats maxzoomlevel=0 count as _geo_bounds_east
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, geobin=1 | geostats maxzoomlevel=0 count by geobin
+| makeresults count=2 | eval lat=-12.3, lon=-5 | geostats maxzoomlevel=7 count | tail 2
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=0-n | geostats maxzoomlevel=2 globallimit=1 max(z) sum(k) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,null(),0-n) | geostats maxzoomlevel=2 globallimit=1 max(z) sum(k) as z by g
+| makeresults count=2 | eval lat=1.015625, lon=-1.015625 | geostats maxzoomlevel=0 count
+| makeresults count=2 | eval lat=1.015625, lon=-1.015625, g="a" | geostats maxzoomlevel=0 count by g
+| makeresults count=2 | streamstats count as n | eval lat=n/2+0.015625, lon=-n/2-0.015625 | geostats maxzoomlevel=0 count
+| makeresults count=3 | streamstats count as n | eval lat=n/3, lon=-n/7, g=n%2 | geostats maxzoomlevel=3 count by g
+| makeresults count=60 | streamstats count as n | eval lat=(n*37)%170-85+n/7, lon=(n*53)%350-175+n/9, g="s".(n%14) | geostats globallimit=4 maxzoomlevel=5 count avg(n) by g
+| makeresults count=60 | streamstats count as n | eval lat=(n*37)%170-85+n/7, lon=(n*53)%350-175+n/9 | geostats sum(n) max(lat) dc(n)
+| makeresults count=60 | streamstats count as n | eval lat=(n*37)%170-85+n/7, lon=(n*53)%350-175+n/9, g=n%3, h=n%2 | geostats binspanlat=13 binspanlong=17.5 maxzoomlevel=2 translatetoxy=f sum(n) by g h
+index=splcompat sourcetype=compat:kv | eval lat=duration-50, lon=duration*1.5-90 | geostats count by action
+index=splcompat | eval lat=len(_raw)-60, lon=len(host)*3 | geostats maxzoomlevel=4 count dc(host) by sourcetype
+index=splcompat sourcetype=compat:kv | eval lat=duration-50, lon=duration | geostats maxzoomlevel=1 values(user) avg(duration) | fields - _geo* | sort - count | head 5
+index=splcompat sourcetype=compat:kv | eval lat=duration-50, lon=duration | geostats maxzoomlevel=2 avg(duration) by user | stats count

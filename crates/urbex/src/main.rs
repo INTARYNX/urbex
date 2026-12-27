@@ -26,6 +26,7 @@ use urbex_core::auth::{Comptes, Identity};
 use urbex_core::cluster::Mode;
 use urbex_core::config::{load_conf, ConfTree, ServerSettings};
 use urbex_core::context::Contexte;
+use urbex_core::geoip::Geoip;
 use urbex_core::index::{BucketConfig, IndexStore};
 use urbex_core::ingest::{EventMeta, EventSink, IngestConfig, IngestPipeline, RawLine};
 use urbex_core::kvstore::KvStore;
@@ -178,6 +179,7 @@ fn ouvrir(settings: &ServerSettings, etc: &Path, data: &Path) -> Result<Ouvert> 
         settings.connaissances.clone(),
         tables,
         settings.bases.clone(),
+        Geoip::new(settings.geoip.clone()),
     );
     let noeud = Arc::new(Noeud::new(settings, guid(etc)?)?);
     let par_index = settings

@@ -1,6 +1,7 @@
 //! Fonctions d'agregation de `stats` et des commandes voisines.
 
 use super::expr::{self, E};
+use super::geo::Grille;
 use super::graphes::Intervalle;
 use super::temps::Pas;
 use super::valeur::{arrondir, comparer, court, fixe, Ligne, Nb, Val};
@@ -673,6 +674,8 @@ pub enum Cle {
         x: Axe,
         serie: Serie,
     },
+    /// Case de la carte a chaque niveau de zoom, puis champs.
+    Carte(Grille, Vec<String>),
 }
 
 pub enum Axe {
@@ -707,6 +710,16 @@ impl Cle {
     fn de(&self, l: &Ligne) -> Vec<Vec<String>> {
         match self {
             Cle::Champs(by) => cles(l, by),
+            Cle::Carte(grille, by) => {
+                let cles = cles(l, by);
+                let cases = grille.cases(l).into_iter();
+                cases
+                    .flat_map(|c| {
+                        cles.iter()
+                            .map(move |k| [std::slice::from_ref(&c), k].concat())
+                    })
+                    .collect()
+            }
             Cle::Case { x, serie } => {
                 let xs = match x {
                     Axe::Aucun => vec![String::new()],
@@ -750,6 +763,14 @@ impl Plan {
         }
     }
 
+    /// `geostats <aggs> by <champs>`.
+    pub fn sur_une_carte(aggs: Vec<Agregat>, grille: Grille, by: Vec<String>) -> Plan {
+        Plan {
+            cle: Cle::Carte(grille, by),
+            ..Plan::par_champs(aggs, Vec::new())
+        }
+    }
+
     /// Ne releve que l'etendue d'un champ, ou les noms des champs.
     pub fn releve(etendue: Option<String>) -> Plan {
         Plan {
@@ -764,6 +785,10 @@ impl Plan {
     pub fn lus(&self, lus: &mut HashSet<String>) -> bool {
         match &self.cle {
             Cle::Champs(by) => lus.extend(by.iter().cloned()),
+            Cle::Carte(grille, by) => {
+                lus.extend(grille.champs().iter().map(|c| c.to_string()));
+                lus.extend(by.iter().cloned());
+            }
             Cle::Case { x, serie } => {
                 if let Axe::Champ(c) | Axe::Decoupe(c, _) = x {
                     lus.insert(c.clone());
