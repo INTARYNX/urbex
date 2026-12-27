@@ -65,6 +65,25 @@ pub fn execute<B: Backend>(
     // 1. Extraction des contraintes de tête de pipeline.
     let (req, residual) = match commands.remove(0) {
         Command::Search { terms } => build_request(&terms, default_limit),
+        // « metadata » en tete restreint les index lus ; la commande reste
+        // a appliquer au flux obtenu.
+        Command::Metadata { field, indexes } => {
+            commands.insert(
+                0,
+                Command::Metadata {
+                    field,
+                    indexes: Vec::new(),
+                },
+            );
+            (
+                SearchRequest {
+                    indexes,
+                    limit: default_limit,
+                    ..Default::default()
+                },
+                Vec::new(),
+            )
+        }
         other => {
             commands.insert(0, other);
             (
@@ -698,12 +717,47 @@ fn apply_command<B: Backend>(
             by,
             span,
             limit,
+            bins,
         } => {
+            let span = if span.is_empty() {
+                let debut = events.iter().map(|e| e.time).min().unwrap_or(0);
+                let fin = events.iter().map(|e| e.time).max().unwrap_or(0);
+                crate::datamodel::pas_automatique(fin - debut, bins.unwrap_or(100))
+            } else {
+                span
+            };
             let pas = match TimeSpan::parse(&span) {
                 Some(s) => s,
                 None => return Err(anyhow::anyhow!("durée « {span} » invalide")),
             };
             compute_timechart(&events, &aggs, &by, pas, limit)
+        }
+        Command::Metadata { field, .. } => {
+            // Par valeur : nombre d'evenements, premier et dernier instant.
+            let mut bilan: BTreeMap<String, (usize, i64, i64)> = BTreeMap::new();
+            for e in &events {
+                let Some(valeur) = e.field_text(&field).filter(|v| !v.is_empty()) else {
+                    continue;
+                };
+                let ligne = bilan.entry(valeur).or_insert((0, e.time, e.time));
+                ligne.0 += 1;
+                ligne.1 = ligne.1.min(e.time);
+                ligne.2 = ligne.2.max(e.time);
+            }
+            Ok(bilan
+                .into_iter()
+                .map(|(valeur, (total, premier, dernier))| {
+                    let mut ligne = evenement_groupe(&[valeur], std::slice::from_ref(&field));
+                    for (nom, nombre) in [
+                        ("totalCount", total as f64),
+                        ("firstTime", (premier / 1000) as f64),
+                        ("lastTime", (dernier / 1000) as f64),
+                    ] {
+                        ligne.fields.insert(nom.into(), FieldValue::Num(nombre));
+                    }
+                    ligne
+                })
+                .collect())
         }
         Command::GenTimes { start, end, span } => {
             // Commande generatrice : le flux courant est remplace par la

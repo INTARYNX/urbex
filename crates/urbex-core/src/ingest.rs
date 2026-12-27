@@ -310,6 +310,7 @@ fn build_event(raw: &RawLine, cfg: &IngestConfig) -> Event {
             fields.insert(k, FieldValue::Str(v));
         }
     }
+    extraire_json(&raw.text, &mut fields);
     for (name, pattern, group) in &rules.extract {
         if let Ok(re) = regex::Regex::new(pattern) {
             if let Some(caps) = re.captures(&raw.text) {
@@ -361,6 +362,43 @@ fn build_event(raw: &RawLine, cfg: &IngestConfig) -> Event {
         },
         raw: raw.text.clone(),
         fields,
+    }
+}
+
+/// Un evenement qui est un objet JSON livre ses champs, comme avec le
+/// KV_MODE=auto de Splunk. Les objets imbriques donnent des noms pointes.
+fn extraire_json(texte: &str, fields: &mut BTreeMap<String, FieldValue>) {
+    fn ajouter(
+        prefixe: &str,
+        valeur: &serde_json::Value,
+        fields: &mut BTreeMap<String, FieldValue>,
+    ) {
+        match valeur {
+            serde_json::Value::Object(map) => {
+                for (cle, v) in map {
+                    let nom = if prefixe.is_empty() {
+                        cle.clone()
+                    } else {
+                        format!("{prefixe}.{cle}")
+                    };
+                    ajouter(&nom, v, fields);
+                }
+            }
+            serde_json::Value::Null => {}
+            // Un champ fourni a la collecte n'est pas ecrase.
+            autre => {
+                fields
+                    .entry(prefixe.to_string())
+                    .or_insert_with(|| FieldValue::from_json(autre));
+            }
+        }
+    }
+    let texte = texte.trim();
+    if !texte.starts_with('{') {
+        return;
+    }
+    if let Ok(valeur @ serde_json::Value::Object(_)) = serde_json::from_str(texte) {
+        ajouter("", &valeur, fields);
     }
 }
 

@@ -57,6 +57,10 @@ Quatre champs sont indexés au niveau du moteur : `index`, `host`, `source`,
 - `host=web01`, `source=access.log`, `sourcetype=access_combined` sont des
   filtres indexés : la comparaison est **exacte et sensible à la casse**.
 - `host!=web01` est traduit en exclusion au niveau de l'index.
+- `(index=a OR index=b)` selectionne plusieurs index. Seule cette liste
+  s'ecrit entre parentheses.
+- Les champs d'un evenement qui est un objet JSON sont extraits a
+  l'ingestion.
 
 Tout autre `champ=valeur` (`status=200`, `bytes>500`) est un **post-filtre** :
 la valeur est comparée sur l'événement reconstruit, après la lecture de
@@ -386,7 +390,9 @@ sens sur du texte.
 
 ### `timechart` — histogramme temporel
 
-`timechart span=<duree> [<agreg>(<champ>)] [by <champ>]`. Comme `chart`, mais
+`timechart [span=<duree> | bins=<n>] [<agreg>(<champ>)] [by <champ>]`. Sans
+`span`, le pas est choisi d'apres la periode pour produire au plus `bins`
+seaux (100 par defaut). Comme `chart`, mais
 les evenements sont regroupes par **seaux de temps**.
 
 Comme chez Splunk, toutes les combinaisons *seau x serie* sont produites :
@@ -430,13 +436,18 @@ qu'un `timechart span=1h`. La sortie est bornee a 10 000 seaux.
 
 ### `rex` — extraire des champs par expression reguliere
 
-`rex <champ> "<motif>"` extrait les **groupes nommes** d'une expression
+`rex [field=<champ> | <champ>] "<motif>"` (sans champ : `_raw`) extrait les **groupes nommes** d'une expression
 reguliere (`(?<nom>...)`) dans des champs du meme nom. Les evenements qui ne
 correspondent pas sont conserves, sans champ extrait.
 
 ```bash
 urbex query 'search index=main | rex _raw "(?<chemin>/[^ ]*)" | table chemin'
 ```
+
+### `metadata` — hotes, sources et sourcetypes connus
+
+`| metadata type=hosts index=*` (ou `sources`, `sourcetypes`) rend une ligne
+par valeur, avec `totalCount`, `firstTime` et `lastTime`.
 
 ### `append`, `union`, `multisearch` — les sous-recherches
 

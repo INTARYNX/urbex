@@ -38,6 +38,16 @@ pub fn parse_timestamp(text: &str) -> Option<i64> {
             return Some(if v > 100_000_000_000 { v } else { v * 1000 });
         }
     }
+    // Epoch en secondes avec une fraction, comme Splunk : « 1700000000.250 ».
+    if let Some((secondes, fraction)) = trimmed.split_once('.') {
+        let chiffres = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit());
+        if chiffres(secondes) && chiffres(fraction) {
+            return trimmed
+                .parse::<f64>()
+                .ok()
+                .map(|v| (v * 1000.0).round() as i64);
+        }
+    }
     // ISO 8601, avec ou sans fraction de seconde et fuseau.
     if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
         return Some(dt.timestamp_millis());
@@ -305,6 +315,11 @@ pub fn now_millis() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn epoch_avec_fraction_de_seconde() {
+        assert_eq!(parse_borne("1700000000.250"), Some(1_700_000_000_250));
+    }
 
     #[test]
     fn parses_iso_and_epoch() {

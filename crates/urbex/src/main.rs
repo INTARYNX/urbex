@@ -9,6 +9,7 @@
 mod api;
 mod csv;
 mod jobs;
+mod splunk;
 
 use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
@@ -257,7 +258,10 @@ async fn main() -> Result<()> {
             );
             let bg = state.clone();
             tokio::spawn(async move { api::maintenance(bg).await });
-            let router = api::router(state);
+            // Vues, recherches planifiees et recherche v2 des clients Splunk.
+            let compat = splunk::Compat::open(cli.data.join("splunk-compat.json"));
+            tokio::spawn(splunk::planificateur(state.clone(), compat.clone()));
+            let router = api::router(state.clone()).merge(splunk::router(state, compat));
             if let (Some(cert), Some(key)) = (&settings.tls_cert, &settings.tls_key) {
                 let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key)
                     .await

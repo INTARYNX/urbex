@@ -246,10 +246,18 @@ pub enum Command {
     TimeChart {
         aggs: Vec<(String, AggOp, Option<String>)>,
         by: Vec<String>,
-        /// Largeur des seaux de temps (`span=1h`).
+        /// Largeur des seaux de temps (`span=1h`). Vide : le pas est choisi
+        /// d'apres l'etendue des donnees et `bins`.
         span: String,
         /// Nombre de series conservees (`limit=10`).
         limit: Option<usize>,
+        /// Nombre maximal de seaux quand le pas est automatique.
+        bins: Option<usize>,
+    },
+    /// `metadata type=hosts|sources|sourcetypes [index=...]`.
+    Metadata {
+        field: String,
+        indexes: Vec<String>,
     },
     /// Serie de temps synthetique : `gentimes start=... end=... span=1h`.
     ///
@@ -393,6 +401,7 @@ impl Command {
             Command::TStats { .. } => "tstats",
             Command::DataModel { .. } => "datamodel",
             Command::Tags => "tags",
+            Command::Metadata { .. } => "metadata",
             Command::Top { .. } => "top",
             Command::Chart { .. } => "chart",
             Command::XySeries { .. } => "xyseries",
