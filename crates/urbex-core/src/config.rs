@@ -223,6 +223,8 @@ pub struct ServerSettings {
     pub bind: String,
     /// Configuration du cluster (server.conf, [clustering]).
     pub cluster: ClusterConfig,
+    /// Jeton exige par la collecte HEC (server.conf, [hec] token).
+    pub hec_token: Option<String>,
     /// Index déclarés dans indexes.conf.
     pub indexes: Vec<IndexConfig>,
     /// Règles d'extraction index-time, par sourcetype.
@@ -236,6 +238,7 @@ impl Default for ServerSettings {
         ServerSettings {
             bind: "127.0.0.1:8089".to_string(),
             cluster: ClusterConfig::default(),
+            hec_token: None,
             indexes: Vec::new(),
             rules_by_sourcetype: BTreeMap::new(),
             default_rules: ExtractionRules::default(),
@@ -303,6 +306,14 @@ impl ServerSettings {
         }
         if let Some(site) = server.get("clustering", "site") {
             settings.cluster.site = site.trim().to_string();
+        }
+
+        // server.conf : [hec] token, exige par la collecte.
+        if let Some(token) = server.get("hec", "token") {
+            let token = token.trim();
+            if !token.is_empty() {
+                settings.hec_token = Some(token.to_string());
+            }
         }
 
         // indexes.conf : une stanza par index.

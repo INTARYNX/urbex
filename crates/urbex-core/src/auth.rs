@@ -220,6 +220,28 @@ impl AuthStore {
             .get(username)
             .map(|u| self.identity_for(u))
     }
+
+    /// Le magasin ne declare-t-il aucun compte ? Dans ce cas, le serveur
+    /// fonctionne en mode ouvert : tout compte connecte est administrateur.
+    pub fn is_open(&self) -> bool {
+        self.users.is_empty()
+    }
+
+    /// Identite effective d'un compte connecte. En mode ouvert, le compte
+    /// est considere comme administrateur.
+    pub fn effective_identity(&self, username: &str) -> Identity {
+        match self.identity_of(username) {
+            Some(id) => id,
+            None if self.is_open() => Identity {
+                username: username.to_string(),
+                capabilities: BTreeSet::from([CAP_ALL.to_string()]),
+            },
+            None => Identity {
+                username: username.to_string(),
+                capabilities: BTreeSet::new(),
+            },
+        }
+    }
 }
 
 /// Les roles integres, utilises quand `authorization.conf` est absent.
@@ -448,6 +470,23 @@ mod tests {
     fn un_compte_inconnu_est_refuse() {
         let store = AuthStore::default();
         assert!(store.authenticate("inconnu", "x").is_err());
+    }
+
+    #[test]
+    fn le_magasin_vide_ouvre_tout_en_admin() {
+        let store = AuthStore::default();
+        assert!(store.is_open());
+        let id = store.effective_identity("n'importe_qui");
+        assert!(id.can("edit_server_config"));
+    }
+
+    #[test]
+    fn un_magasin_avec_comptes_n_ouvre_pas() {
+        let users = conf("[alice]\npassword = x\nrole = user\n");
+        let store = AuthStore::from_conf(&users, &ConfFile::default());
+        assert!(!store.is_open());
+        let id = store.effective_identity("inconnu");
+        assert!(!id.can("search"));
     }
 
     #[test]
