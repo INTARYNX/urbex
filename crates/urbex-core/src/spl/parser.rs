@@ -616,6 +616,62 @@ impl Parser {
                 self.idx += 1;
                 self.parse_chart()
             }
+            "xyseries" => {
+                self.idx += 1;
+                let mut grouped = false;
+                let mut sep = ":".to_string();
+                self.parse_xyseries_options(&mut grouped, &mut sep)?;
+                let x_field = self.field_name().ok_or_else(|| ParseError {
+                    message: "champ x attendu après xyseries".into(),
+                    pos: self.pos(),
+                })?;
+                let y_name_field = self.field_name().ok_or_else(|| ParseError {
+                    message: "champ y attendu après xyseries".into(),
+                    pos: self.pos(),
+                })?;
+                let mut y_data_fields: Vec<String> = Vec::new();
+                loop {
+                    let est_option = self.is_xyseries_option();
+                    if est_option {
+                        break;
+                    }
+                    match self.field_name() {
+                        Some(f) => y_data_fields.push(f),
+                        None => break,
+                    }
+                    if matches!(self.peek(), Tok::Comma) {
+                        self.idx += 1;
+                        continue;
+                    }
+                    break;
+                }
+                if y_data_fields.is_empty() {
+                    return self.err("champ de données attendu après xyseries");
+                }
+                self.parse_xyseries_options(&mut grouped, &mut sep)?;
+                Ok(Command::XySeries {
+                    x_field,
+                    y_name_field,
+                    y_data_fields,
+                    sep,
+                    grouped,
+                })
+            }
+            "crosstab" => {
+                self.idx += 1;
+                let row_field = self.field_name().ok_or_else(|| ParseError {
+                    message: "champ de ligne attendu après crosstab".into(),
+                    pos: self.pos(),
+                })?;
+                let column_field = self.field_name().ok_or_else(|| ParseError {
+                    message: "champ de colonne attendu après crosstab".into(),
+                    pos: self.pos(),
+                })?;
+                Ok(Command::Crosstab {
+                    row_field,
+                    column_field,
+                })
+            }
             "bin" => {
                 self.idx += 1;
                 self.parse_bin()
@@ -1110,6 +1166,40 @@ impl Parser {
             by,
             span,
         })
+    }
+
+    /// Vrai si les deux jetons courants forment une option de xyseries
+    /// (`grouped=`, `sep=` ou `format=`).
+    fn is_xyseries_option(&self) -> bool {
+        matches!(self.peek(), Tok::Ident(s) if matches!(s.to_ascii_lowercase().as_str(), "grouped" | "sep" | "format"))
+            && matches!(
+                self.toks.get(self.idx + 1).map(|t| &t.tok),
+                Some(Tok::Op(o)) if o == "="
+            )
+    }
+
+    /// Lit les options de xyseries ; `format=` est accepte et ignore.
+    fn parse_xyseries_options(
+        &mut self,
+        grouped: &mut bool,
+        sep: &mut String,
+    ) -> Result<(), ParseError> {
+        while self.is_xyseries_option() {
+            let nom = match self.peek().clone() {
+                Tok::Ident(s) => s.to_ascii_lowercase(),
+                _ => break,
+            };
+            self.idx += 2;
+            match nom.as_str() {
+                "grouped" => *grouped = self.parse_bool()?,
+                "sep" => *sep = self.parse_string()?,
+                "format" => {
+                    let _ = self.parse_string()?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     fn parse_bool(&mut self) -> Result<bool, ParseError> {

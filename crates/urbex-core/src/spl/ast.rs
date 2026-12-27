@@ -200,6 +200,24 @@ pub enum Command {
         /// true pour `rare` : les valeurs les moins frequentes d'abord.
         rare: bool,
     },
+    /// Pivote les resultats en tableau : une ligne par valeur de x, une
+    /// colonne par valeur de y.
+    ///
+    /// `xyseries [grouped=bool] <x> <y> <donnee>[,<donnee>...] [sep=...]`
+    XySeries {
+        x_field: String,
+        y_name_field: String,
+        y_data_fields: Vec<String>,
+        sep: String,
+        grouped: bool,
+    },
+    /// Tableau de contingence : compte les evenements par paire de valeurs.
+    ///
+    /// `crosstab <champ_ligne> <champ_colonne>`
+    Crosstab {
+        row_field: String,
+        column_field: String,
+    },
     /// Histogramme : `chart status by host`.
     ///
     /// Les lignes produites sont celles de `stats` ; le rendu graphique
@@ -373,6 +391,8 @@ impl Command {
             Command::Tags => "tags",
             Command::Top { .. } => "top",
             Command::Chart { .. } => "chart",
+            Command::XySeries { .. } => "xyseries",
+            Command::Crosstab { .. } => "crosstab",
             Command::Bin { .. } => "bin",
             Command::TimeChart { .. } => "timechart",
             Command::GenTimes { .. } => "gentimes",

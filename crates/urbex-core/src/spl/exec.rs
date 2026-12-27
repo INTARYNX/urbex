@@ -566,6 +566,103 @@ fn apply_command<B: Backend>(
             let groupes = compute_stats(&events, &aggs, &by)?;
             Ok(groupes)
         }
+        Command::XySeries {
+            x_field,
+            y_name_field,
+            y_data_fields,
+            sep,
+            grouped,
+        } => {
+            // grouped ne change rien : les lignes suivent l ordre
+            // d apparition des valeurs de x.
+            let _ = grouped;
+            let mut xs: Vec<String> = Vec::new();
+            let mut colonnes: Vec<(String, String)> = Vec::new();
+            let mut cellules: BTreeMap<(String, String, String), FieldValue> = BTreeMap::new();
+            for e in &events {
+                let x = e.field_text(&x_field).unwrap_or_default();
+                let y = e.field_text(&y_name_field).unwrap_or_default();
+                if !xs.contains(&x) {
+                    xs.push(x.clone());
+                }
+                for champ in &y_data_fields {
+                    if !colonnes.iter().any(|(vy, ch)| *vy == y && ch == champ) {
+                        colonnes.push((y.clone(), champ.clone()));
+                    }
+                    let valeur = e.field(champ).unwrap_or(FieldValue::Num(0.0));
+                    cellules.insert((x.clone(), y.clone(), champ.clone()), valeur);
+                }
+            }
+            let nom_colonne = |y: &str, champ: &str| -> String {
+                if y_data_fields.len() == 1 {
+                    y.to_string()
+                } else {
+                    format!("{y}{sep}{champ}")
+                }
+            };
+            let mut out = Vec::new();
+            for x in &xs {
+                let mut fields: BTreeMap<String, FieldValue> = BTreeMap::new();
+                fields.insert(x_field.clone(), FieldValue::Str(x.clone()));
+                for (y, champ) in &colonnes {
+                    let valeur = cellules
+                        .get(&(x.clone(), y.clone(), champ.clone()))
+                        .cloned()
+                        .unwrap_or(FieldValue::Num(0.0));
+                    fields.insert(nom_colonne(y, champ), valeur);
+                }
+                out.push(Event {
+                    time: 0,
+                    index: String::new(),
+                    host: String::new(),
+                    source: String::new(),
+                    sourcetype: String::new(),
+                    raw: String::new(),
+                    fields,
+                });
+            }
+            Ok(out)
+        }
+        Command::Crosstab {
+            row_field,
+            column_field,
+        } => {
+            let mut lignes: Vec<String> = Vec::new();
+            let mut colonnes: Vec<String> = Vec::new();
+            let mut comptes: BTreeMap<(String, String), f64> = BTreeMap::new();
+            for e in &events {
+                let r = e.field_text(&row_field).unwrap_or_default();
+                let c = e.field_text(&column_field).unwrap_or_default();
+                if !lignes.contains(&r) {
+                    lignes.push(r.clone());
+                }
+                if !colonnes.contains(&c) {
+                    colonnes.push(c.clone());
+                }
+                *comptes.entry((r, c)).or_insert(0.0) += 1.0;
+            }
+            lignes.sort();
+            colonnes.sort();
+            let mut out = Vec::new();
+            for r in lignes {
+                let mut fields: BTreeMap<String, FieldValue> = BTreeMap::new();
+                fields.insert(row_field.clone(), FieldValue::Str(r.clone()));
+                for c in &colonnes {
+                    let n = comptes.get(&(r.clone(), c.clone())).copied().unwrap_or(0.0);
+                    fields.insert(c.clone(), FieldValue::Num(n));
+                }
+                out.push(Event {
+                    time: 0,
+                    index: String::new(),
+                    host: String::new(),
+                    source: String::new(),
+                    sourcetype: String::new(),
+                    raw: String::new(),
+                    fields,
+                });
+            }
+            Ok(out)
+        }
         Command::Bin { field, span } => {
             // Le pas depend du champ : une duree pour le temps, un nombre
             // pour un champ ordinaire.
@@ -2796,6 +2893,49 @@ mod tests {
         assert_eq!(e.field("n"), Some(FieldValue::Null));
         assert_eq!(e.field_text("date").as_deref(), Some("2023-11-14T22:13:20"));
         assert_eq!(e.field_num("retour"), Some(1_700_000_000_000.0));
+    }
+
+    #[test]
+    fn xyseries_et_crosstab_pivotent_les_resultats() {
+        struct Pivot;
+        impl Backend for Pivot {
+            fn search(&self, _req: &SearchRequest) -> Result<Vec<Event>> {
+                Ok(vec![
+                    ev("r1", "h", &[("x", "a"), ("y", "m"), ("v", "1")]),
+                    ev("r2", "h", &[("x", "a"), ("y", "n"), ("v", "2")]),
+                    ev("r3", "h", &[("x", "b"), ("y", "m"), ("v", "3")]),
+                    ev("r4", "h", &[("x", "a"), ("y", "m"), ("v", "9")]),
+                ])
+            }
+        }
+        let pipeline = crate::spl::parse("search x | xyseries x y v").unwrap();
+        let out = execute(&Pivot, &pipeline, 10).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].field_text("x").as_deref(), Some("a"));
+        assert_eq!(out[0].field_num("m"), Some(9.0));
+        assert_eq!(out[0].field_num("n"), Some(2.0));
+        assert_eq!(out[1].field_text("x").as_deref(), Some("b"));
+        assert_eq!(out[1].field_num("m"), Some(3.0));
+        // Cellule absente : 0.
+        assert_eq!(out[1].field_num("n"), Some(0.0));
+
+        // Plusieurs champs de donnees : les colonnes portent sep.
+        let pipeline =
+            crate::spl::parse("search x | eval w=v | xyseries x y v, w sep=\"-\"").unwrap();
+        let out = execute(&Pivot, &pipeline, 10).unwrap();
+        assert_eq!(out[0].field_num("m-v"), Some(9.0));
+        assert_eq!(out[0].field_num("m-w"), Some(9.0));
+
+        // crosstab compte les paires de valeurs.
+        let pipeline = crate::spl::parse("search x | crosstab x y").unwrap();
+        let out = execute(&Pivot, &pipeline, 10).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].field_text("x").as_deref(), Some("a"));
+        assert_eq!(out[0].field_num("m"), Some(2.0));
+        assert_eq!(out[0].field_num("n"), Some(1.0));
+        assert_eq!(out[1].field_text("x").as_deref(), Some("b"));
+        assert_eq!(out[1].field_num("m"), Some(1.0));
+        assert_eq!(out[1].field_num("n"), Some(0.0));
     }
 
     #[test]
