@@ -165,6 +165,11 @@ impl DataModelRegistry {
         registry
     }
 
+    /// Ajoute ou remplace un data model.
+    pub fn insert(&mut self, model: DataModel) {
+        self.models.insert(model.name.clone(), model);
+    }
+
     /// Data model par son nom.
     pub fn get(&self, name: &str) -> Option<&DataModel> {
         self.models.get(name)

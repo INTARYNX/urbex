@@ -609,6 +609,17 @@ fn apply_command<B: Backend>(
             by,
             span,
         } => {
+            // Un resume memorise evite de relire l index pour une requete
+            // repetee. Seules les requetes sur un data model sont memorisees :
+            // les autres dependent du flux courant.
+            let cle = from
+                .as_ref()
+                .map(|_| resume_cle(&aggs, from.as_deref(), &where_terms, &by, span.as_deref()));
+            if let (Some(context), Some(cle)) = (context, cle.as_deref()) {
+                if let Some(lignes) = context.summaries.get(cle) {
+                    return Ok(lignes);
+                }
+            }
             let mut events = match &from {
                 Some(name) => {
                     // Le data model porte sa propre recherche : on l'execute
@@ -633,9 +644,51 @@ fn apply_command<B: Backend>(
                 ),
                 None => None,
             };
-            Ok(compute_tstats(&events, &aggs, &by, span))
+            let lignes = compute_tstats(&events, &aggs, &by, span);
+            if let (Some(context), Some(cle)) = (context, cle.as_deref()) {
+                context.summaries.put(cle, lignes.clone());
+            }
+            Ok(lignes)
         }
     }
+}
+
+/// Cle de memoisation d une requete tstats.
+///
+/// Elle reprend tous les parametres qui influent sur le resultat.
+fn resume_cle(
+    aggs: &[(String, AggOp, Option<String>)],
+    from: Option<&str>,
+    where_terms: &[SearchTerm],
+    by: &[String],
+    span: Option<&str>,
+) -> String {
+    let mut cle = String::from("tstats");
+    if let Some(nom) = from {
+        cle.push_str(&format!("|from={nom}"));
+    }
+    for (alias, op, champ) in aggs {
+        cle.push_str(&format!(
+            "|agg={alias}:{:?}:{}",
+            op,
+            champ.clone().unwrap_or_default()
+        ));
+    }
+    for terme in where_terms {
+        cle.push_str(&format!(
+            "|where={} {:?} {}",
+            terme.field.clone().unwrap_or_default(),
+            terme.op,
+            terme.value
+        ));
+    }
+    for champ in by {
+        cle.push_str(&format!("|by={champ}"));
+    }
+    if let Some(s) = span {
+        cle.push_str(&format!("|span={s}"));
+    }
+    cle
 }
 
 /// Transforme une table de correspondance en événements, un par ligne.
@@ -2101,6 +2154,54 @@ mod tests {
     fn une_sous_recherche_doit_commencer_par_search() {
         assert!(crate::spl::parse("search a | append [stats count]").is_err());
         assert!(crate::spl::parse("search a | append [search b").is_err());
+    }
+
+    #[test]
+    fn tstats_memorise_le_resume() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct Compteur {
+            context: Arc<SplContext>,
+            recherches: Arc<AtomicUsize>,
+        }
+        impl Backend for Compteur {
+            fn search(&self, _req: &SearchRequest) -> Result<Vec<Event>> {
+                self.recherches
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(vec![ev("a", "h1", &[("status", "200")])])
+            }
+            fn context(&self) -> Option<Arc<SplContext>> {
+                Some(self.context.clone())
+            }
+        }
+
+        let mut models = crate::datamodel::DataModelRegistry::default();
+        models.insert(crate::datamodel::DataModel {
+            name: "Web".to_string(),
+            description: String::new(),
+            search: "search status=200".to_string(),
+            tags: Vec::new(),
+            fields: Vec::new(),
+        });
+        let context = SplContext::new(
+            models,
+            crate::datamodel::TagStore::default(),
+            crate::kvstore::KvStore::new(),
+        );
+        let recherches = Arc::new(AtomicUsize::new(0));
+        let backend = Compteur {
+            context: context.clone(),
+            recherches: recherches.clone(),
+        };
+        let p = crate::spl::parse("search x | tstats count FROM datamodel=Web BY status span=1h")
+            .unwrap();
+        // La premiere execution lit l index : la recherche du data model
+        // s ajoute a celle de tete de pipeline.
+        execute(&backend, &p, 100).unwrap();
+        assert_eq!(recherches.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // La seconde lit le resume : seule la tete de pipeline est relue.
+        execute(&backend, &p, 100).unwrap();
+        assert_eq!(recherches.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 
     #[test]

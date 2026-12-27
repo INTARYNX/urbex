@@ -412,28 +412,32 @@ urbex query 'search index=main | tstats count FROM datamodel=Web BY status span=
 → 3 lignes, `_time = 1466784000000` (début de l'heure, soit
 2016-06-24T16:00:00Z), avec `count` = 2, 1 et 1.
 
-Contrairement à Splunk, `tstats` **recalcule tout à chaque exécution** : il
-n'existe pas de résumé de maintenance pré-calculé.
+Le résultat d'une requête `tstats` **sur un data model** est mémorisé : une
+requête répétée — le cas typique d'un tableau de bord — ne relit pas l'index.
+La durée de validité du résumé se règle dans `server.conf` :
+`[datamodel] summaryTTL = 300` (secondes). Splunk, lui, maintient un index
+de résumé par le processus d'accélération.
 
 ## 5. Les limites connues
 
 Cette section est volontairement exacte : elle décrit ce que le moteur **ne
 fait pas**.
 
-- **Pas de `join`**, pas de `transaction`, pas de `append`/`union`, pas de
-  `chart`, pas de `timechart`, pas de `streamstats` ni de fenêtre glissante.
-- **Pas de sous-requête** : une commande ne peut pas contenir un pipeline
-  imbriqué, ni référencer une autre recherche par son `sid`.
-- **Pas de jokers** : `*`, `?` et les motifs `like` ne sont pas supportés dans
-  les termes de recherche. Le caractère `*` termine l'analyse des termes ; la
-  suite de la requête est alors ignorée **sans erreur**.
+- **Pas de `timechart`**, pas de fenêtre glissante (`streamstats window=`), pas
+  d'accumulation par fenêtre.
+- **Pas de sous-requête par `sid`** : une sous-recherche s'écrit entre
+  crochets et ne peut pas référencer une autre recherche par son `sid`.
+- **Pas de jokers dans les termes de recherche** : `*` et `?` ne sont pas
+  supportés ; la fonction `like` de `eval` accepte en revanche les motifs
+  `%` et `_`.
 - **Pas de recherche floue**, pas de synonymes, pas de stemming.
 - **La casse** : l'index est en minuscules, donc la recherche plein texte est
   **insensible à la casse**, là où Splunk est sensible. Les métadonnées
   (`host`, `source`, `sourcetype`) restent sensibles à la casse.
 - **Pas d'extraction à la recherche** : les champs sont figés à l'indexation
-  (sauf ceux fournis par l'expéditeur via HEC). Il n'y a pas d'équivalent de
-  `rex`/`spath`.
+  (sauf ceux fournis par l'expéditeur via HEC). `rex` extrait des groupes
+  nommés d'une expression régulière, `spath` découpe un chemin, mais aucun
+  changement ne modifie l'index.
 - **Pas de `stats` avec `WHERE`**, pas de `stats` sur une fenêtre
   temporelle ; seul `tstats` sait découper le temps.
 - **Pas de `inputlookup` depuis un fichier** : seules les tables du KV store

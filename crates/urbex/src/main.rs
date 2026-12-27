@@ -117,6 +117,10 @@ async fn main() -> Result<()> {
         settings.tags.clone(),
         kvstore,
     );
+    // Duree de validite des resumes tstats.
+    spl_context
+        .summaries
+        .set_ttl(std::time::Duration::from_secs(settings.summary_ttl_secs));
     let mut store = IndexStore::open_clustered(
         &cli.data,
         BucketConfig::default(),
@@ -178,6 +182,7 @@ async fn main() -> Result<()> {
                 Some(Arc::new(std::sync::Mutex::new(
                     urbex_core::saved::Scheduler::new(saved),
                 ))),
+                settings.session_timeout_secs,
             );
             let bg = state.clone();
             tokio::spawn(async move { api::maintenance(bg).await });

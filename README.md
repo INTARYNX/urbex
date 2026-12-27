@@ -46,6 +46,7 @@ crates/urbex-core/           bibliotheque, sans etat
   src/kvstore.rs             tables de correspondance sur disque
   src/saved.rs               recherches sauvegardees, cron, alertes
   src/context.rs             ressources annexes du moteur SPL
+  src/summary.rs             resumes tstats memorises
   src/spl/                   moteur SPL : lexer, AST, parser, executeur
 
 crates/urbex/                binaire : serveur et CLI
@@ -232,10 +233,11 @@ Outils : `urbex_search`, `urbex_list_indexes`, `urbex_server_info`,
 
 - Le tokenizer par defaut de tantivy met en minuscules : la recherche de
   mots-cles est insensible a la casse, alors que Splunk distingue la casse.
-- Pas de `join`, `transaction`, `chart` ni de fenetres glissantes dans
-  le dialecte SPL.
-- L'acceleration des data models n'est pas implementee : `tstats` recalcule
-  a chaque execution au lieu de lire un resume maintenance.
+- Pas de fenetres glissantes (`streamstats window=`) ni d accumulation par
+  fenetre dans le dialecte SPL.
+- L'acceleration des data models est approchee : `tstats` memorise le resultat
+  d une requete sur un data model pendant cinq minutes, la ou Splunk maintient
+  un index de resume par le processus d'acceleration.
 - Le cluster ne gere ni rolling upgrade ni repartition automatique des
   buckets ; la replication est declenchee au roulement.
 - Les routes `/services/cluster/*` et la collecte HEC ne sont authentifiees

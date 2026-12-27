@@ -233,6 +233,9 @@ pub struct ServerSettings {
     /// Duree de validite d une session (secondes). Server.conf,
     /// [auth] sessionTimeout, exprime en minutes.
     pub session_timeout_secs: i64,
+    /// Duree de validite d un resume tstats (secondes). Server.conf,
+    /// [datamodel] summaryTTL.
+    pub summary_ttl_secs: u64,
     /// Data models declares (datamodels.conf).
     pub data_models: DataModelRegistry,
     /// Tags declares (tags.conf).
@@ -252,6 +255,7 @@ impl Default for ServerSettings {
             cluster: ClusterConfig::default(),
             hec_token: None,
             session_timeout_secs: 3600,
+            summary_ttl_secs: 300,
             data_models: DataModelRegistry::default(),
             tags: TagStore::default(),
             indexes: Vec::new(),
@@ -341,6 +345,17 @@ impl ServerSettings {
         {
             if v > 0 {
                 settings.session_timeout_secs = v * 60;
+            }
+        }
+
+        // server.conf : [datamodel] summaryTTL, duree de validite des resumes
+        // tstats, en secondes.
+        if let Some(v) = server
+            .get("datamodel", "summaryTTL")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+        {
+            if v > 0 {
+                settings.summary_ttl_secs = v;
             }
         }
 
