@@ -10,6 +10,7 @@
 //! index par repertoire, ce qui permet de router, comprimer ou deplacer les
 //! buckets independamment l'un de l'autre.
 
+use crate::cluster::ClusterConfig;
 use crate::config::IndexConfig;
 use crate::event::{Event, FieldValue};
 use crate::ingest::EventSink;
@@ -172,6 +173,9 @@ pub struct BucketConfig {
     pub warm_retention_secs: i64,
     /// Retention cold (secondes) avant suppression (freeze).
     pub cold_retention_secs: i64,
+    /// Nombre maximum de buckets archives par index (indexes.conf,
+    /// maxBuckets). Au-dela, le bucket chaud est roule.
+    pub max_buckets: Option<u64>,
 }
 
 impl Default for BucketConfig {
@@ -182,6 +186,7 @@ impl Default for BucketConfig {
             mem_budget_bytes: 50 * 1024 * 1024,
             warm_retention_secs: 7 * 24 * 3600,
             cold_retention_secs: 90 * 24 * 3600,
+            max_buckets: None,
         }
     }
 }
@@ -192,6 +197,8 @@ pub struct IndexStore {
     config: BucketConfig,
     /// Configuration propre a chaque index (indexes.conf).
     per_index: HashMap<String, IndexConfig>,
+    /// Cluster : replication des buckets vers les pairs (le cas echeant).
+    cluster: Option<ClusterConfig>,
     schema: Schema,
     state: Mutex<HashMap<String, Vec<Bucket>>>,
 }
@@ -209,6 +216,16 @@ impl IndexStore {
         config: BucketConfig,
         per_index: HashMap<String, IndexConfig>,
     ) -> Result<IndexStore> {
+        IndexStore::open_clustered(root, config, per_index, None)
+    }
+
+    /// Ouvre la racine des index, avec la configuration du cluster.
+    pub fn open_clustered(
+        root: impl AsRef<Path>,
+        config: BucketConfig,
+        per_index: HashMap<String, IndexConfig>,
+        cluster: Option<ClusterConfig>,
+    ) -> Result<IndexStore> {
         let root = root.as_ref().to_path_buf();
         std::fs::create_dir_all(&root)?;
         let schema = build_schema();
@@ -216,6 +233,7 @@ impl IndexStore {
             root,
             config,
             per_index,
+            cluster,
             schema,
             state: Mutex::new(HashMap::new()),
         };
@@ -408,6 +426,10 @@ impl IndexStore {
                 .iter()
                 .position(|b| b.kind == BucketKind::Hot)
                 .ok_or_else(|| anyhow::anyhow!("bucket hot absent"))?;
+            // Le nombre de buckets archives est borne (maxBuckets) : on roule
+            // le bucket chaud pour respecter la limite.
+            let archived = buckets.iter().filter(|b| b.kind != BucketKind::Hot).count() as u64;
+            let cfg = self.config_for(name);
             let bucket = &mut buckets[idx];
             {
                 let writer = bucket.writer_mut(self.config.mem_budget_bytes)?;
@@ -416,8 +438,9 @@ impl IndexStore {
             }
             bucket.docs += 1;
             bucket.bytes += event.raw.len() as u64 + 64;
-            let cfg = self.config_for(name);
-            bucket.docs >= cfg.max_bucket_docs || bucket.bytes >= cfg.max_bucket_bytes
+            bucket.docs >= cfg.max_bucket_docs
+                || bucket.bytes >= cfg.max_bucket_bytes
+                || cfg.max_buckets.map(|m| archived >= m).unwrap_or(false)
         };
         if should_roll {
             self.roll(name)?;
@@ -460,7 +483,7 @@ impl IndexStore {
         let mut warm = Bucket::open(
             &target,
             BucketKind::Warm,
-            new_name,
+            new_name.clone(),
             now_ms,
             now_ms,
             &self.schema,
@@ -473,9 +496,64 @@ impl IndexStore {
             state.get_mut(name).unwrap().push(warm);
         }
 
-        // 4. Nouveau bucket hot pour la suite des ecritures.
+        // 4. Replication du bucket vers les pairs du cluster. Le bucket qui
+        //    vient d'etre roule est immutable : c'est le moment de le
+        //    dupliquer, comme le fait un indexer de cluster.
+        if let Some(cluster) = &self.cluster {
+            if cluster.is_master() {
+                match crate::cluster::replicate_bucket(cluster, name, &new_name.clone(), &target) {
+                    Ok(delivered) => {
+                        tracing::info!(
+                            "bucket {new_name} replique vers {} pair(s)",
+                            delivered.len()
+                        );
+                    }
+                    Err(e) => tracing::warn!("replication du bucket impossible : {e:#}"),
+                }
+            }
+        }
+
+        // 5. Nouveau bucket hot pour la suite des ecritures.
         self.ensure_hot(name)?;
         Ok(())
+    }
+
+    /// Recoit un bucket replique par un master et l'integre a l'index.
+    pub fn receive_bucket(&self, index: &str, bucket_id: &str, archive: &[u8]) -> Result<PathBuf> {
+        let dir = self
+            .index_dir(index)
+            .join(BucketKind::Hot.dir_name())
+            .join(bucket_id);
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::cluster::unpack_dir(archive, &dir)
+            .with_context(|| format!("decompression du bucket {bucket_id}"))?;
+
+        // Le nom du bucket porte les bornes temporelles, en secondes.
+        let parts: Vec<&str> = bucket_id.split('_').collect();
+        let start = parts
+            .first()
+            .and_then(|s| s.parse::<i64>().ok())
+            .map(|s| s * 1000)
+            .unwrap_or(i64::MIN);
+        let end = parts
+            .get(1)
+            .and_then(|s| s.parse::<i64>().ok())
+            .map(|s| s * 1000)
+            .unwrap_or(i64::MAX);
+
+        let mut state = self.state.lock().unwrap();
+        let buckets = state.entry(index.to_string()).or_default();
+        buckets.retain(|b| b.id != bucket_id);
+        let bucket = Bucket::open(
+            &dir,
+            BucketKind::Warm,
+            bucket_id.to_string(),
+            start,
+            end,
+            &self.schema,
+        )?;
+        buckets.push(bucket);
+        Ok(dir)
     }
 
     /// Bascule les buckets warm trop vieux vers colddb, supprime les cold

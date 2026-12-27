@@ -4,6 +4,7 @@
 //! [default] au plus par fichier. La précédence (system/local > apps/*/local >
 //! apps/*/default > system/default) est appliquée par le chargeur.
 
+use crate::cluster::ClusterConfig;
 use crate::ingest::ExtractionRules;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -196,6 +197,8 @@ pub struct IndexConfig {
     pub max_age_secs: i64,
     /// Durée de vie d'un bucket cold avant suppression (secondes).
     pub max_total_age_secs: i64,
+    /// Nombre maximum de buckets archives (maxBuckets).
+    pub max_buckets: Option<u64>,
 }
 
 impl Default for IndexConfig {
@@ -208,6 +211,7 @@ impl Default for IndexConfig {
             max_bucket_docs: 50_000,
             max_age_secs: 7 * 24 * 3600,
             max_total_age_secs: 90 * 24 * 3600,
+            max_buckets: None,
         }
     }
 }
@@ -217,6 +221,8 @@ impl Default for IndexConfig {
 pub struct ServerSettings {
     /// Adresse d'écoute (server.conf, [splunkd] listen).
     pub bind: String,
+    /// Configuration du cluster (server.conf, [clustering]).
+    pub cluster: ClusterConfig,
     /// Index déclarés dans indexes.conf.
     pub indexes: Vec<IndexConfig>,
     /// Règles d'extraction index-time, par sourcetype.
@@ -229,6 +235,7 @@ impl Default for ServerSettings {
     fn default() -> Self {
         ServerSettings {
             bind: "127.0.0.1:8089".to_string(),
+            cluster: ClusterConfig::default(),
             indexes: Vec::new(),
             rules_by_sourcetype: BTreeMap::new(),
             default_rules: ExtractionRules::default(),
@@ -267,6 +274,37 @@ impl ServerSettings {
             }
         }
 
+        // server.conf : [clustering] mode, peers, RF et SF.
+        let clustering = server.get("clustering", "mode").map(|m| m.trim().to_ascii_lowercase());
+        if let Some(mode) = clustering {
+            settings.cluster.mode = mode;
+        }
+        if let Some(master) = server.get("clustering", "master_uri") {
+            settings.cluster.master_uri = Some(master.trim().to_string());
+        }
+        if let Some(peers) = server.get("clustering", "peers") {
+            settings.cluster.peers = peers
+                .split(',')
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .collect();
+        }
+        if let Some(v) = server
+            .get("clustering", "replication_factor")
+            .and_then(|v| v.trim().parse().ok())
+        {
+            settings.cluster.replication_factor = v;
+        }
+        if let Some(v) = server
+            .get("clustering", "search_factor")
+            .and_then(|v| v.trim().parse().ok())
+        {
+            settings.cluster.search_factor = v;
+        }
+        if let Some(site) = server.get("clustering", "site") {
+            settings.cluster.site = site.trim().to_string();
+        }
+
         // indexes.conf : une stanza par index.
         let indexes = tree.merged("indexes.conf");
         for (name, kv) in &indexes.stanzas {
@@ -289,9 +327,7 @@ impl ServerSettings {
                 cfg.max_bucket_bytes = v * 1024 * 1024;
             }
             if let Some(v) = kv.get("maxBuckets").and_then(|v| v.trim().parse::<u64>().ok()) {
-                // Une limite de nombre de buckets se traduit par une limite
-                // de documents par bucket, l'indexation etant equiprobable.
-                cfg.max_bucket_docs = cfg.max_bucket_docs.min(v.saturating_mul(1_000));
+                cfg.max_buckets = Some(v);
             }
             if let Some(v) = kv.get("maxAge").and_then(|v| v.trim().parse::<i64>().ok()) {
                 cfg.max_age_secs = v * 24 * 3600;
