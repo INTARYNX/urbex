@@ -1,5 +1,6 @@
 //! Ce que le moteur de recherche attend d'un magasin d'evenements.
 
+use crate::bases::Base;
 use crate::connaissances::Cles;
 use crate::context::Contexte;
 use crate::event::Event;
@@ -118,6 +119,20 @@ pub trait Backend: Sync {
         Err(anyhow::anyhow!(
             "The rest command is only available on a running server."
         ))
+    }
+
+    /// Ouvre une connexion de `db_connections.conf`, avec les droits du
+    /// compte ; `delai` borne chaque requete, en secondes.
+    fn base(&self, nom: &str, delai: u64) -> Result<Box<dyn Base>> {
+        let c = self.context();
+        c.map(|c| c.bases.clone())
+            .unwrap_or_default()
+            .ouvrir(nom, None, delai)
+    }
+
+    /// Information a joindre aux resultats.
+    fn informer(&self, texte: String) {
+        tracing::info!("{texte}");
     }
 
     /// Message a joindre aux resultats.

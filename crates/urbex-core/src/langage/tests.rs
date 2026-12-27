@@ -216,7 +216,7 @@ fn sachant(etc: &[(&str, &str)], modeles: &[(&str, &str)]) -> Faux {
     }
     let c = crate::connaissances::Connaissances::lire(&arbre);
     Faux {
-        contexte: Contexte::new(c, Default::default()),
+        contexte: Contexte::new(c, Default::default(), Default::default()),
         ..faux()
     }
 }

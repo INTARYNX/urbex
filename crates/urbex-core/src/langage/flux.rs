@@ -316,7 +316,7 @@ impl Moteur<'_> {
     }
 
     /// Prepare une commande qui se calcule par morceaux.
-    fn preparer<'a>(&self, nom: &str, args: &str, connu: &Connu) -> Result<Prepare<'a>> {
+    pub(super) fn preparer<'a>(&self, nom: &str, args: &str, connu: &Connu) -> Result<Prepare<'a>> {
         match nom {
             "stats" => {
                 let (aggs, by) = commandes::arguments_de_stats(args)?;
@@ -484,6 +484,6 @@ impl Moteur<'_> {
     }
 }
 
-fn est_reductible(nom: &str) -> bool {
+pub(super) fn est_reductible(nom: &str) -> bool {
     matches!(nom, "stats" | "chart" | "timechart" | "top" | "rare")
 }

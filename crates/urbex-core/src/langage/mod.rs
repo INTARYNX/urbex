@@ -2,6 +2,7 @@
 //! vrai Splunk.
 
 mod agregats;
+mod bases;
 mod commandes;
 mod enrichir;
 mod expr;
@@ -50,6 +51,8 @@ pub struct Resultat {
     pub tronque: bool,
     /// Messages pour l'utilisateur, par exemple un indexeur injoignable.
     pub avis: Vec<String>,
+    /// Informations, par exemple le SQL envoye a une base.
+    pub infos: Vec<String>,
 }
 
 impl Resultat {
@@ -132,6 +135,7 @@ const TRANSFORMANTES: &[&str] = &[
     "addcoltotals",
     "correlate",
     "inputlookup",
+    "dbxquery",
     "rest",
     "loadjob",
 ];
@@ -272,6 +276,8 @@ impl Moteur<'_> {
         let mut faites = 0;
         if generatrice && commandes.first().is_some_and(|c| c.0 == "search") {
             (tab, faites) = self.au_fil(&commandes)?;
+        } else if generatrice && commandes.first().is_some_and(|c| c.0 == "dbxquery") {
+            (tab, faites) = self.depuis_une_base(&commandes)?;
         }
         for (i, (nom, args)) in commandes.iter().enumerate().skip(faites) {
             tab = self.commande(nom, args, tab, i == 0 && generatrice)?;

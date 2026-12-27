@@ -15,7 +15,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 const CONNUES: &str = " abstract accum addcoltotals addinfo addtotals append appendcols appendpipe autoregress bin \
-bucket chart collect contingency convert correlate datamodel dedup delta discretize eval eventcount \
+bucket chart collect contingency convert correlate datamodel dbxlookup dbxquery dedup delta discretize eval eventcount \
 eventstats extract fieldformat fields fieldsummary filldown fillnull foreach format from gentimes head highlight iconify \
 inputlookup join kv loadjob lookup makecontinuous makemv makeresults map metadata multikv multisearch mvcombine mvexpand \
 nomv outlier outputlookup rangemap rare regex rename replace rest return reverse rex savedsearch search selfjoin set sichart sirare sistats sitimechart sitop sort spath \
@@ -23,7 +23,7 @@ stats strcat streamstats table tags tail timechart timewrap top transaction tran
 untable where xmlkv xyseries ";
 
 /// Commandes de Splunk qu'urbex n'offre pas.
-const ABSENTES: &str = " analyzefields anomalies anomalousvalue anomalydetection arules associate audit \
+const ABSENTES: &str = " dbxoutput analyzefields anomalies anomalousvalue anomalydetection arules associate audit \
 bucketdir cluster cofilter dbinspect diff dump erex findtypes folderize gauge geom geomfilter geostats \
 history input iplocation kmeans localize localop mcatalog mcollect meventcollect mpreview msearch mstats \
 nearestneighbor outputcsv inputcsv outputtext overlap pivot predict rawstats redistribute relevancy reltime require \
@@ -41,7 +41,7 @@ pub fn connue(nom: &str) -> bool {
 pub fn bien_placee(nom: &str, premiere: bool) -> Result<()> {
     match nom {
         "savedsearch" if !premiere => bail!("Error in 'SearchParser': The savedsearch command can only be used as the first command on a search"),
-        "rest" | "loadjob" if !premiere => bail!("Error in '{nom}' command: This command must be the first command of a search."),
+        "rest" | "loadjob" | "dbxquery" if !premiere => bail!("Error in '{nom}' command: This command must be the first command of a search."),
         _ => Ok(()),
     }
 }
@@ -169,7 +169,7 @@ fn noms(l: &[String]) -> Vec<String> {
 }
 
 /// Separe `x as y` : (x, y).
-fn alias(m: &[String]) -> Vec<(String, Option<String>)> {
+pub(super) fn alias(m: &[String]) -> Vec<(String, Option<String>)> {
     let mut out: Vec<(String, Option<String>)> = Vec::new();
     let mut i = 0;
     while i < m.len() {
@@ -2439,6 +2439,7 @@ impl Moteur<'_> {
             "tstats" => return self.tstats(args),
             "metadata" | "eventcount" => return self.metadonnees(nom, args),
             "lookup" => return self.lookup(args, tab),
+            "dbxlookup" => return self.dbxlookup(args, tab),
             "inputlookup" => return self.inputlookup(args, tab),
             "outputlookup" => {
                 let o = Options::lire(
@@ -2605,12 +2606,18 @@ impl Moteur<'_> {
 
     /// `lookup t cle AS champ OUTPUT a AS b` ; plusieurs lignes qui
     /// correspondent donnent un champ a plusieurs valeurs.
-    pub(super) fn lookup(&self, args: &str, mut tab: Tab) -> Result<Tab> {
+    pub(super) fn lookup(&self, args: &str, tab: Tab) -> Result<Tab> {
         let o = Options::lire(args, &["local", "update", "event_time_field"]);
-        let m = &o.reste;
-        let t = self.table(&nu(m
-            .first()
-            .ok_or_else(|| anyhow!("The lookup table name is missing."))?))?;
+        let (nom, m) = o
+            .reste
+            .split_first()
+            .ok_or_else(|| anyhow!("The lookup table name is missing."))?;
+        self.completer_par(&self.table(&nu(nom))?, m, tab)
+    }
+
+    /// Complete les lignes par celles d'une table : `cle [AS champ]... [OUTPUT
+    /// colonne [AS champ]...]`.
+    pub(super) fn completer_par(&self, t: &KvTable, m: &[String], mut tab: Tab) -> Result<Tab> {
         let i = m
             .iter()
             .position(|x| matches!(x.to_uppercase().as_str(), "OUTPUT" | "OUTPUTNEW"))
@@ -2632,7 +2639,7 @@ impl Moteur<'_> {
                 .map(|(c, a)| Ok((colonne(&c)?, a.unwrap_or(c))))
                 .collect()
         };
-        let cles = paires(&m[1..i])?;
+        let cles = paires(&m[..i])?;
         if cles.is_empty() {
             bail!("Must specify one or more lookup fields.");
         }

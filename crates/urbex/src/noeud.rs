@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use urbex_core::auth::Identity;
 use urbex_core::backend::{Backend, RefJob, SearchRequest};
+use urbex_core::bases::Base;
 use urbex_core::cluster::{pack_dir, Battement, ClusterConfig, Mode, Registre, Reseau};
 use urbex_core::config::ServerSettings;
 use urbex_core::connaissances::Cles;
@@ -126,6 +127,7 @@ pub struct Grappe {
     /// Sans compte, aucune restriction : recherches du systeme.
     pub id: Option<Identity>,
     pub avis: Mutex<Vec<String>>,
+    pub infos: Mutex<Vec<String>>,
     objets: Arc<Objets>,
     /// Absent en ligne de commande : ni jobs ni API.
     app: Option<Arc<AppState>>,
@@ -143,6 +145,7 @@ impl Grappe {
             noeud,
             id,
             avis: Mutex::default(),
+            infos: Mutex::default(),
             objets,
             app: None,
         }
@@ -248,6 +251,18 @@ impl Backend for Grappe {
             adresse,
         ))?;
         Ok((self.noeud.nom.clone(), corps))
+    }
+
+    fn base(&self, nom: &str, delai: u64) -> anyhow::Result<Box<dyn Base>> {
+        let contexte = self
+            .context()
+            .ok_or_else(|| anyhow::anyhow!("No database connection is available."))?;
+        let roles = self.id.as_ref().map(|id| &id.tous_les_roles);
+        contexte.bases.ouvrir(nom, roles, delai)
+    }
+
+    fn informer(&self, texte: String) {
+        self.infos.lock().unwrap().push(texte);
     }
 
     fn avertir(&self, texte: String) {

@@ -51,7 +51,7 @@ Les différences suivantes ne sont pas comptées comme des écarts :
 
 Prises en charge : `abstract` `accum` `addcoltotals` `addinfo` `addtotals`
 `append` `appendcols` `appendpipe` `autoregress` `bin` (`bucket`,
-`discretize`) `chart` `collect` `contingency` `convert` `correlate` `datamodel` `dedup`
+`discretize`) `chart` `collect` `contingency` `convert` `correlate` `datamodel` `dbxlookup` `dbxquery` `dedup`
 `delta` `eval` `eventcount` `eventstats` `extract` (`kv`) `fieldformat`
 `fields` `fieldsummary` `filldown` `fillnull` `foreach` `format` `gentimes`
 `head` `highlight` `iconify` `inputlookup` `join` `loadjob` `lookup` `makecontinuous`
@@ -117,3 +117,45 @@ demandent le serveur, et `savedsearch` n'existe pas dans le serveur MCP.
   porte un message `WARN` et son résultat est partiel. Un data model a la même limite.
 - En recherche distribuée, le search head demande aux indexeurs leurs événements pour la
   période, les index et les mots cherchés, puis calcule.
+
+## Bases de données : `dbxquery` et `dbxlookup`
+
+Ce sont les commandes de Splunk DB Connect, écrites d'après sa documentation et non
+comparées à lui. Les connexions se déclarent dans `db_connections.conf`
+([configuration.md](configuration.md)).
+
+```
+| dbxquery connection=boutique query="SELECT * FROM ventes"
+| where jour>="2026-01-01" AND ville="Paris"
+| stats sum(montant) as total by client
+```
+
+**urbex traduit en SQL les commandes qui suivent `dbxquery`**, et la base ne rend que le
+résultat. Ici, elle reçoit un seul `SELECT … WHERE … GROUP BY`. Le job porte le SQL envoyé,
+dans un message `INFO`.
+
+| Traduit | Conditions |
+|---|---|
+| `search` | `=`, `!=`, `<`…, `*`, `IN`, AND, OR, NOT ; pas les mots seuls ni les valeurs accentuées |
+| `where` | comparaison d'un champ à une valeur, `in`, `isnull`, `isnotnull`, AND, OR, NOT |
+| `head` | un nombre |
+| `stats`, `top`, `rare`, `chart`, `timechart` | `count`, `dc`, `sum`, `avg`, `min`, `max`, `range`, `stdev`, `var`, `sumsq`, `per_*` ; `timechart` veut une colonne `_time` en secondes |
+
+- À la première commande non traduite, urbex lit les lignes et calcule le reste. Une
+  condition partiellement traduisible réduit quand même ce qui est lu.
+- Une traduction n'a lieu que si elle donne la réponse qu'urbex calculerait sur les lignes.
+  Seule exception : au-delà de 2⁵³, la base compare les entiers exactement, urbex non.
+- `where ville="Paris"` respecte la casse et peut se servir d'un index de la base ;
+  `search ville=paris` ne la respecte pas, et parcourt la table.
+- Sans `maxrows`, urbex lit au plus 100 000 lignes et le signale. Un calcul traduit porte sur
+  toutes ; DB Connect, lui, n'en compterait que 100 000. Avec `maxrows`, les deux se limitent à ce nombre.
+- `timeout` vaut 600 s ; `params="a,b"` remplace les `?` de la requête. `fetchsize`, `wrap` et
+  `output` sont acceptés sans effet. `procedure=` et `shortnames=false` sont refusés.
+
+`dbxlookup` complète des événements par une requête :
+`… | dbxlookup connection=boutique query="SELECT * FROM clients" id AS client_id OUTPUT nom`.
+La forme `lookup=` et la commande `dbxoutput` manquent.
+
+`URBEX_TEST_POSTGRES=hôte:port:compte:mot_de_passe:base cargo test -p urbex-core --lib bases`
+joue environ 2 250 recherches traduites puis non traduites, et exige la même réponse. Le
+test crée sa propre base et la supprime ; sans cette variable, il ne fait rien.

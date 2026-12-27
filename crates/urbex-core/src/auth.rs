@@ -58,6 +58,8 @@ impl Droits {
 pub struct Role {
     pub nom: String,
     pub herites: Vec<String>,
+    /// Lui-meme, et tous ceux dont il herite.
+    pub lignee: BTreeSet<String>,
     /// Ecrits dans sa stanza.
     pub propres: Droits,
     /// Recus de `importRoles`.
@@ -86,6 +88,8 @@ pub struct Comptes {
 pub struct Identity {
     pub username: String,
     pub roles: Vec<String>,
+    /// Ses roles et tous ceux dont ils heritent.
+    pub tous_les_roles: BTreeSet<String>,
     pub droits: Droits,
 }
 
@@ -133,6 +137,7 @@ fn lire_roles(conf: &ConfFile) -> BTreeMap<String, Role> {
                         .collect(),
                 },
                 importes: Droits::default(),
+                lignee: BTreeSet::new(),
             },
         );
     }
@@ -151,6 +156,7 @@ fn lire_roles(conf: &ConfFile) -> BTreeMap<String, Role> {
             role.importes.ajouter(&h.propres);
             a_voir.extend(h.herites.iter().cloned());
         }
+        role.lignee = vus;
     }
     roles
 }
@@ -256,6 +262,7 @@ impl Comptes {
         for r in roles.iter().filter_map(|r| self.roles.get(r)) {
             id.droits.ajouter(&r.propres);
             id.droits.ajouter(&r.importes);
+            id.tous_les_roles.extend(r.lignee.iter().cloned());
         }
         id
     }

@@ -229,6 +229,47 @@ et `Lookup`. Les objets `BaseTransaction` sont refusés. Rien n'est
 accéléré : `summariesonly=t` ne rend rien, sauf si `datamodels.conf` porte
 `acceleration = 1`, auquel cas les événements sont relus.
 
+### Bases de données externes
+
+Les fichiers sont ceux de DB Connect. urbex ouvre aujourd'hui PostgreSQL.
+
+```
+# db_connections.conf
+[boutique]
+connection_type = postgres
+identity = lecteur
+host = db.exemple.fr
+port = 5432
+database = boutique
+jdbcUseSSL = true
+
+# identities.conf
+[lecteur]
+username = lecteur
+password = secret
+```
+
+- Au démarrage suivant, urbex remplace le mot de passe par sa forme chiffrée `$7$…`. La
+  clé est `etc/auth/splunk.secret`, créé s'il manque. Un mot de passe chiffré par un autre
+  serveur est à ressaisir, sauf si ce fichier est copié avec lui.
+- `jdbcUseSSL = true` contrôle le certificat de la base, avec les autorités publiques et
+  `sslRootCAPath`. Sans lui, la liaison est en clair.
+- `disabled = 1` ferme une connexion.
+- urbex ne lit qu'en lecture seule. Donner quand même au compte de la base les seuls
+  droits de lecture utiles : c'est lui qui limite ce que les recherches peuvent voir.
+- Sous Windows, écrire `127.0.0.1` plutôt que `localhost`, qui coûte 2 s par connexion.
+
+Les rôles `admin`, `db_connect_admin` et `db_connect_user` se servent de toutes les
+connexions. `metadata/local.meta` d'une application en décide autrement ; il faut pouvoir
+lire la connexion **et** son identité :
+
+```
+[db_connections/boutique]
+access = read : [ compta ], write : [ admin ]
+[identities/lecteur]
+access = read : [ compta ], write : [ admin ]
+```
+
 ## 10. Recherches et tableaux de bord
 
 `savedsearches.conf` porte les recherches et les alertes : `search`,
