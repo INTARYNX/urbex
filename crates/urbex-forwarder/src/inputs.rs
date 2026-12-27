@@ -108,14 +108,24 @@ impl FileWatcher {
         let mut file = std::fs::File::open(path)?;
         use std::io::{Read, Seek};
         file.seek(std::io::SeekFrom::Start(*offset))?;
-        let mut buffer = String::new();
-        file.read_to_string(&mut buffer)?;
+        // Lecture en octets, limitee aux octets presents au debut du tour :
+        // read_to_string echouerait sur un fichier non UTF-8 (journal
+        // binaire, encodage local) et la surveillance resterait bloquee.
+        let mut brut = Vec::new();
+        file.take(len.saturating_sub(*offset))
+            .read_to_end(&mut brut)?;
         // On ne consomme que les lignes completes : la derniere peut encore
-        // s'achever.
-        let consumed = buffer.rfind('\n').map(|i| i + 1).unwrap_or(0);
+        // s'achever. Le decoupage se fait sur les octets pour que la
+        // position reste exacte, puis chaque ligne est decodee a la tolerance.
+        let consumed = brut
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map(|i| i + 1)
+            .unwrap_or(0);
         *offset += consumed as u64;
+        let texte = String::from_utf8_lossy(&brut[..consumed]);
         let mut count = 0;
-        for line in buffer[..consumed].lines() {
+        for line in texte.lines() {
             if line.trim().is_empty() {
                 continue;
             }
@@ -156,6 +166,47 @@ fn expand(path: PathBuf) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn lit_un_fichier_non_utf8_sans_se_bloquer() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-forwarder")
+            .join("octets-invalides");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("brut.log");
+        std::fs::write(&file, b"ligne1\n\xff\xfe\n").unwrap();
+
+        let spec = crate::config::MonitorSpec {
+            path: file.clone(),
+            index: "main".into(),
+            sourcetype: "app".into(),
+        };
+        let (tx, mut rx) = mpsc::channel(10);
+        let mut watcher = FileWatcher::default();
+
+        assert_eq!(
+            watcher
+                .poll(std::slice::from_ref(&spec), &tx)
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(rx.recv().await.unwrap()["event"], json!("ligne1"));
+        let seconde = rx.recv().await.unwrap();
+        assert!(seconde["event"].as_str().unwrap().contains('\u{FFFD}'));
+
+        // La position a bien avance : la ligne suivante n'est pas relue.
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap();
+        use std::io::Write;
+        writeln!(f, "ligne3").unwrap();
+        drop(f);
+        assert_eq!(watcher.poll(&[spec], &tx).await.unwrap(), 1);
+        assert_eq!(rx.recv().await.unwrap()["event"], json!("ligne3"));
+    }
 
     #[tokio::test]
     async fn lit_les_lignes_nouvelles() {
