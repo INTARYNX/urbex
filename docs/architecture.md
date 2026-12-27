@@ -1,210 +1,88 @@
 # Architecture technique
 
 Urbex est un moteur d'indexation et de recherche écrit en Rust, avec Tantivy
-comme moteur d'index. Ce document décrit les crates, le modèle d'index, la
-chaîne d'ingestion, la chaîne de recherche et la réplication de cluster.
+comme moteur d'index. Ce document décrit les crates, les buckets, l'indexation, la
+recherche et le cluster.
 
 ## 1. Les quatre crates
 
 | Crate | Nature | Rôle |
 |---|---|---|
-| `urbex-core` | bibliothèque, sans état global | Modèle d'événement, segmentation, indexation Tantivy, moteur SPL, configuration `.conf`, RBAC, audit, data models, KV store, cluster |
-| `urbex` | binaire | Serveur HTTP (`/services/...`), points de collecte HEC, jobs de recherche, CLI |
-| `urbex-forwarder` | binaire | Collecte locale (fichiers, HTTP), spool sur disque, envoi par lots vers un indexeur |
-| `urbex-mcp` | binaire | Serveur MCP (JSON-RPC 2.0 sur stdio) exposant les index à un client MCP |
+| `urbex-core` | bibliothèque | événements, index Tantivy, indexation, SPL, `.conf`, comptes et rôles, audit, cluster |
+| `urbex` | binaire | indexeur, search head ou manager : API REST, collecte HEC, alertes, ligne de commande |
+| `urbex-forwarder` | binaire | lit des fichiers et les envoie bruts aux indexeurs |
+| `urbex-mcp` | binaire | serveur MCP (JSON-RPC 2.0 sur stdio) en lecture |
 
-`urbex-core` ne dépend d'aucun autre crate : c'est lui qui définit le trait
-`urbex_core::backend::Backend`, implémenté par `IndexStore` et utilisé par le
-serveur, la CLI et le serveur MCP.
+`urbex-core` définit le trait `urbex_core::backend::Backend`, ce que le moteur SPL
+attend d'un magasin d'événements. `IndexStore` l'implémente pour un nœud,
+`noeud::Grappe` pour un nœud et ses indexeurs, droits du compte compris.
 
-```
-   urbex            serve / ingest / query / roll / config / hash-password
-   urbex-forwarder  collecte locale, spool sur disque, envoi par lots
-   urbex-mcp        serveur MCP (JSON-RPC 2.0 sur stdio)
-        |              |                |
-        +--------------+----------------+
-                       |
-                       v
-                   urbex-core
-        modele d'evenement, index Tantivy, moteur SPL, configuration
-        .conf, RBAC, audit, data models, KV store, cluster
-```
+Le partage du travail suit celui de Splunk :
+
+| Étape | Rôle | Code |
+|---|---|---|
+| lire et envoyer du texte brut | forwarder | `urbex-forwarder` |
+| découper, horodater, router | indexeur | `ingest.rs` |
+| stocker, faire vieillir, copier | indexeur | `index.rs`, `cluster.rs` |
+| extraire champs, tags, eventtypes ; calculer | search head | `connaissances.rs`, `splunk/` |
+| suivre les pairs, décider des copies | manager | `cluster.rs` (`Registre`), `noeud.rs` |
 
 ## 2. Le modèle d'index
 
-Un index Urbex est un répertoire de *buckets*. Chaque bucket est un index
-Tantivy complet, donc un répertoire autonome : il peut être déplacé,
-compressé ou répliqué sans toucher aux autres.
+Un index est un ensemble de *buckets*. Chaque bucket est un index Tantivy complet,
+donc un répertoire autonome.
 
 ```
 $SPLUNK_DB/
 └── main/                      ← un index
-    ├── db/                    ← buckets chauds et chauds archivés
-    │   ├── hot_v1_1/          ← index Tantivy complet (écriture active)
-    │   └── 1798361916_1798361916_hot_v1_1/   ← bucket warm
-    ├── colddb/                ← buckets froids
-    │   └── 1798299516_1798299516_hot_v1_0/
-    └── thaweddb/              ← buckets restaurés depuis une archive
+    ├── db/                    ← buckets hot et warm
+    │   ├── hot_v1_1/          ← écriture active
+    │   └── 1798361916_1798361916_hot_v1_1/
+    ├── colddb/                ← buckets cold
+    └── thaweddb/              ← buckets restaurés
 ```
 
-Le nom d'un bucket archivé porte ses bornes temporelles en **secondes**
-(`<début>_<fin>_<identifiant>`), comme chez Splunk ; en interne, en millisecondes.
+Le nom d'un bucket fermé porte ses bornes en **secondes**. Sur un pair de cluster, il
+porte aussi l'identifiant du pair d'origine.
 
 ### 2.1 Le cycle de vie
 
-| État | Répertoire | Interrogeable | Origine |
-|---|---|---|---|
-| `hot` | `db/hot_v1_N` | oui | `ensure_hot()`, créé à la demande |
-| `warm` | `db/<début>_<fin>_<guid>` | oui | `roll()` : le bucket chaud est renommé |
-| `cold` | `colddb/<début>_<fin>_<guid>` | oui | `age_buckets()` : bascule après `maxAge` |
-| `frozen` | — | non | rétention cold dépassée : le répertoire est **supprimé** |
-| `thawed` | `thaweddb/<...>` | oui | répertoire reconnu au rechargement |
+| État | Passage à la suite |
+|---|---|
+| `hot` | `maxDataSize` ou `maxHotSpanSecs` atteint, ou `roll-hot-buckets` |
+| `warm` | plus de `maxWarmDBCount` buckets : le plus ancien passe en `cold` |
+| `cold` | `frozenTimePeriodInSecs` ou `maxTotalDataSizeMB` dépassé : gelé |
+| `frozen` | copié dans `coldToFrozenDir`, **supprimé** sans cette clé |
+| `thawed` | reconnu dans `thaweddb` à l'ouverture ; ne vieillit pas |
 
-Deux précisions honnêtes sur ce cycle :
+Les quatre premiers états sauf `frozen`, et `thawed`, sont cherchables. La taille d'un
+bucket hot est estimée : texte brut plus 64 octets par événement.
 
-- Il n'existe pas de type `Frozen` dans le code. Quand la rétention cold est
-  dépassée, `age_buckets()` appelle `remove_dir_all()` : le bucket est
-  **détruit**, pas archivé. L'archivage vers une archive compressée n'est pas
-  implémenté.
-- L'état `thawed` est reconnu au rechargement (`reload()` parcourt
-  `thaweddb/`), mais aucune commande ne restaure un bucket gelé.
+## 3. La chaîne d'indexation
 
-### 2.2 Les paramètres de gestion
+L'indexation est une suite de tâches Tokio reliées par des files bornées : une étape
+lente ralentit l'émetteur au lieu de perdre des événements.
 
-| Paramètre | Source | Effet |
-|---|---|---|
-| `maxBucketSize` | `indexes.conf`, en Mo | Taille max d'un bucket chaud ; au-delà, `roll()` est déclenché |
-| nombre de documents | `BucketConfig`, 50 000 | Nombre max de documents par bucket ; au-delà, `roll()` |
-| `maxBuckets` | `indexes.conf` | Nombre max de buckets archivés ; au-delà, le bucket chaud est roulé |
-| `maxAge` | `indexes.conf`, en jours | Durée de vie d'un bucket warm avant bascule en cold |
-| `maxTotalAge` | `indexes.conf`, en jours | Durée de vie d'un bucket cold avant suppression |
-| `homePath` | `indexes.conf` | Répertoire des buckets chauds |
-| `coldPath` | `indexes.conf` | Répertoire des buckets froids |
+1. **Découpage** : `LINE_BREAKER`, puis `TRUNCATE`.
+2. **Fusion** : avec `SHOULD_LINEMERGE`, une ligne sans date rejoint la précédente.
+3. **Horodatage** : `TIME_PREFIX`, `TIME_FORMAT`, sinon les formes courantes (epoch,
+   ISO 8601, Apache, syslog), sinon l'heure de réception.
+4. **Routage** : `SEDCMD-` et `TRANSFORMS-`, puis écriture.
 
-La taille d'un bucket est une approximation : `bucket.bytes` cumule
-`longueur_du_texte_brut + 64` octets par événement.
-
-**Limitation connue sur `maxBuckets`.** La valeur est lue dans `indexes.conf`
-et stockée dans `IndexConfig::max_buckets`, mais `IndexStore::config_for()` ne
-la recopie pas dans la configuration effective des buckets : le seuil
-`maxBuckets` n'est donc pas appliqué. Même appliqué, il ne ferait que
-provoquer un roulement ; il ne supprimerait pas les buckets les plus anciens,
-contrairement à Splunk.
-
-### 2.3 Le roulement
-
-```
-     écriture
-            │
-            ▼
-   ┌──────────────────┐  seuils atteints     ┌────────────────────┐
-   │  db/hot_v1_1     │────────────────────▶ │  db/<deb>_<fin>_ │
-   │  (écriture act.)│                       │  <guid> (warm)    │
-   └──────────────────┘                      └────────────────────┘
-            │                                          │
-            │ nouveau hot créé                         │ maxAge dépassé
-            ▼                                          ▼
-   ┌──────────────────┐                      │────────────────────│
-   │  db/hot_v1_2     │                      │  colddb/<...>    │
-   └──────────────────┘                      │────────────────────│
-                                                       │
-                                                       │ maxTotalAge dépassé
-                                                       ▼
-                                               ┌──────────────┐
-                                               │  suppression  │
-                                               └──────────────┘
-```
-
-`roll()` procède en cinq temps : commit et libération du writer, renommage du
-répertoire en `<début>_<fin>_<guid>`, réouverture de l'index à cet
-emplacement, **réplication vers les pairs** (le bucket vient d'être rendu
-immuable, c'est donc le moment de le dupliquer), enfin création d'un nouveau
-bucket chaud. Un bucket warm reste interrogeable : `search()` parcourt tous
-les répertoires de l'index, `db/` comme `colddb/`.
-
-## 3. La chaîne d'ingestion
-
-L'ingestion est une suite de quatre tâches Tokio reliées par des canaux bornés.
-Chaque étape a **sa propre file** (1 024 événements par défaut,
-`queue_capacity`) ; quand une file est pleine, l'étape en amont se bloque. C'est
-le mécanisme de contre-pression : le débit d'entrée s'aligne automatiquement
-sur l'étape la plus lente, et rien n'est perdu.
-
-```
-  source         file 1         file 2         file 3
-     │              │              │              │
-     ▼              ▼              ▼              ▼
-┌──────────┐──▶┌──────────┐──▶┌──────────┐──▶┌──────────┐
-│  Input   │──▶│ Parsing  │──▶│ Merging  │──▶│  Typing  │
-│          │──▶│          │──▶│          │──▶│          │
-│ découpe  │──▶│ tronque  │──▶│ recolle  │──▶│ horodate │
-│ le texte │──▶│ à 10 000 │──▶│ les      │──▶│ extrait  │
-│ en       │──▶│ octets   │──▶│ lignes   │──▶│ indexe   │
-│ lignes   │──▶│          │──▶│          │──▶│          │
-└──────────┘──▶└──────────┘──▶└──────────┘──▶└──────────┘
-                                                   │
-                                                   ▼
-                                             ┌──────────┐
-                                             │ Indexing │
-                                             │(Tantivy) │
-                                             └──────────┘
-```
-
-1. **Input** (`ingest.rs`) : le texte reçu est découpé sur `\n` ; les lignes
-   vides sont ignorées.
-2. **Parsing** : chaque ligne est tronquée à `max_line_bytes` (10 000 octets
-   par défaut) pour borner la taille d'un événement.
-3. **Merging** : une ligne **commençant par un espace** est une continuation
-   de la précédente ; elle est concaténée à celle-ci avec un saut de ligne.
-   L'attente de la ligne suivante est bornée par `merge_wait_ms` (50 ms) :
-   sur un flux permanent, le dernier événement ne resterait jamais bloqué.
-4. **Typing** : construction de l'événement — horodatage, métadonnées,
-   champs extraits — puis écriture dans la destination (un bucket Tantivy).
-
-La contre-pression est exercée par `submit()` : la future d'envoi attend que
-le canal d'entrée ait de la place. Un test du projet mesure qu'un sink lent
-ralentit l'émetteur au lieu de perdre des événements.
+Un événement reçu par `/services/collector/event` est déjà entier : il saute le
+découpage et la fusion. Aucun champ n'est extrait ici, hors champs indexés de
+`WRITE_META` et de HEC.
 
 ### 3.1 La segmentation
 
-`segment.rs` reproduit la segmentation de Splunk : Splunk découpe une ligne sur
-des caractères *breakers*, et le lexique obtenu alimente l'index inversé.
+`segment.rs` découpe le texte sur les séparateurs de Splunk pour alimenter l'index
+inversé :
 
-- **Breakers mineurs** : `/ : = @ . - $ # % \ _ +`
-- **Breakers majeurs** : retour chariot, retour ligne, tabulation, espace,
-  `[ ] < > ( ) { } | ! ; , ' "`
+- **mineurs** : `/ : = @ . - $ # % \ _ +`
+- **majeurs** : blancs, `[ ] < > ( ) { } | ! ; , ' "`
 
-`tokenize()` découpe un texte sur ces caractères et conserve l'ordre et les
-doublons. Dans l'implémentation actuelle, les deux listes sont traitées de la
-même façon : la nuance mineur/majeur de Splunk (qui distingue un terme composé
-d'un mot) n'est pas encore exploitée, notamment pour le scoring.
-
-La recherche rejoue ensuite un filtrage sur l'**événement brut** : un token
-d'index peut n'apparaître qu'en sous-chaîne, et seul le texte brut permet de
-trancher.
-
-`parse_kv()` extrait les paires `clé=valeur` d'une ligne à partir des
-séparateurs déclarés par `FIELD_DELIMITERS` dans `props.conf` : c'est le
-mode `KV_MODE = delimited`. Le signe `=` reste dans le segment, les autres
-séparateurs découpent les paires.
-
-La reconstitution des événements multi-lignes ne vit pas dans `segment.rs`
-mais dans l'étape *Merging* : une ligne qui commence par un espace est la
-suite de la précédente. Exemple vérifié :
-
-```
-ligne A debut
-  suite de A
-  encore A
-ligne B
-```
-
-produit **deux** événements : `"ligne A debut\n  suite de A\n  encore A"` et
-`"ligne B"`.
-
-`segment.rs` met aussi à disposition `compound_term()`, qui construit un
-terme de forme `champ::valeur` ; ce helper n'est pas utilisé par le chemin
-de recherche actuel.
+L'index ne sert qu'à écarter vite : la recherche rejoue toujours ses conditions sur
+l'événement lu.
 
 ## 4. Le schéma Tantivy
 
@@ -235,157 +113,43 @@ fast fields.
 
 ## 5. La recherche
 
-### 5.1 De la requête SPL à la requête Tantivy
+1. `recherche.rs` vérifie la capacité `search` et la syntaxe, puis crée un job.
+2. `splunk::executer` découpe le pipeline. La recherche de tête reçoit les index par
+   défaut du rôle dans ses branches sans `index=`, et `tag=x` y est remplacé par les
+   valeurs étiquetées.
+3. `Moteur::lire()` en tire ce que l'index sait faire : index, période, `host`,
+   `source`, `sourcetype` et mots simples.
+4. `Grappe` interroge le nœud et, en parallèle, chaque indexeur
+   (`/services/streams/search`), dans la limite des index permis au compte.
+5. `enrichir.rs` ajoute les connaissances, dans l'ordre de Splunk : `EXTRACT`, `REPORT`,
+   `KV_MODE`, `FIELDALIAS`, `EVAL`, `LOOKUP`, eventtypes, tags.
+6. La recherche de tête filtre ces événements, puis les commandes suivantes
+   s'enchaînent sur le search head.
 
-`Moteur::lire()` (dans `splunk/mod.rs`) répartit les termes de tête de
-pipeline en deux catégories :
+Splunk calcule une partie des statistiques sur les indexeurs. Urbex y transporte les
+événements : le résultat est le même, le coût réseau plus élevé.
 
-- **contraintes indexables** : `index=` (sélection des index à interroger),
-  `host=`, `source=`, `sourcetype=` (filtres sur les métadonnées indexées),
-  `earliest=`, `latest=` (bornes temporelles), et les termes plein texte.
-- **prédicats résiduels** : tout le reste, notamment `champ=valeur` sur un
-  champ extrait (`status=200`). Ils sont évalués après coup sur l'événement.
+`modeles.rs` lit les data models. `tstats … from datamodel=` parcourt tous les objets
+descendants de la racine, comme les résumés de Splunk.
 
-`build_query()` (dans `index.rs`) construit la requête Tantivy :
+## 6. Le cluster
 
-- un `TermQuery` par filtre de métadonnée, en `Must` ou en `MustNot` pour
-  `!=` ;
-- un `FastFieldRangeQuery` sur `_time` pour les bornes ;
-- les termes plein texte sont groupés : **les termes d'un même groupe sont
-  cumulés (ET)**, **les groupes sont cumulés entre eux (OU)**.
+Un pair annonce au manager, à chaque battement, la liste de ses buckets fermés. Le
+manager répond par deux consignes :
 
-Un `TopDocs` limite le nombre de documents retournés, puis
-`event_from_document()` reconstruit les événements.
+- **copies** : les buckets dont il manque des exemplaires, et les pairs qui doivent les
+  recevoir. Le choix est stable, par hachage FNV-1a du bucket et du pair ;
+- **secondaires** : les buckets que ce pair détient mais ne doit pas chercher, un
+  autre exemplaire étant primaire. Chaque événement ne compte ainsi qu'une fois.
 
-### 5.2 Le post-filtrage
+Le manager ne garde rien sur disque : son état se reconstruit avec les annonces.
 
-Après l'interrogation de l'index, `Moteur::lire()` applique les prédicats
-résiduels sur l'événement brut : `eval_term()` compare la valeur du champ
-(`event.field()`, métadonnées résolues en premier) à la valeur cherchée, et
-pour un terme plein texte compare les tokens du texte brut.
+Un bucket voyage dans une archive `UPAK1` : la signature, le nombre de fichiers (u32),
+puis pour chacun la taille du nom (u16), le nom, la taille (u64) et le contenu, en
+gros-boutiste. `unpack_dir()` refuse tout chemin qui sort du répertoire cible.
 
-C'est ce second passage qui rend la recherche exacte sur les sous-chaînes et
-les valeurs extraites, que l'index seul ne peut pas garantir.
+Les nœuds s'identifient par `pass4SymmKey`, comparé en temps constant.
 
-## 6. La réplication de cluster
+## 7. Ce qui n'est pas implémenté
 
-Un indexeur peut être **master** (il réplique ses buckets vers ses pairs) ou
-**peer** (il reçoit les buckets du master). La configuration vit dans
-`server.conf`, section `[clustering]`.
-
-### 6.1 Le format d'archive UPAK1
-
-Un bucket est envoyé sous forme d'archive compacte, dont l'en-tête est la
-signature `UPAK1` :
-
-```
-  offset  taille  contenu
-  ──────  ─────  ───────────────────────────────────────────
-      0      5   "UPAK1"                 signature
-      5      4   u32 big-endian          nombre de fichiers
-      9      2   u16 big-endian          taille du nom
-     11      n   nom du fichier (UTF-8)  relatif à la racine
-    11+n    8   u64 big-endian          taille du contenu
-    19+n    m   contenu du fichier
-```
-
-`pack_dir()` produit cette archive, `unpack_dir()` la restitue. La
-décompression refuse tout chemin qui sort du répertoire cible
-(`path.starts_with(dest)`), ce qui protège le pair d'une archive malveillante.
-
-### 6.2 Facteurs de réplication et de recherche
-
-- `replication_factor` (RF) : nombre de copies conservées **sur les pairs**,
-  plafonné au nombre de pairs (`0` désactive la réplication distante) ; le
-  master conserve toujours sa copie locale. Le placement est automatique et
-  déterministe : un hachage FNV-1a 64 bits de `<bucket>\0<URL du pair>` classe
-  les pairs et les RF premiers reçoivent la copie. Un pair absent est remplacé
-  par un pair joignable suivant (repli).
-- `search_factor` (SF) : nombre de copies lues par une recherche. Si SF > 1
-  et que le nœud est master, il interroge en plus jusqu'à `SF - 1` pairs
-  joignables (un pair indisponible est sauté), fusionne les résultats, puis
-  **déduplique** sur le couple `(time, raw)` : les copies d'un même événement
-  sont identiques, un seul exemplaire est conservé.
-- `pass4SymmKey` : secret partagé entre nœuds, présenté dans
-  `Authorization: Urbex <secret>` et accepté par les routes
-  `/services/cluster/*` en plus des capacités habituelles.
-
-### 6.3 Quand la réplication a lieu, et le rebalancement
-
-Au moment du `roll()`, c'est-à-dire quand le bucket devient immuable. Un
-bucket chaud n'est jamais répliqué. Si l'envoi échoue, l'erreur est journalisée
-(`tracing::warn!`) et le bucket reste local : il n'y a pas de file de
-réplication persistante.
-
-Le rebalancement (`cluster::rebalance`) rétablit la répartition voulue :
-pour chaque bucket immuable du master, il compare l'inventaire de chaque pair
-(`GET /services/cluster/buckets`) au placement, envoie les copies manquantes,
-complète avec un repli joignable si un pair désigné est absent, puis supprime
-les copies en trop (`DELETE /services/cluster/replicate/{index}/{bucket}`).
-Il est déclenché au démarrage du master, par un pair à son démarrage (qui
-appelle `POST /services/cluster/rebalance` sur `master_uri`), ou
-manuellement. C'est ce qui permet l'arrêt/redémarrage d'un pair (rolling
-upgrade) sans perte de copie.
-
-## 7. Le parcours d'une requête
-
-```
-Client HTTP (curl, script, client Splunk)
-        │
-        │  POST /services/search/jobs
-        │  search=search index=main | stats count by status
-        ▼
-  ┌──────────────────────────────────────┐
-  │ recherche.rs :: soumettre            │  capacité « search »
-  │   splunk::verifier(requete)          │  erreur ⇒ 400
-  │   jobs.create(requete) -> sid        │
-  └──────────────────────────────────────┘
-                     │  tokio::spawn
-                     ▼
-  ┌──────────────────────────────────────┐
-  │ splunk::executer(magasin, requete)   │
-  │   Moteur::lire()                     │  termes → contraintes
-  └──────────────────────────────────────┘
-                     ▼
-  ┌──────────────────────────────────────┐
-  │ index.rs :: search()                 │  commit des writers
-  │   build_query() → BooleanQuery       │
-  └──────────────────────────────────────┘
-                     ▼
-  ┌──────────────────────────────────────┐
-  │ Tantivy : TopDocs                    │  un hit par document
-  └──────────────────────────────────────┘
-                     ▼
-  ┌──────────────────────────────────────┐
-  │ event_from_document()                │  _raw + _fields → Event
-  └──────────────────────────────────────┘
-                     ▼
-  ┌──────────────────────────────────────┐
-  │ post-filtre                          │  Recherche::accepte sur les champs
-  │   (where implicite de la recherche)  │
-  └──────────────────────────────────────┘
-                     ▼
-  ┌──────────────────────────────────────┐
-  │ commandes suivantes du pipeline      │  where, eval, stats, sort…
-  └──────────────────────────────────────┘
-                     ▼
-  ┌──────────────────────────────────────┐
-  │ jobs.finish(sid, resultat)           │  état DONE
-  │   GET /services/search/jobs/{sid}    │
-  │  GET …/{sid}/results?output_mode=csv │
-  └──────────────────────────────────────┘
-```
-
-## 8. Ce qui n'est pas implémenté
-
-Voir [spl.md](spl.md) et [operations.md](operations.md) pour le détail. En
-résumé :
-
-- **SPL** : les commandes absentes et les écarts connus sont dans
-  [spl.md](spl.md).
-- **Data models** : pas d'accélération ; `tstats` calcule à la volée.
-- **Cluster** : pas de manager dédié ni de consensus ; le placement est
-  calculé par le master et le rebalancement est déclenché au démarrage ou
-  par API, sans boucle de fond ni file de réplication persistante.
-- **Rétention** : pas d'archivage des buckets ; une fois la rétention cold
-  dépassée, le répertoire est supprimé (voir section 2.1).
+La liste est dans [etat-du-projet.md](etat-du-projet.md).

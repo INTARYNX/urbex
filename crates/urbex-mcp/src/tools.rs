@@ -76,7 +76,7 @@ pub fn catalogue() -> Vec<Value> {
         }),
         json!({
             "name": OUTIL_DATAMODELS,
-            "description": "Liste les data models declares, avec leur recherche de base et leurs champs.",
+            "description": "Liste les data models declares, avec leurs objets, contraintes et champs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -85,7 +85,7 @@ pub fn catalogue() -> Vec<Value> {
         }),
         json!({
             "name": OUTIL_TAGS,
-            "description": "Liste les tags declares (par evenement et par sourcetype) et les champs qui les declenchent.",
+            "description": "Liste les tags de tags.conf, avec le champ et la valeur auxquels ils s'appliquent.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -94,7 +94,7 @@ pub fn catalogue() -> Vec<Value> {
         }),
         json!({
             "name": OUTIL_RECHERCHES,
-            "description": "Liste les recherches sauvegardees, avec leur requete SPL et leur planification cron.",
+            "description": "Liste les recherches de savedsearches.conf, avec leur requete SPL et leur planification cron.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},

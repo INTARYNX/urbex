@@ -57,7 +57,7 @@ fn faux() -> Faux {
 fn jouer(b: &Faux, q: &str) -> Vec<String> {
     let r = executer(
         b,
-        q,
+        &completer(q),
         Periode {
             earliest: None,
             latest: None,
@@ -90,7 +90,7 @@ fn lookup_complete_les_evenements() {
     );
     let e = executer(
         &b,
-        "index=web | lookup rien x",
+        "search index=web | lookup rien x",
         Periode {
             earliest: None,
             latest: None,
@@ -135,7 +135,7 @@ fn collect_ecrit_un_resume_relisible() {
         (e.sourcetype.as_str(), e.source.as_str()),
         ("stash", "nuit")
     );
-    assert_eq!(ligne(&e)["n"].texte(), "3");
+    assert_eq!(extraire(&e.raw)["n"].texte(), "3");
     jouer(&b, "index=web | collect index=resume testmode=t");
     assert_eq!(b.ecrits.lock().unwrap().len(), 1);
 }
@@ -165,8 +165,8 @@ fn un_resultat_tronque_est_signale() {
         earliest: None,
         latest: None,
     };
-    assert!(executer(&b, "index=web", p, 2).unwrap().tronque);
-    let r = executer(&b, "index=web | stats count", p, 100).unwrap();
+    assert!(executer(&b, "search index=web", p, 2).unwrap().tronque);
+    let r = executer(&b, "search index=web | stats count", p, 100).unwrap();
     assert!(!r.tronque && r.transformante);
     assert_eq!(r.evenements, 3);
 }
@@ -179,16 +179,29 @@ fn les_erreurs_se_voient_avant_l_execution() {
         "index=a \"ouvert",
         "index=a | where (x=1",
     ] {
-        assert!(verifier(q).is_err(), "{q}");
+        assert!(verifier(&completer(q)).is_err(), "{q}");
     }
-    verifier("index=a \"un | deux\" | where x=[search index=b | return 1 x]").unwrap();
+    for (q, e) in [
+        ("index=a", "Unknown search command 'index'."),
+        ("(index=a)", "Missing a search command before '('."),
+    ] {
+        assert!(verifier(q).unwrap_err().to_string().contains(e), "{q}");
+    }
+    verifier("search index=a \"un | deux\" | where x=[search index=b | return 1 x]").unwrap();
 }
 
-fn avec_modele() -> Faux {
-    let conf = "[Web]\nsearch = search index=web\ndescription = Acces\n\n[Web.fields]\ncode = status\ncode.type = number\nqui = u\nrare = z\n";
-    let modeles = crate::datamodel::DataModelRegistry::from_conf(&crate::config::parse_conf(conf));
+fn sachant(etc: &[(&str, &str)], modeles: &[(&str, &str)]) -> Faux {
+    let mut arbre = crate::config::ConfTree::default();
+    for (nom, texte) in etc {
+        let chemin = std::path::Path::new("system/local").join(nom);
+        arbre.insert(chemin, crate::config::parse_conf(texte));
+    }
+    for (nom, json) in modeles {
+        arbre.modeles.insert(nom.to_string(), json.to_string());
+    }
+    let c = crate::connaissances::Connaissances::lire(&arbre);
     Faux {
-        contexte: SplContext::new(modeles, Default::default(), Default::default()),
+        contexte: SplContext::new(c, Default::default()),
         ..faux()
     }
 }
@@ -196,7 +209,7 @@ fn avec_modele() -> Faux {
 fn refus(b: &Faux, q: &str) -> String {
     executer(
         b,
-        q,
+        &completer(q),
         Periode {
             earliest: None,
             latest: None,
@@ -207,58 +220,86 @@ fn refus(b: &Faux, q: &str) -> String {
     .to_string()
 }
 
-// Formes et messages releves sur Splunk avec le modele `internal_audit_logs`.
+fn champs(b: &Faux, q: &str) -> Vec<String> {
+    executer(b, &completer(q), Periode::lire("", ""), 100)
+        .unwrap()
+        .champs
+}
+
+const WEB: &str = r#"{"objects":[
+ {"objectName":"Acces","parentName":"BaseEvent","constraints":[{"search":"index=web"}],
+  "fields":[{"fieldName":"status"},{"fieldName":"u","required":true,"hidden":true}],
+  "calculations":[
+   {"calculationType":"Eval","expression":"status*2","outputFields":[{"fieldName":"double"}]},
+   {"calculationType":"Rex","inputField":"_raw","expression":"=(?<chiffre>\\d)","outputFields":[{"fieldName":"chiffre"}]}]},
+ {"objectName":"Erreurs","parentName":"Acces","constraints":[{"search":"status>=400"}],
+  "fields":[{"fieldName":"linecount"}]},
+ {"objectName":"Pannes","parentName":"Erreurs","constraints":[{"search":"status=500"}],"fields":[],
+  "calculations":[{"calculationType":"Eval","expression":"double+1","outputFields":[{"fieldName":"plus"}]}]},
+ {"objectName":"Totaux","parentName":"BaseSearch","baseSearch":"index=web | stats count by host",
+  "fields":[{"fieldName":"host"},{"fieldName":"count"}]}]}"#;
+
+fn avec_modele() -> Faux {
+    sachant(&[], &[("Web", WEB)])
+}
+
+// Formes et messages releves sur Splunk avec des modeles equivalents.
 #[test]
-fn datamodel_rend_les_evenements_du_modele() {
+fn datamodel_rend_les_evenements_d_un_objet() {
     let b = avec_modele();
-    let r = executer(
-        &b,
-        "| datamodel Web Web search",
-        Periode {
-            earliest: None,
-            latest: None,
-        },
-        10,
-    )
-    .unwrap();
+    let base = ["_raw", "_time", "host", "source", "sourcetype"];
+    let sans_base = |q: &str| -> Vec<String> {
+        let mut c = champs(&b, q);
+        c.retain(|c| !base.contains(&c.as_str()));
+        c
+    };
     assert_eq!(
-        r.champs,
+        sans_base("| datamodel Web Acces search"),
         [
-            "Web.code",
-            "Web.qui",
-            "_raw",
-            "_time",
-            "host",
-            "source",
-            "sourcetype"
+            "Acces.status",
+            "Acces.double",
+            "Acces.chiffre",
+            "Acces.is_Erreurs",
+            "Acces.is_not_Erreurs"
         ]
     );
-    assert_eq!(r.lignes.len(), 3);
     assert_eq!(
-        jouer(&b, "| datamodel Web Web search | stats count by Web.qui"),
-        ["a|1", "b|1", "c|1"]
+        sans_base("| datamodel Web Erreurs search"),
+        [
+            "Acces.status",
+            "Acces.double",
+            "Acces.chiffre",
+            "Acces.Erreurs.linecount",
+            "Acces.Erreurs.is_Pannes",
+            "Acces.Erreurs.is_not_Pannes"
+        ]
+    );
+    assert_eq!(
+        sans_base("| from datamodel:\"Web.Pannes\""),
+        ["status", "double", "chiffre", "linecount", "plus"]
+    );
+    assert!(
+        sans_base("| datamodel Web Acces search strict_fields=false").contains(&"Acces.u".into())
+    );
+    assert_eq!(
+        jouer(&b, "| datamodel Web Erreurs search | stats count"),
+        ["2"]
     );
     assert_eq!(
         jouer(
             &b,
-            "| datamodel Web Web flat | where code>400 | stats count"
+            "| datamodel Web Pannes flat | table status double plus chiffre"
         ),
-        ["2"]
+        ["500|1000|1001|5"]
     );
-    let r = executer(
-        &b,
-        "| datamodel",
-        Periode {
-            earliest: None,
-            latest: None,
-        },
-        10,
-    )
-    .unwrap();
-    let j: serde_json::Value = serde_json::from_str(&r.lignes[0]["_raw"].texte()).unwrap();
+    assert_eq!(
+        champs(&b, "| datamodel Web Totaux search"),
+        ["host", "Totaux.count"]
+    );
+    assert_eq!(jouer(&b, "| datamodel Web Totaux flat"), ["a|3"]);
+    let j: serde_json::Value = serde_json::from_str(&jouer(&b, "| datamodel")[0]).unwrap();
     assert_eq!(j["modelName"], "Web");
-    assert_eq!(j["objects"][0]["fields"][0]["type"], "number");
-    assert_eq!(j["objects"][0]["constraints"][0]["search"], "index=web");
+    assert_eq!(j["objectSummary"]["Event-Based"], 3);
     assert_eq!(
         refus(&b, "| datamodel nope"),
         "Error in 'SearchOperator:datamodel': Error in 'DataModelEvaluator': Data model 'nope' was not found."
@@ -272,33 +313,219 @@ fn datamodel_rend_les_evenements_du_modele() {
 #[test]
 fn tstats_lit_un_datamodel() {
     let b = avec_modele();
-    assert_eq!(jouer(&b, "| tstats count from datamodel=Web"), ["3"]);
-    assert_eq!(
-        jouer(
-            &b,
-            "| tstats count from datamodel=Web.Web where Web.code>400 by Web.qui"
+    for (q, attendu) in [
+        ("| tstats count from datamodel=Web", vec!["3"]),
+        (
+            "| tstats count from datamodel=Web.Acces where Acces.status>400 by Acces.status",
+            vec!["418|1", "500|1"],
         ),
-        ["b|1", "c|1"]
+        (
+            "| tstats count from datamodel=Web by nodename",
+            vec!["Acces|3", "Acces.Erreurs|2", "Acces.Erreurs.Pannes|1"],
+        ),
+        (
+            "| tstats count from datamodel=Web where nodename=Acces.Erreurs",
+            vec!["2"],
+        ),
+        (
+            "| tstats count from datamodel=Web where nodename=Erreurs",
+            vec!["0"],
+        ),
+        (
+            "| tstats count from datamodel=Web by Acces.Erreurs.is_Pannes",
+            vec!["0|2", "1|1"],
+        ),
+        (
+            "| tstats sum(Acces.Erreurs.Pannes.plus) as p from datamodel=Web by Acces.is_Erreurs",
+            vec!["0|401", "1|1838"],
+        ),
+        (
+            "| tstats summariesonly=t count from datamodel=Web",
+            vec!["0"],
+        ),
+        // Sans la lignee, le champ n'existe pas dans le modele.
+        ("| tstats count from datamodel=Web by status", vec![]),
+    ] {
+        assert_eq!(jouer(&b, q), attendu, "{q}");
+    }
+    assert_eq!(
+        refus(&b, "| tstats count from datamodel=nope"),
+        "Error in 'DataModelEvaluator': Data model 'nope' was not found."
+    );
+    for o in ["nope", "Erreurs", "Totaux", "Acces.Erreurs"] {
+        let e = refus(&b, &format!("| tstats count from datamodel=Web.{o}"));
+        assert!(e.contains("Invalid or unaccelerable root object"), "{e}");
+    }
+}
+
+fn avec_tags() -> Faux {
+    sachant(
+        &[
+            (
+                "tags.conf",
+                "[host=a]\nprod = enabled\nfacade = enabled\n[status=500]\npanne = enabled\n[u=B]\ncasse = enabled\n[eventtype=grave]\nalerte = enabled\n[host=A*]\njoker = enabled\n",
+            ),
+            (
+                "eventtypes.conf",
+                "[grave]\nsearch = index=web status>=500\n[tous]\nsearch = index=web\n",
+            ),
+        ],
+        &[],
+    )
+}
+
+// Comportements releves sur Splunk avec les memes fichiers.
+#[test]
+fn tags_et_eventtypes_sont_poses_sur_chaque_evenement() {
+    let b = avec_tags();
+    assert_eq!(
+        jouer(&b, "index=web status=500 | table eventtype tag tag::host tag::status tag::eventtype tag::u"),
+        ["grave tous|alerte facade panne prod|facade prod|panne|alerte|-"]
+    );
+    for (q, n) in [
+        ("tag=prod", "3"),
+        ("tag=PROD", "0"),
+        ("tag=pro*", "3"),
+        ("tag=panne", "1"),
+        ("tag=alerte", "1"),
+        ("NOT tag=panne", "2"),
+        ("tag!=panne", "2"),
+        ("tag::host=prod", "3"),
+        ("tag::status=prod", "0"),
+        ("eventtype=grave", "1"),
+        ("eventtype=gr*", "1"),
+        ("eventtype=inconnu", "0"),
+    ] {
+        assert_eq!(
+            jouer(&b, &format!("index=web {q} | stats count")),
+            [n],
+            "{q}"
+        );
+        assert_eq!(
+            jouer(&b, &format!("index=web | search {q} | stats count")),
+            [n],
+            "{q}"
+        );
+    }
+    // Lue dans les index, une etiquette vaut pour ses valeurs, joker et casse
+    // compris ; plus loin, seul compte le champ `tag`.
+    for (q, n, ensuite) in [
+        ("tag=joker", "3", "0"),
+        ("tag::host=jok*", "3", "0"),
+        ("tag!=joker", "0", "3"),
+        ("tag::status=joker", "0", "0"),
+    ] {
+        for (q, n) in [(q.to_string(), n), (format!("| search {q}"), ensuite)] {
+            let q = format!("index=web {q} | stats count");
+            assert_eq!(jouer(&b, &q), [n], "{q}");
+        }
+    }
+    // Une valeur calculee ensuite n'est pas etiquetee.
+    assert_eq!(
+        jouer(&b, "index=web status=200 | eval status=500 | table tag"),
+        ["facade prod"]
+    );
+}
+
+#[test]
+fn la_commande_tags_suit_splunk() {
+    let b = avec_tags();
+    let d = "| makeresults | eval host=\"a\", status=500 | fields - _time | tags";
+    for (options, attendu) in [
+        ("", "a|500|facade panne prod|facade prod|panne"),
+        ("host", "a|500|facade prod|facade prod"),
+        ("allowed_tags=\"prod,panne\"", "a|500|panne prod|prod|panne"),
+        ("outputfield=t host", "a|500|facade prod"),
+        (
+            "inclname=t",
+            "a|500|host::facade host::prod status::panne|facade prod|panne",
+        ),
+        ("inclvalue=t host", "a|500|a::facade a::prod|facade prod"),
+        (
+            "outputfield=t inclname=t inclvalue=t status",
+            "a|500|status::500::panne",
+        ),
+    ] {
+        assert_eq!(jouer(&b, &format!("{d} {options}")), [attendu], "{options}");
+    }
+}
+
+#[test]
+fn les_extractions_de_props_se_font_a_la_recherche() {
+    let b = sachant(
+        &[
+            (
+                "props.conf",
+                "[st]\nEXTRACT-a = status=(?<classe>\\d)\nREPORT-b = lettre, paires\nFIELDALIAS-c = u AS qui absent AS u\nEVAL-gros = status*10\nEVAL-pire = gros+1\nEVAL-status = \"n\" . status\n[host::b]\nKV_MODE = none\n",
+            ),
+            (
+                "transforms.conf",
+                "[lettre]\nREGEX = u=(\\w)\nFORMAT = lettre::$1$1\n[paires]\nDELIMS = \" \", \"=\"\n",
+            ),
+        ],
+        &[],
     );
     assert_eq!(
         jouer(
             &b,
-            "| tstats dc(Web.qui) as n from datamodel=Web where index=web nodename=Web by index"
+            "index=web status=n200 | table classe lettre qui u gros pire status"
         ),
-        ["web|3"]
+        ["2|aa|a|-|2000|-|n200"]
     );
-    // Sans le prefixe, le champ n'existe pas dans le modele.
-    assert!(jouer(&b, "| tstats count from datamodel=Web by qui").is_empty());
-    assert!(refus(&b, "| tstats count from datamodel=nope")
-        .ends_with("Data model 'nope' was not found."));
-    assert!(refus(&b, "| tstats count from datamodel=Web.nope")
-        .contains("Invalid or unaccelerable root object"));
+}
+
+#[test]
+fn une_correspondance_automatique_complete_les_evenements() {
+    let b = sachant(
+        &[
+            (
+                "props.conf",
+                "[st]\nLOOKUP-x = sens_du_code code AS status OUTPUT sens\n",
+            ),
+            ("transforms.conf", "[sens_du_code]\nfilename = codes.csv\n"),
+        ],
+        &[],
+    );
+    let csv = "code,sens\n200,ok\n500,panne\n";
+    b.contexte
+        .write_table(KvTable::from_csv("codes", csv).unwrap())
+        .unwrap();
+    assert_eq!(
+        jouer(&b, "index=web | sort status | table status sens"),
+        ["200|ok", "418|-", "500|panne"]
+    );
+    assert_eq!(jouer(&b, "index=web sens=panne | stats count"), ["1"]);
 }
 
 #[test]
 fn les_commandes_etrangeres_a_splunk_sont_refusees() {
     assert_eq!(
-        verifier("index=a | crosstab x y").unwrap_err().to_string(),
+        verifier("search index=a | crosstab x y")
+            .unwrap_err()
+            .to_string(),
         "Unknown search command 'crosstab'."
     );
+}
+
+/// Resultats releves sur Splunk 10.
+#[test]
+fn les_paires_respectent_les_blocs() {
+    for (brut, attendu) in [
+        ("Audit:[t=0, a=1, b=2]", "a=1 b=2 t=0"),
+        ("x a=(1) b=2) e=[5]", "a=(1) b=2) e=[5]"),
+        ("[a=u]v, b=w]z c=3]", "a=u b=w]z c=3]"),
+        ("[a=[u], b=w]", "a=[u] b=w"),
+        ("k=[a=1, b=2] c=3]", "a=1 b=2 c=3] k=[a=1, b=2]"),
+        ("k=[x y z=1", "k=[x z=1"),
+        ("k=[x [y] w]u z=1", "k=[x [y] w] z=1"),
+        ("k=u[x y] z=1", "k=u[x y] z=1"),
+        ("f(k=x y) z=1) u=h(3 4)", "k=x u=h(3 4) z=1)"),
+        ("(k=x] y=1) z={a:1,b:2}", "k=x] y=1 z={a:1,b:2}"),
+    ] {
+        let lu: Vec<String> = super::extraire(brut)
+            .iter()
+            .map(|(k, v)| format!("{k}={}", v.texte()))
+            .collect();
+        assert_eq!(lu.join(" "), attendu, "{brut}");
+    }
 }

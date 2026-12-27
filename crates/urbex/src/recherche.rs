@@ -1,71 +1,50 @@
 //! API de recherche de Splunk : `/services/search/jobs` et sa version v2,
 //! servies par les memes fonctions.
 //!
-//! L'etat d'un job est toujours rendu en JSON. Pour les resultats, l'export
-//! et les erreurs, `output_mode` choisit la forme ; sans lui c'est du XML,
-//! comme chez Splunk.
+//! `output_mode` choisit la forme ; sans lui c'est du XML, comme chez Splunk.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use axum::extract::{Form, Path as AxPath, Query, State};
-use axum::http::{header::CONTENT_TYPE, HeaderMap, StatusCode};
+use axum::extract::{Path as AxPath, State};
+use axum::http::{header::CONTENT_TYPE, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Map, Value};
+use tokio::task::JoinHandle;
 use urbex_core::audit::AuditEvent;
-use urbex_core::backend::{Backend, SearchRequest};
-use urbex_core::event::Event;
+use urbex_core::auth::Identity;
 use urbex_core::splunk::{self as moteur, Periode, Resultat, MAX_EVENEMENTS};
 
-use crate::api::{require, AppState};
+use crate::api::AppState;
 use crate::jobs::{Job, JobState, TTL_MS};
-use crate::rendu::{xml, Rendu};
+use crate::noeud::Grappe;
+use crate::rendu::Rendu;
+use crate::rest::{message, mode, Appel, Entree, Params, Reponse};
 
 /// Nombre d'evenements examines pour le resume des champs.
 const MAX_RESUME: usize = 50_000;
 
-type Params = HashMap<String, String>;
 type App = State<Arc<AppState>>;
 
-pub fn router(app: Arc<AppState>) -> Router {
+pub fn router() -> Router<Arc<AppState>> {
     let mut routes = Router::new();
     for base in ["/services/search/jobs", "/services/search/v2/jobs"] {
         let r = |suite: &str| format!("{base}{suite}");
         routes = routes
             .route(base, get(lister).post(soumettre))
-            .route(&r("/export"), post(exporter))
+            .route(&r("/export"), get(exporter).post(exporter))
             .route(&r("/{sid}"), get(etat).delete(supprimer))
             .route(&r("/{sid}/control"), post(controler))
             .route(&r("/{sid}/events"), get(evenements))
             .route(&r("/{sid}/results"), get(resultats))
             .route(&r("/{sid}/summary"), get(resume));
     }
-    routes.with_state(app)
+    routes
 }
 
 // -------------------------------------------------------------- reponses
-
-fn mode(params: &Params) -> &str {
-    params.get("output_mode").map_or("xml", String::as_str)
-}
-
-fn message(code: StatusCode, genre: &str, texte: &str, params: &Params) -> Response {
-    if mode(params) == "json" {
-        return (
-            code,
-            Json(json!({ "messages": [{ "type": genre, "text": texte }] })),
-        )
-            .into_response();
-    }
-    let corps = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<response>\n  <messages>\n    \
-         <msg type=\"{genre}\">{}</msg>\n  </messages>\n</response>\n",
-        xml(texte).replace("&apos;", "'")
-    );
-    (code, [(CONTENT_TYPE, "text/xml; charset=UTF-8")], corps).into_response()
-}
 
 fn refus(texte: &str, params: &Params) -> Response {
     message(StatusCode::BAD_REQUEST, "FATAL", texte, params)
@@ -104,61 +83,24 @@ fn tranche(params: &Params, defaut: usize) -> (usize, usize) {
 
 // ------------------------------------------------------------- execution
 
-/// Magasin local, complete par les pairs du cluster selon le facteur de
-/// recherche. Les copies d'un meme evenement sont dedoublonnees.
-struct Grappe(Arc<AppState>);
-
-impl Backend for Grappe {
-    fn context(&self) -> Option<Arc<urbex_core::context::SplContext>> {
-        self.0.store.context()
-    }
-
-    fn collect(&self, index: &str, events: &[Event]) -> anyhow::Result<()> {
-        self.0.store.collect(index, events)
-    }
-
-    fn search(&self, req: &SearchRequest) -> anyhow::Result<Vec<Event>> {
-        let mut events = self.0.store.search(req)?;
-        let Some(cluster) = self
-            .0
-            .cluster
-            .as_ref()
-            .filter(|c| c.is_master() && c.search_factor > 1)
-        else {
-            return Ok(events);
-        };
-        // Les pairs rendent leurs evenements ; le filtrage fin et les
-        // statistiques se font ici, sur l'ensemble. Un pair indisponible est
-        // saute, jusqu'a obtenir SF - 1 reponses.
-        let mut manquants = cluster.search_factor as usize - 1;
-        for pair in &cluster.peers {
-            if manquants == 0 {
-                break;
-            }
-            match urbex_core::cluster::search_peer(pair, req, cluster.secret.clone()) {
-                Ok(mut recus) => {
-                    manquants -= 1;
-                    events.append(&mut recus);
-                }
-                Err(e) => tracing::warn!("recherche sur le pair {pair} impossible : {e:#}"),
-            }
-        }
-        events.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.raw.cmp(&b.raw)));
-        events.dedup_by(|a, b| a.time == b.time && a.raw == b.raw);
-        Ok(events)
-    }
-}
-
-/// Execute une recherche hors du fil asynchrone.
-pub async fn executer(
-    app: Arc<AppState>,
-    requete: String,
-    earliest: String,
-    latest: String,
+/// Execute une recherche hors du fil asynchrone, avec les droits du compte ;
+/// sans compte, sans restriction.
+async fn executer(
+    app: &AppState,
+    id: Option<Identity>,
+    params: &Params,
 ) -> Result<Resultat, String> {
+    let lire = |nom: &str| params.get(nom).cloned().unwrap_or_default();
+    let (requete, de, a) = (lire("search"), lire("earliest_time"), lire("latest_time"));
+    let grappe = Grappe::new(app.store.clone(), app.noeud.clone(), id);
     tokio::task::spawn_blocking(move || {
-        let periode = Periode::lire(&earliest, &latest);
-        moteur::executer(&Grappe(app), &requete, periode, MAX_EVENEMENTS).map_err(|e| e.to_string())
+        let periode = Periode::lire(&de, &a);
+        let mut r = moteur::executer(&grappe, &requete, periode, MAX_EVENEMENTS)
+            .map_err(|e| e.to_string())?;
+        r.avis = std::mem::take(&mut *grappe.avis.lock().unwrap());
+        r.avis.sort();
+        r.avis.dedup();
+        Ok(r)
     })
     .await
     .map_err(|e| format!("recherche interrompue : {e}"))?
@@ -166,79 +108,108 @@ pub async fn executer(
 
 /// Execute la recherche d'un compte et trace son issue.
 async fn executer_pour(
-    app: Arc<AppState>,
-    compte: String,
-    cible: String,
-    params: Params,
+    app: &AppState,
+    id: Option<Identity>,
+    compte: &str,
+    sid: &str,
+    params: &Params,
 ) -> Result<Resultat, String> {
-    let lire = |nom: &str| params.get(nom).cloned().unwrap_or_default();
-    let issue = executer(
-        app.clone(),
-        lire("search"),
-        lire("earliest_time"),
-        lire("latest_time"),
-    )
-    .await;
+    let requete = params.get("search").cloned().unwrap_or_default();
+    app.audit(
+        AuditEvent::new(compte, "search", "granted")
+            .avec("search_id", sid)
+            .avec("search", requete),
+    );
+    let issue = executer(app, id, params).await;
     let trace = match &issue {
-        Ok(r) => AuditEvent::new(&compte, "search", "success")
-            .with_detail(format!("{} resultat(s)", r.lignes.len())),
-        Err(e) => AuditEvent::new(&compte, "search", "failure").with_detail(e.clone()),
+        Ok(r) => AuditEvent::new(compte, "search", "completed")
+            .avec("search_id", sid)
+            .avec("event_count", r.evenements.to_string())
+            .avec("result_count", r.lignes.len().to_string()),
+        Err(_) => AuditEvent::new(compte, "search", "failed").avec("search_id", sid),
     };
-    app.audit(trace.with_target(cible));
+    app.audit(trace);
     issue
 }
 
-/// Compte autorise a chercher, et requete verifiee.
-fn recevoir(app: &AppState, headers: &HeaderMap, params: &Params) -> Result<String, Response> {
-    let id = require(app, headers, "search")?;
-    let requete = params.get("search").map(|s| s.trim()).unwrap_or("");
-    if requete.is_empty() {
-        return Err(refus(
-            "The required 'search' parameter is not specified.",
-            params,
-        ));
-    }
-    moteur::verifier(requete).map_err(|e| refus(&e.to_string(), params))?;
-    Ok(id.username)
+async fn terminer(
+    app: &AppState,
+    id: Option<Identity>,
+    compte: String,
+    sid: String,
+    params: Params,
+) {
+    let issue = executer_pour(app, id, &compte, &sid, &params).await;
+    app.jobs.finish(&sid, issue);
 }
 
-async fn soumettre(State(app): App, headers: HeaderMap, Form(params): Form<Params>) -> Response {
-    let compte = match recevoir(&app, &headers, &params) {
-        Ok(c) => c,
-        Err(r) => return r,
-    };
-    let execution = params.get("exec_mode").cloned().unwrap_or_default();
-    if execution == "oneshot" {
-        return match executer_pour(app, compte, "oneshot".into(), params.clone()).await {
-            Ok(r) => {
-                let (debut, nombre) = tranche(&params, 100);
-                rendre(&Rendu::tranche(&r, debut, nombre), false, &params)
-            }
-            Err(e) => refus(&e, &params),
-        };
-    }
-
-    let requete = params["search"].clone();
-    let sid = app.jobs.create(&requete).sid.clone();
-    app.audit(
-        AuditEvent::new(&compte, "search", "submitted")
-            .with_target(sid.clone())
-            .with_detail(requete),
-    );
-    let tache = tokio::spawn({
-        let (app, sid, params) = (app.clone(), sid.clone(), params.clone());
-        async move {
-            let issue = executer_pour(app.clone(), compte, sid.clone(), params).await;
-            app.jobs.finish(&sid, issue);
-        }
-    });
+/// Cree un job et lance sa recherche.
+pub fn lancer(app: &Arc<AppState>, id: &Identity, params: Params) -> (String, JoinHandle<()>) {
+    let compte = id.username.clone();
+    let requete = params.get("search").map_or("", String::as_str);
+    let sid = app.jobs.create(&compte, requete).sid.clone();
+    let (app2, id, sid2) = (app.clone(), Some(id.clone()), sid.clone());
+    let tache = tokio::spawn(async move { terminer(&app2, id, compte, sid2, params).await });
     app.jobs.attach(&sid, tache.abort_handle());
+    (sid, tache)
+}
+
+/// Execute une recherche planifiee ; son job reste consultable.
+pub async fn executer_job(
+    app: &AppState,
+    id: Option<Identity>,
+    compte: String,
+    params: Params,
+) -> (String, Result<Arc<Resultat>, String>) {
+    let requete = params.get("search").map_or("", String::as_str);
+    let sid = app.jobs.create(&compte, requete).sid.clone();
+    terminer(app, id, compte, sid.clone(), params).await;
+    let job = app.jobs.get(&sid);
+    let issue = match job.as_deref() {
+        Some(Job {
+            resultat: Some(r), ..
+        }) => Ok(r.clone()),
+        Some(Job { error: Some(e), .. }) => Err(e.clone()),
+        _ => Err("recherche interrompue".into()),
+    };
+    (sid, issue)
+}
+
+/// Verifie le droit de chercher, puis la requete.
+fn recevoir(app: &AppState, a: &Appel) -> Result<(), Response> {
+    a.exiger(app, "search")?;
+    let requete = a.param("search");
+    if requete.is_empty() {
+        return Err(refus(
+            "The required 'search' parameter for the Splunk platform REST API search/jobs endpoint is not specified. Specify the required 'search' parameter for the POST request on the endpoint and then retry your request.",
+            &a.params,
+        ));
+    }
+    moteur::verifier(requete).map_err(|e| refus(&e.to_string(), &a.params))
+}
+
+async fn soumettre(State(app): App, a: Appel) -> Reponse {
+    recevoir(&app, &a)?;
+    let execution = a.param("exec_mode");
+    if execution == "oneshot" {
+        let compte = &a.id.username;
+        let r = executer_pour(&app, Some(a.id.clone()), compte, "oneshot", &a.params)
+            .await
+            .map_err(|e| refus(&e, &a.params))?;
+        let (debut, nombre) = tranche(&a.params, 100);
+        return Ok(rendre(&Rendu::tranche(&r, debut, nombre), false, &a.params));
+    }
+    let (sid, tache) = lancer(&app, &a.id, a.params.clone());
     if execution == "blocking" {
         let _ = tache.await;
     }
-    if mode(&params) == "json" {
-        return (StatusCode::CREATED, Json(json!({ "sid": sid }))).into_response();
+    if mode(&a.params) == "json" {
+        return Ok((StatusCode::CREATED, Json(json!({ "sid": sid }))).into_response());
     }
+    Ok(sid_xml(&sid))
+}
+
+pub fn sid_xml(sid: &str) -> Response {
     let corps = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<response>\n  <sid>{sid}</sid>\n</response>\n"
     );
@@ -252,20 +223,23 @@ async fn soumettre(State(app): App, headers: HeaderMap, Form(params): Form<Param
 
 /// Recherche sans job. Splunk envoie les lignes au fil de l'eau ; urbex
 /// repond quand la recherche est finie.
-async fn exporter(State(app): App, headers: HeaderMap, Form(params): Form<Params>) -> Response {
-    let compte = match recevoir(&app, &headers, &params) {
-        Ok(c) => c,
-        Err(r) => return r,
-    };
-    match executer_pour(app, compte, "export".into(), params.clone()).await {
-        Ok(r) => rendre(&Rendu::export(&r), true, &params),
-        Err(e) => refus(&e, &params),
-    }
+async fn exporter(State(app): App, a: Appel) -> Reponse {
+    recevoir(&app, &a)?;
+    let r = executer_pour(
+        &app,
+        Some(a.id.clone()),
+        &a.id.username,
+        "export",
+        &a.params,
+    )
+    .await
+    .map_err(|e| refus(&e, &a.params))?;
+    Ok(rendre(&Rendu::export(&r), true, &a.params))
 }
 
 // ------------------------------------------------------------------ jobs
 
-fn entree(job: &Job) -> Value {
+fn entree(job: &Job) -> Entree {
     let transformante = moteur::est_transformante(&job.query);
     let (lus, lignes) = job
         .resultat
@@ -282,13 +256,18 @@ fn entree(job: &Job) -> Value {
             "Resultat partiel : la recherche s'est arretee a {MAX_EVENEMENTS} evenements."
         ));
     }
+    for avis in job.resultat.iter().flat_map(|r| &r.avis) {
+        avertir(avis.clone());
+    }
     if job.state == JobState::Finalized {
         avertir("Recherche arretee avant la fin : aucun resultat n'est conserve.".into());
     }
     let termine = job.state != JobState::Running;
-    json!({
-        "name": job.query,
-        "content": {
+    Entree {
+        nom: job.query.clone(),
+        proprietaire: job.compte.clone(),
+        app: "search".into(),
+        contenu: Some(json!({
             "sid": job.sid,
             "search": job.query,
             "dispatchState": match job.state {
@@ -308,167 +287,112 @@ fn entree(job: &Job) -> Value {
             "runDuration": job.elapsed_ms() as f64 / 1000.0,
             "ttl": TTL_MS / 1000,
             "messages": messages,
-        },
-    })
+        })),
+    }
 }
 
-async fn lister(State(app): App, Query(params): Query<Params>, headers: HeaderMap) -> Response {
-    if let Err(r) = require(&app, &headers, "list_jobs") {
-        return r;
-    }
+/// Le job, s'il est visible du compte : le sien, ou tous pour un
+/// administrateur.
+fn job(app: &AppState, a: &Appel, sid: &str) -> Result<Arc<Job>, Response> {
+    a.exiger(app, "search")?;
+    app.jobs
+        .get(sid)
+        .filter(|j| visible(j, a))
+        .ok_or_else(|| sid_inconnu(&a.params))
+}
+
+fn visible(j: &Job, a: &Appel) -> bool {
+    j.compte == a.id.username || a.id.can("admin_all_objects")
+}
+
+async fn lister(State(app): App, a: Appel) -> Reponse {
+    a.exiger(&app, "search")?;
     let jobs = app.jobs.list();
-    let (debut, nombre) = tranche(&params, 0);
-    let entrees: Vec<Value> = jobs
-        .iter()
-        .skip(debut)
-        .take(nombre)
-        .map(|j| entree(j))
-        .collect();
-    let par_page = if nombre == usize::MAX { 0 } else { nombre };
-    Json(json!({
-        "entry": entrees,
-        "paging": { "total": jobs.len(), "perPage": par_page, "offset": debut },
-    }))
-    .into_response()
+    let entrees = jobs.iter().filter(|j| visible(j, &a)).map(|j| entree(j));
+    Ok(a.liste("/services/search/jobs", entrees.collect()))
 }
 
-async fn etat(
-    State(app): App,
-    AxPath(sid): AxPath<String>,
-    Query(params): Query<Params>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(r) = require(&app, &headers, "search") {
-        return r;
-    }
-    match app.jobs.get(&sid) {
-        Some(job) => Json(json!({ "entry": [entree(&job)] })).into_response(),
-        None => sid_inconnu(&params),
-    }
+async fn etat(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Reponse {
+    let job = job(&app, &a, &sid)?;
+    Ok(a.objet(StatusCode::OK, "/services/search/jobs", entree(&job)))
 }
 
-fn annuler(app: &AppState, compte: &str, sid: String, params: &Params) -> Response {
-    if !app.jobs.delete(&sid) {
-        return sid_inconnu(params);
-    }
-    app.audit(AuditEvent::new(compte, "search", "cancelled").with_target(sid));
-    message(StatusCode::OK, "INFO", "Search job cancelled.", params)
+fn annuler(app: &AppState, a: &Appel, sid: &str) -> Response {
+    app.jobs.delete(sid);
+    app.audit(AuditEvent::new(&a.id.username, "search", "canceled").avec("search_id", sid));
+    message(StatusCode::OK, "INFO", "Search job cancelled.", &a.params)
 }
 
-async fn supprimer(
-    State(app): App,
-    AxPath(sid): AxPath<String>,
-    Query(params): Query<Params>,
-    headers: HeaderMap,
-) -> Response {
-    match require(&app, &headers, "search") {
-        Ok(id) => annuler(&app, &id.username, sid, &params),
-        Err(r) => r,
-    }
+async fn supprimer(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Reponse {
+    job(&app, &a, &sid)?;
+    Ok(annuler(&app, &a, &sid))
 }
 
-async fn controler(
-    State(app): App,
-    AxPath(sid): AxPath<String>,
-    headers: HeaderMap,
-    Form(params): Form<Params>,
-) -> Response {
-    let id = match require(&app, &headers, "search") {
-        Ok(id) => id,
-        Err(r) => return r,
-    };
+async fn controler(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Reponse {
     // La lecture suffit a prolonger la vie du job.
-    if app.jobs.get(&sid).is_none() {
-        return sid_inconnu(&params);
-    }
-    let fait = |texte: &str| message(StatusCode::OK, "INFO", texte, &params);
-    match params.get("action").map_or("", String::as_str) {
-        "cancel" => annuler(&app, &id.username, sid, &params),
+    job(&app, &a, &sid)?;
+    let fait = |texte: &str| message(StatusCode::OK, "INFO", texte, &a.params);
+    Ok(match a.param("action") {
+        "cancel" => annuler(&app, &a, &sid),
         "finalize" => {
             app.jobs.finalize(&sid);
-            app.audit(AuditEvent::new(&id.username, "search", "finalized").with_target(sid));
+            app.audit(
+                AuditEvent::new(&a.id.username, "search", "finalized").avec("search_id", sid),
+            );
             fait("Search job finalized.")
         }
         "touch" => fait("Search job touched."),
-        a @ ("pause" | "unpause" | "setttl" | "setpriority" | "save" | "unsave"
-        | "enablepreview" | "disablepreview") => {
-            refus(&format!("Action '{a}' is not supported by urbex."), &params)
-        }
-        _ => refus("Unknown action.", &params),
-    }
+        x @ ("pause" | "unpause" | "setttl" | "setpriority" | "save" | "unsave"
+        | "enablepreview" | "disablepreview") => refus(
+            &format!("Action '{x}' is not supported by urbex."),
+            &a.params,
+        ),
+        _ => refus("Unknown action.", &a.params),
+    })
 }
 
 /// Resultat d'un job termine, ou la reponse a rendre a la place.
-fn termine(app: &AppState, sid: &str, params: &Params) -> Result<Arc<Resultat>, Response> {
-    let job = app.jobs.get(sid).ok_or_else(|| sid_inconnu(params))?;
+fn termine(app: &AppState, a: &Appel, sid: &str) -> Result<Arc<Resultat>, Response> {
+    let job = job(app, a, sid)?;
     match (&job.resultat, &job.error) {
         (Some(r), _) => Ok(r.clone()),
-        (None, Some(e)) => Err(refus(e, params)),
+        (None, Some(e)) => Err(refus(e, &a.params)),
         // Splunk repond 204 tant que la recherche tourne.
         _ if job.state == JobState::Running => Err(StatusCode::NO_CONTENT.into_response()),
         _ => Ok(Arc::default()),
     }
 }
 
-async fn evenements(
-    State(app): App,
-    AxPath(sid): AxPath<String>,
-    Query(params): Query<Params>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(r) = require(&app, &headers, "search") {
-        return r;
-    }
-    match termine(&app, &sid, &params) {
-        // Une recherche statistique ne garde pas ses evenements.
-        Ok(r) if r.transformante => {
-            rendre(&Rendu::tranche(&Resultat::default(), 0, 0), false, &params)
-        }
-        Ok(r) => {
-            let (debut, nombre) = tranche(&params, 100);
-            rendre(&Rendu::tranche(&r, debut, nombre), false, &params)
-        }
-        Err(r) => r,
-    }
+async fn evenements(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Reponse {
+    let r = termine(&app, &a, &sid)?;
+    let (mut debut, mut nombre) = tranche(&a.params, 100);
+    // Une recherche statistique ne garde pas ses evenements.
+    let vide = Resultat::default();
+    let r = if r.transformante {
+        (debut, nombre) = (0, 0);
+        &vide
+    } else {
+        &r
+    };
+    Ok(rendre(&Rendu::tranche(r, debut, nombre), false, &a.params))
 }
 
-async fn resultats(
-    State(app): App,
-    AxPath(sid): AxPath<String>,
-    Query(params): Query<Params>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(r) = require(&app, &headers, "search") {
-        return r;
-    }
-    match termine(&app, &sid, &params) {
-        Ok(r) => {
-            let (debut, nombre) = tranche(&params, 100);
-            rendre(&Rendu::tranche(&r, debut, nombre), false, &params)
-        }
-        Err(r) => r,
-    }
+async fn resultats(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Reponse {
+    let r = termine(&app, &a, &sid)?;
+    let (debut, nombre) = tranche(&a.params, 100);
+    Ok(rendre(&Rendu::tranche(&r, debut, nombre), false, &a.params))
 }
 
 /// Champs observes : effectif, valeurs distinctes et plus frequentes.
-async fn resume(
-    State(app): App,
-    AxPath(sid): AxPath<String>,
-    Query(params): Query<Params>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(r) = require(&app, &headers, "search") {
-        return r;
-    }
-    let r = match termine(&app, &sid, &params) {
-        Ok(r) => r,
-        Err(r) => return r,
-    };
-    let tete = params
+async fn resume(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Reponse {
+    let r = termine(&app, &a, &sid)?;
+    let tete = a
+        .params
         .get("top_count")
         .and_then(|v| v.parse().ok())
         .unwrap_or(10usize);
-    let frequence = params
+    let frequence = a
+        .params
         .get("min_freq")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0.0f64);
@@ -501,5 +425,5 @@ async fn resume(
             }),
         );
     }
-    Json(json!({ "event_count": r.lignes.len(), "fields": sortie })).into_response()
+    Ok(Json(json!({ "event_count": r.lignes.len(), "fields": sortie })).into_response())
 }

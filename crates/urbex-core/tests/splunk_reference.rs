@@ -16,7 +16,7 @@ use std::fmt::Write;
 use std::path::PathBuf;
 use urbex_core::event::Event;
 use urbex_core::index::IndexStore;
-use urbex_core::splunk::{executer, verifier, Periode, Resultat};
+use urbex_core::splunk::{completer, executer, verifier, Periode, Resultat};
 
 /// Champs internes de Splunk, sans equivalent.
 const INTERNES: &[&str] = &[
@@ -162,6 +162,7 @@ fn les_reponses_sont_celles_de_splunk() {
     let (mut bons, mut imprevus, mut repares) = (0, Vec::new(), Vec::new());
     for (q, attendu) in &reference {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let q = &completer(q);
             verifier(q)?;
             executer(&store, q, periode, 1_000_000)
         }));

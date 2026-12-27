@@ -1,345 +1,386 @@
-//! Data models, tags et statistiques temporelles.
+//! Data models de Splunk : fichiers `data/models/<nom>.json`.
 //!
-//! Un data model decrit un jeu de donnees logiques : une recherche de base,
-//! des champs renommes et typees, des tags. Un tag est une etiquette posee
-//! sur les evenements qui portent certains champs, comme chez Splunk.
+//! Un modele est une arborescence d'objets. Un objet racine a une contrainte
+//! (`BaseEvent`) ou une recherche complete (`BaseSearch`) ; un objet fils
+//! herite des champs de son pere et ajoute sa propre contrainte.
+//! `datamodels.conf` ne porte que les reglages d'acceleration.
 
 use crate::config::ConfFile;
-use crate::event::Event;
+use anyhow::{anyhow, Result};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-/// Type logique d'un champ de data model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FieldType {
-    /// Le type n'est pas impose.
-    Auto,
-    Str,
-    Num,
-    Time,
-    Ip,
-    Bool,
+/// Champs que tout objet a evenements recoit sans les declarer.
+pub const CHAMPS_DE_BASE: &[&str] = &["_time", "host", "source", "sourcetype"];
+
+/// Champ declare par un objet, ou produit par un de ses calculs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Champ {
+    pub nom: String,
+    pub requis: bool,
+    pub cache: bool,
 }
 
-impl FieldType {
-    /// Lit le type depuis sa representation textuelle.
-    pub fn parse(text: &str) -> FieldType {
-        match text.trim().to_ascii_lowercase().as_str() {
-            "string" | "str" => FieldType::Str,
-            "number" | "num" | "integer" | "int" => FieldType::Num,
-            "time" | "timestamp" => FieldType::Time,
-            "ip" | "ipv4" => FieldType::Ip,
-            "bool" | "boolean" => FieldType::Bool,
-            _ => FieldType::Auto,
-        }
-    }
-
-    /// Representation textuelle du type.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            FieldType::Auto => "auto",
-            FieldType::Str => "string",
-            FieldType::Num => "number",
-            FieldType::Time => "time",
-            FieldType::Ip => "ip",
-            FieldType::Bool => "boolean",
-        }
-    }
+/// Un calcul, sous la forme de la commande SPL qui le realise.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Calcul {
+    pub commande: &'static str,
+    pub arguments: String,
 }
 
-/// Un champ d'un data model : nom canonique, champ source, type.
 #[derive(Debug, Clone)]
-pub struct DataModelField {
-    /// Nom canonique du champ dans le modele.
-    pub name: String,
-    /// Champ de l'evenement qui alimente le champ canonique.
-    pub source: String,
-    pub field_type: FieldType,
-    /// Tags associes au champ.
-    pub tags: Vec<String>,
+pub struct Objet {
+    pub nom: String,
+    /// `BaseEvent`, `BaseSearch`, `BaseTransaction` ou un autre objet.
+    pub parent: String,
+    /// Noms des ancetres puis de l'objet, separes par des points.
+    pub lignee: String,
+    /// Champs propres, puis ceux que les calculs produisent.
+    pub champs: Vec<Champ>,
+    pub calculs: Vec<Calcul>,
+    pub contraintes: Vec<String>,
+    /// Recherche d'un objet `BaseSearch`.
+    pub recherche: String,
+    json: Value,
 }
 
-/// Un data model : une recherche de base et ses champs.
+impl Objet {
+    pub fn est_racine(&self) -> bool {
+        self.parent.starts_with("Base")
+    }
+
+    /// Filtre de l'objet : ses contraintes et la presence des champs requis.
+    pub fn filtre(&self) -> String {
+        let requis = self.champs.iter().filter(|c| c.requis);
+        self.contraintes
+            .iter()
+            .map(|c| format!("({c})"))
+            .chain(requis.map(|c| format!("\"{}\"=*", c.nom)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
 #[derive(Debug, Clone)]
-pub struct DataModel {
-    pub name: String,
-    /// Requete SPL qui produit les evenements du modele.
-    pub search: String,
-    pub description: String,
-    pub fields: Vec<DataModelField>,
-    /// Tags du modele lui-meme.
-    pub tags: Vec<String>,
+pub struct Modele {
+    pub nom: String,
+    pub acceleration: bool,
+    pub objets: Vec<Objet>,
+    /// Description completee, telle que Splunk la rend.
+    pub json: Value,
 }
 
-impl DataModel {
-    /// Champ canonique correspondant a un nom de champ source.
-    pub fn field_for_source(&self, source: &str) -> Option<&DataModelField> {
-        self.fields.iter().find(|f| f.source == source)
+fn texte(v: &Value, cle: &str) -> String {
+    v[cle].as_str().unwrap_or_default().to_string()
+}
+
+fn liste<'a>(v: &'a mut Value, cle: &str) -> &'a mut Vec<Value> {
+    if !v[cle].is_array() {
+        v[cle] = json!([]);
+    }
+    v[cle].as_array_mut().unwrap()
+}
+
+/// Un booleen JSON ; certains modeles l'ecrivent en texte.
+fn vrai(v: &Value) -> bool {
+    v.as_bool()
+        .unwrap_or_else(|| matches!(v.as_str(), Some("true" | "1")))
+}
+
+fn completer_champ(c: &mut Value, proprietaire: &str) -> Champ {
+    let nom = texte(c, "fieldName");
+    let requis = vrai(&c["required"]);
+    c["owner"] = proprietaire.into();
+    let recherche = if requis {
+        format!("{nom}=*")
+    } else {
+        String::new()
+    };
+    for (cle, defaut) in [
+        ("type", json!("string")),
+        ("required", json!(false)),
+        ("multivalue", json!(false)),
+        ("hidden", json!(false)),
+        ("editable", json!(true)),
+        ("displayName", json!(nom)),
+        ("comment", json!("")),
+    ] {
+        if c[cle].is_null() {
+            c[cle] = defaut;
+        }
+    }
+    c["fieldSearch"] = recherche.into();
+    Champ {
+        cache: vrai(&c["hidden"]),
+        nom,
+        requis,
     }
 }
 
-/// L'ensemble des data models declares.
-#[derive(Debug, Clone, Default)]
-pub struct DataModelRegistry {
-    models: BTreeMap<String, DataModel>,
+fn citer(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-impl DataModelRegistry {
-    /// Construit le registre depuis `datamodels.conf`.
-    ///
-    /// Format :
-    /// ```text
-    /// [Web]
-    /// search = search index=main sourcetype=access_combined
-    /// description = acces web
-    /// tags = web,http
-    ///
-    /// [Web.fields]
-    /// status = status
-    /// status.type = number
-    /// ```
-    pub fn from_conf(conf: &ConfFile) -> DataModelRegistry {
-        let mut registry = DataModelRegistry::default();
-        // Les champs sont lus dans une seconde passe : la stanza
-        // [Model.fields] peut venir apres [Model].
-        let mut raw_fields: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-        for (stanza, kv) in &conf.stanzas {
-            if let Some(model) = stanza.strip_suffix(".fields") {
-                let entries = raw_fields.entry(model.to_string()).or_default();
-                for (k, v) in kv {
-                    entries.push((k.clone(), v.clone()));
-                }
-            }
-        }
-        for (stanza, kv) in &conf.stanzas {
-            if stanza.contains('.') || stanza == "default" {
-                continue;
-            }
-            let mut fields = Vec::new();
-            for (key, value) in &raw_fields.get(stanza).cloned().unwrap_or_default() {
-                // « nom.type = ... » est un attribut du champ « nom ».
-                if let Some((field, attr)) = key.rsplit_once('.') {
-                    if attr != "type" && attr != "tag" && attr != "tags" {
-                        continue;
-                    }
-                    if let Some(existing) = fields
-                        .iter_mut()
-                        .find(|f: &&mut DataModelField| f.name == field)
-                    {
-                        match attr {
-                            "type" => existing.field_type = FieldType::parse(value),
-                            "tag" => existing.tags.push(value.clone()),
-                            _ => {
-                                for t in value.split(',') {
-                                    let t = t.trim();
-                                    if !t.is_empty() {
-                                        existing.tags.push(t.to_string());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    continue;
-                }
-                fields.push(DataModelField {
-                    name: key.clone(),
-                    source: value.trim().to_string(),
-                    field_type: FieldType::Auto,
-                    tags: Vec::new(),
-                });
-            }
-            let model = DataModel {
-                name: stanza.clone(),
-                search: kv
-                    .get("search")
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_default(),
-                description: kv
-                    .get("description")
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_default(),
-                fields,
-                tags: split_list(kv.get("tags")),
+fn lire_calcul(c: &Value) -> Result<Calcul> {
+    let sorties: Vec<String> = c["outputFields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| texte(f, "fieldName"))
+        .collect();
+    let expression = texte(c, "expression");
+    let entree = texte(c, "inputField");
+    Ok(match c["calculationType"].as_str().unwrap_or_default() {
+        "Eval" => Calcul {
+            commande: "eval",
+            arguments: format!(
+                "\"{}\"={expression}",
+                sorties
+                    .first()
+                    .ok_or_else(|| anyhow!("calcul Eval sans champ de sortie"))?
+            ),
+        },
+        "Rex" => Calcul {
+            commande: "rex",
+            // `rex` lit l'expression entre guillemets sans autre echappement
+            // que celui du guillemet.
+            arguments: format!(
+                "field={} \"{}\" max_match=1",
+                if entree.is_empty() { "_raw" } else { &entree },
+                expression.replace('"', "\\\"")
+            ),
+        },
+        "Lookup" => {
+            let paires = |cle: &str| -> Vec<String> {
+                c[cle]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|p| {
+                        format!(
+                            "{} AS {}",
+                            citer(&texte(p, "lookupField")),
+                            citer(&texte(p, "inputField"))
+                        )
+                    })
+                    .collect()
             };
-            registry.models.insert(model.name.clone(), model);
+            let rendus: Vec<String> = c["outputFields"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|f| {
+                    let nom = texte(f, "fieldName");
+                    let de = match f["lookupOutputFieldName"].as_str() {
+                        Some(n) if !n.is_empty() => n.to_string(),
+                        _ => nom.clone(),
+                    };
+                    format!("{} AS {}", citer(&de), citer(&nom))
+                })
+                .collect();
+            Calcul {
+                commande: "lookup",
+                arguments: format!(
+                    "{} {} OUTPUT {}",
+                    texte(c, "lookupName"),
+                    paires("lookupInputs").join(" "),
+                    rendus.join(" ")
+                ),
+            }
         }
-        registry
-    }
-
-    /// Ajoute ou remplace un data model.
-    pub fn insert(&mut self, model: DataModel) {
-        self.models.insert(model.name.clone(), model);
-    }
-
-    /// Data model par son nom.
-    pub fn get(&self, name: &str) -> Option<&DataModel> {
-        self.models.get(name)
-    }
-
-    /// Noms des data models declares.
-    pub fn names(&self) -> Vec<String> {
-        self.models.keys().cloned().collect()
-    }
-
-    /// Nombre de data models.
-    pub fn len(&self) -> usize {
-        self.models.len()
-    }
-
-    /// Le registre est-il vide ?
-    pub fn is_empty(&self) -> bool {
-        self.models.is_empty()
-    }
+        autre => return Err(anyhow!("type de calcul non pris en charge : '{autre}'")),
+    })
 }
 
-/// Les tags, avec les champs qui les declenchent.
-#[derive(Debug, Clone, Default)]
-pub struct TagStore {
-    /// Tags de type evenement : champs qui les declenchent.
-    pub eventtype: BTreeMap<String, Vec<String>>,
-    /// Tags de type sourcetype.
-    pub sourcetype: BTreeMap<String, Vec<String>>,
-}
-
-impl TagStore {
-    /// Construit le magasin depuis `tags.conf`.
-    ///
-    /// Format :
-    /// ```text
-    /// [eventtype]
-    /// web_access = source,uri
-    ///
-    /// [sourcetype]
-    /// web = access_combined
-    /// ```
-    pub fn from_conf(conf: &ConfFile) -> TagStore {
-        let mut store = TagStore::default();
-        for (stanza, kv) in &conf.stanzas {
-            let target = match stanza.as_str() {
-                "eventtype" => &mut store.eventtype,
-                "sourcetype" => &mut store.sourcetype,
-                _ => continue,
+impl Modele {
+    /// Lit un modele, et complete sa description comme le fait Splunk.
+    pub fn lire(nom: &str, contenu: &str) -> Result<Modele> {
+        let mut j: Value = serde_json::from_str(contenu)?;
+        let mut objets: Vec<Objet> = Vec::new();
+        let mut resume = [0, 0, 0];
+        j["modelName"] = nom.into();
+        for o in liste(&mut j, "objects") {
+            let nom = texte(o, "objectName");
+            let parent = texte(o, "parentName");
+            let lignee = match objets.iter().find(|p| p.nom == parent) {
+                Some(p) => format!("{}.{nom}", p.lignee),
+                None if parent.starts_with("Base") => nom.clone(),
+                None => return Err(anyhow!("l'objet '{nom}' a un parent inconnu : '{parent}'")),
             };
-            for (tag, fields) in kv {
-                target.insert(tag.trim().to_string(), split_list(Some(fields)));
+            let mut racine = parent.clone();
+            while let Some(p) = objets.iter().find(|p| p.nom == racine) {
+                racine = p.parent.clone();
             }
-        }
-        store
-    }
-
-    /// Tags qu'un evenement porte : un tag est pose des qu'un des champs
-    /// qui le declenchent est present.
-    pub fn tags_for(&self, event: &Event) -> Vec<String> {
-        let mut out = Vec::new();
-        for (tag, fields) in &self.eventtype {
-            if fields.iter().any(|f| {
-                event
-                    .field(f)
-                    .is_some_and(|v| !matches!(v, crate::event::FieldValue::Null))
-            }) {
-                out.push(tag.clone());
+            resume[match racine.as_str() {
+                "BaseTransaction" => 1,
+                "BaseSearch" => 2,
+                _ => 0,
+            }] += 1;
+            o["lineage"] = lignee.clone().into();
+            let mut champs: Vec<Champ> = liste(o, "fields")
+                .iter_mut()
+                .map(|c| completer_champ(c, &lignee))
+                .collect();
+            let mut calculs = Vec::new();
+            for c in liste(o, "calculations") {
+                c["owner"] = lignee.clone().into();
+                c["editable"] = true.into();
+                for f in liste(c, "outputFields") {
+                    champs.push(Champ {
+                        ..completer_champ(f, &lignee)
+                    });
+                }
+                calculs.push(lire_calcul(c)?);
             }
+            let contraintes = liste(o, "constraints")
+                .iter_mut()
+                .map(|c| {
+                    c["owner"] = lignee.clone().into();
+                    texte(c, "search")
+                })
+                .filter(|c| !c.trim().is_empty())
+                .collect();
+            objets.push(Objet {
+                recherche: texte(o, "baseSearch"),
+                nom,
+                parent,
+                lignee,
+                champs,
+                calculs,
+                contraintes,
+                json: o.clone(),
+            });
         }
-        for (tag, values) in &self.sourcetype {
-            if values
-                .iter()
-                .any(|v| event.sourcetype.eq_ignore_ascii_case(v.trim()))
-            {
-                out.push(tag.clone());
-            }
-        }
-        out.sort();
-        out.dedup();
-        out
-    }
-
-    /// Nombre de tags declares.
-    pub fn len(&self) -> usize {
-        self.eventtype.len() + self.sourcetype.len()
-    }
-
-    /// Aucun tag declare ?
-    pub fn is_empty(&self) -> bool {
-        self.eventtype.is_empty() && self.sourcetype.is_empty()
-    }
-}
-
-/// Decoupe une liste separee par des virgules.
-fn split_list(value: Option<&String>) -> Vec<String> {
-    value
-        .map(|v| {
-            v.split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
+        j["objectSummary"] = json!({
+            "Event-Based": resume[0], "Transaction-Based": resume[1], "Search-Based": resume[2],
+        });
+        j["objectNameList"] = objets.iter().map(|o| o.nom.clone()).collect();
+        Ok(Modele {
+            nom: nom.to_string(),
+            acceleration: false,
+            objets,
+            json: j,
         })
-        .unwrap_or_default()
+    }
+
+    pub fn objet(&self, nom: &str) -> Option<&Objet> {
+        self.objets.iter().find(|o| o.nom == nom)
+    }
+
+    pub fn enfants<'a>(&'a self, o: &'a Objet) -> impl Iterator<Item = &'a Objet> {
+        self.objets.iter().filter(move |e| e.parent == o.nom)
+    }
+
+    /// De la racine jusqu'a l'objet.
+    pub fn chaine<'a>(&'a self, o: &'a Objet) -> Vec<&'a Objet> {
+        let mut l = vec![o];
+        while let Some(p) = self.objet(&l[l.len() - 1].parent) {
+            l.push(p);
+        }
+        l.reverse();
+        l
+    }
+
+    /// Description d'un objet, avec ce qu'il herite.
+    pub fn objet_json(&self, o: &Objet) -> Value {
+        let mut j = o.json.clone();
+        let chaine = self.chaine(o);
+        for cle in ["fields", "calculations", "constraints"] {
+            let tout = chaine
+                .iter()
+                .flat_map(|a| a.json[cle].as_array().cloned().unwrap_or_default());
+            j[cle] = tout.collect();
+        }
+        if chaine[0].parent == "BaseEvent" {
+            let champs = liste(&mut j, "fields");
+            for (i, nom) in CHAMPS_DE_BASE.iter().enumerate() {
+                let mut c = json!({ "fieldName": nom, "editable": false });
+                c["type"] = if i == 0 { "timestamp" } else { "string" }.into();
+                completer_champ(&mut c, "BaseEvent");
+                champs.insert(i, c);
+            }
+        }
+        j
+    }
+}
+
+/// Ensemble des modeles, par nom.
+#[derive(Debug, Clone, Default)]
+pub struct Modeles(pub BTreeMap<String, Modele>);
+
+impl Modeles {
+    /// Reunit les fichiers de modele et les reglages de `datamodels.conf`.
+    /// Un modele illisible est ecarte et signale.
+    pub fn charger(fichiers: &BTreeMap<String, String>, conf: &ConfFile) -> Modeles {
+        let mut m = BTreeMap::new();
+        for (nom, contenu) in fichiers {
+            match Modele::lire(nom, contenu) {
+                Ok(mut modele) => {
+                    modele.acceleration = conf
+                        .valeur(nom, "acceleration")
+                        .is_some_and(crate::config::booleen);
+                    m.insert(nom.clone(), modele);
+                }
+                Err(e) => tracing::warn!("data model '{nom}' ignore : {e:#}"),
+            }
+        }
+        Modeles(m)
+    }
+
+    pub fn trouver(&self, nom: &str) -> Result<&Modele> {
+        self.0.get(nom).ok_or_else(|| {
+            anyhow!("Error in 'DataModelEvaluator': Data model '{nom}' was not found.")
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::FieldValue;
-    use std::collections::BTreeMap;
 
-    fn conf(text: &str) -> ConfFile {
-        crate::config::parse_conf(text)
-    }
+    const WEB: &str = r#"{"modelName":"Web","displayName":"Web","objects":[
+      {"objectName":"Acces","parentName":"BaseEvent","fields":[{"fieldName":"status","required":true}],
+       "calculations":[{"calculationType":"Eval","expression":"status*2","outputFields":[{"fieldName":"double"}]}],
+       "constraints":[{"search":"index=web"}]},
+      {"objectName":"Erreurs","parentName":"Acces","fields":[{"fieldName":"duree","hidden":true}],
+       "constraints":[{"search":"status>=400"}]},
+      {"objectName":"Totaux","parentName":"BaseSearch","baseSearch":"index=web | stats count"}]}"#;
 
-    fn event(sourcetype: &str, fields: &[(&str, &str)]) -> Event {
-        let mut map = BTreeMap::new();
-        for (k, v) in fields {
-            map.insert(k.to_string(), FieldValue::Str(v.to_string()));
-        }
-        Event {
-            time: 1_000,
-            index: "main".into(),
-            host: "h1".into(),
-            source: "s".into(),
-            sourcetype: sourcetype.into(),
-            raw: "brut".into(),
-            fields: map,
-        }
+    #[test]
+    fn un_modele_est_complete_comme_chez_splunk() {
+        let m = Modele::lire("Web", WEB).unwrap();
+        assert_eq!(m.json["objectSummary"]["Event-Based"], 2);
+        assert_eq!(m.json["objectSummary"]["Search-Based"], 1);
+        assert_eq!(m.json["objects"][1]["lineage"], "Acces.Erreurs");
+        assert_eq!(m.json["objects"][0]["fields"][0]["fieldSearch"], "status=*");
+        assert_eq!(m.objets[0].filtre(), "(index=web) \"status\"=*");
+        let j = m.objet_json(&m.objets[1]);
+        let noms: Vec<_> = j["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["fieldName"].as_str().unwrap(),
+                    c["owner"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(noms[0], ("_time", "BaseEvent"));
+        assert_eq!(noms[4..], [("status", "Acces"), ("duree", "Acces.Erreurs")]);
+        assert_eq!(j["constraints"].as_array().unwrap().len(), 2);
     }
 
     #[test]
-    fn lit_un_data_model_et_ses_champs() {
-        let c = conf("[Web]\nsearch = search index=main\ndescription = web\ntags = web,http\n\n[Web.fields]\nstatus = code\nstatus.type = number\nuri = path\n");
-        let reg = DataModelRegistry::from_conf(&c);
-        assert_eq!(reg.len(), 1);
-        let model = reg.get("Web").unwrap();
-        assert_eq!(model.search, "search index=main");
-        assert_eq!(model.description, "web");
-        assert_eq!(model.tags, vec!["web".to_string(), "http".to_string()]);
-        assert_eq!(model.fields.len(), 2);
-        let status = model.field_for_source("code").unwrap();
-        assert_eq!(status.name, "status");
-        assert_eq!(status.field_type, FieldType::Num);
-        assert!(model.field_for_source("path").is_some());
-    }
-
-    #[test]
-    fn un_champ_sans_type_est_auto() {
-        let c = conf("[M]\nsearch = x\n\n[M.fields]\na = b\n");
-        let reg = DataModelRegistry::from_conf(&c);
-        assert_eq!(reg.get("M").unwrap().fields[0].field_type, FieldType::Auto);
-    }
-
-    #[test]
-    fn pose_les_tags_sur_les_evenements() {
-        let c =
-            conf("[eventtype]\nweb_access = source,uri\n\n[sourcetype]\nweb = access_combined\n");
-        let store = TagStore::from_conf(&c);
-        let e = event("access_combined", &[("uri", "/index.html")]);
-        let tags = store.tags_for(&e);
-        assert!(tags.contains(&"web_access".to_string()));
-        assert!(tags.contains(&"web".to_string()));
-    }
-
-    #[test]
-    fn un_evenement_sans_le_champ_ne_recoit_pas_le_tag() {
-        let c = conf("[eventtype]\nweb_access = uri\n");
-        let store = TagStore::from_conf(&c);
-        let e = event("autre", &[("status", "200")]);
-        assert!(store.tags_for(&e).is_empty());
+    fn un_modele_illisible_est_ecarte() {
+        let orphelin = r#"{"objects":[{"objectName":"A","parentName":"B"}]}"#;
+        let f = [("a", "{"), ("b", orphelin), ("Web", WEB)]
+            .map(|(n, c)| (n.to_string(), c.to_string()))
+            .into();
+        let conf = crate::config::parse_conf("[Web]\nacceleration = true\n");
+        let m = Modeles::charger(&f, &conf);
+        assert_eq!(m.0.keys().collect::<Vec<_>>(), ["Web"]);
+        assert!(m.0["Web"].acceleration);
+        assert!(m.trouver("a").is_err());
     }
 }

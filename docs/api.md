@@ -1,560 +1,151 @@
 # Référence de l'API REST
 
-L'API d'Urbex expose le préfixe `/services`, avec des formes de réponse
-proches de celles de Splunk, pour qu'un client existant pilote Urbex sans
-adaptation. Toutes les routes sont relatives à la racine du serveur HTTP.
+L'API reprend les routes, paramètres, codes et formes de Splunk. Elle écoute sur
+`mgmtHostPort` (8089) ; la collecte HTTP a son propre port (8088).
 
-## 1. Authentification
+## 1. Conventions
 
-### 1.1 Se connecter
+- Les paramètres d'un `POST` sont un formulaire, pas du JSON.
+- La réponse est en **Atom (XML)** par défaut ; `output_mode=json` donne le JSON.
+- `/servicesNS/<compte>/<app>/…` désigne un espace, `-` valant « tous ».
+  `/services/…` prend l'espace du compte connecté.
+- `count` (30 par défaut, 0 pour tout), `offset` et `search` (`name=erreur*`)
+  s'appliquent aux listes.
+- Une erreur s'écrit `{"messages":[{"type":"ERROR","text":"…"}]}`.
 
-`POST /services/auth/login`, corps `application/x-www-form-urlencoded` :
-
-```bash
-curl -s -X POST http://127.0.0.1:8089/services/auth/login \
-  -d 'username=admin&password=admin'
-```
-
-Réponse `200` :
-
-```json
-{
-  "sessionKey": "00000000000000000000000000000002000001a2b6b857bc",
-  "username": "admin",
-  "capabilities": ["*"]
-}
-```
-
-La clé de session est un compteur de 32 chiffres hexadécimaux suivi de
-l'horodatage en millisecondes sur 16 chiffres.
-
-**Aucun compte déclaré = aucune connexion possible.** Si `users.conf` ne
-contient aucune stanza de compte, `POST /services/auth/login` répond
-`401 {"messages": ["aucun compte declare"]}` : le serveur refuse de s'ouvrir à
-tout le monde.
-
-### 1.2 Utiliser la session
-
-L'en-tête `Authorization` porte la clé de session. Le préfixe natif est
-`Urbex` ; le préfixe historique `Splunk` reste accepté, ainsi qu'une clé
-sans préfixe :
-
-```bash
-curl -s -H "Authorization: Urbex $SESSION" http://127.0.0.1:8089/services/data/indexes
-```
-
-### 1.3 Se déconnecter
-
-`POST /services/auth/logout` invalide la session :
-
-```bash
-curl -s -X POST -H "Authorization: Urbex $SESSION" http://127.0.0.1:8089/services/auth/logout
-# {"messages":[],"success":true}
-```
-
-Après l'invalidation, la clé renvoie `401` sur les routes protégées. Les
-sessions sont conservées **en mémoire** : elles disparaissent au redémarrage
-du serveur.
-
-Une session a une durée de vie : `server.conf`, `[auth] sessionTimeout`,
-exprimée en minutes (60 par défaut). Passé ce délai, la clé est refusée
-(`401`) et la session supprimée. La réponse de connexion indique la date
-d'expiration :
-
-```json
-{
-  "sessionKey": "1f3c…",
-  "username": "admin",
-  "capabilities": ["*"],
-  "expiresAt": 1798366342000
-}
-```
-
-### 1.4 Les jetons d'API
-
-Une session expire ; un script, lui, a besoin d'un accès durable. Un **jeton
-d'API** porte les mêmes droits que la session qui l'a créé :
-
-```bash
-curl -s -X POST http://127.0.0.1:8089/services/auth/tokens \
-  -H "Authorization: Urbex $SESSION" -H 'Content-Type: application/json' \
-  -d '{"expires_in_hours": 24}'
-```
-
-La réponse est `201` :
-
-```json
-{ "token": "9a7f…", "username": "admin", "expiresAt": 1798366342000 }
-```
-
-- `expires_in_hours` est facultatif : sans lui, le jeton ne expire pas.
-- Le jeton s'utilise dans l'en-tête `Authorization` comme une session :
-  `Authorization: Urbex <jeton>`.
-- `GET /services/auth/tokens` liste les jetons du compte : **seuls les huit
-  premiers caractères** sont renvoyés, la valeur complète n'est jamais
-  réémise.
-- `DELETE /services/auth/tokens/{jeton}` révoque un jeton ; il devient
-  immédiatement inutilisable.
-
-Les jetons sont conservés **en mémoire** : ils disparaissent au redémarrage
-du serveur, comme les sessions.
-
-L'authentification HTTP « Basic » (`curl -u nom:mot-de-passe`) est aussi
-acceptée, comme chez Splunk.
-
-## 2. Les capacités
-
-Chaque route protégée exige une capacité. Une capacité absente donne
-`403` ; le corps nomme la capacité manquante :
-
-```json
-{
-  "messages": ["capacite requise : list_users"],
-  "capability": "list_users"
-}
-```
-
-Les capacités connues du système :
-
-| Capacité | Effet |
+| Code | Quand |
 |---|---|
-| `search` | Exécuter des recherches SPL, lire leurs résultats |
-| `list_indexes` | Lister les index, leurs buckets et leurs champs |
-| `list_jobs` | Consulter les jobs de recherche et les recherches sauvegardées |
-| `list_users` | Lister les comptes |
-| `list_roles` | Lister les rôles et leurs capacités |
-| `list_audit` | Lire le journal d'audit et les alertes déclenchées |
-| `list_server_info` | Consulter l'état du serveur, les data models, les pairs |
-| `can_write` | Capacité prévue pour soumettre des événements |
-| `edit_user` | Capacité prévue pour créer ou modifier un compte |
-| `edit_role` | Capacité prévue pour créer ou modifier un rôle |
-| `edit_index_config` | Capacité prévue pour modifier la configuration des index |
-| `edit_server_config` | Modifier la configuration : recherches sauvegardées, réplication de cluster |
+| 400 | paramètre ou recherche invalide |
+| 401 | pas de session, ou session expirée |
+| 403 | capacité manquante, nommée dans le message |
+| 404 | objet inconnu |
+| 409 | l'objet existe déjà |
 
-La capacité `*` accorde tous les droits. Les capacités `can_write`,
-`edit_user`, `edit_role` et `edit_index_config` sont déclarées et
-reconnues, mais **aucune route REST ne les exige aujourd'hui** : elles
-préparent l'extension de l'API.
+## 2. Authentification
 
-Les droits effectifs d'un compte sont l'union des capacités de ses rôles. Voir
-[operations.md](operations.md) pour la déclaration des rôles et des comptes.
+```bash
+CLE=$(curl -s http://127.0.0.1:8089/services/auth/login \
+  -d username=admin -d password=... -d output_mode=json | jq -r .sessionKey)
+curl -s -H "Authorization: Splunk $CLE" \
+  'http://127.0.0.1:8089/services/data/indexes?output_mode=json'
+```
 
-## 3. Le tableau des endpoints
+L'authentification `Basic` est aussi acceptée. Une session vit
+`sessionTimeout` après son dernier usage et disparaît au redémarrage.
+`DELETE /services/authentication/httpauth-tokens/<clé>` la ferme. Les jetons JWT de
+Splunk (`authorization/tokens`) n'existent pas.
 
-| Méthode | Chemin | Capacité | Description |
-|---|---|---|---|
-| POST | `/services/auth/login` | — | Authentification ; renvoie la `sessionKey` |
-| POST | `/services/auth/logout` | — | Invalidation de la session |
-| GET | `/services/auth/users` | `list_users` | Comptes déclarés, leurs rôles et leurs capacités |
-| GET | `/services/auth/roles` | `list_roles` | Rôles et capacités accordées |
-| POST | `/services/auth/tokens` | `search` | Émet un jeton d'API de longue durée |
-| GET | `/services/auth/tokens` | `search` | Jetons d'API du compte (valeurs masquées) |
-| DELETE | `/services/auth/tokens/{jeton}` | `search` | Révoque un jeton d'API |
-| GET | `/services/audit/events` | `list_audit` | Entrées récentes du journal d'audit |
-| GET | `/services/datamodels` | `list_server_info` | Data models déclarés |
-| GET | `/services/datamodels/{name}` | `list_server_info` | Détail d'un data model |
-| GET | `/services/kvstore/tables` | `list_indexes` | Tables de correspondance et nombre de lignes |
-| GET | `/services/kvstore/tables/{name}` | `list_indexes` | Colonnes et lignes d'une table |
-| POST | `/services/kvstore/tables/{name}` | `can_write` | Ajoute des lignes à une table de correspondance |
-| DELETE | `/services/kvstore/tables/{name}` | `can_write` | Supprime une table de correspondance |
-| GET | `/services/saved/searches` | `list_jobs` | Recherches sauvegardées |
-| POST | `/services/saved/searches` | `edit_server_config` | Crée ou remplace une recherche sauvegardée |
-| GET | `/services/saved/searches/{name}` | `list_jobs` | Détail d'une recherche sauvegardée |
-| DELETE | `/services/saved/searches/{name}` | `edit_server_config` | Supprime une recherche sauvegardée |
-| GET | `/services/alerts` | `list_audit` | Alertes déclenchées au dernier tour du planificateur |
-| GET | `/services/server/info` | — | Version, nom et identifiant du serveur |
-| GET | `/services/server/status` | `list_server_info` | Durée de fonctionnement et index ouverts |
-| GET | `/services/server/metrics` | `list_server_info` | Métriques : index, buckets, documents, sessions, jobs |
-| GET | `/metrics` | `list_server_info` | Métriques au format Prometheus (exposant texte) |
-| GET | `/services/tags` | `list_indexes` | Tags déclarés dans `tags.conf` |
-| GET | `/services/data/indexes` | `list_indexes` | Index, nombre de buckets et état de chaque bucket |
-| POST | `/services/data/indexes` | `edit_index_config` | Crée un index vide |
-| DELETE | `/services/data/indexes/{name}` | `edit_index_config` | Supprime un index et tous ses buckets |
-| GET | `/services/data/indexes/{name}/fields` | `list_indexes` | Champs observés (métadonnées + champs extraits) |
-| GET | `/services/data/indexes/{name}/buckets` | `list_indexes` | Buckets d'un index : état, bornes, nombre de documents |
-| GET | `/services/search/jobs` | `list_jobs` | Jobs de recherche, les plus récents d'abord |
-| POST | `/services/search/jobs` | `search` | Soumet une recherche ; renvoie un `sid` |
-| POST | `/services/search/jobs/export` | `search` | Résultats directs, sans job |
-| GET, DELETE | `/services/search/jobs/{sid}` | `search` | État d'un job, suppression |
-| POST | `/services/search/jobs/{sid}/control` | `search` | `cancel`, `finalize` ou `touch` |
-| GET | `/services/search/jobs/{sid}/results` | `search` | Résultats |
-| GET | `/services/search/jobs/{sid}/events` | `search` | Événements ; vide pour une recherche statistique |
-| GET | `/services/search/jobs/{sid}/summary` | `search` | Résumé des champs |
-| POST | `/services/collector/event` | jeton HEC | Collecte HEC, un événement JSON |
-| POST | `/services/collector/batch` | jeton HEC | Collecte HEC, un lot d'événements JSON |
-| POST | `/services/collector/raw` | jeton HEC | Collecte HEC, du texte brut (une ligne = un événement) |
-| GET | `/services/collector/health` | — | Sonde de santé de la collecte |
-| POST | `/services/collector/ack` | — | Accusé de réception d'un lot |
-| POST | `/services/cluster/replicate/{index}/{bucket}` | `edit_server_config` | Réception d'un bucket répliqué (archive UPAK1) |
-| DELETE | `/services/cluster/replicate/{index}/{bucket}` | `edit_server_config` | Suppression d'une copie de bucket (rebalancement) |
-| POST | `/services/cluster/search` | `search` | Événements d'un pair pour le master (échange interne) |
-| GET | `/services/cluster/peers` | `list_server_info` | Mode, site, facteurs RF/SF et liste des pairs |
-| GET | `/services/cluster/buckets` | `list_server_info` | Inventaire des buckets immuables du nœud |
-| POST | `/services/cluster/rebalance` | `edit_server_config` | Rebalancement de la répartition des buckets sur les pairs |
+## 3. Routes
 
-## 4. Les routes de recherche
+| Méthode | Route sous `/services` | Capacité |
+|---|---|---|
+| POST | `auth/login` | — |
+| GET | `authentication/current-context` | — |
+| GET, POST, DELETE | `authentication/users[/{nom}]` | `edit_user` pour écrire ou voir les autres |
+| GET | `authorization/roles[/{nom}]` | — |
+| GET | `server/info` | — |
+| GET, POST, DELETE | `data/indexes[/{nom}]` | `indexes_edit` pour écrire |
+| POST | `data/indexes/{nom}/roll-hot-buckets` | `indexes_edit` |
+| GET, DELETE | `data/lookup-table-files[/{nom}]` | `upload_lookup_files` pour supprimer |
+| GET | `datamodel/model[/{nom}]` | — |
+| GET | `search/tags[/{tag}]`, `search/fields/{champ}/tags` | — |
+| GET | `saved/eventtypes[/{nom}]` | — |
+| GET, POST, DELETE | `saved/searches[/{nom}]` | `schedule_search` pour planifier |
+| POST | `saved/searches/{nom}/dispatch` | `search` |
+| GET | `alerts/fired_alerts[/{nom}]` | — |
+| GET, POST, DELETE | `data/ui/views[/{nom}]` | — |
+| | `search/jobs…`, `search/v2/jobs…` | `search` |
+| GET | `cluster/manager/peers` | `list_indexer_cluster` |
+| GET | `search/distributed/peers` | `edit_search_server` |
 
-Ce sont celles de Splunk. `/services/search/jobs` et `/services/search/v2/jobs`
-sont servies par les mêmes fonctions. Les paramètres d'un `POST` sont un
-formulaire (`application/x-www-form-urlencoded`), pas du JSON.
+`configs/conf-fields` est accepté sans effet. Les tags, eventtypes et data models se
+modifient dans leurs fichiers, pas par l'API. Les entrées portent les champs
+utiles de Splunk, pas tous : `data/indexes` en rend une quinzaine sur une centaine.
 
-`output_mode` vaut `json`, `csv`, `xml` ou `raw`. **Sans lui, la réponse est en
-XML**, comme chez Splunk. L'état d'un job et la liste des jobs sont toujours en
-JSON.
+## 4. Recherches
 
-### 4.1 Soumettre une recherche
-
-`POST /services/search/jobs` :
+`POST search/jobs` :
 
 | Paramètre | Rôle |
 |---|---|
-| `search` | la recherche, obligatoire |
+| `search` | la recherche, **avec sa commande** : `search index=main` ou `\| tstats …` |
 | `earliest_time`, `latest_time` | période : `-24h`, `@d`, `now`, secondes depuis 1970 |
-| `exec_mode` | `normal` (défaut), `blocking` (répond à la fin) ou `oneshot` (rend les résultats) |
+| `exec_mode` | `normal`, `blocking` (répond à la fin) ou `oneshot` (rend les résultats) |
 
-Réponse `201` : `{"sid":"0000000000000001"}`. Une commande inconnue ou une
-expression mal formée est refusée en `400`, avec
-`{"messages":[{"type":"FATAL","text":…}]}`.
-
-### 4.2 Suivre un job et lire ses résultats
-
-`GET …/{sid}` rend `entry[0].content` : `dispatchState` (`RUNNING`, `DONE`,
-`FAILED`), `isDone`, `isFailed`, `eventCount`, `resultCount`, `messages`.
-
-`GET …/{sid}/results?output_mode=json&offset=0&count=100` : `count` vaut 100 par
-défaut, 0 signifie « tout ». La réponse est `204` tant que la recherche tourne et
-`400` si elle a échoué. Les valeurs sont des textes, les champs à plusieurs
-valeurs des tableaux, et `_time` est au format ISO 8601.
-
-Un job expire dix minutes après son dernier usage.
-
-### 4.3 Exporter sans job
-
-`POST /services/search/jobs/export` rend les résultats directement. En JSON, il y
-a un objet par ligne. En CSV, une recherche d'événements ne rend que
-`_serial`, `_time`, `source`, `sourcetype`, `host`, `index`, `splunk_server` et
-`_raw`. `_time` s'écrit `2026-12-27 16:00:29.000 GMT`.
-
-Deux différences avec Splunk : la réponse part en un bloc, une fois la recherche
-finie, et une erreur d'exécution répond `400` là où Splunk peut répondre `200`
-avec un corps vide.
-
-### 4.4 Contrôler un job
-
-`POST …/{sid}/control` avec `action` :
-
-| Action | Effet |
-|---|---|
-| `cancel` | arrête la recherche et supprime le job |
-| `finalize` | arrête la recherche ; le job reste, sans résultat (Splunk garde les résultats partiels) |
-| `touch` | prolonge la vie du job |
-
-Les autres actions de Splunk (`pause`, `setttl`…) sont refusées en `400`.
-
-### 4.5 Les métriques Prometheus
-
-`GET /metrics` renvoie les compteurs du serveur au format Prometheus :
-
-```
-# HELP urbex_uptime_seconds Temps de fonctionnement du serveur.
-# TYPE urbex_uptime_seconds gauge
-urbex_uptime_seconds 128.374
-urbex_sessions 2
-urbex_jobs 0
-urbex_index_buckets{index="main"} 3
-urbex_index_documents{index="main"} 4
-```
-
-La route exige la capacité `list_server_info`, comme
-`/services/server/metrics`.
-
-### 4.6 Exemple complet
-
-```bash
-# 1. connexion
-SESSION=$(curl -s -X POST http://127.0.0.1:8089/services/auth/login \
-  -d 'username=admin&password=admin' | jq -r .sessionKey)
-
-# 2. soumission
-SID=$(curl -s http://127.0.0.1:8089/services/search/jobs \
-  -H "Authorization: Splunk $SESSION" -d output_mode=json \
-  --data-urlencode 'search=search index=main | stats count by status' | jq -r .sid)
-
-# 3. état
-curl -s -H "Authorization: Splunk $SESSION" \
-  http://127.0.0.1:8089/services/search/jobs/$SID | jq '.entry[0].content'
-
-# 4. résultats
-curl -s -H "Authorization: Splunk $SESSION" \
-  "http://127.0.0.1:8089/services/search/jobs/$SID/results?output_mode=json&count=10" | jq .
-```
-
-## 5. La collecte HEC
-
-Cinq routes constituent la collecte. Elles **ne dépendent pas d'une session** :
-elles sont ouvertes, sauf si un jeton est configuré.
-
-| Route | Corps | Réponse |
-|---|---|---|
-| `POST /services/collector/event` | un objet JSON, ou plusieurs à la suite | `{"text":"Success","code":0}` |
-| `POST /services/collector/batch` | un tableau JSON d'objets | `{"text":"Success","code":0,"accepted":N}` |
-| `POST /services/collector/raw` | texte brut, une ligne par événement | `{"text":"Success","code":0}` |
-| `GET /services/collector/health` | — | `{"text":"Success","code":0}` |
-| `POST /services/collector/ack` | `{"acks":[…]}` | `{"acks":{"status":"done","count":N}}` |
-
-Si le pipeline d'ingestion est indisponible, la collecte répond
-`503 {"text":"pipeline unavailable","code":1}`. Un lot partiellement accepté
-(`batch`) reçoit le même `503`, avec le champ `accepted` : le forwarder
-garde alors le lot dans son spool et le rejoue, au lieu de l'acquitter et de
-perdre les événements refusés.
-
-Pour un événement HEC, `time` fixe l'horodatage de l'événement (il prime sur
-celui extrait du texte) et n'est pas conservé comme champ extrait.
-
-### 5.1 Le format d'un événement
-
-```json
-{
-  "time": 1466784663,
-  "host": "web01",
-  "source": "access.log",
-  "sourcetype": "access_combined",
-  "index": "main",
-  "event": "127.0.0.1 - - [24/Jun/2016:18:11:03 +0200] \"GET /index.html HTTP/1.1\" 200 1234",
-  "fields": { "client_ip": "127.0.0.1", "status": 200 }
-}
-```
-
-`event` peut être un texte ou un objet JSON ; les champs d'un objet sont
-extraits à l'ingestion.
-
-Tous les membres sont facultatifs. `time` est en **secondes** chez Splunk : une
-valeur supérieure à 10^12 est prise pour des millisecondes. Le champ `index`
-vaut `main` par défaut.
-
-Les champs fournis dans `fields` sont indexés **tels quels** : ils ne
-passent pas par les règles d'extraction de `props.conf`, et ils priment sur
-elles (`ingest.rs`).
-
-### 5.2 Le jeton HEC
-
-Si `server.conf` déclare un jeton, la collecte l'exige :
-
-```
-[hec]
-token = jeton-secret
-```
-
-Le jeton est transmis dans l'en-tête `Authorization`, comme une clé de
-session :
-
-```bash
-curl -s -X POST http://127.0.0.1:8089/services/collector/event \
-  -H 'Authorization: Urbex jeton-secret' -H 'Content-Type: application/json' \
-  -d '{"index":"main","event":"ligne de test"}'
-```
-
-Un jeton absent ou faux donne `401 {"text":"invalid token","code":1}`.
-**Sans jeton configuré, la collecte est ouverte** : sur un réseau non sur,
-il faut protéger ces routes (pare-feu) ou définir un jeton.
-
-### 5.3 Exemples
-
-```bash
-# un événement
-curl -s -X POST http://127.0.0.1:8089/services/collector/event \
-  -H 'Content-Type: application/json' \
-  -d '{"index":"main","host":"web01","sourcetype":"app","event":"hello world"}'
-
-# un lot (c'est le format utilisé par le forwarder)
-curl -s -X POST http://127.0.0.1:8089/services/collector/batch \
-  -H 'Content-Type: application/json' \
-  -d '[{"index":"main","event":"ligne A"},{"index":"main","event":"ligne B"}]'
-
-# du texte brut
-curl -s -X POST http://127.0.0.1:8089/services/collector/raw \
-  --data-binary $'premiere ligne\nseconde ligne'
-
-# santé de la collecte
-curl -s http://127.0.0.1:8089/services/collector/health
-```
-
-## 6. Les routes de cluster
-
-Ces routes sont un **usage réseau interne** entre nœuds du cluster.
-
-| Route | Rôle | Sens |
-|---|---|---|
-| `POST /services/cluster/replicate/{index}/{bucket}` | Réception d'un bucket répliqué. Le corps est l'archive binaire UPAK1 ; la route décompresse le bucket et l'intègre à l'index. Un nouvel envoi du même identifiant remplace la copie. | pair |
-| `DELETE /services/cluster/replicate/{index}/{bucket}` | Suppression d'une copie de bucket sur un pair (rebalancement). Réponse `{"text":"Success","code":0,"bucket":…,"deleted":true}`. Refuse un bucket chaud. | pair |
-| `POST /services/cluster/search` | Événements d'un pair pour le master. Corps : index, bornes en millisecondes, termes et limite (échange interne, qui peut changer) |
-| `GET /services/cluster/peers` | État du cluster : mode, site, `replication_factor`, `search_factor`, liste des pairs. | tous |
-| `GET /services/cluster/buckets` | Inventaire des buckets immuables : `{"buckets":[{"index":…,"bucket":…}]}`. | pair |
-| `POST /services/cluster/rebalance` | Rebalancement du master : compare l'inventaire des pairs au placement RF, envoie les copies manquantes, complète avec un repli si un pair est injoignable et supprime les copies en trop. Réponse `{"buckets":…,"copies":…,"sent":…,"deleted":…,"unavailable":[…]} | master |
-
-`/services/cluster/replicate/` (POST et DELETE) et
-`/services/cluster/rebalance` exigent `edit_server_config` ;
-`/services/cluster/search` exige `search` ; `/services/cluster/peers` et
-`/services/cluster/buckets` exigent `list_server_info`.
-
-Toutes ces routes acceptent aussi le **secret partagé du cluster** :
-`Authorization: Urbex <pass4SymmKey>` avec la même valeur que
-`[clustering] pass4SymmKey` sur le couple master/pairs. C'est ce secret
-qu'utilisent les appels internes (réplication, recherche, inventaire,
-rebalancement, et la demande de rebalancement d'un pair à son démarrage).
-Sans secret configuré, un nœud doit présenter une session ou un jeton d'API
-portant la capacité requise (en pratique un compte `admin`) : les nœuds
-doivent alors se faire confiance, contrainte réseau à traiter en conséquence.
-
-## 7. Les réponses d'erreur
-
-| Code | Corps | Quand |
-|---|---|---|
-| 401 | `{"messages":["unauthorized"]}` | Session absente, invalide ou expirée |
-| 401 | `{"messages":["aucun compte declare"]}` | `users.conf` ne déclare aucun compte |
-| 401 | `{"messages":["identifiant ou mot de passe invalide"]}` | Échec d'authentification |
-| 403 | `{"messages":["capacite requise : X"],"capability":"X"}` | Capacité manquante |
-| 404 | `{"messages":["job not found"]}` | `sid` inconnu |
-| 404 | `{"messages":["data model « X » inconnu"]}` | Data model inconnu |
-| 404 | `{"messages":["table « X » inconnue"]}` | Table KV inconnue |
-| 404 | `{"messages":["recherche « X » inconnue"]}` | Recherche sauvegardée inconnue |
-| 400 | `{"messages":["cron invalide : …"]}` | Expression cron mal formée |
-| 400 | `{"messages":["nom et recherche obligatoires"]}` | Recherche sauvegardée incomplète |
-| 500 | `{"messages":["…"]}` | Erreur interne (journal d'audit illisible, écriture impossible) |
-
-Les routes de collecte utilisent un format distinct, calqué sur HEC :
-`{"text":"invalid token","code":1}`.
-
-## 8. Les recherches sauvegardées et les alertes
-
-Créer une recherche sauvegardée :
-
-```bash
-curl -s -X POST http://127.0.0.1:8089/services/saved/searches \
-  -H "Authorization: Urbex $SESSION" -H 'Content-Type: application/json' \
-  -d '{
-        "name": "erreurs_web",
-        "search": "search index=main | stats count",
-        "description": "Compte les erreurs",
-        "cron": "*/5 * * * *",
-        "enabled": true,
-        "alert": {
-          "name": "trop_erreurs",
-          "condition": "count > 10",
-          "severity": "warning",
-          "threshold": 3,
-          "actions": ["log", "email"]
-        }
-      }'
-```
-
-- `cron` : expression à **5 champs** (minute, heure, jour, mois,
-  jour-semaine). Une expression mal formée est refusée en `400`.
-- `severity` : `info`, `warning` (défaut) ou `critical`.
-- `threshold` : nombre de résultats à partir duquel l'alerte se déclenche.
-- `actions` : `log`, `email`, `webhook`, `script`. Une action peut
-  porter un paramètre : `webhook http://cible/hook`,
-  `script /chemin/script.sh`, `email admin@example.org`. Une action
-  inconnue est ignorée.
-
-Les actions sont **exécutées** par le serveur quand l'alerte se déclenche.
-`log` écrit l'alerte dans le journal, `script` lance la commande (dans un
-shell — `sh -c` hors Windows, `cmd /C` sur Windows — avec les droits du
-serveur), `webhook` envoie la charge utile JSON
-sur l'URL (HTTP ou HTTPS ; le certificat est vérifié avec les racines webpki
-embarquées) et `email` se limite au journal, le SMTP n'étant pas implémenté.
-
-La réponse est `201 {"messages":[],"success":true}`. La liste se lit sur
-`GET /services/saved/searches`, le détail sur
-`GET /services/saved/searches/{name}`, la suppression par
-`DELETE /services/saved/searches/{name}`.
-
-Les alertes effectivement déclenchées par le planificateur sont listées par
-`GET /services/alerts` (les 100 dernières sont conservées en mémoire).
-
-## 9. La gestion des index et des tables de correspondance
-
-### 9.1 Les index
-
-Créer un index :
-
-```bash
-curl -s -X POST http://127.0.0.1:8089/services/data/indexes \
-  -H "Authorization: Urbex $SESSION" -H 'Content-Type: application/json' \
-  -d '{"name": "web_prod"}'
-```
-
-Le nom doit être composé de lettres, de chiffres, de `-` et de `_`, sans
-commencer par `-` ou `_`. Les noms réservés (`main`, `history`, `journal`,
-`_internal`, `_cluster`, `_telemetry`) sont refusés en `400`.
-
-Supprimer un index et tous ses buckets :
-
-```bash
-curl -s -X DELETE -H "Authorization: Urbex $SESSION" \
-  http://127.0.0.1:8089/services/data/indexes/web_prod
-```
-
-La suppression est **définitive** : le répertoire des buckets et celui de
-cold sont effacés. Elle est journalisée dans l'audit.
-
-### 9.2 Les tables de correspondance
-
-Ajouter des lignes à une table, ou la créer :
-
-```bash
-curl -s -X POST http://127.0.0.1:8089/services/kvstore/tables/vendeurs \
-  -H "Authorization: Urbex $SESSION" -H 'Content-Type: application/json' \
-  -d '{"columns": ["code", "nom"], "rows": [["1", "Alice"], ["2", "Bob"]]}'
-```
-
-- `columns` est obligatoire pour une table qui n'existe pas encore ; sinon
-  les colonnes de la table existante sont conservées.
-- Une ligne dont le nombre de valeurs ne correspond pas aux colonnes est
-  refusée en `400`, et rien n'est écrit.
-
-La table est immédiatement utilisable par `lookup` et `inputlookup`. Elle se
-supprime par `DELETE /services/kvstore/tables/{name}`.
-
-### 9.3 Les tags et les métriques
-
-`GET /services/tags` liste les tags déclarés dans `tags.conf`, avec le type
-(`eventtype` ou `sourcetype`) et les champs qui les déclenchent.
-
-`GET /services/server/metrics` renvoie l'état chiffré du serveur : durée de
-fonctionnement, nombre de sessions ouvertes, nombre de jobs, et pour chaque
-index le nombre de buckets et de documents.
-
-```json
-{
-  "entry": [{
-    "uptime_ms": 128374,
-    "sessions": 2,
-    "jobs": 0,
-    "buckets": 3,
-    "documents": 4,
-    "indexes": [{ "name": "main", "buckets": 3, "documents": 4 }]
-  }]
-}
-```
-
-## 10. Les clients web de Splunk
-
-Un front écrit pour l'API de Splunk peut viser Urbex : aux routes de recherche de
-la section 4 s'ajoutent celles-ci, en formulaires et en JSON.
+La réponse est `201` avec un `sid`. Comme chez Splunk, `index=main` seul est refusé :
+ajouter `search` est le travail de l'interface ou de la ligne de commande.
 
 | Route | Rôle |
 |---|---|
-| `GET /services/authentication/current-context` | compte connecté |
-| `GET`, `POST`, `DELETE /servicesNS/{compte}/{app}/data/ui/views` | tableaux de bord (XML conservé tel quel) |
-| `GET`, `POST`, `DELETE /servicesNS/{compte}/{app}/saved/searches` | recherches planifiées |
-| `GET /servicesNS/{compte}/{app}/alerts/fired_alerts/{nom}` | déclenchements (404 tant qu'il n'y en a pas) |
-| `POST /servicesNS/{compte}/{app}/configs/conf-fields` | accepté sans effet |
+| `GET search/jobs/{sid}` | état : `dispatchState`, `isDone`, `isFailed`, `eventCount`, `resultCount`, `messages` |
+| `GET …/{sid}/results` | résultats ; `count` vaut 100 par défaut, 0 pour tout ; `204` tant que la recherche tourne |
+| `GET …/{sid}/events` | événements ; vide pour une recherche statistique |
+| `GET …/{sid}/summary` | résumé des champs |
+| `POST …/{sid}/control` | `action` : `cancel`, `finalize` (sans résultat partiel) ou `touch` |
+| `DELETE …/{sid}` | supprime le job |
+| `GET`, `POST search/jobs/export` | résultats directs, sans job |
 
-Les tableaux de bord et les recherches planifiées sont propres à chaque
-compte et conservés dans `splunk-compat.json`, dans le répertoire de données.
-Le planificateur de ces recherches est distinct de celui de la section 8 :
-il applique la période `dispatch.earliest_time` / `dispatch.latest_time`, et
-la comparaison est celle de `alert_comparator` (par défaut « strictement plus
-que » `alert_threshold`). Il n'exécute pas d'action (courriel, script) : les
-déclenchements sont consignés et conservés sept jours.
+`output_mode` vaut `json`, `csv`, `xml` ou `raw`. Un job expire dix minutes après
+son dernier usage. `export` répond en un bloc, une fois la recherche finie.
+
+## 5. Recherches planifiées et alertes
+
+```bash
+curl -s -H "Authorization: Splunk $CLE" \
+  http://127.0.0.1:8089/servicesNS/admin/search/saved/searches \
+  -d name=erreurs --data-urlencode 'search=index=web status>=500' \
+  -d is_scheduled=1 --data-urlencode 'cron_schedule=*/5 * * * *' \
+  -d dispatch.earliest_time=-5m -d dispatch.latest_time=now \
+  -d alert_type='number of events' -d alert_comparator='greater than' -d alert_threshold=10 \
+  -d alert.track=1 -d actions=webhook -d action.webhook.param.url=http://127.0.0.1:9000/hook
+```
+
+- `alert_type` : `always` ou `number of events` ; `custom` est refusé.
+- `alert_comparator` : `greater than`, `less than`, `equal to`, `not equal to`.
+- La seule action est `webhook`, avec le corps JSON de Splunk ; les autres sont
+  refusées. `alert.suppress` n'est pas appliqué.
+- `fired_alerts` donne le nombre de déclenchements par alerte, `-` portant le total.
+  `fired_alerts/{nom}` répond `404` tant que l'alerte ne s'est jamais déclenchée. Un
+  déclenchement est conservé sept jours.
+
+## 6. Collecte HTTP (HEC)
+
+Port 8088, ouvert par `inputs.conf` (voir [configuration.md](configuration.md)).
+
+```bash
+curl http://127.0.0.1:8088/services/collector \
+  -H 'Authorization: Splunk 11111111-2222-3333-4444-555555555555' \
+  -d '{"event":{"action":"achat"},"host":"web-01","index":"web","time":1798365600.5}'
+
+curl 'http://127.0.0.1:8088/services/collector/raw?sourcetype=access_combined&host=web-01' \
+  -H 'Authorization: Splunk 11111111-2222-3333-4444-555555555555' --data-binary @access.log
+```
+
+- `collector` et `collector/event` : des objets JSON à la suite. Chaque `event` est
+  un événement entier, sans découpage ; `fields` porte des champs indexés.
+- `collector/raw` : du texte, découpé et horodaté selon `props.conf`.
+- `collector/health` : sonde.
+
+| HTTP | `code` | Texte |
+|---|---|---|
+| 200 | 0 | `Success` |
+| 401 | 2 | `Token is required` |
+| 401 | 3 | `Invalid authorization` |
+| 403 | 4 | `Invalid token` |
+| 400 | 5 | `No data` |
+| 400 | 6 | `Invalid data format` |
+| 400 | 7 | `Incorrect index` |
+| 503 | 9 | `Server is busy` |
+| 400 | 12 | `Event field is required` |
+| 400 | 13 | `Event field cannot be blank` |
+| 400 | 15 | `Error in handling indexed fields` |
+
+Un envoi refusé n'est jamais indexé à moitié. Les accusés de réception (`useACK`) ne
+sont pas pris en charge.
+
+## 7. Échanges entre nœuds
+
+`streams/search`, `cluster/manager/generation`, `cluster/peer/buckets/…` et
+`POST cluster/manager/peers` servent aux nœuds d'urbex entre eux et exigent
+`pass4SymmKey`. Leur format est propre à urbex : un nœud Splunk ne peut pas
+rejoindre un cluster urbex, ni l'inverse.

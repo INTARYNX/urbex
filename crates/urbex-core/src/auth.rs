@@ -1,515 +1,285 @@
-//! Authentification et autorisation : utilisateurs, roles et capacites.
-//!
-//! Les comptes sont declares dans `users.conf`, les roles et leurs
-//! capacites dans `authorization.conf`, a l'identique de Splunk. Le
-//! hachage des mots de passe est un PBKDF2-HMAC-SHA256 avec sel aleatoire,
-//! jamais stocke en clair.
+//! Comptes, roles et capacites, dans les fichiers de Splunk : `etc/passwd`
+//! pour les comptes, `authorize.conf` pour les roles. Au premier demarrage,
+//! `user-seed.conf` cree le compte d'administration.
 
-use crate::config::ConfFile;
-use anyhow::{anyhow, Result};
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use crate::config::{ConfFile, ConfTree};
+use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-type HmacSha256 = Hmac<Sha256>;
-
-/// Separateur « dollar » des empreintes de mot de passe.
-const D: &str = "$";
-
-/// Nombre d'iterations PBKDF2 pour un mot de passe.
-pub const PBKDF2_ITERATIONS: u32 = 10_000;
-
-/// Capacite joker : accorde tous les droits.
-pub const CAP_ALL: &str = "*";
-
-/// Capacites connues du systeme. Une capacite non listee est refusee par
-/// defaut ; `*` les contourne toutes.
-pub const CAPABILITIES: &[&str] = &[
-    "search",
-    "list_indexes",
-    "list_jobs",
-    "list_users",
-    "list_roles",
-    "list_audit",
-    "list_server_info",
-    "can_write",
-    "edit_user",
-    "edit_role",
-    "edit_index_config",
-    "edit_server_config",
-];
-
-/// Un role : un ensemble de capacites accordees.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Un role de `authorize.conf`, heritage compris.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Role {
-    pub name: String,
-    pub capabilities: BTreeSet<String>,
+    pub nom: String,
+    pub herites: Vec<String>,
+    pub capacites: BTreeSet<String>,
+    pub capacites_heritees: BTreeSet<String>,
+    /// `srchIndexesAllowed`, heritage compris.
+    pub index_permis: BTreeSet<String>,
+    /// `srchIndexesDefault` : les index cherches sans `index=`.
+    pub index_defaut: BTreeSet<String>,
 }
 
-impl Role {
-    /// Le role accorde-t-il la capacite demandee ?
-    pub fn allows(&self, capability: &str) -> bool {
-        self.capabilities.contains(CAP_ALL) || self.capabilities.contains(capability)
-    }
-}
-
-/// Un compte utilisateur et ses roles.
-#[derive(Debug, Clone)]
-pub struct User {
-    pub name: String,
-    /// Empreinte du mot de passe, au format `pbkdf2-sha256$...$`.
-    pub password: Option<String>,
+/// Un compte de `etc/passwd`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compte {
+    pub nom: String,
+    /// Empreinte SHA512-crypt, `$6$sel$...`.
+    pub empreinte: String,
+    pub nom_complet: String,
     pub roles: Vec<String>,
-    pub email: Option<String>,
-    pub disabled: bool,
+    pub email: String,
 }
 
-/// L'ensemble des comptes et des roles connus du serveur.
 #[derive(Debug, Clone, Default)]
-pub struct AuthStore {
+pub struct Comptes {
     pub roles: BTreeMap<String, Role>,
-    pub users: BTreeMap<String, User>,
+    pub comptes: BTreeMap<String, Compte>,
 }
 
-/// Identite et droits d'un appel authentifie.
-#[derive(Debug, Clone)]
+/// Compte connecte et ses droits.
+#[derive(Debug, Clone, Default)]
 pub struct Identity {
     pub username: String,
+    pub roles: Vec<String>,
     pub capabilities: BTreeSet<String>,
+    pub index_permis: BTreeSet<String>,
+    pub index_defaut: BTreeSet<String>,
 }
 
 impl Identity {
-    /// L'identite a-t-elle la capacite demandee ?
     pub fn can(&self, capability: &str) -> bool {
-        self.capabilities.contains(CAP_ALL) || self.capabilities.contains(capability)
+        self.capabilities.contains(capability)
     }
 }
 
-impl AuthStore {
-    /// Construit le magasin a partir des `.conf` fusionnes.
-    pub fn from_conf(users: &ConfFile, authorization: &ConfFile) -> AuthStore {
-        let mut store = AuthStore {
-            roles: default_roles(),
-            users: BTreeMap::new(),
+fn liste(v: Option<&str>) -> BTreeSet<String> {
+    v.unwrap_or_default()
+        .split(';')
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty())
+        .collect()
+}
+
+/// Roles de `authorize.conf`.
+fn lire_roles(conf: &ConfFile) -> Result<BTreeMap<String, Role>> {
+    let mut roles = BTreeMap::new();
+    for stanza in conf.noms() {
+        let Some(nom) = stanza.strip_prefix("role_") else {
+            continue;
         };
-
-        // authorization.conf : [role_<nom>] pour les capacites,
-        // [user_<nom>] pour le rattachement des comptes aux roles.
-        let mut affectations: Vec<(String, Vec<String>)> = Vec::new();
-        for (stanza, kv) in &authorization.stanzas {
-            if let Some(name) = stanza.strip_prefix("role_") {
-                let caps: BTreeSet<String> = kv
-                    .iter()
-                    .filter(|(_, v)| is_enabled(v))
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                store.roles.insert(
-                    name.to_string(),
-                    Role {
-                        name: name.to_string(),
-                        capabilities: caps,
-                    },
-                );
-            } else if let Some(name) = stanza.strip_prefix("user_") {
-                // Les comptes ne sont pas encore lus (ils viennent de
-                // users.conf) : on memorise le rattachement pour l'appliquer
-                // une fois les comptes charges.
-                affectations.push((name.to_string(), kv.keys().cloned().collect()));
-            }
+        let v = |cle: &str| conf.valeur(stanza, cle);
+        // Un filtre ignore donnerait acces a des donnees interdites.
+        if v("srchFilter").is_some_and(|f| !f.trim().is_empty() && f.trim() != "*") {
+            bail!("authorize.conf [{stanza}] : srchFilter n'est pas pris en charge par urbex");
         }
-
-        // users.conf : une stanza par compte.
-        for (name, kv) in &users.stanzas {
-            if name == "default" || name.is_empty() {
+        if v("srchIndexesDisallowed").is_some_and(|f| !f.trim().is_empty()) {
+            bail!("authorize.conf [{stanza}] : srchIndexesDisallowed n'est pas pris en charge par urbex");
+        }
+        let actives = conf.cles(stanza).into_iter();
+        roles.insert(
+            nom.to_string(),
+            Role {
+                nom: nom.to_string(),
+                herites: liste(v("importRoles")).into_iter().collect(),
+                capacites: actives
+                    .filter(|(_, v)| *v == "enabled")
+                    .map(|(k, _)| k.to_string())
+                    .collect(),
+                index_permis: liste(v("srchIndexesAllowed")),
+                index_defaut: liste(v("srchIndexesDefault")),
+                ..Default::default()
+            },
+        );
+    }
+    let bruts: BTreeMap<String, Role> = roles.clone();
+    for role in roles.values_mut() {
+        let mut vus = BTreeSet::from([role.nom.clone()]);
+        let mut a_voir = role.herites.clone();
+        while let Some(nom) = a_voir.pop() {
+            if !vus.insert(nom.clone()) {
                 continue;
             }
-            let mut roles: Vec<String> = Vec::new();
-            for key in ["role", "roles"] {
-                if let Some(v) = kv.get(key) {
-                    for r in v.split(',') {
-                        let r = r.trim();
-                        if !r.is_empty() && !roles.contains(&r.to_string()) {
-                            roles.push(r.to_string());
-                        }
-                    }
-                }
-            }
-            store.users.insert(
-                name.clone(),
-                User {
-                    name: name.clone(),
-                    password: kv.get("password").map(|s| s.trim().to_string()),
-                    roles,
-                    email: kv.get("email").map(|s| s.trim().to_string()),
-                    disabled: kv.get("disabled").map(|v| !is_enabled(v)).unwrap_or(false),
-                },
-            );
-        }
-
-        // Rattachements [user_<nom>] de authorization.conf : appliques
-        // maintenant que les comptes sont connus.
-        for (name, roles) in affectations {
-            if let Some(user) = store.users.get_mut(&name) {
-                for role in roles {
-                    if !user.roles.contains(&role) {
-                        user.roles.push(role);
-                    }
-                }
-            }
-        }
-
-        // Les roles utilises mais non declares recoivent le role "user".
-        let names: Vec<String> = store.users.values().flat_map(|u| u.roles.clone()).collect();
-        for name in names {
-            if !store.roles.contains_key(&name) {
-                let fallback = default_roles();
-                let role = fallback.get("user").cloned().unwrap_or(Role {
-                    name: "user".to_string(),
-                    capabilities: BTreeSet::new(),
-                });
-                store.roles.insert(name.clone(), role);
-            }
-        }
-        store
-    }
-
-    /// Charge `users.conf` et `authorization.conf` depuis un repertoire
-    /// `etc`. Les fichiers absents ne sont pas une erreur : le magasin
-    /// reste vide et l'authentification est refusee.
-    pub fn load(etc: &Path) -> Result<AuthStore> {
-        let users = read_conf(etc, "users.conf")?;
-        let authorization = read_conf(etc, "authorization.conf")?;
-        Ok(AuthStore::from_conf(&users, &authorization))
-    }
-
-    /// Verifie un couple identifiant / mot de passe et renvoie l'identite
-    /// complete (roles et capacites).
-    pub fn authenticate(&self, username: &str, password: &str) -> Result<Identity> {
-        let user = self
-            .users
-            .get(username)
-            .ok_or_else(|| anyhow!("identifiant ou mot de passe invalide"))?;
-        if user.disabled {
-            return Err(anyhow!("ce compte est desactive"));
-        }
-        let stored = user
-            .password
-            .as_deref()
-            .ok_or_else(|| anyhow!("ce compte n'a pas de mot de passe"))?;
-        if !verify_password(stored, password) {
-            return Err(anyhow!("identifiant ou mot de passe invalide"));
-        }
-        Ok(self.identity_for(user))
-    }
-
-    /// Capacites effectives d'un compte, union de celles de ses roles.
-    pub fn identity_for(&self, user: &User) -> Identity {
-        let mut capabilities = BTreeSet::new();
-        for name in &user.roles {
-            if let Some(role) = self.roles.get(name) {
-                if role.capabilities.contains(CAP_ALL) {
-                    capabilities.insert(CAP_ALL.to_string());
-                } else {
-                    capabilities.extend(role.capabilities.iter().cloned());
-                }
-            }
-        }
-        Identity {
-            username: user.name.clone(),
-            capabilities,
+            let Some(h) = bruts.get(&nom) else {
+                tracing::warn!("authorize.conf : role herite inconnu '{nom}'");
+                continue;
+            };
+            role.capacites_heritees.extend(h.capacites.iter().cloned());
+            role.index_permis.extend(h.index_permis.iter().cloned());
+            role.index_defaut.extend(h.index_defaut.iter().cloned());
+            a_voir.extend(h.herites.iter().cloned());
         }
     }
+    Ok(roles)
+}
 
-    /// Identite d'un compte sans verifier le mot de passe (usage interne).
-    pub fn identity_of(&self, username: &str) -> Option<Identity> {
-        self.users.get(username).map(|u| self.identity_for(u))
+impl Compte {
+    /// Ligne de `etc/passwd` :
+    /// `:nom:empreinte::Nom Complet:role;role:courriel:::jour`.
+    fn lire(ligne: &str) -> Option<Compte> {
+        let c: Vec<&str> = ligne.trim().split(':').collect();
+        let champ = |i: usize| c.get(i).copied().unwrap_or_default().to_string();
+        (c.len() >= 6 && !c[1].is_empty()).then(|| Compte {
+            nom: champ(1),
+            empreinte: champ(2),
+            nom_complet: champ(4),
+            roles: liste(c.get(5).copied()).into_iter().collect(),
+            email: champ(6),
+        })
     }
 
-    /// Le magasin ne declare-t-il aucun compte ? Dans ce cas, le serveur
-    /// fonctionne en mode ouvert : tout compte connecte est administrateur.
-    pub fn is_open(&self) -> bool {
-        self.users.is_empty()
-    }
-
-    /// Identite effective d'un compte connecte. En mode ouvert, le compte
-    /// est considere comme administrateur.
-    pub fn effective_identity(&self, username: &str) -> Identity {
-        match self.identity_of(username) {
-            Some(id) => id,
-            None if self.is_open() => Identity {
-                username: username.to_string(),
-                capabilities: BTreeSet::from([CAP_ALL.to_string()]),
-            },
-            None => Identity {
-                username: username.to_string(),
-                capabilities: BTreeSet::new(),
-            },
-        }
+    fn ligne(&self) -> String {
+        let jour = crate::time::now_millis() / 86_400_000;
+        format!(
+            ":{}:{}::{}:{}:{}:::{jour}\n",
+            self.nom,
+            self.empreinte,
+            self.nom_complet,
+            self.roles.join(";"),
+            self.email
+        )
     }
 }
 
-/// Les roles integres, utilises quand `authorization.conf` est absent.
-pub fn default_roles() -> BTreeMap<String, Role> {
-    let mut roles = BTreeMap::new();
-    let user_caps: &[&str] = &["search", "list_indexes", "list_jobs", "list_server_info"];
-    let power_caps: &[&str] = &[
-        "search",
-        "list_indexes",
-        "list_jobs",
-        "list_users",
-        "list_roles",
-        "list_server_info",
-        "can_write",
-    ];
-    roles.insert(
-        "admin".to_string(),
-        Role {
-            name: "admin".to_string(),
-            capabilities: BTreeSet::from([CAP_ALL.to_string()]),
-        },
-    );
-    roles.insert(
-        "power".to_string(),
-        Role {
-            name: "power".to_string(),
-            capabilities: power_caps.iter().map(|c| c.to_string()).collect(),
-        },
-    );
-    roles.insert(
-        "user".to_string(),
-        Role {
-            name: "user".to_string(),
-            capabilities: user_caps.iter().map(|c| c.to_string()).collect(),
-        },
-    );
-    roles
-}
+impl Comptes {
+    pub fn lire(passwd: &str, authorize: &ConfFile) -> Result<Comptes> {
+        Ok(Comptes {
+            roles: lire_roles(authorize)?,
+            comptes: passwd
+                .lines()
+                .filter_map(Compte::lire)
+                .map(|c| (c.nom.clone(), c))
+                .collect(),
+        })
+    }
 
-/// Une valeur de configuration est-elle activee ?
-fn is_enabled(value: &str) -> bool {
-    matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "enabled" | "true" | "yes" | "1"
-    )
-}
+    /// Lit `etc/passwd` et `authorize.conf`.
+    pub fn charger(etc: &Path) -> Result<Comptes> {
+        let arbre = ConfTree::load_etc(etc)?;
+        let passwd = match std::fs::read_to_string(etc.join("passwd")) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e).context("lecture de etc/passwd"),
+        };
+        Comptes::lire(&passwd, &arbre.merged("authorize.conf"))
+    }
 
-/// Lit un `.conf` dans `etc` ; un fichier absent donne une conf vide.
-fn read_conf(etc: &Path, name: &str) -> Result<ConfFile> {
-    for dir in ["system/local", "system/default"] {
-        let path = etc.join(dir).join(name);
-        if path.is_file() {
-            return crate::config::load_conf(&path);
+    /// Cree `etc/passwd` depuis `user-seed.conf` s'il n'existe pas encore.
+    pub fn amorcer(etc: &Path) -> Result<()> {
+        let passwd = etc.join("passwd");
+        if passwd.exists() {
+            return Ok(());
         }
+        let graine = ConfTree::load_etc(etc)?.merged("user-seed.conf");
+        let v = |cle: &str| graine.get("user_info", cle).filter(|v| !v.is_empty());
+        let empreinte = match (v("HASHED_PASSWORD"), v("PASSWORD")) {
+            (Some(h), _) => h.to_string(),
+            (None, Some(p)) => hacher(p)?,
+            _ => return Ok(()),
+        };
+        let compte = Compte {
+            nom: v("USERNAME").unwrap_or("admin").to_string(),
+            empreinte,
+            nom_complet: "Administrator".into(),
+            roles: vec!["admin".into()],
+            email: "changeme@example.com".into(),
+        };
+        std::fs::write(&passwd, compte.ligne()).context("ecriture de etc/passwd")
     }
-    Ok(ConfFile::default())
-}
 
-/// Hache un mot de passe : `pbkdf2-sha256$<iterations>$<sel>$<empreinte>`.
-pub fn hash_password(password: &str) -> Result<String> {
-    let mut salt = [0u8; 16];
-    getrandom::fill(&mut salt).map_err(|e| anyhow!("generateur aleatoire indisponible : {e}"))?;
-    let derived = pbkdf2_sha256(password.as_bytes(), &salt, PBKDF2_ITERATIONS, 32);
-    Ok(format!(
-        "pbkdf2-sha256{D}{}{D}{}{D}{}",
-        PBKDF2_ITERATIONS,
-        to_hex(&salt),
-        to_hex(&derived)
-    ))
-}
-
-/// Verifie un mot de passe face a une empreinte stockee.
-pub fn verify_password(stored: &str, password: &str) -> bool {
-    let parts: Vec<&str> = stored.split('$').collect();
-    if parts.len() != 4 || parts[0] != "pbkdf2-sha256" {
-        return false;
+    /// Reecrit `etc/passwd`.
+    pub fn enregistrer(&self, etc: &Path) -> Result<()> {
+        let texte: String = self.comptes.values().map(Compte::ligne).collect();
+        let temporaire = etc.join("passwd.tmp");
+        std::fs::write(&temporaire, texte)?;
+        std::fs::rename(&temporaire, etc.join("passwd")).context("ecriture de etc/passwd")
     }
-    let Ok(iterations) = parts[1].parse::<u32>() else {
-        return false;
-    };
-    let (Ok(salt), Ok(expected)) = (from_hex(parts[2]), from_hex(parts[3])) else {
-        return false;
-    };
-    let derived = pbkdf2_sha256(password.as_bytes(), &salt, iterations, expected.len());
-    constant_time_eq(&derived, &expected)
-}
 
-/// Derive une cle PBKDF2-HMAC-SHA256 (RFC 8018).
-fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32, len: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(len);
-    let mut block: u32 = 1;
-    while out.len() < len {
-        let mut mac = HmacSha256::new_from_slice(password)
-            .expect("HMAC-SHA256 accepte une cle de toute longueur");
-        mac.update(salt);
-        mac.update(&block.to_be_bytes());
-        let mut u = mac.finalize().into_bytes();
-        let mut acc = u;
-        for _ in 1..iterations {
-            let mut mac = HmacSha256::new_from_slice(password)
-                .expect("HMAC-SHA256 accepte une cle de toute longueur");
-            mac.update(&u);
-            u = mac.finalize().into_bytes();
-            for (a, b) in acc.iter_mut().zip(u.iter()) {
-                *a ^= *b;
-            }
+    pub fn authentifier(&self, nom: &str, mot_de_passe: &str) -> Option<Identity> {
+        let compte = self.comptes.get(nom)?;
+        verifier(&compte.empreinte, mot_de_passe).then(|| self.identite(compte))
+    }
+
+    /// Droits d'un compte : l'union de ceux de ses roles.
+    pub fn identite(&self, compte: &Compte) -> Identity {
+        let mut id = Identity {
+            username: compte.nom.clone(),
+            roles: compte.roles.clone(),
+            ..Default::default()
+        };
+        for r in compte.roles.iter().filter_map(|r| self.roles.get(r)) {
+            id.capabilities.extend(r.capacites.iter().cloned());
+            id.capabilities.extend(r.capacites_heritees.iter().cloned());
+            id.index_permis.extend(r.index_permis.iter().cloned());
+            id.index_defaut.extend(r.index_defaut.iter().cloned());
         }
-        out.extend_from_slice(&acc);
-        block += 1;
+        id
     }
-    out.truncate(len);
-    out
+
+    pub fn identite_de(&self, nom: &str) -> Option<Identity> {
+        self.comptes.get(nom).map(|c| self.identite(c))
+    }
 }
 
-/// Comparaison a temps constant.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+/// Empreinte SHA512-crypt d'un mot de passe, comme `splunk hash-passwd`.
+pub fn hacher(mot_de_passe: &str) -> Result<String> {
+    let p = sha_crypt::Sha512Params::new(sha_crypt::ROUNDS_DEFAULT)
+        .map_err(|e| anyhow!("empreinte impossible : {e:?}"))?;
+    sha_crypt::sha512_simple(mot_de_passe, &p).map_err(|e| anyhow!("empreinte impossible : {e:?}"))
 }
 
-/// Encode en hexadecimal.
-pub fn to_hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push_str(&format!("{b:02x}"));
-    }
-    s
+pub fn verifier(empreinte: &str, mot_de_passe: &str) -> bool {
+    empreinte.starts_with("$6$") && sha_crypt::sha512_check(mot_de_passe, empreinte).is_ok()
 }
 
-/// Decode de l'hexadecimal.
-pub fn from_hex(text: &str) -> Result<Vec<u8>> {
-    if text.len() % 2 != 0 {
-        return Err(anyhow!("chaine hexadecimale invalide"));
-    }
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks(2) {
-        let hi = (pair[0] as char)
-            .to_digit(16)
-            .ok_or_else(|| anyhow!("chaine hexadecimale invalide"))?;
-        let lo = (pair[1] as char)
-            .to_digit(16)
-            .ok_or_else(|| anyhow!("chaine hexadecimale invalide"))?;
-        out.push((hi * 16 + lo) as u8);
-    }
-    Ok(out)
+/// Un index est-il permis ? `*` ne couvre pas les index internes, qu'il faut
+/// nommer ou designer par `_*`.
+pub fn index_permis(motifs: &BTreeSet<String>, index: &str) -> bool {
+    motifs.iter().any(|m| {
+        (m.starts_with('_') || !index.starts_with('_')) && crate::joker::suit_joker(index, m)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::parse_conf;
 
-    fn conf(text: &str) -> ConfFile {
-        crate::config::parse_conf(text)
+    const ROLES: &str = "[role_user]\nsearch = enabled\nsrchIndexesAllowed = *\nsrchIndexesDefault = main\n[role_power]\nimportRoles = user\nschedule_search = enabled\nrtsearch = disabled\n[role_admin]\nimportRoles = power;user\nindexes_edit = enabled\nsrchIndexesAllowed = *;_*\n";
+
+    #[test]
+    fn une_empreinte_sha512_crypt_connue_est_reconnue() {
+        let h = "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1";
+        assert!(verifier(h, "Hello world!"));
+        assert!(!verifier(h, "autre"));
+        let h = hacher("été:1").unwrap();
+        assert!(h.starts_with("$6$") && verifier(&h, "été:1"));
+        assert!(!verifier("", "") && !verifier("x", "x"));
     }
 
     #[test]
-    fn hache_et_verifie_un_mot_de_passe() {
-        let stored = hash_password("secret").unwrap();
-        assert!(stored.starts_with("pbkdf2-sha256"));
-        assert!(verify_password(&stored, "secret"));
-        assert!(!verify_password(&stored, "Secret"));
-        assert!(!verify_password(&stored, ""));
+    fn les_roles_heritent() {
+        let h = hacher("m").unwrap();
+        let c = Comptes::lire(
+            &format!(":admin:{h}::Administrator:admin:a@b.c:::20814\n:eve:{h}::Eve:power;user:::\n\nabime\n"),
+            &parse_conf(ROLES),
+        )
+        .unwrap();
+        assert_eq!(c.comptes.len(), 2);
+        let eve = c.authentifier("eve", "m").unwrap();
+        assert!(eve.can("search") && eve.can("schedule_search"));
+        assert!(!eve.can("indexes_edit") && !eve.can("rtsearch"));
+        assert!(
+            index_permis(&eve.index_permis, "web") && !index_permis(&eve.index_permis, "_audit")
+        );
+        let admin = c.identite_de("admin").unwrap();
+        assert!(admin.can("search") && index_permis(&admin.index_permis, "_audit"));
+        assert_eq!(admin.index_defaut, BTreeSet::from(["main".to_string()]));
+        assert!(c.authentifier("eve", "x").is_none() && c.authentifier("nul", "m").is_none());
     }
 
     #[test]
-    fn deux_hachages_du_meme_mot_de_passe_different() {
-        let a = hash_password("secret").unwrap();
-        let b = hash_password("secret").unwrap();
-        assert_ne!(a, b, "le sel doit rendre les empreintes uniques");
-        assert!(verify_password(&a, "secret") && verify_password(&b, "secret"));
-    }
-
-    #[test]
-    fn empreinte_abimee_est_refusee() {
-        assert!(!verify_password("pas-une-empreinte", "secret"));
-        assert!(!verify_password(
-            "pbkdf2-sha256{D}10000{D}zz{D}00",
-            "secret"
-        ));
-    }
-
-    #[test]
-    fn lit_les_comptes_et_leurs_roles() {
-        let users = conf("[alice]\npassword = x\nrole = admin\nemail = a@b.c\n");
-        let authz = conf("[role_admin]\nsearch = enabled\nlist_users = enabled\n");
-        let store = AuthStore::from_conf(&users, &authz);
-        assert_eq!(store.users.len(), 1);
-        assert!(store.users.contains_key("alice"));
-        assert_eq!(store.users["alice"].roles, vec!["admin".to_string()]);
-        assert_eq!(store.users["alice"].email.as_deref(), Some("a@b.c"));
-    }
-
-    #[test]
-    fn les_capacites_viennent_du_role() {
-        let users = conf("[bob]\npassword = x\nrole = power\n");
-        let authz = conf("[role_power]\nsearch = enabled\ncan_write = enabled\n");
-        let store = AuthStore::from_conf(&users, &authz);
-        let id = store.identity_of("bob").unwrap();
-        assert!(id.can("search"));
-        assert!(id.can("can_write"));
-        assert!(!id.can("edit_user"));
-    }
-
-    #[test]
-    fn le_rattachement_user_dans_authorization_est_applique() {
-        let users = conf("[bob]\npassword = x\n");
-        let authz = conf("[role_lecteur]\nsearch = enabled\n\n[user_bob]\nlecteur = enabled\n");
-        let store = AuthStore::from_conf(&users, &authz);
-        assert_eq!(store.users["bob"].roles, vec!["lecteur".to_string()]);
-        let id = store.identity_of("bob").unwrap();
-        assert!(id.can("search"));
-    }
-
-    #[test]
-    fn le_role_admin_tout_accorde() {
-        let users = conf("[root]\npassword = x\nrole = admin\n");
-        let store = AuthStore::from_conf(&users, &ConfFile::default());
-        let id = store.identity_of("root").unwrap();
-        assert!(id.can("edit_server_config"));
-        assert!(id.can("search"));
-    }
-
-    #[test]
-    fn un_compte_desactive_est_refuse() {
-        let users = conf("[carl]\npassword = x\nrole = user\ndisabled = true\n");
-        let store = AuthStore::from_conf(&users, &ConfFile::default());
-        assert!(store.authenticate("carl", "x").is_err());
-    }
-
-    #[test]
-    fn un_compte_inconnu_est_refuse() {
-        let store = AuthStore::default();
-        assert!(store.authenticate("inconnu", "x").is_err());
-    }
-
-    #[test]
-    fn le_magasin_vide_ouvre_tout_en_admin() {
-        let store = AuthStore::default();
-        assert!(store.is_open());
-        let id = store.effective_identity("n'importe_qui");
-        assert!(id.can("edit_server_config"));
-    }
-
-    #[test]
-    fn un_magasin_avec_comptes_n_ouvre_pas() {
-        let users = conf("[alice]\npassword = x\nrole = user\n");
-        let store = AuthStore::from_conf(&users, &ConfFile::default());
-        assert!(!store.is_open());
-        let id = store.effective_identity("inconnu");
-        assert!(!id.can("search"));
-    }
-
-    #[test]
-    fn hex_aller_retour() {
-        let data = [0u8, 15, 16, 255];
-        assert_eq!(from_hex(&to_hex(&data)).unwrap(), data);
-        assert!(from_hex("abc").is_err());
+    fn un_filtre_de_recherche_n_est_pas_ignore_en_silence() {
+        assert!(lire_roles(&parse_conf("[role_x]\nsrchFilter = host=a\n")).is_err());
     }
 }

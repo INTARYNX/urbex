@@ -150,7 +150,7 @@ impl HttpClient {
             ));
         }
         if let Some(token) = &self.token {
-            request.push_str(&format!("Authorization: Urbex {token}\r\n"));
+            request.push_str(&format!("Authorization: Splunk {token}\r\n"));
         }
         request.push_str("Connection: close\r\n\r\n");
         // La requete est ecrite en un seul bloc, corps binaire compris : le

@@ -1,22 +1,23 @@
-//! Pipeline d'ingestion : une file bornee entre chaque etape.
+//! Indexation : du texte recu a l'evenement ecrit, comme l'indexeur de Splunk.
 //!
-//! Splunk traite chaque evenement dans une serie fixe de pipelines relies par
-//! des files (parsing, merging, typing, indexing). Le pipeline le plus lent
-//! impose son rythme a l'ensemble : c'est le mecanisme de contre-pression qui
-//! evite la perte de donnees quand la charge d'indexation depasse l'ingestion.
+//! Decoupage en lignes, fusion en evenements, horodatage, puis routage par
+//! `TRANSFORMS-`. Les regles viennent de `props.conf` et `transforms.conf`.
+//! Les champs de recherche ne sont pas extraits ici : c'est le role du
+//! search head (voir `connaissances`).
 //!
-//! Ce module reproduit cette architecture : chaque etape est une tache Tokio,
-//! chaque file est un canal borne.
+//! Chaque etape est une tache Tokio, et chaque file un canal borne : une
+//! etape lente ralentit l'emetteur au lieu de perdre des evenements.
 
+use crate::config::{booleen, ConfFile};
 use crate::event::{Event, FieldValue};
 use crate::time;
 use anyhow::Result;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
 /// Metadonnees d'un evenement, renseignees a l'entree.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct EventMeta {
     pub index: String,
     pub host: String,
@@ -31,9 +32,12 @@ pub struct RawLine {
     pub meta: EventMeta,
     /// Champs deja connus, indexes tels quels (collecte HEC).
     ///
-    /// Ils sont ajoutes aux champs extraits, sans passer par les regles
-    /// d'extraction : l'expediteur les a deja nommes.
     pub fields: BTreeMap<String, FieldValue>,
+    /// Vrai si le texte est deja un evenement (`/services/collector/event`) :
+    /// il n'est ni decoupe, ni horodate d'apres son texte.
+    pub entier: bool,
+    /// Instant fourni par l'emetteur, en millisecondes.
+    pub time: Option<i64>,
 }
 
 impl RawLine {
@@ -43,19 +47,270 @@ impl RawLine {
             text: text.into(),
             meta,
             fields: BTreeMap::new(),
+            entier: false,
+            time: None,
         }
     }
 }
 
-/// Regles d'extraction appliquees a l'index-time.
+/// Destination d'un `TRANSFORMS-` d'indexation.
+#[derive(Debug, Clone, PartialEq)]
+enum Cible {
+    /// `queue` : `nullQueue` ecarte l'evenement.
+    File,
+    Index,
+    Host,
+    Source,
+    Sourcetype,
+    Brut,
+    /// `WRITE_META = true` : champs indexes.
+    Champs,
+}
+
+#[derive(Debug, Clone)]
+struct Transform {
+    regex: fancy_regex::Regex,
+    source: String,
+    cible: Cible,
+    format: String,
+}
+
+/// Regles d'indexation d'une stanza de `props.conf`.
+#[derive(Debug, Clone)]
+pub struct Regles {
+    line_breaker: fancy_regex::Regex,
+    should_linemerge: bool,
+    break_only_before: Option<fancy_regex::Regex>,
+    break_only_before_date: bool,
+    must_break_after: Option<fancy_regex::Regex>,
+    max_events: usize,
+    truncate: usize,
+    /// `DATETIME_CONFIG = CURRENT` ou `NONE` : l'heure de reception.
+    heure_courante: bool,
+    time_prefix: Option<fancy_regex::Regex>,
+    time_format: Option<String>,
+    lookahead: usize,
+    transforms: Vec<Transform>,
+    /// `SEDCMD-`
+    sed: Vec<String>,
+}
+
+fn expression(v: Option<&str>) -> Option<fancy_regex::Regex> {
+    let v = v.map(str::trim).filter(|v| !v.is_empty())?;
+    fancy_regex::Regex::new(v)
+        .map_err(|e| tracing::warn!("expression ignoree dans props.conf : {v} ({e})"))
+        .ok()
+}
+
+impl Regles {
+    fn lire(cles: &BTreeMap<&str, &str>, transforms: &ConfFile) -> Regles {
+        let v = |c: &str| cles.get(c).copied();
+        let nombre =
+            |c: &str, defaut: usize| v(c).and_then(|v| v.trim().parse().ok()).unwrap_or(defaut);
+        let oui = |c: &str| v(c).is_none_or(booleen);
+        let noms = cles
+            .iter()
+            .filter(|(c, _)| c.starts_with("TRANSFORMS-"))
+            .flat_map(|(_, v)| v.split(','));
+        Regles {
+            line_breaker: expression(v("LINE_BREAKER"))
+                .unwrap_or_else(|| fancy_regex::Regex::new(r"([\r\n]+)").unwrap()),
+            should_linemerge: oui("SHOULD_LINEMERGE"),
+            break_only_before: expression(v("BREAK_ONLY_BEFORE")),
+            break_only_before_date: oui("BREAK_ONLY_BEFORE_DATE"),
+            must_break_after: expression(v("MUST_BREAK_AFTER")),
+            max_events: nombre("MAX_EVENTS", 256),
+            truncate: match nombre("TRUNCATE", 10_000) {
+                0 => usize::MAX,
+                n => n,
+            },
+            heure_courante: v("DATETIME_CONFIG")
+                .is_some_and(|v| matches!(v.to_uppercase().as_str(), "CURRENT" | "NONE")),
+            time_prefix: expression(v("TIME_PREFIX")),
+            time_format: v("TIME_FORMAT")
+                .map(str::to_string)
+                .filter(|f| !f.is_empty()),
+            lookahead: nombre("MAX_TIMESTAMP_LOOKAHEAD", 128),
+            transforms: noms
+                .filter_map(|n| Transform::lire(transforms, n.trim()))
+                .collect(),
+            sed: cles
+                .iter()
+                .filter(|(c, _)| c.starts_with("SEDCMD-"))
+                .map(|(_, v)| v.to_string())
+                .collect(),
+        }
+    }
+
+    /// Lignes d'un texte : le premier groupe de LINE_BREAKER est le
+    /// separateur, le reste du motif appartient aux evenements.
+    fn lignes<'a>(&self, texte: &'a str) -> Vec<&'a str> {
+        let (mut out, mut debut) = (Vec::new(), 0);
+        for c in self.line_breaker.captures_iter(texte).flatten() {
+            if let Some(m) = c.get(1) {
+                out.push(&texte[debut..m.start()]);
+                debut = m.end();
+            }
+        }
+        out.push(&texte[debut..]);
+        out.retain(|l| !l.is_empty());
+        out
+    }
+
+    fn tronquer(&self, texte: &str) -> String {
+        let mut fin = self.truncate.min(texte.len());
+        while !texte.is_char_boundary(fin) {
+            fin -= 1;
+        }
+        texte[..fin].to_string()
+    }
+
+    /// Date portee par un texte, selon TIME_PREFIX et TIME_FORMAT.
+    fn date(&self, texte: &str) -> Option<i64> {
+        if self.heure_courante {
+            return None;
+        }
+        let debut = match &self.time_prefix {
+            Some(r) => r.find(texte).ok()??.end(),
+            None => 0,
+        };
+        let mut fin = texte.len().min(debut.saturating_add(self.lookahead));
+        while !texte.is_char_boundary(fin) {
+            fin -= 1;
+        }
+        let zone = &texte[debut..fin];
+        let Some(format) = &self.time_format else {
+            // Le prefixe a pu consommer le crochet ouvrant d'une date Apache.
+            return time::extract_timestamp(zone).or_else(|| {
+                let fin = zone.find([']', '"'])?;
+                time::parse_timestamp(&zone[..fin])
+            });
+        };
+        // Le format decrit le debut du texte : on essaie des fins de plus en
+        // plus courtes.
+        let zone = zone.trim_start();
+        zone.char_indices()
+            .map(|(i, c)| i + c.len_utf8())
+            .rev()
+            .find_map(|i| crate::splunk::strptime(&zone[..i], format))
+            .map(|t| (t * 1000.0).round() as i64)
+    }
+
+    /// La ligne commence-t-elle un nouvel evenement ?
+    fn coupe_avant(&self, ligne: &str) -> bool {
+        if !self.should_linemerge {
+            return true;
+        }
+        if let Some(r) = &self.break_only_before {
+            return r.is_match(ligne).unwrap_or(false);
+        }
+        self.break_only_before_date && self.date(ligne).is_some()
+    }
+
+    fn coupe_apres(&self, ligne: &str) -> bool {
+        let r = self.must_break_after.as_ref();
+        !self.should_linemerge || r.is_some_and(|r| r.is_match(ligne).unwrap_or(false))
+    }
+}
+
+impl Transform {
+    fn lire(conf: &ConfFile, nom: &str) -> Option<Transform> {
+        let v = |c: &str| conf.valeur(nom, c).unwrap_or_default().trim();
+        let cible = match v("DEST_KEY") {
+            "queue" => Cible::File,
+            "_MetaData:Index" => Cible::Index,
+            "MetaData:Host" => Cible::Host,
+            "MetaData:Source" => Cible::Source,
+            "MetaData:Sourcetype" => Cible::Sourcetype,
+            "_raw" => Cible::Brut,
+            "_meta" => Cible::Champs,
+            "" if booleen(v("WRITE_META")) => Cible::Champs,
+            autre => {
+                tracing::warn!("transforms.conf [{nom}] : DEST_KEY '{autre}' non pris en charge");
+                return None;
+            }
+        };
+        Some(Transform {
+            regex: expression(Some(v("REGEX")))?,
+            source: v("SOURCE_KEY").to_string(),
+            cible,
+            format: v("FORMAT").to_string(),
+        })
+    }
+
+    /// Applique la transformation. Rend faux si l'evenement est ecarte.
+    fn appliquer(&self, e: &mut Event) -> bool {
+        let texte = match self.source.as_str() {
+            "MetaData:Host" => format!("host::{}", e.host),
+            "MetaData:Source" => format!("source::{}", e.source),
+            "MetaData:Sourcetype" => format!("sourcetype::{}", e.sourcetype),
+            _ => e.raw.clone(),
+        };
+        let Ok(Some(c)) = self.regex.captures(&texte) else {
+            return true;
+        };
+        let rendre = |motif: &str| {
+            (0..c.len()).rev().fold(motif.to_string(), |s, i| {
+                s.replace(&format!("${i}"), c.get(i).map_or("", |m| m.as_str()))
+            })
+        };
+        let valeur = rendre(&self.format);
+        let simple = valeur.split_once("::").map_or(valeur.as_str(), |(_, v)| v);
+        match self.cible {
+            Cible::File => return valeur != "nullQueue",
+            Cible::Index => e.index = valeur,
+            Cible::Host => e.host = simple.to_string(),
+            Cible::Source => e.source = simple.to_string(),
+            Cible::Sourcetype => e.sourcetype = simple.to_string(),
+            Cible::Brut => e.raw = valeur,
+            Cible::Champs => {
+                for p in self.format.split_whitespace() {
+                    if let Some((k, v)) = p.split_once("::") {
+                        let v = rendre(v).trim_matches('"').to_string();
+                        e.fields.insert(rendre(k), FieldValue::Str(v));
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Regles d'indexation de tous les sourcetypes, hosts et sources.
 #[derive(Debug, Clone, Default)]
-pub struct ExtractionRules {
-    /// Extraction cle/valeur a partir de separateurs (DELIMS de props.conf).
-    pub kv_delims: Option<Vec<char>>,
-    /// Regex d'extraction index-time : (nom, regex, groupe).
-    pub extract: Vec<(String, String, usize)>,
-    /// Champ contenant l'horodatage, s'il est connu.
-    pub time_field: Option<String>,
+pub struct Analyse {
+    props: ConfFile,
+    transforms: ConfFile,
+}
+
+impl Analyse {
+    pub fn new(props: ConfFile, transforms: ConfFile) -> Analyse {
+        Analyse { props, transforms }
+    }
+
+    /// Regles d'un evenement : [default], puis sourcetype, host et source.
+    pub fn pour(&self, m: &EventMeta) -> Regles {
+        let mut cles: BTreeMap<&str, &str> = self.props.cles("default");
+        let stanzas = |f: &dyn Fn(&str) -> bool| -> Vec<&str> {
+            self.props.noms().filter(|n| f(n)).collect()
+        };
+        let retenues = [
+            stanzas(&|n| n == m.sourcetype),
+            stanzas(&|n| {
+                n.strip_prefix("host::")
+                    .is_some_and(|x| crate::joker::suit_joker(&m.host, x))
+            }),
+            stanzas(&|n| {
+                n.strip_prefix("source::")
+                    .is_some_and(|x| crate::connaissances::chemin(x, &m.source))
+            }),
+        ];
+        for nom in retenues.concat() {
+            let stanza = &self.props.stanzas[nom];
+            cles.extend(stanza.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        }
+        Regles::lire(&cles, &self.transforms)
+    }
 }
 
 /// Destination des evenements indexes.
@@ -88,16 +343,10 @@ impl EventSink for MemorySink {
 #[derive(Debug, Clone)]
 pub struct IngestConfig {
     pub queue_capacity: usize,
-    pub max_line_bytes: usize,
-    /// Une ligne commencant par un espace est une continuation de la precedente.
-    pub merge_continuations: bool,
-    /// Delai maximal d'attente pour detecter une continuation (millisecondes).
-    /// Au-dela, l'evenement en attente est emis : un flux sans fin ne doit
-    /// pas immobiliser le dernier evenement recu.
+    /// Attente maximale de la suite d'un evenement (millisecondes). Au-dela,
+    /// l'evenement est emis : un flux sans fin ne doit pas l'immobiliser.
     pub merge_wait_ms: u64,
-    pub rules: ExtractionRules,
-    /// Regles propres a un sourcetype (stanzas [sourcetype::...] de props.conf).
-    pub rules_by_sourcetype: BTreeMap<String, ExtractionRules>,
+    pub analyse: Analyse,
     pub default_index: String,
     pub default_host: String,
     pub default_sourcetype: String,
@@ -107,15 +356,30 @@ impl Default for IngestConfig {
     fn default() -> Self {
         IngestConfig {
             queue_capacity: 1024,
-            max_line_bytes: 10_000,
-            merge_continuations: true,
             merge_wait_ms: 50,
-            rules: ExtractionRules::default(),
-            rules_by_sourcetype: BTreeMap::new(),
+            analyse: Analyse::default(),
             default_index: "main".to_string(),
             default_host: "localhost".to_string(),
             default_sourcetype: "unknown".to_string(),
         }
+    }
+}
+
+/// Une ligne en route vers un evenement, avec ses regles.
+struct Ligne {
+    raw: RawLine,
+    regles: Arc<Regles>,
+    /// Lignes deja fusionnees.
+    nombre: usize,
+}
+
+impl Ligne {
+    /// La ligne suivante prolonge-t-elle cet evenement ?
+    fn absorbe(&self, suivante: &Ligne) -> bool {
+        !suivante.raw.entier
+            && self.raw.meta == suivante.raw.meta
+            && self.nombre < self.regles.max_events
+            && !self.regles.coupe_avant(&suivante.raw.text)
     }
 }
 
@@ -126,127 +390,94 @@ pub struct IngestPipeline {
 }
 
 impl IngestPipeline {
-    /// Demarre les quatre etapes du pipeline.
+    /// Demarre les etapes : decoupage, fusion, horodatage et ecriture.
     pub fn start(sink: Arc<dyn EventSink>, cfg: IngestConfig) -> Self {
         let (tx_input, mut rx_input) = mpsc::channel::<RawLine>(cfg.queue_capacity);
-        let (tx_parse, mut rx_parse) = mpsc::channel::<RawLine>(cfg.queue_capacity);
-        let (tx_merge, mut rx_merge) = mpsc::channel::<RawLine>(cfg.queue_capacity);
-        let (tx_type, mut rx_type) = mpsc::channel::<RawLine>(cfg.queue_capacity);
+        let (tx_merge, mut rx_merge) = mpsc::channel::<Ligne>(cfg.queue_capacity);
+        let (tx_type, mut rx_type) = mpsc::channel::<Ligne>(cfg.queue_capacity);
 
-        let cfg2 = cfg.clone();
+        let analyse = cfg.analyse.clone();
         let h1 = tokio::spawn(async move {
+            let mut cache: HashMap<EventMeta, Arc<Regles>> = HashMap::new();
             while let Some(raw) = rx_input.recv().await {
-                for line in raw.text.split('\n') {
-                    if line.is_empty() {
-                        continue;
-                    }
-                    let meta = raw.meta.clone();
-                    if tx_parse
-                        .send(RawLine {
-                            text: line.to_string(),
-                            meta,
-                            fields: raw.fields.clone(),
-                        })
-                        .await
-                        .is_err()
-                    {
+                // Une source peut varier sans fin : le cache reste borne.
+                if cache.len() > 1000 {
+                    cache.clear();
+                }
+                let regles = cache
+                    .entry(raw.meta.clone())
+                    .or_insert_with(|| Arc::new(analyse.pour(&raw.meta)))
+                    .clone();
+                let textes = if raw.entier {
+                    vec![raw.text.as_str()]
+                } else {
+                    regles.lignes(&raw.text)
+                };
+                for texte in textes {
+                    let ligne = Ligne {
+                        raw: RawLine {
+                            text: regles.tronquer(texte),
+                            ..raw.clone()
+                        },
+                        regles: regles.clone(),
+                        nombre: 1,
+                    };
+                    if tx_merge.send(ligne).await.is_err() {
                         return;
                     }
                 }
             }
         });
 
-        let cfg3 = cfg.clone();
+        let merge_wait = std::time::Duration::from_millis(cfg.merge_wait_ms);
         let h2 = tokio::spawn(async move {
-            while let Some(raw) = rx_parse.recv().await {
-                let mut text = raw.text;
-                if text.len() > cfg3.max_line_bytes {
-                    // String::truncate panique si l'indice tombe au milieu
-                    // d'un caractere multioctet : on recule jusqu'a la
-                    // derniere frontiere de caractere valide.
-                    let mut fin = cfg3.max_line_bytes;
-                    while fin > 0 && !text.is_char_boundary(fin) {
-                        fin -= 1;
-                    }
-                    text.truncate(fin);
-                }
-                if tx_merge
-                    .send(RawLine {
-                        text,
-                        meta: raw.meta,
-                        fields: raw.fields,
-                    })
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-            }
-        });
-
-        let cfg4 = cfg.clone();
-        let merge_wait = std::time::Duration::from_millis(cfg4.merge_wait_ms);
-        let h3 = tokio::spawn(async move {
-            let mut pending: Option<RawLine> = None;
+            let mut attente: Option<Ligne> = None;
             loop {
-                // Pour savoir si la ligne suivante est une continuation, il
-                // faut la lire. Mais un flux permanent ne s'arrete jamais :
-                // on borne donc l'attente, sinon le dernier evenement resterait
-                // bloque dans le tampon.
-                let (next, closed) = if pending.is_some() {
-                    tokio::select! {
-                        got = rx_merge.recv() => (got, false),
-                        _ = tokio::time::sleep(merge_wait) => (None, false),
-                    }
-                } else {
-                    match rx_merge.recv().await {
-                        Some(r) => (Some(r), false),
-                        None => (None, true),
-                    }
-                };
-
-                if closed {
-                    if let Some(prev) = pending.take() {
-                        let _ = tx_type.send(prev).await;
-                    }
-                    return;
-                }
-
-                match next {
-                    Some(raw) => {
-                        let is_continuation = cfg4.merge_continuations
-                            && raw.text.starts_with(' ')
-                            && pending.is_some();
-                        match pending.take() {
-                            Some(mut prev) if is_continuation => {
-                                prev.text.push('\n');
-                                prev.text.push_str(&raw.text);
-                                pending = Some(prev);
-                            }
-                            Some(prev) => {
-                                if tx_type.send(prev).await.is_err() {
-                                    return;
-                                }
-                                pending = Some(raw);
-                            }
-                            None => pending = Some(raw),
-                        }
-                    }
-                    None => {
-                        // Delai de fusion depasse : l'evenement en attente part.
-                        if let Some(prev) = pending.take() {
-                            if tx_type.send(prev).await.is_err() {
+                let suivante = if attente.is_some() {
+                    match tokio::time::timeout(merge_wait, rx_merge.recv()).await {
+                        Ok(l) => l,
+                        Err(_) => {
+                            // La suite tarde : l'evenement part.
+                            if tx_type.send(attente.take().unwrap()).await.is_err() {
                                 return;
                             }
+                            continue;
                         }
                     }
+                } else {
+                    rx_merge.recv().await
+                };
+                let Some(ligne) = suivante else {
+                    if let Some(l) = attente.take() {
+                        let _ = tx_type.send(l).await;
+                    }
+                    return;
+                };
+                if let Some(l) = attente.as_mut().filter(|l| l.absorbe(&ligne)) {
+                    l.raw.text.push('\n');
+                    l.raw.text.push_str(&ligne.raw.text);
+                    l.nombre += 1;
+                } else if let Some(l) = attente.replace(ligne) {
+                    if tx_type.send(l).await.is_err() {
+                        return;
+                    }
+                }
+                let finie = attente.as_ref().is_some_and(|l| {
+                    let derniere = l.raw.text.rsplit('\n').next().unwrap_or_default();
+                    l.raw.entier || l.regles.coupe_apres(derniere)
+                });
+                if finie && tx_type.send(attente.take().unwrap()).await.is_err() {
+                    return;
                 }
             }
         });
 
-        let h4 = tokio::spawn(async move {
+        let h3 = tokio::spawn(async move {
             while let Some(raw) = rx_type.recv().await {
-                let event = [build_event(&raw, &cfg4)];
+                let Some(event) = build_event(&raw.raw, &raw.regles, &cfg) else {
+                    continue;
+                };
+                let event = [event];
                 let mut attente = std::time::Duration::from_millis(200);
                 let debut = std::time::Instant::now();
                 // Une panne du disque suspend l'ingestion : les files se
@@ -270,10 +501,9 @@ impl IngestPipeline {
             }
         });
 
-        let _ = cfg2;
         IngestPipeline {
             input_tx: tx_input,
-            handles: vec![h1, h2, h3, h4],
+            handles: vec![h1, h2, h3],
         }
     }
 
@@ -304,210 +534,30 @@ fn est_passagere(e: &anyhow::Error) -> bool {
         .any(|c| c.is::<std::io::Error>() || c.is::<tantivy::TantivyError>())
 }
 
-/// Construit un evenement : horodatage, metadonnees, champs index-time.
-fn build_event(raw: &RawLine, cfg: &IngestConfig) -> Event {
-    let mut fields: BTreeMap<String, FieldValue> = BTreeMap::new();
-
-    // Les regles d'extraction dependent du sourcetype de l'evenement.
-    let sourcetype = if raw.meta.sourcetype.is_empty() {
-        cfg.default_sourcetype.clone()
-    } else {
-        raw.meta.sourcetype.clone()
-    };
-    let rules = cfg
-        .rules_by_sourcetype
-        .get(&sourcetype)
-        .unwrap_or(&cfg.rules);
-    tracing::debug!(
-        sourcetype = %sourcetype,
-        extract = rules.extract.len(),
-        "regles d'extraction appliquees"
-    );
-
-    // Les champs fournis a la collecte sont indexes tels quels : ils
-    // priment sur les regles d'extraction.
-    for (k, v) in &raw.fields {
-        fields.insert(k.clone(), v.clone());
-    }
-    if let Some(delims) = &rules.kv_delims {
-        for (k, v) in crate::segment::parse_kv(&raw.text, delims) {
-            fields.insert(k, FieldValue::Str(v));
-        }
-    }
-    extraire_json(&raw.text, &mut fields);
-    for (name, pattern, group) in &rules.extract {
-        if let Ok(re) = regex::Regex::new(pattern) {
-            if let Some(caps) = re.captures(&raw.text) {
-                if let Some(m) = caps.get(*group) {
-                    // Un champ deja fourni n'est pas ecrase par l'extraction.
-                    fields
-                        .entry(name.clone())
-                        .or_insert_with(|| FieldValue::Str(m.as_str().to_string()));
-                }
-            }
-        }
-    }
-
-    // Horodatage : un champ _time explicite (collecte HEC) prime, puis le
-    // champ designe par les regles du sourcetype, puis l'extraction depuis
-    // le texte. _time est une metadonnee : il ne reste pas dans les champs.
-    let mut explicite = fields
-        .remove("_time")
-        .and_then(|v| v.as_f64())
-        .map(|v| v as i64);
-    if explicite.is_none() {
-        explicite = rules
-            .time_field
-            .as_deref()
-            .and_then(|f| fields.get(f).and_then(|v| v.as_f64()))
-            .map(|v| v as i64);
-    }
-    let time = explicite
-        .or_else(|| time::extract_timestamp(&raw.text))
-        .unwrap_or_else(time::now_millis);
-
-    Event {
-        time,
-        index: if raw.meta.index.is_empty() {
-            cfg.default_index.clone()
-        } else {
-            raw.meta.index.clone()
-        },
-        host: if raw.meta.host.is_empty() {
-            cfg.default_host.clone()
-        } else {
-            raw.meta.host.clone()
-        },
+/// Construit l'evenement, ou rien si un `TRANSFORMS-` l'ecarte.
+fn build_event(raw: &RawLine, regles: &Regles, cfg: &IngestConfig) -> Option<Event> {
+    let ou = |v: &str, defaut: &str| if v.is_empty() { defaut } else { v }.to_string();
+    let date = || (!raw.entier).then(|| regles.date(&raw.text)).flatten();
+    let mut e = Event {
+        time: raw.time.or_else(date).unwrap_or_else(time::now_millis),
+        index: ou(&raw.meta.index, &cfg.default_index),
+        host: ou(&raw.meta.host, &cfg.default_host),
         source: raw.meta.source.clone(),
-        sourcetype: if raw.meta.sourcetype.is_empty() {
-            cfg.default_sourcetype.clone()
-        } else {
-            raw.meta.sourcetype.clone()
-        },
+        sourcetype: ou(&raw.meta.sourcetype, &cfg.default_sourcetype),
         raw: raw.text.clone(),
-        fields,
-    }
-}
-
-/// Un evenement qui est un objet JSON livre ses champs, comme avec le
-/// KV_MODE=auto de Splunk. Les objets imbriques donnent des noms pointes.
-fn extraire_json(texte: &str, fields: &mut BTreeMap<String, FieldValue>) {
-    fn ajouter(
-        prefixe: &str,
-        valeur: &serde_json::Value,
-        fields: &mut BTreeMap<String, FieldValue>,
-    ) {
-        match valeur {
-            serde_json::Value::Object(map) => {
-                for (cle, v) in map {
-                    let nom = if prefixe.is_empty() {
-                        cle.clone()
-                    } else {
-                        format!("{prefixe}.{cle}")
-                    };
-                    ajouter(&nom, v, fields);
-                }
-            }
-            serde_json::Value::Null => {}
-            // Un champ fourni a la collecte n'est pas ecrase.
-            autre => {
-                fields
-                    .entry(prefixe.to_string())
-                    .or_insert_with(|| FieldValue::from_json(autre));
-            }
+        fields: raw.fields.clone(),
+    };
+    for s in &regles.sed {
+        match crate::splunk::sed(s, &e.raw) {
+            Ok(t) => e.raw = t,
+            Err(x) => tracing::warn!("SEDCMD ignore : {x}"),
         }
     }
-    let texte = texte.trim();
-    if !texte.starts_with('{') {
-        return;
-    }
-    if let Ok(valeur @ serde_json::Value::Object(_)) = serde_json::from_str(texte) {
-        ajouter("", &valeur, fields);
-    }
-}
-
-use crate::config::ConfFile;
-
-impl ExtractionRules {
-    /// Deduit les regles d'extraction index-time d'un props.conf.
-    ///
-    /// La stanza [default] s'applique a tous les sourcetypes, la stanza
-    /// [sourcetype::<st>] la complete. Regles reconnues : KV_MODE (avec
-    /// FIELD_DELIMITERS) et EXTRACT-<n> (groupes nommes ou positions).
-    pub fn from_props(conf: &ConfFile, sourcetype: &str) -> ExtractionRules {
-        let mut rules = ExtractionRules::default();
-        rules.apply_stanza(conf, "default");
-        if !sourcetype.is_empty() {
-            let prefix = format!("sourcetype::{sourcetype}");
-            for (name, _) in conf.stanzas_with_prefix(&prefix) {
-                rules.apply_stanza(conf, name);
-            }
-        }
-        rules
-    }
-
-    /// Applique une stanza de props.conf aux regles.
-    fn apply_stanza(&mut self, conf: &ConfFile, stanza: &str) {
-        let Some(kv) = conf.stanzas.get(stanza) else {
-            return;
-        };
-        for (key, value) in kv {
-            if key == "KV_MODE" {
-                match value.trim().to_ascii_lowercase().as_str() {
-                    "none" => self.kv_delims = None,
-                    "delimited" | "auto" => {
-                        self.kv_delims = Some(
-                            conf.get(stanza, "FIELD_DELIMITERS")
-                                .map(parse_field_delimiters)
-                                .unwrap_or_else(|| vec![' ', '=', ';', ',']),
-                        );
-                    }
-                    _ => {}
-                }
-            }
-            if key.starts_with("EXTRACT-") {
-                if let Ok(re) = regex::Regex::new(value) {
-                    for (group, named) in re.capture_names().enumerate() {
-                        if group == 0 {
-                            continue;
-                        }
-                        // Groupe nomme si possible, sinon position (convention
-                        // de Splunk : field1, field2, ...).
-                        let name = named
-                            .map(|n| n.to_string())
-                            .unwrap_or_else(|| format!("field{group}"));
-                        self.extract.push((name, value.to_string(), group));
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Analyse FIELD_DELIMITERS : un caractere par separateur, separes par des
-/// espaces ou des virgules (convention Splunk). Un separateur peut etre
-/// echappe : \\t, \\n, \\r.
-fn parse_field_delimiters(spec: &str) -> Vec<char> {
-    let mut out = Vec::new();
-    for part in spec.split_whitespace() {
-        let mut chars = part.chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                if let Some(escaped) = chars.next() {
-                    out.push(match escaped {
-                        't' => '\t',
-                        'n' => '\n',
-                        'r' => '\r',
-                        's' => ' ',
-                        c => c,
-                    });
-                }
-            } else {
-                out.push(c);
-            }
-        }
-    }
-    out
+    regles
+        .transforms
+        .iter()
+        .all(|t| t.appliquer(&mut e))
+        .then_some(e)
 }
 
 #[cfg(test)]
@@ -543,178 +593,131 @@ mod tests {
         let sink = Arc::new(Capricieux::default());
         let pipeline = IngestPipeline::start(sink.clone(), IngestConfig::default());
         for texte in ["un", "invalide", "deux"] {
-            let raw = RawLine::new(texte, EventMeta::default());
+            let raw = RawLine {
+                entier: true,
+                ..RawLine::new(texte, EventMeta::default())
+            };
             pipeline.submit(raw).await.unwrap();
         }
         pipeline.drain().await;
         assert_eq!(*sink.recus.lock().unwrap(), ["un", "deux"]);
     }
 
-    #[test]
-    fn les_champs_fournis_sont_indexes_tels_quels() {
-        let cfg = IngestConfig::default();
-        let mut champs = BTreeMap::new();
-        champs.insert(
-            "uri".to_string(),
-            FieldValue::Str("/index.html".to_string()),
-        );
-        champs.insert("status".to_string(), FieldValue::Num(200.0));
-        let raw = RawLine {
-            text: "GET /index.html".to_string(),
-            meta: EventMeta::default(),
-            fields: champs,
-        };
-        let ev = build_event(&raw, &cfg);
-        assert_eq!(ev.field_text("uri").as_deref(), Some("/index.html"));
-        assert_eq!(ev.field_num("status"), Some(200.0));
-    }
-
-    #[test]
-    fn le_champ_time_fourni_devient_l_horodatage() {
-        let cfg = IngestConfig::default();
-        let mut champs = BTreeMap::new();
-        champs.insert("_time".to_string(), FieldValue::Num(1_700_000_000_000.0));
-        let raw = RawLine {
-            text: "ligne sans date".to_string(),
-            meta: EventMeta::default(),
-            fields: champs,
-        };
-        let ev = build_event(&raw, &cfg);
-        assert_eq!(ev.time, 1_700_000_000_000);
-        assert!(
-            !ev.fields.contains_key("_time"),
-            "_time est une metadonnee, pas un champ extrait"
-        );
-    }
-
-    #[tokio::test]
-    async fn une_ligne_multioctet_trop_longue_est_tronquee_sans_panique() {
-        let sink = Arc::new(MemorySink::default());
-        let cfg = IngestConfig {
-            max_line_bytes: 5,
-            ..Default::default()
-        };
-        let pipe = IngestPipeline::start(sink.clone(), cfg);
-        // 4 x « e accent aigu » = 8 octets ; l'indice 5 coupe un caractere.
-        pipe.submit(RawLine {
-            text: "éééé".to_string(),
-            meta: meta(),
-            fields: BTreeMap::new(),
-        })
-        .await
-        .unwrap();
-        pipe.drain().await;
-        let events = sink.events.lock().unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].raw, "éé");
-    }
-
-    #[test]
-    fn un_champ_fourni_prime_sur_l_extraction() {
-        let conf = crate::config::parse_conf(
-            "[sourcetype::test]\nEXTRACT-status = status=(?<status>\\d+)\n",
-        );
-        let rules = ExtractionRules::from_props(&conf, "test");
-        let cfg = IngestConfig {
-            rules_by_sourcetype: BTreeMap::from([("test".to_string(), rules)]),
-            ..Default::default()
-        };
-        let mut champs = BTreeMap::new();
-        champs.insert("status".to_string(), FieldValue::Num(500.0));
-        let raw = RawLine {
-            text: "status=200".to_string(),
-            meta: EventMeta {
-                sourcetype: "test".into(),
-                ..Default::default()
-            },
-            fields: champs,
-        };
-        let ev = build_event(&raw, &cfg);
-        assert_eq!(ev.field_num("status"), Some(500.0));
-    }
-
-    fn meta() -> EventMeta {
+    fn meta(sourcetype: &str) -> EventMeta {
         EventMeta {
             index: "main".into(),
             host: "web01".into(),
-            source: "access".into(),
-            sourcetype: "access_combined".into(),
+            source: "acces".into(),
+            sourcetype: sourcetype.into(),
         }
     }
 
-    #[tokio::test]
-    async fn pipeline_indexes_events() {
+    async fn indexer(props: &str, transforms: &str, textes: &[&str]) -> Vec<Event> {
         let sink = Arc::new(MemorySink::default());
-        let pipe = IngestPipeline::start(sink.clone(), IngestConfig::default());
-        for i in 0..3 {
-            pipe.submit(RawLine {
-                text: format!("event {i}"),
-                meta: meta(),
-                fields: BTreeMap::new(),
-            })
-            .await
-            .unwrap();
-        }
-        pipe.drain().await;
-        let events = sink.events.lock().unwrap();
-        assert_eq!(events.len(), 3);
-        assert_eq!(events[0].host, "web01");
-        assert_eq!(events[0].index, "main");
-        assert_eq!(events[0].raw, "event 0");
-    }
-
-    #[tokio::test]
-    async fn merges_continuation_lines() {
-        let sink = Arc::new(MemorySink::default());
-        let pipe = IngestPipeline::start(sink.clone(), IngestConfig::default());
-        pipe.submit(RawLine {
-            text: "ligne 1".into(),
-            meta: meta(),
-            fields: BTreeMap::new(),
-        })
-        .await
-        .unwrap();
-        pipe.submit(RawLine {
-            text: "  suite".into(),
-            meta: meta(),
-            fields: BTreeMap::new(),
-        })
-        .await
-        .unwrap();
-        pipe.drain().await;
-        let events = sink.events.lock().unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].raw, "ligne 1\n  suite");
-    }
-
-    #[tokio::test]
-    async fn extracts_kv_fields() {
-        let sink = Arc::new(MemorySink::default());
+        let conf = crate::config::parse_conf;
         let cfg = IngestConfig {
-            rules: ExtractionRules {
-                kv_delims: Some(vec![' ', ';']),
-                ..Default::default()
-            },
+            analyse: Analyse::new(conf(props), conf(transforms)),
             ..Default::default()
         };
         let pipe = IngestPipeline::start(sink.clone(), cfg);
-        pipe.submit(RawLine {
-            text: "status=200; level=error".into(),
-            meta: meta(),
-            fields: BTreeMap::new(),
-        })
-        .await
-        .unwrap();
+        for t in textes {
+            pipe.submit(RawLine::new(*t, meta("st"))).await.unwrap();
+        }
         pipe.drain().await;
-        let events = sink.events.lock().unwrap();
+        let e = sink.events.lock().unwrap().clone();
+        e
+    }
+
+    fn bruts(e: &[Event]) -> Vec<&str> {
+        e.iter().map(|e| e.raw.as_str()).collect()
+    }
+
+    // Cas releves sur Splunk avec un sourcetype sans configuration.
+    #[tokio::test]
+    async fn le_decoupage_par_defaut_est_celui_de_splunk() {
+        let e = indexer("", "", &["un a=1\ndeux a=2\n", "trois a=3\n"]).await;
+        assert_eq!(bruts(&e), ["un a=1\ndeux a=2\ntrois a=3"]);
+        let e = indexer(
+            "",
+            "",
+            &["2026-12-26 10:00:00 un\n  at x\nautre\n2026-12-26 10:00:05 deux\n\n\n2026-12-26 10:00:06 trois\n"],
+        )
+        .await;
         assert_eq!(
-            events[0].fields.get("status").map(|v| v.to_text()),
-            Some("200".to_string())
+            bruts(&e),
+            [
+                "2026-12-26 10:00:00 un\n  at x\nautre",
+                "2026-12-26 10:00:05 deux",
+                "2026-12-26 10:00:06 trois"
+            ]
         );
+        assert_eq!(e[1].time, 1_798_279_205_000);
+        let e = indexer("", "", &["1798279200 un\n1798279201.5 deux\n"]).await;
         assert_eq!(
-            events[0].fields.get("level").map(|v| v.to_text()),
-            Some("error".to_string())
+            [e[0].time, e[1].time],
+            [1_798_279_200_000, 1_798_279_201_500]
         );
+    }
+
+    #[tokio::test]
+    async fn props_regle_le_decoupage_et_l_horodatage() {
+        let e = indexer(
+            "[st]\nSHOULD_LINEMERGE = false\nTRUNCATE = 3\n",
+            "",
+            &["un\néé\nquatre"],
+        )
+        .await;
+        assert_eq!(bruts(&e), ["un", "é", "qua"]);
+        let e = indexer(
+            "[st]\nLINE_BREAKER = (\\|)\\d\nSHOULD_LINEMERGE = 0\n",
+            "",
+            &["a|b|1c|2d"],
+        )
+        .await;
+        assert_eq!(bruts(&e), ["a|b", "1c", "2d"]);
+        let e = indexer("[st]\nBREAK_ONLY_BEFORE = ^--\n", "", &["-- a\nb\n-- c"]).await;
+        assert_eq!(bruts(&e), ["-- a\nb", "-- c"]);
+        let e = indexer(
+            "[host::web*]\nTIME_PREFIX = le\\s\nTIME_FORMAT = %d/%m/%Y %H:%M\n",
+            "",
+            &["2001-01-01 00:00:00 le 26/12/2026 10:00 fin"],
+        )
+        .await;
+        assert_eq!(e[0].time, 1_798_279_200_000);
+    }
+
+    #[tokio::test]
+    async fn transforms_route_et_masque() {
+        let props = "[st]\nSHOULD_LINEMERGE = 0\nSEDCMD-a = s/\\d{4}/XXXX/g\nTRANSFORMS-b = jeter, ranger, champ\n";
+        let transforms = "[jeter]\nREGEX = DEBUG\nDEST_KEY = queue\nFORMAT = nullQueue\n[ranger]\nREGEX = (secu)\nDEST_KEY = _MetaData:Index\nFORMAT = $1\n[champ]\nREGEX = u=(\\w+)\nWRITE_META = true\nFORMAT = qui::$1\n";
+        let e = indexer(props, transforms, &["DEBUG x\nsecu u=bob 1234\nautre"]).await;
+        assert_eq!(bruts(&e), ["secu u=bob XXXX", "autre"]);
+        assert_eq!((e[0].index.as_str(), e[1].index.as_str()), ("secu", "main"));
+        assert_eq!(e[0].field_text("qui").as_deref(), Some("bob"));
+    }
+
+    #[tokio::test]
+    async fn un_evenement_entier_n_est_ni_decoupe_ni_date_par_son_texte() {
+        let sink = Arc::new(MemorySink::default());
+        let pipe = IngestPipeline::start(sink.clone(), IngestConfig::default());
+        for time in [None, Some(5000)] {
+            let raw = RawLine {
+                entier: true,
+                time,
+                fields: BTreeMap::from([("f".into(), FieldValue::Str("v".into()))]),
+                ..RawLine::new("2001-01-01 00:00:00 a\nb", meta("st"))
+            };
+            pipe.submit(raw).await.unwrap();
+        }
+        pipe.drain().await;
+        let e = sink.events.lock().unwrap();
+        assert_eq!(e.len(), 2);
+        assert!(e[0].time > 1_700_000_000_000);
+        assert_eq!(
+            (e[1].time, e[1].raw.as_str()),
+            (5000, "2001-01-01 00:00:00 a\nb")
+        );
+        assert_eq!(e[1].field_text("f").as_deref(), Some("v"));
     }
 
     #[tokio::test]
@@ -728,13 +731,9 @@ mod tests {
         let store = std::sync::Arc::new(IndexStore::open(&dir, BucketConfig::default()).unwrap());
         let pipe =
             IngestPipeline::start(store.clone() as Arc<dyn EventSink>, IngestConfig::default());
-        pipe.submit(RawLine {
-            text: "hello world".into(),
-            meta: meta(),
-            fields: BTreeMap::new(),
-        })
-        .await
-        .unwrap();
+        pipe.submit(RawLine::new("hello world", meta("st")))
+            .await
+            .unwrap();
         pipe.drain().await;
         assert_eq!(
             store.bucket_summary("main").len(),
@@ -749,77 +748,6 @@ mod tests {
         let events = store.search(&req).unwrap();
         assert_eq!(events.len(), 1, "evenement interrogeable");
         assert_eq!(events[0].raw, "hello world");
-    }
-
-    #[test]
-    fn props_conf_extrait_les_champs_du_sourcetype() {
-        let etc = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../etc");
-        let tree = crate::config::ConfTree::load_etc(&etc).expect("configuration d'exemple");
-        let props = tree.merged("props.conf");
-        let rules = ExtractionRules::from_props(&props, "access_combined");
-        assert_eq!(rules.extract.len(), 6, "six groupes captures");
-
-        let cfg = IngestConfig {
-            rules_by_sourcetype: BTreeMap::from([("access_combined".to_string(), rules)]),
-            ..Default::default()
-        };
-        let raw = RawLine {
-            text: "127.0.0.1 - - [24/Jun/2016:18:11:03 +0200] \"GET /index.html HTTP/1.1\" 200 1234 \"-\" \"curl/7.0\"".to_string(),
-            meta: EventMeta {
-                sourcetype: "access_combined".into(),
-                ..Default::default()
-            },
-            fields: BTreeMap::new(),
-        };
-        let ev = build_event(&raw, &cfg);
-        assert_eq!(ev.field_text("client_ip").as_deref(), Some("127.0.0.1"));
-        assert_eq!(ev.field_text("method").as_deref(), Some("GET"));
-        assert_eq!(ev.field_text("uri").as_deref(), Some("/index.html"));
-        assert_eq!(ev.field_text("status").as_deref(), Some("200"));
-        assert_eq!(ev.field_text("bytes").as_deref(), Some("1234"));
-    }
-
-    #[test]
-    fn analyse_les_separateurs_de_champs() {
-        // Un caractere par separateur ; les espaces separent les separateurs.
-        assert_eq!(parse_field_delimiters(", ; ="), vec![',', ';', '=']);
-        assert_eq!(parse_field_delimiters(";"), vec![';']);
-        // Echappement des caracteres speciaux.
-        let bs = char::from(92u8);
-        assert_eq!(parse_field_delimiters(&format!("{bs}t")), vec!['\t']);
-        assert_eq!(parse_field_delimiters(&format!("{bs}s")), vec![' ']);
-    }
-
-    #[tokio::test]
-    async fn le_pipeline_applique_les_regles_du_sourcetype() {
-        let etc = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../etc");
-        let tree = crate::config::ConfTree::load_etc(&etc).expect("configuration d'exemple");
-        let props = tree.merged("props.conf");
-        let rules = ExtractionRules::from_props(&props, "access_combined");
-        let cfg = IngestConfig {
-            rules_by_sourcetype: BTreeMap::from([("access_combined".to_string(), rules)]),
-            ..Default::default()
-        };
-        let sink = Arc::new(MemorySink::default());
-        let pipe = IngestPipeline::start(sink.clone(), cfg);
-        pipe.submit(RawLine {
-            text: "127.0.0.1 - - [24/Jun/2016:18:11:03 +0200] \"GET /index.html HTTP/1.1\" 200 1234 \"-\" \"curl/7.0\"".into(),
-            meta: EventMeta {
-                sourcetype: "access_combined".into(),
-                ..Default::default()
-            },
-            fields: BTreeMap::new(),
-        })
-        .await
-        .unwrap();
-        pipe.drain().await;
-        let events = sink.events.lock().unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(
-            events[0].fields.get("client_ip").map(|v| v.to_text()),
-            Some("127.0.0.1".to_string()),
-            "le pipeline doit appliquer les regles du sourcetype"
-        );
     }
 
     #[tokio::test]
@@ -839,9 +767,8 @@ mod tests {
         let start = std::time::Instant::now();
         for i in 0..40 {
             pipe.submit(RawLine {
-                text: format!("e{i}"),
-                meta: meta(),
-                fields: BTreeMap::new(),
+                entier: true,
+                ..RawLine::new(format!("e{i}"), meta("st"))
             })
             .await
             .unwrap();

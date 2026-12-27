@@ -3,9 +3,11 @@
 
 mod agregats;
 mod commandes;
+mod enrichir;
 mod expr;
 mod graphes;
 mod json;
+mod modeles;
 mod recherche;
 mod temps;
 mod valeur;
@@ -13,8 +15,10 @@ mod valeur;
 use crate::backend::{Backend, SearchRequest};
 use crate::event::{Event, FieldValue};
 use anyhow::{bail, Result};
+pub(crate) use commandes::sed;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+pub(crate) use temps::strptime;
 use valeur::Nb;
 pub use valeur::{Ligne, Val};
 
@@ -41,6 +45,8 @@ pub struct Resultat {
     pub evenements: usize,
     /// Vrai si une lecture a atteint la limite : le resultat est partiel.
     pub tronque: bool,
+    /// Messages pour l'utilisateur, par exemple un indexeur injoignable.
+    pub avis: Vec<String>,
 }
 
 impl Resultat {
@@ -127,6 +133,17 @@ const TRANSFORMANTES: &[&str] = &[
 /// Vrai si la recherche produit un tableau.
 pub fn est_transformante(requete: &str) -> bool {
     decouper(requete).is_ok_and(|c| c.iter().any(|(n, _)| TRANSFORMANTES.contains(&n.as_str())))
+}
+
+/// Ajoute « search » a une requete qui l'omet : c'est le role de l'interface, de
+/// la ligne de commande et des recherches sauvegardees, pas de l'API.
+pub fn completer(requete: &str) -> String {
+    let t = requete.trim();
+    if t.starts_with('|') || t.to_ascii_lowercase().starts_with("search ") {
+        t.to_string()
+    } else {
+        format!("search {t}")
+    }
 }
 
 /// Verifie ce qui peut l'etre sans executer : commandes et expressions.
@@ -275,8 +292,12 @@ impl Moteur<'_> {
     /// Lit les evenements qui satisfont une recherche, du plus recent au
     /// plus ancien.
     fn chercher(&mut self, args: &str) -> Result<Tab> {
-        let r = recherche::analyser(&self.substituer(args)?)
+        let mut r = recherche::analyser(&self.substituer(args)?)
             .map_err(|e| anyhow::anyhow!("Error in 'search' command: {e}"))?;
+        r.r = r.r.avec_index(&self.backend.index_defaut());
+        if let Some(c) = self.backend.context() {
+            r.r = r.r.avec_tags(&c.connaissances.tags);
+        }
         // Les bornes ecrites dans la recherche priment sur la periode.
         self.periode.earliest = r.earliest.or(self.periode.earliest);
         self.periode.latest = r.latest.or(self.periode.latest);
@@ -309,7 +330,8 @@ impl Moteur<'_> {
             self.bilan.tronque.set(true);
         }
         events.sort_by_key(|e| std::cmp::Reverse(e.time));
-        let lignes: Vec<Ligne> = events.iter().map(ligne).filter(|l| r.accepte(l)).collect();
+        let mut lignes = self.enrichir(&events)?;
+        lignes.retain(|l| r.accepte(l));
         self.bilan.lus.set(self.bilan.lus.get() + lignes.len());
         Ok(lignes)
     }
@@ -341,22 +363,16 @@ pub(crate) fn evenement(l: &Ligne) -> Event {
     }
 }
 
-/// Champs d'un evenement tels que Splunk les extrait a la recherche.
-pub fn ligne(e: &Event) -> Ligne {
+/// Champs indexes et metadonnees d'un evenement.
+fn ligne_de_base(e: &Event) -> Ligne {
     let mut l = Ligne::new();
-    let est_json = e.raw.trim_start().starts_with(['{', '[']);
     for (k, v) in &e.fields {
         let v = match v {
             FieldValue::Null => continue,
-            // Un tableau JSON est nomme `champ{}` par l'extraction.
-            FieldValue::Multi(_) if est_json => continue,
             FieldValue::Multi(m) => Val::liste(m.iter().map(FieldValue::to_text).collect()),
             v => Val::Txt(v.to_text()),
         };
         l.insert(k.clone(), v);
-    }
-    for (k, v) in extraire(&e.raw) {
-        l.insert(k, v);
     }
     let t = e.time as f64 / 1000.0;
     let dec = [(1000, 0), (100, 1), (10, 2)]
@@ -411,8 +427,59 @@ pub(crate) fn regrouper(l: Vec<(String, String)>) -> BTreeMap<String, Val> {
     m.into_iter().map(|(k, v)| (k, Val::liste(v))).collect()
 }
 
+/// La parenthese fermante de `c`.
+fn fermante(c: char) -> Option<char> {
+    Some(match c {
+        '[' => ']',
+        '(' => ')',
+        '{' => '}',
+        '<' => '>',
+        _ => return None,
+    })
+}
+
+/// Fin du bloc qui s'ouvre au debut de `s`, fermante comprise.
+fn bloc(s: &str) -> Option<usize> {
+    let ouvre = s.chars().next()?;
+    let ferme = fermante(ouvre)?;
+    let mut n = 0usize;
+    for (i, c) in s.char_indices() {
+        if c == ouvre {
+            n += 1;
+        } else if c == ferme {
+            n -= 1;
+            if n == 0 {
+                return Some(i + 1);
+            }
+        }
+    }
+    None
+}
+
+/// Valeur sans guillemets au debut de `s` : sa fin, et l'endroit ou reprendre
+/// la lecture. Un bloc `[...]` y est pris entier, puis relu pour ses propres
+/// paires ; `ferme` est la fermante du bloc qui contient la paire.
+fn valeur_nue(s: &str, est_fin: impl Fn(char) -> bool, ferme: Option<char>) -> (usize, usize) {
+    let (mut i, mut reprise) = (0, None);
+    while let Some(c) = s[i..].chars().next() {
+        if est_fin(c) || Some(c) == ferme {
+            break;
+        }
+        if let Some(n) = bloc(&s[i..]) {
+            reprise = reprise.or(Some(i));
+            i += n;
+            if i == n {
+                break;
+            }
+        } else {
+            i += c.len_utf8();
+        }
+    }
+    (i, reprise.unwrap_or(i))
+}
+
 /// Paires cle/valeur d'un texte. Sans separateurs donnes, une valeur
-/// s'arrete a un blanc ou a `,;&|`.
+/// s'arrete a un blanc, a `,;&|` ou a la fin du bloc `[...]` qui la contient.
 pub(crate) fn paires(raw: &str, entre: Option<&str>, egal: Option<&str>) -> Vec<(String, String)> {
     let egal = egal.unwrap_or("=");
     let est_fin = |c: char| match entre {
@@ -420,9 +487,17 @@ pub(crate) fn paires(raw: &str, entre: Option<&str>, egal: Option<&str>) -> Vec<
         None => c.is_whitespace() || ",;&|".contains(c),
     };
     let mut out = Vec::new();
+    let mut ouverts: Vec<char> = Vec::new();
     let mut r = raw;
     while let Some(i) = r.find(|c: char| egal.contains(c)) {
         let (avant, apres) = (&r[..i], &r[i + 1..]);
+        for c in avant.chars() {
+            if let Some(f) = fermante(c) {
+                ouverts.push(f);
+            } else if ouverts.last() == Some(&c) {
+                ouverts.pop();
+            }
+        }
         let cle_ok = |c: char| c.is_alphanumeric() || "_.:-".contains(c);
         let debut = match entre {
             Some(_) => avant.rfind(est_fin).map_or(0, |i| i + 1),
@@ -434,9 +509,6 @@ pub(crate) fn paires(raw: &str, entre: Option<&str>, egal: Option<&str>) -> Vec<
                 .map_or(i, |(i, _)| i),
         };
         let cle = avant[debut..].trim();
-        let bornee = debut == 0
-            || entre.is_some()
-            || avant[..debut].ends_with(|c: char| c.is_whitespace() || ",;&|?([{\"'".contains(c));
         let (val, reste) = if let Some(q) = apres.strip_prefix('"') {
             let mut fin = q.len();
             let mut echap = false;
@@ -453,12 +525,15 @@ pub(crate) fn paires(raw: &str, entre: Option<&str>, egal: Option<&str>) -> Vec<
                 q[..fin].replace("\\\"", "\""),
                 q.get(fin + 1..).unwrap_or(""),
             )
-        } else {
+        } else if entre.is_some() {
             let fin = apres.find(est_fin).unwrap_or(apres.len());
             (apres[..fin].to_string(), &apres[fin..])
+        } else {
+            let (fin, reprise) = valeur_nue(apres, est_fin, ouverts.last().copied());
+            (apres[..fin].to_string(), &apres[reprise..])
         };
         let lettre = cle.starts_with(|c: char| c.is_alphabetic() || c == '_');
-        if bornee && lettre && !val.is_empty() {
+        if lettre && !val.is_empty() {
             let cle = cle.replace(|c: char| !(c.is_alphanumeric() || "_.:".contains(c)), "_");
             out.push((cle, val));
             r = reste;
@@ -556,28 +631,20 @@ pub(crate) fn decouper(requete: &str) -> Result<Vec<(String, String)>> {
         segments.push(q[d..i].trim());
         d = i + 1;
     }
-    let implicite = !segments[0].is_empty();
-    if !implicite {
+    if segments[0].is_empty() {
         segments.remove(0);
     }
     let mut out = Vec::new();
-    for (i, s) in segments.iter().enumerate() {
+    for s in &segments {
         let fin = s
             .find(|c: char| !(c.is_alphanumeric() || c == '_'))
             .unwrap_or(s.len());
         let nom = s[..fin].to_lowercase();
-        // La premiere recherche peut omettre « search ».
-        if i == 0
-            && implicite
-            && !(commandes::connue(&nom) && s[fin..].starts_with([' ', '\n', '\t'])
-                || nom == "search")
-        {
-            out.push(("search".to_string(), s.to_string()));
-        } else if nom.is_empty() {
-            bail!("Error in 'SearchParser': Missing a search command before '|'.");
-        } else {
-            out.push((nom, s[fin..].trim().to_string()));
+        if nom.is_empty() {
+            let c = s.chars().next().unwrap_or('|');
+            bail!("Error in 'SearchParser': Missing a search command before '{c}'.");
         }
+        out.push((nom, s[fin..].trim().to_string()));
     }
     Ok(out)
 }

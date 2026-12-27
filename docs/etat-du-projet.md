@@ -1,138 +1,70 @@
-# État du projet et reprise en local
-
-Ce document est le point d'entrée de la reprise : il dit où en est le
-projet, comment le faire tourner, quels pièges ont été rencontrés et ce qui
-reste à faire.
+# État du projet
 
 ## 1. Où en est le projet
 
-Le socle fonctionnel est complet et testé : **172 tests verts** (119 core, 1 de
-comparaison à Splunk, 15 intégration, 8 binaire `urbex`, 23 MCP, 6 forwarder),
-`clippy` sans avertissement, `fmt` propre ; le workflow CI
-(`.github/workflows/ci.yml`) rejoue ces vérifications.
+Urbex vise le comportement de Splunk Enterprise 10 : mêmes fichiers, mêmes routes,
+même SPL. Ce qui était propre à urbex a été retiré ou converti.
+
+**156 tests** : 96 dans `urbex-core` et 1 de comparaison à Splunk, 16 unitaires et 12
+d'intégration dans `urbex`, 8 pour le forwarder, 23 pour le serveur MCP. La CI
+(`.github/workflows/ci.yml`) rejoue tests, `clippy` et `fmt`.
 
 | Domaine | État |
 |---|---|
-| Ingestion pipelinee, contre-pression, segmentation | fait |
-| Index Tantivy par bucket, cycle hot / warm / cold | fait |
-| Moteur SPL : recherche, filtres, transformations, agrégations, calé sur Splunk | fait |
-| API REST `/services/...`, jobs, export direct, collecte HEC | fait |
-| RBAC (utilisateurs, rôles, capacités), journal d'audit | fait |
-| Cluster d'indexeurs (répartition RF, reprise après redémarrage, recherche distribuée) | fait |
-| Transport TLS (serveur, forwarder, webhook, client interne) | fait |
-| Data models, tags, `tstats`, KV Store, lookups | fait |
-| Recherches sauvegardées, cron, alertes (log, webhook, script) | fait |
-| Forwarder léger avec spool sur disque | fait |
-| Serveur MCP | fait |
-| Interface web | hors périmètre validé |
-
-Le détail des commandes SPL et de leurs limites est dans
-[spl.md](spl.md) ; les divergences assumées avec Splunk sont listées dans la
-section « Divergences assumées » du [README](../README.md).
+| SPL | 950 recherches identiques à Splunk sur 961 ([spl.md](spl.md)) |
+| Fichiers `.conf`, tags, eventtypes, data models | formats de Splunk |
+| API REST, HEC, jobs, alertes | routes et réponses de Splunk, sous-ensemble ([api.md](api.md)) |
+| Forwarder | lit des fichiers, envoie en HEC vers urbex ou Splunk |
+| Cluster, recherche distribuée | rôles de Splunk, protocole propre à urbex |
+| Serveur MCP | en plus de Splunk |
+| Interface web | dans un autre dépôt ; elle vise urbex et Splunk sans distinction |
 
 ## 2. Reprendre en local
 
-### Prérequis
-
-Rust **1.101** suffixe : aucune dépendance système ni service externe n'est
-requis (pas de base, pas de serveur web).
-
 ```bash
-git clone git@github.com:INTARYNX/urbex.git
-cd urbex
 cargo build --workspace
 cargo test --workspace
+
+export SPLUNK_HOME=$PWD/essai
+mkdir -p essai && cp -r etc essai/ && mkdir -p essai/etc/system/local
+printf '[user_info]\nUSERNAME = admin\nPASSWORD = motdepasse\n' > essai/etc/system/local/user-seed.conf
+./target/debug/urbex add oneshot tests/data/access.log -sourcetype access_combined
+./target/debug/urbex search 'index=main | stats count by status'
+./target/debug/urbex start
 ```
 
-### Premier essai
+La comparaison à Splunk demande un Splunk et `compat/reference.json`, absent du
+dépôt : voir [spl.md](spl.md). Sans lui, son test passe sans rien comparer.
 
-```bash
-# ingestion
-./target/debug/urbex --data ./data --etc ./etc ingest \
-  --file tests/data/access.log --index main --host web01 --sourcetype access_combined
+## 3. Ce qui manque
 
-# recherche
-./target/debug/urbex --data ./data --etc ./etc query 'search index=main | stats count by host' --output csv
+Par rôle :
 
-# serveur
-./target/debug/urbex --data ./data --etc ./etc serve --bind 127.0.0.1:8089
-```
+- **Forwarder** : `[tcpout]` (protocole S2S), entrées `tcp`, `udp`, `script`,
+  événements Windows.
+- **Indexeur** : copie des buckets hot, `useACK`, volumes, SmartStore.
+- **Search head** : objets `BaseTransaction`, accélération, `srchFilter`,
+  `srchIndexesDisallowed`, tags et eventtypes propres à un compte, macros, actions
+  d'alerte autres que `webhook`, condition `custom`, `alert.suppress`, export au fil
+  de l'eau, commandes SPL listées dans [spl.md](spl.md).
+- **Partout** : certificat créé au premier démarrage, jetons JWT, LDAP et SAML,
+  rechargement sans redémarrage.
 
-Le serveur refuse toute connexion tant que `etc/system/default/users.conf`
-ne déclare aucun compte : sans compte, `POST /services/auth/login` répond
-`401`. Les comptes de démonstration sont `admin` / `admin` et
-`analyste` / `analyste` — **à changer avant toute exposition réseau**.
+Petites différences de forme : pas de colonne vide `tag::<champ>` pour un champ sans
+tag, pas de bloc `tags` dans les résultats JSON, et `| datamodel M O` omet les champs
+d'aperçu (`objectSearch`, `previewSearch`…).
 
-```bash
-SESSION=$(curl -s -X POST http://127.0.0.1:8089/services/auth/login \
-  -d 'username=admin&password=admin' | jq -r .sessionKey)
-curl -s -H "Authorization: Splunk $SESSION" -d output_mode=csv \
-  --data-urlencode 'search=search index=main' \
-  http://127.0.0.1:8089/services/search/jobs/export
-```
+## 4. Pièges
 
-## 3. Pièges connus
-
-### Rust 1.101
-
-- `chrono` n'analyse pas `%Y-%m-%dT%H` : les périodes sont calées par
-  troncure d'époque (`rem_euclid`), pas par le parseur de format.
-- `Utc.timestamp_millis_opt` renvoie un `LocalResult` (pas un `Try`) :
-  utiliser `DateTime::from_timestamp_millis`.
-- `Duration::saturating_mul` prend un `u32`.
-- `VecDeque::as_slices()` renvoie un tuple : utiliser `make_contiguous()`.
-
-### Tests
-
-- `cargo test -p urbex-core` **ne reconstruit pas** `target/debug/urbex` :
-  lancer `cargo build` avant les tests qui pilotent le binaire (CLI).
-- Les tests d'intégration démarrent un vrai serveur sur un port libre et
-  laissent un répertoire de travail par test sous
-  `target/test-integration/`.
-
-### Bac à sable (spécifique à l'environnement de développement précédent)
-
-Ces points ne concernent pas une machine locale, mais ils expliquent les
-relances de compilation vues dans l'historique :
-
-- le NAS produit des `rustc interrupted by SIGBUS` intermittents — **relancer
-  le build jusqu'à ce qu'il aboutisse**, il se termine correctement ;
-- `rm -rf` peut échouer sur `Directory not empty` : recommencer ;
-- `pkill -f` tue le shell courant : préférer `pkill -x`.
-
-## 4. Feuille de route
-
-Par ordre de valeur pour un clone Splunk :
-
-1. **Champs multi-valeurs** (fait) : `FieldValue::Multi`, `mvexpand`,
-   `collect`, fonctions `mv*`, `split` multi-valeur.
-2. **SPL de Splunk** (fait) : un seul moteur, mesuré contre un vrai Splunk. Le
-   dialecte d'origine (`crosstab`, forme SQL de SPL2, fonctions propres) a été
-   retiré. Restent les 11 écarts de `compat/ecarts.txt` et les commandes
-   absentes listées dans [spl.md](spl.md).
-3. **TLS** (fait) : serveur HTTPS (`[ssl] cert/key`), forwarder, webhook des
-   alertes et client interne en HTTPS ; racines webpki, pas de certificat
-   client ni de magasin de CA par fichier.
-4. **Configuration** : `tags.conf` et `datamodels.conf` n'ont pas encore le format
-   de Splunk.
-5. **Cluster** (fait) : répartition automatique des buckets (placement
-   stable par hachage FNV-1a, RF copies sur les pairs, repli si un pair est
-   absent), rebalancement au démarrage du master et à la reprise d'un pair
-   (`POST /services/cluster/rebalance`), arrêt/redémarrage d'un pair sans
-   perte de copie (rolling upgrade), secret partagé `pass4SymmKey` ; pas de
-   manager dédié ni de consensus.
-6. **`tstats`** : relit les événements ; Splunk a un index de résumé.
-7. **Interface web** : hors périmètre tant qu'il n'est pas redemandé.
+- `cargo test -p urbex-core` ne reconstruit pas le binaire `urbex`.
+- Sous Windows, un `urbex.exe` en marche bloque sa recompilation.
+- Les tests d'intégration démarrent de vrais serveurs sur des ports libres et laissent
+  leurs répertoires sous `target/`.
 
 ## 5. Règles de travail
 
-- **La langue de travail est le français** : code, commentaires, messages
-  d'erreur, documentation. Les commentaires de code sont volontairement en
-  ASCII non accentué.
-- **Commiter petit et souvent** : un commit par unité de travail cohérente,
-  poussé après chaque commit sur `origin/master`. Ne pas empiler puis
-  découper après coup.
-- **Chaque changement est testé et documenté** : tests unitaires dans le
-  crate concerné, mise à jour de `docs/` quand le comportement change.
-- **Pas de génération d'images** : réutiliser ou réparer les images
-  existantes plutôt que d'en produire.
+- **La langue de travail est le français.** Les commentaires de code sont en ASCII
+  non accentué.
+- **La référence est un vrai Splunk** : un comportement se relève, il ne se devine pas.
+- **Commiter petit et souvent**, avec les tests et la documentation du changement.
+- **Pas de génération d'images.**

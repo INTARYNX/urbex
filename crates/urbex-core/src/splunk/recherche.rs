@@ -4,7 +4,10 @@
 use super::expr::{cidr, regex};
 use super::temps;
 use super::valeur::{joker, Ligne, Nb, Val};
+use crate::connaissances::Tags;
+use crate::joker::suit_joker;
 use anyhow::{bail, Result};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone)]
 pub enum R {
@@ -22,6 +25,72 @@ pub enum R {
         op: &'static str,
         val: String,
     },
+}
+
+impl R {
+    fn nomme(&self, champ: &str) -> bool {
+        match self {
+            R::Et(l) | R::Ou(l) => l.iter().any(|r| r.nomme(champ)),
+            R::Non(r) => r.nomme(champ),
+            R::Champ { nom, .. } => nom == champ,
+            _ => false,
+        }
+    }
+
+    /// Remplace `tag=x` par les valeurs ainsi etiquetees, comme Splunk le fait
+    /// d'une recherche dans les index : `*` y joue et la casse n'y compte pas.
+    pub fn avec_tags(self, tags: &Tags) -> R {
+        let tous = |l: Vec<R>| l.into_iter().map(|r| r.avec_tags(tags)).collect();
+        match self {
+            R::Et(l) => R::Et(tous(l)),
+            R::Ou(l) => R::Ou(tous(l)),
+            R::Non(r) => R::Non(Box::new(r.avec_tags(tags))),
+            R::Champ { nom, op, val } if nom == "tag" || nom.starts_with("tag::") => {
+                let mut l: Vec<R> = Vec::new();
+                for (champ, valeurs) in &tags.0 {
+                    if nom.strip_prefix("tag::").is_some_and(|c| c != champ) {
+                        continue;
+                    }
+                    let portent = |t: &BTreeSet<String>| t.iter().any(|t| suit_joker(t, &val));
+                    l.extend(
+                        valeurs
+                            .iter()
+                            .filter(|(_, t)| portent(t))
+                            .map(|(v, _)| R::Champ {
+                                nom: champ.clone(),
+                                op: "=",
+                                val: v.clone(),
+                            }),
+                    );
+                }
+                l.push(R::Champ { nom, op: "=", val });
+                match op {
+                    "!=" => R::Non(Box::new(R::Ou(l))),
+                    _ => R::Ou(l),
+                }
+            }
+            r => r,
+        }
+    }
+
+    /// Restreint aux index par defaut les branches qui n'en nomment aucun.
+    pub fn avec_index(self, defaut: &[String]) -> R {
+        if defaut.is_empty() {
+            return self;
+        }
+        if !self.nomme("index") {
+            let index = |v: &String| R::Champ {
+                nom: "index".into(),
+                op: "=",
+                val: v.clone(),
+            };
+            return R::Et(vec![R::Ou(defaut.iter().map(index).collect()), self]);
+        }
+        match self {
+            R::Ou(l) => R::Ou(l.into_iter().map(|r| r.avec_index(defaut)).collect()),
+            r => r,
+        }
+    }
 }
 
 /// Recherche analysee, avec ses bornes de temps eventuelles.
@@ -324,6 +393,14 @@ impl R {
                 regex(&motif_brut(motif, *casse))
                     .is_ok_and(|re| re.is_match(&raw.texte()).unwrap_or(false))
             }),
+            // Les tags respectent la casse, et `!=` vaut `NOT`.
+            R::Champ { nom, op, val } if nom == "tag" || nom.starts_with("tag::") => {
+                let porte = l.get(nom).is_some_and(|v| {
+                    let mut v = v.valeurs().into_iter();
+                    v.any(|x| suit_joker(&x, val))
+                });
+                porte != (*op == "!=")
+            }
             R::Champ { nom, op, val } => match l.get(nom) {
                 None | Some(Val::Nul) => false,
                 Some(v) if *op == "!=" => v.valeurs().iter().all(|x| compare(op, x, val)),

@@ -16,7 +16,7 @@ cargo run -p urbex-mcp -- --data ./data --etc ./etc --transport stdio
 | Option | Defaut | Role |
 | --- | --- | --- |
 | `--data <chemin>` | `./data` | Racine des index (`$SPLUNK_DB`). |
-| `--etc <chemin>` | `./etc` | Configuration (`$SPLUNK_HOME/etc`), lue comme `indexes.conf`. |
+| `--etc <chemin>` | `./etc` | Configuration (`$SPLUNK_HOME/etc`), lue dans les fichiers de Splunk. |
 | `--transport <nom>` | `stdio` | Seul `stdio` est implemente ; la valeur est acceptee et ignoree. |
 
 Le serveur ouvre les index au demarrage, puis sert les requetes jusqu'a la
@@ -30,12 +30,13 @@ fermeture de stdin. Il ne modifie jamais les donnees : il ne fait que lire.
 | `urbex_list_indexes` | aucun | Index ouverts, nombre de buckets et nombre d'evenements. |
 | `urbex_server_info` | aucun | Version du moteur, nombre d'index, instant de demarrage. |
 | `urbex_fields` | aucun | Champs disponibles : metadonnees indexees et champs extraits. |
-| `urbex_datamodels` | aucun | Data models declares, avec leur recherche de base et leurs champs. |
-| `urbex_tags` | aucun | Tags declares (par evenement et par sourcetype) et champs declencheurs. |
-| `urbex_saved_searches` | aucun | Recherches sauvegardees, requete SPL et planification cron. |
+| `urbex_datamodels` | aucun | Data models (`data/models/*.json`), leurs objets et leurs champs. |
+| `urbex_tags` | aucun | Tags de `tags.conf`, avec leur champ et leur valeur. |
+| `urbex_saved_searches` | aucun | Recherches de `savedsearches.conf`, applications et comptes confondus. |
 
-`urbex_search` attend une requete SPL (`search erreur | stats count by host`) ;
-une suite de mots simples est traitee comme une recherche plein texte.
+`urbex_search` attend une requete SPL ; `search` est ajoute s'il manque.
+
+Le serveur n'applique pas les roles : qui peut le lancer peut tout lire.
 
 ## Exemple de configuration d'un client MCP
 

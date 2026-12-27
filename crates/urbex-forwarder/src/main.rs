@@ -1,269 +1,244 @@
-//! urbex-forwarder : forwarder leger.
+//! urbex-forwarder : le forwarder leger.
 //!
-//! Le forwarder ne fait ni indexation ni recherche : il collecte les
-//! evenements, les conserve sur disque le temps de l'envoi, puis les transmet
-//! a un indexeur par lots. C'est l'equivalent du forwarder de Splunk : peu de
-//! ressources, aucune dependance a l'index.
+//! Il lit les fichiers de `inputs.conf` et les envoie bruts aux indexeurs de
+//! `outputs.conf`. Il n'analyse rien : decoupage, horodatage et stockage
+//! sont le travail de l'indexeur, et l'extraction des champs celui du search
+//! head. L'envoi passe par `/services/collector/raw` : l'indexeur peut etre
+//! urbex ou Splunk.
 
 mod config;
-mod inputs;
-mod sender;
-mod spool;
+mod fichiers;
 
-use anyhow::Result;
-use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use axum::routing::post;
-use axum::{Json, Router};
-use clap::Parser;
-use config::ForwarderConfig;
-use inputs::FileWatcher;
-use sender::{HttpClient, Sender};
-use serde_json::{json, Value};
-use spool::Spool;
-use std::collections::VecDeque;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::mpsc;
+use anyhow::{anyhow, bail, Result};
+use clap::{Parser, Subcommand};
+use config::{Config, Moniteur, Sortie};
+use fichiers::{designes, Guetteur};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use urbex_core::http::HttpClient;
 
 #[derive(Parser)]
 #[command(
     name = "urbex-forwarder",
     version,
-    about = "Urbex forwarder : collecte et transmet les evenements a un indexeur"
+    about = "Envoie des fichiers a des indexeurs urbex ou Splunk"
 )]
 struct Cli {
-    /// Repertoire de configuration ($SPLUNK_HOME/etc).
-    #[arg(long, default_value = "./etc")]
-    etc: PathBuf,
-    /// Indexeur destinataire (option repetable, surcharge forwarder.conf).
-    #[arg(long)]
-    indexer: Vec<String>,
-    /// Cle de session utilisee pour l'authentification.
-    #[arg(long)]
-    token: Option<String>,
-    /// Repertoire du spool (file d'attente sur disque).
-    #[arg(long)]
-    spool: Option<PathBuf>,
-    /// Point d'ecoute de la collecte HTTP.
-    #[arg(long)]
-    listen: Option<String>,
-    /// Fichier ou repertoire a surveiller (option repetable).
-    #[arg(long)]
-    monitor: Vec<PathBuf>,
-    /// Nombre d'evenements par lot envoye.
-    #[arg(long)]
-    batch_size: Option<usize>,
-    /// Fenetre de remplissage d'un lot, en millisecondes.
-    #[arg(long)]
-    flush_ms: Option<u64>,
+    /// Repertoire de configuration ; par defaut $SPLUNK_HOME/etc, sinon ./etc.
+    #[arg(long, global = true)]
+    etc: Option<PathBuf>,
+    /// Repertoire des positions de lecture ; par defaut
+    /// $SPLUNK_HOME/var/lib/splunk, sinon ./data.
+    #[arg(long, global = true)]
+    data: Option<PathBuf>,
+    #[command(subcommand)]
+    commande: Commande,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+#[derive(Subcommand)]
+enum Commande {
+    /// Demarre le forwarder, au premier plan.
+    Start,
+}
+
+/// Pause entre deux tours de surveillance.
+const TOUR: Duration = Duration::from_secs(1);
+
+fn main() -> Result<()> {
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
     let cli = Cli::parse();
-
-    let mut cfg = ForwarderConfig::load(&cli.etc)?;
-    if !cli.indexer.is_empty() {
-        let mut cibles = Vec::new();
-        for url in &cli.indexer {
-            cibles.push(sender::Target::parse(url, "/services/collector/batch")?);
-        }
-        cfg.targets = cibles;
+    let Commande::Start = cli.commande;
+    let home = std::env::var_os("SPLUNK_HOME").map(PathBuf::from);
+    let etc = cli
+        .etc
+        .or(home.as_ref().map(|h| h.join("etc")))
+        .unwrap_or_else(|| "./etc".into());
+    let data = cli
+        .data
+        .or(home.map(|h| h.join("var/lib/splunk")))
+        .unwrap_or_else(|| "./data".into());
+    let config = Config::charger(&etc)?;
+    if config.moniteurs.is_empty() {
+        bail!("inputs.conf : aucune entree [monitor://] active");
     }
-    if let Some(token) = &cli.token {
-        cfg.token = Some(token.clone());
-    }
-    if let Some(dir) = &cli.spool {
-        cfg.spool_dir = dir.clone();
-    }
-    if let Some(listen) = &cli.listen {
-        cfg.listen = Some(listen.clone());
-    }
-    if let Some(n) = cli.batch_size {
-        cfg.batch_size = n;
-    }
-    if let Some(ms) = cli.flush_ms {
-        cfg.flush_ms = ms;
-    }
-    for path in &cli.monitor {
-        cfg.monitors.push(config::MonitorSpec {
-            path: path.clone(),
-            index: "main".to_string(),
-            sourcetype: "unknown".to_string(),
-        });
-    }
-    for target in &mut cfg.targets {
-        target.token = cfg.token.clone();
-    }
-
-    let spool = Arc::new(Spool::new(&cfg.spool_dir)?);
-    let (tx, rx) = mpsc::channel::<Value>(cfg.queue_capacity);
-
-    let clients: Vec<HttpClient> = cfg.targets.iter().cloned().map(HttpClient::new).collect();
-    let sender = Sender::with_clients(clients, cfg.batch_size, cfg.max_retries);
-    let flush_ms = cfg.flush_ms;
-    let sender_task = tokio::spawn(sender_task(rx, sender, spool.clone(), flush_ms));
-
-    if let Some(listen) = cfg.listen.clone() {
-        let tx = tx.clone();
-        let addr = listen.clone();
-        tokio::spawn(async move {
-            if let Err(e) = http_intake(addr, tx).await {
-                tracing::error!("collecte HTTP arretee : {e}");
-            }
-        });
-        tracing::info!("collecte HTTP sur {listen}");
-    }
-
-    if !cfg.monitors.is_empty() {
-        let specs = cfg.monitors.clone();
-        let tx = tx.clone();
-        tokio::spawn(async move {
-            let mut watcher = FileWatcher::default();
-            loop {
-                if let Err(e) = watcher.poll(&specs, &tx).await {
-                    tracing::warn!("surveillance des fichiers : {e}");
-                }
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        });
-        tracing::info!("{} fichier(s) surveille(s)", cfg.monitors.len());
-    }
-
+    let mut guetteur = Guetteur::ouvrir(&data)?;
+    let mut envoi = Envoi::new(config.sortie)?;
     tracing::info!(
-        "urbex-forwarder vers {} indexeur(s) (spool {})",
-        cfg.targets.len(),
-        cfg.spool_dir.display()
+        "{} entree(s) vers {}",
+        config.moniteurs.len(),
+        envoi.sortie.uris.join(", ")
     );
-    tokio::signal::ctrl_c().await?;
-    tracing::info!("arret du forwarder");
-    sender_task.abort();
-    Ok(())
-}
-
-/// Tache d'envoi : regroupe les evenements par lots, les ecrit dans le spool
-/// (pour ne rien perdre) puis les transmet a l'indexeur.
-async fn sender_task(
-    mut rx: mpsc::Receiver<Value>,
-    mut sender: Sender,
-    spool: Arc<Spool>,
-    flush_ms: u64,
-) {
-    // Le spool est la source de verite : ce qui y figure n'a pas encore ete
-    // livre a l'indexeur. Au demarrage, on le recharge en priorite.
-    let mut queue: VecDeque<Value> = spool.pending().unwrap_or_default().into();
-    if !queue.is_empty() {
-        tracing::info!("rejeu de {} evenement(s) depuis le spool", queue.len());
-    }
-
+    let mut attentes = HashMap::new();
     loop {
-        if queue.is_empty() {
-            match rx.recv().await {
-                Some(event) => {
-                    // L'evenement est ecrit sur disque avant d'etre envoye : un
-                    // echec d'envoi ne doit jamais le perdre.
-                    if let Err(e) = spool.append(&event) {
-                        tracing::error!("ecriture dans le spool impossible : {e}");
+        if !tour(&config.moniteurs, &mut guetteur, &mut envoi, &mut attentes) {
+            std::thread::sleep(TOUR);
+        }
+    }
+}
+
+/// Un tour : un lot par fichier. Vrai s'il reste sans doute a lire.
+fn tour(
+    moniteurs: &[Moniteur],
+    guetteur: &mut Guetteur,
+    envoi: &mut Envoi,
+    attentes: &mut HashMap<PathBuf, Instant>,
+) -> bool {
+    let mut plein = false;
+    for m in moniteurs {
+        for fichier in designes(m) {
+            let morceau = match guetteur.nouveau(&fichier, envoi.sortie.taille_lot) {
+                Ok(Some(x)) => x,
+                Ok(None) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    tracing::warn!("lecture de {} : {e}", fichier.display());
+                    continue;
+                }
+            };
+            // Un lot incomplet attend la suite, au plus `batchTimeout`.
+            let complet = morceau.octets.len() * 2 >= envoi.sortie.taille_lot;
+            let depuis = *attentes.entry(fichier.clone()).or_insert_with(Instant::now);
+            if !complet && depuis.elapsed() < envoi.sortie.attente {
+                continue;
+            }
+            match envoi.envoyer(&chemin(m, &fichier), &morceau.octets) {
+                Ok(()) => {
+                    attentes.remove(&fichier);
+                    plein |= complet;
+                    if let Err(e) = guetteur.livre(morceau) {
+                        tracing::error!("{e:#} : ces donnees seront renvoyees");
                     }
-                    queue.push_back(event);
                 }
-                None => break,
+                // Le fichier est repris au tour suivant ; les autres
+                // continuent, au cas ou lui seul serait refuse.
+                Err(e) => tracing::error!("{} non envoye : {e:#}", fichier.display()),
             }
-            // Fenetre de remplissage : on laisse les evenements s'accumuler
-            // pendant un court instant avant de partir.
-            let deadline = tokio::time::Instant::now() + Duration::from_millis(flush_ms);
-            while queue.len() < sender.batch_size() {
-                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                if remaining.is_zero() {
-                    break;
-                }
-                match tokio::time::timeout(remaining, rx.recv()).await {
-                    Ok(Some(event)) => {
-                        if let Err(e) = spool.append(&event) {
-                            tracing::error!("ecriture dans le spool impossible : {e}");
-                        }
-                        queue.push_back(event);
+        }
+    }
+    plein
+}
+
+/// Encode une valeur de parametre d'URL.
+fn encoder(v: &str) -> String {
+    v.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Point d'entree et metadonnees d'un fichier.
+fn chemin(m: &Moniteur, fichier: &Path) -> String {
+    let source = m
+        .source
+        .clone()
+        .unwrap_or_else(|| fichier.to_string_lossy().into_owned());
+    // Sans sourcetype declare, Splunk le derive du nom du fichier.
+    let sourcetype = m.sourcetype.clone().unwrap_or_else(|| {
+        let nom = fichier.file_stem().unwrap_or_default().to_string_lossy();
+        nom.trim_end_matches(|c: char| !c.is_alphabetic())
+            .to_string()
+    });
+    let mut out = format!(
+        "/services/collector/raw?host={}&source={}",
+        encoder(&m.host),
+        encoder(&source)
+    );
+    if !sourcetype.is_empty() {
+        out += &format!("&sourcetype={}", encoder(&sourcetype));
+    }
+    if let Some(i) = &m.index {
+        out += &format!("&index={}", encoder(i));
+    }
+    out
+}
+
+/// Client des indexeurs : le premier qui repond garde la main.
+struct Envoi {
+    sortie: Sortie,
+    clients: Vec<HttpClient>,
+    courant: usize,
+}
+
+impl Envoi {
+    fn new(sortie: Sortie) -> Result<Envoi> {
+        let clients = sortie
+            .uris
+            .iter()
+            .map(|uri| {
+                let c = HttpClient::from_url(uri)?.with_token(Some(sortie.jeton.clone()));
+                Ok(match &sortie.autorite {
+                    Some(pem) => c.with_ca_pem(pem),
+                    None => c,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Envoi {
+            sortie,
+            clients,
+            courant: 0,
+        })
+    }
+
+    fn envoyer(&mut self, chemin: &str, octets: &[u8]) -> Result<()> {
+        let mut derniere = anyhow!("aucun indexeur");
+        for i in 0..self.clients.len() {
+            let n = (self.courant + i) % self.clients.len();
+            let c = &self.clients[n];
+            match c.post(chemin, "text/plain", octets) {
+                Ok(r) if (200..300).contains(&r.status) => {
+                    if n != self.courant {
+                        tracing::info!("bascule vers {}", self.sortie.uris[n]);
+                        self.courant = n;
                     }
-                    Ok(None) => break,
-                    Err(_) => break,
+                    return Ok(());
                 }
-            }
-        }
-
-        let batch: Vec<Value> = queue.iter().take(sender.batch_size()).cloned().collect();
-        match sender.send(&batch).await {
-            Ok(()) => {
-                // L'indexeur a recu les evenements : on les retire du spool.
-                let n = batch.len();
-                if let Err(e) = spool.acknowledge(n) {
-                    tracing::error!("mise a jour du spool impossible : {e}");
+                Ok(r) => {
+                    derniere = anyhow!(
+                        "{} repond {} : {}",
+                        self.sortie.uris[n],
+                        r.status,
+                        r.body_text()
+                    )
                 }
-                queue.drain(..n);
-            }
-            Err(e) => {
-                tracing::error!("envoi impossible, les evenements restent dans le spool : {e}");
-                // On retente le meme lot plus tard.
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                Err(e) => derniere = e,
             }
         }
+        Err(derniere)
     }
 }
 
-/// Point d'entree HTTP du forwarder (dialecte HEC).
-async fn http_intake(addr: String, tx: mpsc::Sender<Value>) -> Result<()> {
-    let app = Router::new()
-        .route("/services/collector/event", post(hec_event))
-        .route("/services/collector/raw", post(hec_raw))
-        .with_state(tx);
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
-    axum::serve(listener, app).await?;
-    Ok(())
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-async fn hec_event(
-    State(tx): State<mpsc::Sender<Value>>,
-    Json(body): Json<inputs::HecEvent>,
-) -> Response {
-    let payload = body.to_payload();
-    match tx.send(payload).await {
-        Ok(()) => (
-            StatusCode::CREATED,
-            Json(json!({ "text": "Success", "code": 0 })),
-        )
-            .into_response(),
-        Err(_) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "text": "file d'attente indisponible", "code": 1 })),
-        )
-            .into_response(),
+    #[test]
+    fn les_metadonnees_sont_dans_l_adresse() {
+        let mut m = Moniteur {
+            chemin: "/var/log".into(),
+            index: Some("web".into()),
+            sourcetype: None,
+            source: None,
+            host: "web 01".into(),
+            whitelist: None,
+            blacklist: None,
+        };
+        let f = Path::new("/var/log/app.log.1");
+        assert_eq!(
+            chemin(&m, f),
+            "/services/collector/raw?host=web%2001&source=%2Fvar%2Flog%2Fapp.log.1&sourcetype=app.log&index=web"
+        );
+        m.sourcetype = Some("access_combined".into());
+        assert!(chemin(&m, f).contains("&sourcetype=access_combined&"));
     }
-}
-
-async fn hec_raw(State(tx): State<mpsc::Sender<Value>>, body: String) -> Response {
-    for line in body.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if tx.send(json!({ "event": line })).await.is_err() {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "text": "file d'attente indisponible", "code": 1 })),
-            )
-                .into_response();
-        }
-    }
-    (
-        StatusCode::CREATED,
-        Json(json!({ "text": "Success", "code": 0 })),
-    )
-        .into_response()
 }

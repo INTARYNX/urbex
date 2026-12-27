@@ -1,25 +1,19 @@
-# Configuration d'Urbex
+# Configuration
 
-Ce repertoire joue le role de `$SPLUNK_HOME/etc` : les fichiers `.conf` y
-sont lus au demarrage, avec la meme hierarchie et la meme precedence que
-Splunk :
+Ce repertoire est le `$SPLUNK_HOME/etc` de Splunk : memes fichiers, memes cles,
+meme precedence (`system/local`, puis `apps/<app>/local`, `apps/<app>/default`,
+`system/default`).
 
-    system/local        priorite la plus forte
-    apps/<app>/local
-    apps/<app>/default
-    system/default      priorite la plus faible
+`system/default` porte les valeurs livrees : ne pas le modifier. Les reglages
+vont dans `system/local` ou dans une application.
 
-Un meme nom de fichier (`props.conf`, `indexes.conf`, `server.conf`) est
-fusionne selon cette precedence : la valeur la plus prioritaire gagne.
+Aucun compte n'est livre. Avant le premier demarrage, creer
+`system/local/user-seed.conf` :
 
-Fichiers reconnus :
+    [user_info]
+    USERNAME = admin
+    PASSWORD = <8 caracteres au moins>
 
-- `server.conf` : `[splunkd] listen`, `[search] max_concurrent_searches`
-- `indexes.conf` : une stanza par index (`homePath`, `coldPath`,
-  `maxBucketSize`, `maxAge`, `maxTotalAge`)
-- `props.conf` : regles d'extraction index-time (`KV_MODE`,
-  `FIELD_DELIMITERS`, `EXTRACT-<n>`)
+urbex en tire `passwd`. Supprimer ensuite `user-seed.conf`.
 
-Le chemin de la configuration se regle avec `--etc`, la base des index avec
-`--data`. Sans `--etc`, Urbex demarre avec une configuration par defaut
-(index `main`, ecoute sur 127.0.0.1:8089).
+Le detail des fichiers est dans `docs/configuration.md`.

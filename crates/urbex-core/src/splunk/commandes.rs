@@ -7,7 +7,6 @@ use super::valeur::{captures_joker, comparer, comparer_axe, fixe, joker, Ligne, 
 use super::{
     extraire, graphes, json, mots, nu, paires, recherche, regrouper, Moteur, Options, Tab,
 };
-use crate::datamodel::{DataModel, DataModelRegistry, FieldType};
 use crate::kvstore::KvTable;
 use anyhow::{anyhow, bail, Result};
 use std::cmp::Ordering;
@@ -15,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 const CONNUES: &str = " abstract accum addcoltotals addinfo addtotals append appendcols appendpipe autoregress bin \
 bucket chart collect contingency convert correlate datamodel dedup delta discretize eval eventcount \
-eventstats extract fieldformat fields fieldsummary filldown fillnull foreach format gentimes head highlight iconify \
+eventstats extract fieldformat fields fieldsummary filldown fillnull foreach format from gentimes head highlight iconify \
 inputlookup join kv lookup makecontinuous makemv makeresults map metadata multikv multisearch mvcombine mvexpand \
 nomv outlier outputlookup rangemap rare regex rename replace return reverse rex search selfjoin set sichart sirare sistats sitimechart sitop sort spath \
 stats strcat streamstats table tags tail timechart timewrap top transaction transpose trendline tstats union \
@@ -23,7 +22,7 @@ untable where xmlkv xyseries ";
 
 /// Commandes de Splunk qu'urbex n'offre pas.
 const ABSENTES: &str = " analyzefields anomalies anomalousvalue anomalydetection arules associate audit \
-bucketdir cluster cofilter dbinspect diff dump erex findtypes folderize from gauge geom geomfilter geostats \
+bucketdir cluster cofilter dbinspect diff dump erex findtypes folderize gauge geom geomfilter geostats \
 history input iplocation kmeans loadjob localize localop mcatalog mcollect meventcollect mpreview msearch mstats \
 nearestneighbor outputcsv inputcsv outputtext overlap pivot predict rawstats redistribute relevancy reltime require \
 rest run savedsearch script scrub searchtxn sendalert sendemail setfields \
@@ -126,7 +125,7 @@ fn nom_dynamique(dest: &str, l: &Ligne) -> Option<String> {
     Some(out + r)
 }
 
-fn poser(l: &mut Ligne, nom: String, v: Val) {
+pub(super) fn poser(l: &mut Ligne, nom: String, v: Val) {
     match v {
         Val::Nul | Val::Bool(_) => drop(l.remove(&nom)),
         v => drop(l.insert(nom, v)),
@@ -316,7 +315,7 @@ fn somme<'a>(valeurs: impl Iterator<Item = &'a Val>) -> Val {
     a.resultat()
 }
 
-fn sed(s: &str, texte: &str) -> Result<String> {
+pub(crate) fn sed(s: &str, texte: &str) -> Result<String> {
     let mut it = s.chars();
     let cmd = it.next();
     let sep = it
@@ -2471,14 +2470,27 @@ impl Moteur<'_> {
                 }
             }
             "tags" => {
+                let o = Options::lire(
+                    args,
+                    &["outputfield", "inclname", "inclvalue", "allowed_tags"],
+                );
+                let options = super::enrichir::OptionsTags {
+                    champs: noms(&o.reste),
+                    permis: o
+                        .texte("allowed_tags")
+                        .map(|t| t.split(',').map(|t| t.trim().to_string()).collect()),
+                    sortie: o.texte("outputfield").map(String::from),
+                    avec_nom: o.bool("inclname", false),
+                    avec_valeur: o.bool("inclvalue", false),
+                };
                 if let Some(c) = self.backend.context() {
                     for l in &mut tab.lignes {
-                        let t = c.tags.tags_for(&super::evenement(l));
-                        poser(l, "tag".into(), Val::liste(t));
+                        super::enrichir::taguer(&c.connaissances.tags, l, &options);
                     }
                 }
             }
             "datamodel" => return self.datamodel(args),
+            "from" => return self.depuis(args),
             _ => bail!("Unknown search command '{nom}'."),
         }
         Ok(tab)
@@ -2498,7 +2510,7 @@ impl Moteur<'_> {
             .ok_or_else(|| anyhow!("Could not find the lookup table '{nom}'."))
     }
 
-    fn inputlookup(&self, args: &str, mut tab: Tab) -> Result<Tab> {
+    pub(super) fn inputlookup(&self, args: &str, mut tab: Tab) -> Result<Tab> {
         let o = Options::lire(args, &["append", "start", "max", "strict"]);
         let m = &o.reste;
         let t = self.table(&nu(m
@@ -2531,7 +2543,7 @@ impl Moteur<'_> {
 
     /// `lookup t cle AS champ OUTPUT a AS b` ; plusieurs lignes qui
     /// correspondent donnent un champ a plusieurs valeurs.
-    fn lookup(&self, args: &str, mut tab: Tab) -> Result<Tab> {
+    pub(super) fn lookup(&self, args: &str, mut tab: Tab) -> Result<Tab> {
         let o = Options::lire(args, &["local", "update", "event_time_field"]);
         let m = &o.reste;
         let t = self.table(&nu(m
@@ -2822,15 +2834,8 @@ impl Moteur<'_> {
         let lignes = match source.transpose()? {
             None => m.lire(&r)?,
             Some(source) => {
-                let (nom, objet) = source.split_once('.').unwrap_or((&source, ""));
-                let modeles = self.modeles();
-                let modele = trouver(&modeles, nom)?;
-                if !objet.is_empty() && objet != modele.name {
-                    bail!("Error in 'DataModelCache': Invalid or unaccelerable root object for datamodel");
-                }
-                let mut l = m.evenements_du_modele(modele, &format!("{}.", modele.name))?;
-                l.iter_mut()
-                    .for_each(|l| drop(l.insert("nodename".into(), Val::txt(&modele.name))));
+                let resumes = o.bool("summariesonly", false);
+                let mut l = m.evenements_du_modele(&source, resumes)?;
                 l.retain(|l| r.accepte(l));
                 l
             }
@@ -2860,76 +2865,6 @@ impl Moteur<'_> {
             )?;
         }
         self.stats(aggs, champs, tab)
-    }
-
-    fn modeles(&self) -> DataModelRegistry {
-        self.backend
-            .context()
-            .map(|c| c.models.clone())
-            .unwrap_or_default()
-    }
-
-    /// Evenements d'un data model : les metadonnees et les champs declares,
-    /// precedes de `prefixe`. Un champ absent n'ecarte pas l'evenement.
-    fn evenements_du_modele(&self, modele: &DataModel, prefixe: &str) -> Result<Vec<Ligne>> {
-        let tab = self.sous(&modele.search)?;
-        let metas =
-            ["_time", "_raw", "host", "source", "sourcetype", "index"].map(|c| (c.to_string(), c));
-        let champs = modele
-            .fields
-            .iter()
-            .map(|f| (format!("{prefixe}{}", f.name), f.source.as_str()));
-        let copies: Vec<(String, &str)> = metas.into_iter().chain(champs).collect();
-        let garder = |l: Ligne| {
-            copies
-                .iter()
-                .filter_map(|(c, de)| Some((c.clone(), l.get(*de)?.clone())))
-                .collect()
-        };
-        Ok(tab.lignes.into_iter().map(garder).collect())
-    }
-
-    /// `datamodel [modele [objet [search|flat]]]`. Un modele d'urbex a un
-    /// seul objet, qui porte son nom.
-    fn datamodel(&self, args: &str) -> Result<Tab> {
-        let o = Options::lire(
-            args,
-            &["strict_fields", "allow_old_summaries", "summariesonly"],
-        );
-        let mots: Vec<String> = o.reste.iter().map(|m| nu(m)).collect();
-        let modeles = self.modeles();
-        let brut =
-            |j: serde_json::Value| Ligne::from([("_raw".to_string(), Val::Txt(j.to_string()))]);
-        let erreur = |e: String| anyhow!("Error in 'SearchOperator:datamodel': {e}");
-        let Some(nom) = mots.first() else {
-            let noms = modeles.names();
-            let lignes = noms
-                .iter()
-                .filter_map(|n| modeles.get(n))
-                .map(|m| brut(modele_json(m)))
-                .collect();
-            return Ok(Tab::de(Vec::new(), lignes));
-        };
-        let modele = trouver(&modeles, nom).map_err(|e| erreur(e.to_string()))?;
-        let Some(objet) = mots.get(1) else {
-            return Ok(Tab::de(Vec::new(), vec![brut(modele_json(modele))]));
-        };
-        if *objet != modele.name {
-            return Err(erreur(format!("Failed to load object '{objet}'")));
-        }
-        let prefixe = match mots.get(2).map(String::as_str) {
-            None => return Ok(Tab::de(Vec::new(), vec![brut(objet_json(modele))])),
-            Some("search") => format!("{objet}."),
-            Some("flat") => String::new(),
-            Some(mode) => {
-                return Err(erreur(format!(
-                    "Invalid mode '{mode}'. It must be search or flat."
-                )))
-            }
-        };
-        let mut lignes = self.evenements_du_modele(modele, &prefixe)?;
-        lignes.iter_mut().for_each(|l| drop(l.remove("index")));
-        Ok(Tab::de(Vec::new(), lignes))
     }
 
     fn metadonnees(&self, nom: &str, args: &str) -> Result<Tab> {
@@ -3001,43 +2936,4 @@ impl Moteur<'_> {
             .for_each(|l| drop(l.insert("type".into(), Val::Txt(format!("{champ}s")))));
         Ok(t)
     }
-}
-
-fn trouver<'a>(modeles: &'a DataModelRegistry, nom: &str) -> Result<&'a DataModel> {
-    modeles
-        .get(nom)
-        .ok_or_else(|| anyhow!("Error in 'DataModelEvaluator': Data model '{nom}' was not found."))
-}
-
-fn objet_json(m: &DataModel) -> serde_json::Value {
-    let champ = |f: &crate::datamodel::DataModelField| {
-        let genre = match f.field_type {
-            FieldType::Num => "number",
-            FieldType::Bool => "boolean",
-            FieldType::Ip => "ipv4",
-            FieldType::Time => "timestamp",
-            FieldType::Auto | FieldType::Str => "string",
-        };
-        serde_json::json!({
-            "fieldName": f.name, "displayName": f.name, "owner": m.name, "type": genre, "fieldSearch": "",
-            "required": false, "multivalue": false, "hidden": false, "editable": true, "comment": "",
-        })
-    };
-    let recherche = m.search.trim();
-    serde_json::json!({
-        "objectName": m.name, "displayName": m.name, "parentName": "BaseEvent", "comment": "",
-        "fields": m.fields.iter().map(champ).collect::<Vec<_>>(),
-        "calculations": [],
-        "constraints": [{ "search": recherche.strip_prefix("search ").unwrap_or(recherche), "owner": m.name }],
-        "lineage": m.name,
-    })
-}
-
-fn modele_json(m: &DataModel) -> serde_json::Value {
-    serde_json::json!({
-        "modelName": m.name, "displayName": m.name, "description": m.description,
-        "objectSummary": { "Event-Based": 1, "Transaction-Based": 0, "Search-Based": 0 },
-        "objects": [objet_json(m)],
-        "objectNameList": [m.name],
-    })
 }
