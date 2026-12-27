@@ -12,7 +12,7 @@ l'original.
 
 ## Etat du projet
 
-Le socle fonctionnel est en place et teste (260 tests) :
+Le socle fonctionnel est en place et teste (261 tests) :
 
 | Domaine | Etat |
 |---|---|
@@ -273,8 +273,10 @@ detail est dans
   verifient les certificats avec les racines webpki embarquees ; aucun
   magasin de CA systeme n'est configurable par fichier.
 - SPL2 : seule la forme SQL `SELECT ... FROM ...` est reconnue, avec un
-  sous-ensemble de clauses (pas de JOIN, HAVING, IN, BETWEEN, CASE WHEN ;
-  pas de `let`, `import`, `function` ni de types explicites).
+  sous-ensemble de clauses (WHERE, GROUP BY, HAVING, ORDER BY, LIMIT/OFFSET,
+  predicats IN/BETWEEN/LIKE/IS NULL/CASE WHEN, expressions d'agregats) ;
+  pas de JOIN, de sous-requete, de `let`, `import`, `function` ni de types
+  explicites.
 - Les routes `/services/cluster/*` s'authentifient par capacite ou par le
   secret partage `pass4SymmKey` ; la collecte HEC n'est authentifiee que si
   `[hec] token` est configure : sur un reseau non sur, proteger le port HEC.

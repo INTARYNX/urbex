@@ -6,7 +6,7 @@ reste à faire.
 
 ## 1. Où en est le projet
 
-Le socle fonctionnel est complet et testé : **260 tests verts** (209 core,
+Le socle fonctionnel est complet et testé : **261 tests verts** (210 core,
 14 intégration, 25 MCP, 6 forwarder, 6 binaire `urbex` dont 2 CSV), `clippy`
 sans avertissement, `fmt` propre, CI verte.
 
@@ -114,10 +114,12 @@ Par ordre de valeur pour un clone Splunk :
    alertes et client interne en HTTPS ; racines webpki, pas de certificat
    client ni de magasin de CA par fichier.
 4. **SPL2** (fait, sous-ensemble SQL) : `SELECT [DISTINCT] ... FROM ...
-   [WHERE ...] [GROUP BY ... [SPAN(...)]] [ORDER BY ...] [LIMIT] [OFFSET]`,
-   opérateurs `LIKE` / `NOT LIKE` / `XOR`, tubes SPL en prolongement ; les
-   définitions `let`/`import`/`function`, jointures, sous-requêtes et types
-   explicites restent hors périmètre.
+   [WHERE ...] [GROUP BY ... [SPAN(...)]] [HAVING ...] [ORDER BY ...]
+   [LIMIT] [OFFSET]`, prédicats `LIKE` / `NOT LIKE` / `IN` / `BETWEEN` /
+   `IS NULL` / `CASE WHEN` et `XOR`, expressions d'agrégats, positions dans
+   `ORDER BY`, tubes SPL en prolongement ; `JOIN`, sous-requêtes,
+   définitions `let`/`import`/`function` et types explicites restent hors
+   périmètre.
 5. **Cluster** (fait) : répartition automatique des buckets (placement
    stable par hachage FNV-1a, RF copies sur les pairs, repli si un pair est
    absent), rebalancement au démarrage du master et à la reprise d'un pair

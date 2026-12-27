@@ -183,6 +183,14 @@ Opérateurs : `+`, `-`, `*`, `/`, `%`, `=`, `==`, `!=`, `<`, `>`, `<=`, `>=`,
 caractère ; `NOT LIKE` est la négation. `XOR` est vrai si un seul des deux
 opérandes l'est.
 
+Prédicats supplémentaires : `champ IN (v1, v2, ...)` (liste de valeurs
+scalaires, pas de sous-requête), `NOT IN`, `BETWEEN a AND b`,
+`NOT BETWEEN`, `IS NULL`, `IS NOT NULL`, et l'expression conditionnelle
+`CASE [expr] WHEN ... THEN ... [ELSE ...] END` (formes recherchée et simple,
+traduite en appels `if` imbriqués). `IN` équivaut à une suite de `OR` sur
+l'égalité et `BETWEEN` à `>= a AND <= b`. Ces prédicats s'utilisent dans
+`where`, `eval` et dans `WHERE` / `HAVING` de la forme SQL SPL2.
+
 ```bash
 urbex query 'search index=main | eval a = 1 + 2 * 3, b = (1+2)*3, c = 7 % 3 | fields a, b, c'
 ```
@@ -830,25 +838,37 @@ SELECT [DISTINCT] <élément> [, <élément> ...]
 FROM <index>
 [WHERE <expression>]
 [GROUP BY <champ> [, ...] | GROUPBY ... | BY ...]
+[HAVING <expression>]
 [ORDER BY <champ> [ASC|DESC] [, ...] | ORDERBY ...]
 [LIMIT <n>] [OFFSET <m>]
 ```
 
 - **FROM** : un seul index (nom nu, `index=nom` accepté). La requête
   commence par une recherche sur cet index.
-- **WHERE** : expression SPL (`=`, `!=`, `<>`, comparaisons, `AND`, `OR`,
-  `XOR`, `NOT`, `LIKE`, `NOT LIKE`, fonctions d'eval telles que `IF`).
+- **WHERE** : expression SPL ou SQL (`=`, `!=`, `<>`, comparaisons, `AND`,
+  `OR`, `XOR`, `NOT`, `LIKE`, `NOT LIKE`, `IN (…)`, `NOT IN (…)`,
+  `BETWEEN … AND …`, `NOT BETWEEN … AND …`, `IS NULL`, `IS NOT NULL`,
+  `CASE [expr] WHEN … THEN … [ELSE …] END`, fonctions d'eval telles que
+  `IF`).
 - **SELECT** : noms de champs, `*`, expressions calculées (`expr AS alias`,
-  alias obligatoire) ou agrégations (`count(*)`, `count(champ)`,
-  `count(DISTINCT champ)`, `sum`, `avg`, `min`, `max`, `values`, `distinct`,
-  `dc`). Sans `AS`, le nom de colonne est le nom de la fonction, comme pour
-  `stats`.
+  alias obligatoire, y compris `CASE` et les expressions d'agrégats comme
+  `sum(taille) / count(*) AS moyenne`) ou agrégations (`count(*)`,
+  `count(champ)`, `count(DISTINCT champ)`, `sum`, `avg`, `min`, `max`,
+  `values`, `distinct`, `dc`). Sans `AS`, le nom de colonne est le nom de
+  la fonction, comme pour `stats`.
 - **GROUP BY** : champs simples (regroupement `stats ... by ...`) ou
   `SPAN(champ, <durée>)` / `SPAN champ, <durée>` (découpage par `bin` avant
-  l'agrégation). Avec un `GROUP BY`, les éléments non agrégés de `SELECT`
-  doivent être des champs présents dans le `GROUP BY`. Les alias de champs
+  l'agrégation). Avec un `GROUP BY`, les champs libres des éléments non
+  agrégés de `SELECT` doivent appartenir au `GROUP BY` ; les alias de champs
   groupés sont calculés par `eval`, y compris pour les métadonnées.
-- **ORDER BY** : noms de champs ou d'alias de sortie, avec `ASC` (défaut) ou
+- **HAVING** : filtre appliqué **après** l'agrégation (`where` après
+  `stats`). Il peut citer les alias de sortie, les champs du `GROUP BY` et
+  les agrégations (`count(*)`, `sum(bytes)`, …), même absentes de `SELECT` :
+  celles-ci sont alors calculées dans une colonne cachée `_agg_N`, retirée
+  du résultat final. Pour filtrer sur `count(DISTINCT champ)`, sélectionner
+  la colonne avec un alias puis filtrer sur cet alias.
+- **ORDER BY** : noms de champs ou d'alias de sortie, ou position `1..n`
+  dans la liste `SELECT` (ex. `ORDER BY 2 DESC`), avec `ASC` (défaut) ou
   `DESC` ; traduit en `sort`.
 - **LIMIT / OFFSET** : `limit` / `offset` sur le flux trié, dans l'ordre ou
   l'autre ; traduit en `head` avec décalage.
@@ -884,6 +904,25 @@ WHERE uri LIKE '/admin/%' AND host NOT LIKE 'web%'
 ORDER BY uri
 ```
 
+```sql
+SELECT host, count(*) AS n, sum(taille) / count(*) AS moyenne
+FROM main
+WHERE status IN ('200', '404') AND taille BETWEEN 10 AND 300
+GROUP BY host
+HAVING count(*) >= 2
+ORDER BY 2 DESC
+LIMIT 5
+```
+
+```sql
+SELECT host,
+       CASE WHEN status = '200' THEN 'ok'
+            WHEN status = '404' THEN 'absent'
+            ELSE 'erreur' END AS categorie
+FROM main
+WHERE uri IS NOT NULL
+```
+
 Équivalences internes : `WHERE` donne `where`, `GROUP BY` donne `stats ... by ...`
 (précédé de `bin` pour `SPAN`), `ORDER BY` donne `sort`, `LIMIT`/`OFFSET`
 donnent `head`, et la liste `SELECT` donne `eval` (alias, expressions) puis
@@ -893,15 +932,24 @@ donnent `head`, et la liste `SELECT` donne `eval` (alias, expressions) puis
 
 - Une seule source après `FROM` (pas de `JOIN`, de virgule ni de
   sous-requête) ; le `FROM` est un index, pas un data model.
-- Pas de `HAVING`, `IN`, `BETWEEN`, `IS NULL`, `CASE WHEN`, ni d'ordinal
-  dans `ORDER BY`.
-- `ORDER BY` porte sur des noms de champs ou d'alias, pas sur des
-  expressions.
-- Les agrégations portent sur un champ simple ; `count(DISTINCT champ)` est
-  la seule forme `DISTINCT` dans une agrégation.
+- `IN` n'accepte qu'une liste de valeurs scalaires (pas de `IN (SELECT …)`).
+- `HAVING` exige une agrégation dans `SELECT` ou un `GROUP BY` ; ses
+  agrégations portent sur un champ simple (ou `count(*)`). Pour
+  `count(DISTINCT champ)`, sélectionner la colonne avec un alias puis
+  filtrer sur cet alias.
+- `ORDER BY` accepte des noms de champs ou d'alias et des positions `1..n`
+  (pas d'expression calculée ni de position avec `SELECT *`).
+- Les agrégations portent sur un champ simple (`count(DISTINCT champ)` pour
+  le comptage distinct) ; les expressions d'agrégats combinent ces
+  agrégations (`sum(x) / count(*)`), mais une agrégation sur une expression
+  (`sum(x * 2)`) reste refusée.
 - `SELECT DISTINCT` n'accepte que des noms de champs (pas de `SELECT DISTINCT *`
   ni d'expression calculée).
 - Une expression calculée sans `AS` est refusée.
+- `GROUP BY` n'accepte que des champs ou `SPAN`, pas une expression ni un
+  alias.
+- `CASE` accepte la forme recherchée et la forme simple ; il n'y a pas de
+  `CASE` dans `GROUP BY`.
 - Les métadonnées (`_time`, `host`, `source`, `sourcetype`, `index`) restent
   présentes dans les événements de sortie, comme avec `fields`.
 - Les définitions SPL2 (`let`, `import`, `function`), les types explicites et
