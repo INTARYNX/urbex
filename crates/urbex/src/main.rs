@@ -11,18 +11,27 @@ mod jobs;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use urbex_core::index::{BucketConfig, IndexStore};
-use urbex_core::ingest::{EventMeta, EventSink, IngestConfig, IngestPipeline};
+use urbex_core::config::{IndexConfig, ServerSettings};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
+use urbex_core::index::{BucketConfig, IndexStore};
+use urbex_core::ingest::{EventMeta, EventSink, IngestConfig, IngestPipeline};
 
 #[derive(Parser)]
-#[command(name = "urbex", version, about = "Urbex : moteur d'indexation et de recherche, clone Splunk en Rust")]
+#[command(
+    name = "urbex",
+    version,
+    about = "Urbex : moteur d'indexation et de recherche, clone Splunk en Rust"
+)]
 struct Cli {
     /// Repertoire de donnees (racine des index).
     #[arg(long, default_value = "./data")]
     data: PathBuf,
+    /// Repertoire de configuration ($SPLUNK_HOME/etc).
+    #[arg(long, default_value = "./etc")]
+    etc: PathBuf,
     #[command(subcommand)]
     command: Command,
 }
@@ -31,8 +40,9 @@ struct Cli {
 enum Command {
     /// Demarre le serveur HTTP.
     Serve {
-        #[arg(long, default_value = "127.0.0.1:8089")]
-        bind: String,
+        /// Adresse d'ecoute ; par defaut, celle de server.conf.
+        #[arg(long)]
+        bind: Option<String>,
     },
     /// Ingere un fichier ligne par ligne.
     Ingest {
@@ -56,21 +66,52 @@ enum Command {
         #[arg(long, default_value = "main")]
         index: String,
     },
+    /// Affiche la configuration effective.
+    Config,
+}
+
+/// Configuration d'ingestion derivee des .conf.
+fn ingest_config(settings: &ServerSettings) -> IngestConfig {
+    IngestConfig {
+        rules: settings.default_rules.clone(),
+        rules_by_sourcetype: settings.rules_by_sourcetype.clone(),
+        ..Default::default()
+    }
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
         .init();
     let cli = Cli::parse();
-    let store = Arc::new(IndexStore::open(&cli.data, BucketConfig::default())?);
+
+    // Configuration effective : les .conf de $SPLUNK_HOME/etc, avec la
+    // precedence de Splunk.
+    let settings = ServerSettings::load(&cli.etc, &cli.data)?;
+    let per_index: HashMap<String, IndexConfig> = settings
+        .indexes
+        .iter()
+        .map(|c| (c.name.clone(), c.clone()))
+        .collect();
+    let store = Arc::new(IndexStore::open_with(
+        &cli.data,
+        BucketConfig::default(),
+        per_index,
+    )?);
+    // Les index declares doivent exister, meme vides.
+    for cfg in &settings.indexes {
+        store.ensure_index(&cfg.name)?;
+    }
 
     match cli.command {
         Command::Serve { bind } => {
+            let bind = bind.unwrap_or_else(|| settings.bind.clone());
             let pipeline = Arc::new(IngestPipeline::start(
                 store.clone() as Arc<dyn EventSink>,
-                IngestConfig::default(),
+                ingest_config(&settings),
             ));
             let jobs = jobs::JobManager::new();
             let state = api::AppState::new(store.clone(), pipeline, jobs);
@@ -80,8 +121,16 @@ async fn main() -> Result<()> {
             tracing::info!("urbex a l'ecoute sur {bind}");
             axum::serve(listener, api::router(state)).await?;
         }
-        Command::Ingest { file, index, sourcetype, host } => {
-            let pipeline = IngestPipeline::start(store.clone() as Arc<dyn EventSink>, IngestConfig::default());
+        Command::Ingest {
+            file,
+            index,
+            sourcetype,
+            host,
+        } => {
+            let pipeline = IngestPipeline::start(
+                store.clone() as Arc<dyn EventSink>,
+                ingest_config(&settings),
+            );
             let content = std::fs::read_to_string(&file)?;
             let meta = EventMeta {
                 index: index.clone(),
@@ -97,7 +146,10 @@ async fn main() -> Result<()> {
                     continue;
                 }
                 pipeline
-                    .submit(urbex_core::ingest::RawLine { text: line.to_string(), meta: meta.clone() })
+                    .submit(urbex_core::ingest::RawLine {
+                        text: line.to_string(),
+                        meta: meta.clone(),
+                    })
                     .await?;
             }
             pipeline.drain().await;
@@ -130,6 +182,31 @@ async fn main() -> Result<()> {
             store.roll(&index)?;
             store.commit()?;
             println!("bucket hot de l'index {index} roule");
+        }
+        Command::Config => {
+            println!("adresse d'ecoute : {}", settings.bind);
+            println!("index :");
+            for cfg in &settings.indexes {
+                println!(
+                    "  {} : homePath={} coldPath={} maxBucketSize={}Mo maxAge={}j",
+                    cfg.name,
+                    cfg.home_path.display(),
+                    cfg.cold_path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "-".to_string()),
+                    cfg.max_bucket_bytes / (1024 * 1024),
+                    cfg.max_age_secs / (24 * 3600)
+                );
+            }
+            println!("regles d'extraction :");
+            for (st, rules) in &settings.rules_by_sourcetype {
+                println!(
+                    "  {st} : kv={} extract={}",
+                    rules.kv_delims.is_some(),
+                    rules.extract.len()
+                );
+            }
         }
     }
     Ok(())

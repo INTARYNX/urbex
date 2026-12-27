@@ -50,7 +50,9 @@ pub fn parse_kv(line: &str, delims: &[char]) -> Vec<(String, String)> {
     let mut cur = String::new();
     let mut parts: Vec<String> = Vec::new();
     for c in line.chars() {
-        if delims.contains(&c) {
+        // Le signe egal reste dans le segment : il separe la cle de la
+        // valeur. Les autres separateurs decoupent les paires.
+        if c != '=' && delims.contains(&c) {
             parts.push(std::mem::take(&mut cur));
         } else {
             cur.push(c);

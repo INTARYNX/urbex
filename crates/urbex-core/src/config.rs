@@ -4,6 +4,7 @@
 //! [default] au plus par fichier. La précédence (system/local > apps/*/local >
 //! apps/*/default > system/default) est appliquée par le chargeur.
 
+use crate::ingest::ExtractionRules;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -63,8 +64,25 @@ pub fn load_conf(path: &Path) -> anyhow::Result<ConfFile> {
 /// Configuration effective, fusionnée selon la précédence de Splunk.
 #[derive(Debug, Clone, Default)]
 pub struct ConfTree {
-    /// chemin relatif (ex. "system/local/props.conf") -> contenu fusionné
+    /// chemin relatif (ex. "system/default/props.conf") -> contenu fusionné
     files: BTreeMap<PathBuf, ConfFile>,
+}
+
+/// Rang de précédence d'un fichier : plus il est élevé, plus ses valeurs
+/// l'emportent sur celles des autres fichiers de même nom.
+fn precedence_rank(path: &Path) -> u8 {
+    let parts: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .collect();
+    let parts: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
+    match parts.as_slice() {
+        [_, "apps", _, "local", _] => 3,
+        [_, "apps", _, "default", _] => 2,
+        [_, "local", _] => 4,
+        [_, "default", _] => 1,
+        _ => 2,
+    }
 }
 
 impl ConfTree {
@@ -86,6 +104,28 @@ impl ConfTree {
 
     pub fn file(&self, relative: &Path) -> Option<&ConfFile> {
         self.files.get(relative)
+    }
+
+    /// Fichier fusionné par nom (ex. "props.conf"), tous emplacements confondus,
+    /// selon la précédence. C'est ce que voit réellement le moteur.
+    pub fn merged(&self, name: &str) -> ConfFile {
+        let mut paths: Vec<&PathBuf> = self
+            .files
+            .keys()
+            .filter(|p| p.file_name().and_then(|f| f.to_str()) == Some(name))
+            .collect();
+        paths.sort_by_key(|p| (precedence_rank(p), p.to_string_lossy().to_string()));
+        let mut out = ConfFile::default();
+        for path in paths {
+            let Some(file) = self.files.get(path) else { continue };
+            for (stanza, kv) in &file.stanzas {
+                let target = out.stanzas.entry(stanza.clone()).or_default();
+                for (k, v) in kv {
+                    target.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        out
     }
 
     /// Charge l'arborescence $SPLUNK_HOME/etc en appliquant la précédence :
@@ -118,7 +158,8 @@ impl ConfTree {
                     for entry in std::fs::read_dir(&dir)? {
                         let path = entry?.path();
                         if path.extension().and_then(|e| e.to_str()) == Some("conf") {
-                            let rel = Path::new("apps").join(&app_name).join(kind).join(path.file_name().unwrap());
+                            let rel =
+                                Path::new("apps").join(&app_name).join(kind).join(path.file_name().unwrap());
                             tree.insert(rel, load_conf(&path)?);
                         }
                     }
@@ -139,6 +180,153 @@ impl ConfTree {
     }
 }
 
+/// Configuration d'un index, lue dans indexes.conf.
+#[derive(Debug, Clone)]
+pub struct IndexConfig {
+    pub name: String,
+    /// Répertoire des buckets chauds (homePath).
+    pub home_path: PathBuf,
+    /// Répertoire des buckets froids (coldPath), s'il est défini.
+    pub cold_path: Option<PathBuf>,
+    /// Taille maximale d'un bucket (octets).
+    pub max_bucket_bytes: u64,
+    /// Nombre maximum de documents dans un bucket.
+    pub max_bucket_docs: u64,
+    /// Durée de vie d'un bucket chaud avant bascule en cold (secondes).
+    pub max_age_secs: i64,
+    /// Durée de vie d'un bucket cold avant suppression (secondes).
+    pub max_total_age_secs: i64,
+}
+
+impl Default for IndexConfig {
+    fn default() -> Self {
+        IndexConfig {
+            name: "main".to_string(),
+            home_path: PathBuf::from("main"),
+            cold_path: None,
+            max_bucket_bytes: 256 * 1024 * 1024,
+            max_bucket_docs: 50_000,
+            max_age_secs: 7 * 24 * 3600,
+            max_total_age_secs: 90 * 24 * 3600,
+        }
+    }
+}
+
+/// Configuration effective du serveur, assemblée depuis les .conf.
+#[derive(Debug, Clone)]
+pub struct ServerSettings {
+    /// Adresse d'écoute (server.conf, [splunkd] listen).
+    pub bind: String,
+    /// Index déclarés dans indexes.conf.
+    pub indexes: Vec<IndexConfig>,
+    /// Règles d'extraction index-time, par sourcetype.
+    pub rules_by_sourcetype: BTreeMap<String, ExtractionRules>,
+    /// Règles d'extraction par défaut (stanza [default] de props.conf).
+    pub default_rules: ExtractionRules,
+}
+
+impl Default for ServerSettings {
+    fn default() -> Self {
+        ServerSettings {
+            bind: "127.0.0.1:8089".to_string(),
+            indexes: Vec::new(),
+            rules_by_sourcetype: BTreeMap::new(),
+            default_rules: ExtractionRules::default(),
+        }
+    }
+}
+
+/// Résout les variables d'environnement Splunk d'un chemin configuré.
+fn resolve_path(value: &str, home: &Path, db: &Path) -> PathBuf {
+    let v = value
+        .replace("$SPLUNK_HOME", &home.to_string_lossy())
+        .replace("$SPLUNK_DB", &db.to_string_lossy());
+    PathBuf::from(v)
+}
+
+impl ServerSettings {
+    /// Charge la configuration depuis un répertoire $SPLUNK_HOME/etc.
+    ///
+    /// Un répertoire absent ou incomplet n'est pas une erreur : on retombe sur
+    /// les valeurs par defaut (un index "main", une adresse locale).
+    pub fn load(etc: &Path, db_root: &Path) -> anyhow::Result<ServerSettings> {
+        let tree = ConfTree::load_etc(etc)?;
+        let home = etc.parent().unwrap_or(Path::new("."));
+        let mut settings = ServerSettings::default();
+
+        // server.conf : [splunkd] listen = 8089
+        let server = tree.merged("server.conf");
+        if let Some(listen) = server.get("splunkd", "listen") {
+            let listen = listen.trim();
+            if !listen.is_empty() {
+                settings.bind = if listen.contains(':') {
+                    listen.to_string()
+                } else {
+                    format!("127.0.0.1:{listen}")
+                };
+            }
+        }
+
+        // indexes.conf : une stanza par index.
+        let indexes = tree.merged("indexes.conf");
+        for (name, kv) in &indexes.stanzas {
+            if name == "default" || name.is_empty() {
+                continue;
+            }
+            let mut cfg = IndexConfig {
+                name: name.clone(),
+                ..Default::default()
+            };
+            if let Some(home_path) = kv.get("homePath") {
+                cfg.home_path = resolve_path(home_path, home, db_root);
+            } else {
+                cfg.home_path = db_root.join(name);
+            }
+            if let Some(cold_path) = kv.get("coldPath") {
+                cfg.cold_path = Some(resolve_path(cold_path, home, db_root));
+            }
+            if let Some(v) = kv.get("maxBucketSize").and_then(|v| v.trim().parse::<u64>().ok()) {
+                cfg.max_bucket_bytes = v * 1024 * 1024;
+            }
+            if let Some(v) = kv.get("maxBuckets").and_then(|v| v.trim().parse::<u64>().ok()) {
+                // Une limite de nombre de buckets se traduit par une limite
+                // de documents par bucket, l'indexation etant equiprobable.
+                cfg.max_bucket_docs = cfg.max_bucket_docs.min(v.saturating_mul(1_000));
+            }
+            if let Some(v) = kv.get("maxAge").and_then(|v| v.trim().parse::<i64>().ok()) {
+                cfg.max_age_secs = v * 24 * 3600;
+            }
+            if let Some(v) = kv
+                .get("maxTotalAge")
+                .and_then(|v| v.trim().parse::<i64>().ok())
+            {
+                cfg.max_total_age_secs = v * 24 * 3600;
+            }
+            settings.indexes.push(cfg);
+        }
+
+        // props.conf : regles d'extraction index-time.
+        let props = tree.merged("props.conf");
+        settings.default_rules = ExtractionRules::from_props(&props, "");
+        for (name, _) in &props.stanzas {
+            if let Some(st) = name.strip_prefix("sourcetype::") {
+                let rules = ExtractionRules::from_props(&props, st);
+                settings.rules_by_sourcetype.insert(st.to_string(), rules);
+            }
+        }
+
+        // Sans indexes.conf, on garde un index "main" implicite.
+        if settings.indexes.is_empty() {
+            settings.indexes.push(IndexConfig {
+                name: "main".to_string(),
+                home_path: db_root.join("main"),
+                ..Default::default()
+            });
+        }
+        Ok(settings)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,5 +344,62 @@ mod tests {
         tree.insert(PathBuf::from("system/default/props.conf"), parse_conf("[a]\nk = 1\n"));
         tree.insert(PathBuf::from("system/local/props.conf"), parse_conf("[a]\nk = 2\n"));
         assert_eq!(tree.get(Path::new("system/local/props.conf"), "a", "k"), Some("2"));
+    }
+
+    #[test]
+    fn merged_applies_precedence_across_locations() {
+        let mut tree = ConfTree::default();
+        tree.insert(
+            PathBuf::from("system/default/server.conf"),
+            parse_conf("[splunkd]\nlisten = 8089\n"),
+        );
+        tree.insert(
+            PathBuf::from("system/local/server.conf"),
+            parse_conf("[splunkd]\nlisten = 9999\n"),
+        );
+        let merged = tree.merged("server.conf");
+        assert_eq!(merged.get("splunkd", "listen"), Some("9999"));
+    }
+
+    #[test]
+    fn merged_prefers_local_over_apps() {
+        let mut tree = ConfTree::default();
+        tree.insert(
+            PathBuf::from("system/default/server.conf"),
+            parse_conf("[splunkd]\nlisten = 8089\n"),
+        );
+        tree.insert(
+            PathBuf::from("apps/mon_app/default/server.conf"),
+            parse_conf("[splunkd]\nlisten = 8181\n"),
+        );
+        let merged = tree.merged("server.conf");
+        assert_eq!(merged.get("splunkd", "listen"), Some("8181"));
+    }
+
+    #[test]
+    fn settings_read_indexes_and_server() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-config")
+            .join("etc");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("system/default")).unwrap();
+        std::fs::write(
+            dir.join("system/default/server.conf"),
+            "[splunkd]\nlisten = 8090\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("system/default/indexes.conf"),
+            "[main]\nhomePath = $SPLUNK_DB/main\nmaxBucketSize = 10\nmaxAge = 3\n",
+        )
+        .unwrap();
+        let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-config/db");
+        let settings = ServerSettings::load(&dir, &db).unwrap();
+        assert_eq!(settings.bind, "127.0.0.1:8090");
+        assert_eq!(settings.indexes.len(), 1);
+        assert_eq!(settings.indexes[0].name, "main");
+        assert_eq!(settings.indexes[0].max_bucket_bytes, 10 * 1024 * 1024);
+        assert_eq!(settings.indexes[0].max_age_secs, 3 * 24 * 3600);
+        assert_eq!(settings.indexes[0].home_path, db.join("main"));
     }
 }

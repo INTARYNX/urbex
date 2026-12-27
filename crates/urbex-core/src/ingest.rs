@@ -79,6 +79,8 @@ pub struct IngestConfig {
     /// pas immobiliser le dernier evenement recu.
     pub merge_wait_ms: u64,
     pub rules: ExtractionRules,
+    /// Regles propres a un sourcetype (stanzas [sourcetype::...] de props.conf).
+    pub rules_by_sourcetype: BTreeMap<String, ExtractionRules>,
     pub default_index: String,
     pub default_host: String,
     pub default_sourcetype: String,
@@ -92,6 +94,7 @@ impl Default for IngestConfig {
             merge_continuations: true,
             merge_wait_ms: 50,
             rules: ExtractionRules::default(),
+            rules_by_sourcetype: BTreeMap::new(),
             default_index: "main".to_string(),
             default_host: "localhost".to_string(),
             default_sourcetype: "unknown".to_string(),
@@ -242,12 +245,28 @@ impl IngestPipeline {
 fn build_event(raw: &RawLine, cfg: &IngestConfig) -> Event {
     let mut fields: BTreeMap<String, FieldValue> = BTreeMap::new();
 
-    if let Some(delims) = &cfg.rules.kv_delims {
+    // Les regles d'extraction dependent du sourcetype de l'evenement.
+    let sourcetype = if raw.meta.sourcetype.is_empty() {
+        cfg.default_sourcetype.clone()
+    } else {
+        raw.meta.sourcetype.clone()
+    };
+    let rules = cfg
+        .rules_by_sourcetype
+        .get(&sourcetype)
+        .unwrap_or(&cfg.rules);
+    tracing::debug!(
+        sourcetype = %sourcetype,
+        extract = rules.extract.len(),
+        "regles d'extraction appliquees"
+    );
+
+    if let Some(delims) = &rules.kv_delims {
         for (k, v) in crate::segment::parse_kv(&raw.text, delims) {
             fields.insert(k, FieldValue::Str(v));
         }
     }
-    for (name, pattern, group) in &cfg.rules.extract {
+    for (name, pattern, group) in &rules.extract {
         if let Ok(re) = regex::Regex::new(pattern) {
             if let Some(caps) = re.captures(&raw.text) {
                 if let Some(m) = caps.get(*group) {
@@ -382,6 +401,75 @@ mod tests {
         assert_eq!(events[0].raw, "hello world");
     }
 
+    #[test]
+    fn props_conf_extrait_les_champs_du_sourcetype() {
+        let etc = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../etc");
+        let tree = crate::config::ConfTree::load_etc(&etc).expect("configuration d'exemple");
+        let props = tree.merged("props.conf");
+        let rules = ExtractionRules::from_props(&props, "access_combined");
+        assert_eq!(rules.extract.len(), 6, "six groupes captures");
+
+        let cfg = IngestConfig {
+            rules_by_sourcetype: BTreeMap::from([("access_combined".to_string(), rules)]),
+            ..Default::default()
+        };
+        let raw = RawLine {
+            text: "127.0.0.1 - - [24/Jun/2016:18:11:03 +0200] \"GET /index.html HTTP/1.1\" 200 1234 \"-\" \"curl/7.0\"".to_string(),
+            meta: EventMeta {
+                sourcetype: "access_combined".into(),
+                ..Default::default()
+            },
+        };
+        let ev = build_event(&raw, &cfg);
+        assert_eq!(ev.field_text("client_ip").as_deref(), Some("127.0.0.1"));
+        assert_eq!(ev.field_text("method").as_deref(), Some("GET"));
+        assert_eq!(ev.field_text("uri").as_deref(), Some("/index.html"));
+        assert_eq!(ev.field_text("status").as_deref(), Some("200"));
+        assert_eq!(ev.field_text("bytes").as_deref(), Some("1234"));
+    }
+
+    #[test]
+    fn analyse_les_separateurs_de_champs() {
+        // Un caractere par separateur ; les espaces separent les separateurs.
+        assert_eq!(parse_field_delimiters(", ; ="), vec![',', ';', '=']);
+        assert_eq!(parse_field_delimiters(";"), vec![';']);
+        // Echappement des caracteres speciaux.
+        let bs = char::from(92u8);
+        assert_eq!(parse_field_delimiters(&format!("{bs}t")), vec!['\t']);
+        assert_eq!(parse_field_delimiters(&format!("{bs}s")), vec![' ']);
+    }
+
+    #[tokio::test]
+    async fn le_pipeline_applique_les_regles_du_sourcetype() {
+        let etc = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../etc");
+        let tree = crate::config::ConfTree::load_etc(&etc).expect("configuration d'exemple");
+        let props = tree.merged("props.conf");
+        let rules = ExtractionRules::from_props(&props, "access_combined");
+        let cfg = IngestConfig {
+            rules_by_sourcetype: BTreeMap::from([("access_combined".to_string(), rules)]),
+            ..Default::default()
+        };
+        let sink = Arc::new(MemorySink::default());
+        let pipe = IngestPipeline::start(sink.clone(), cfg);
+        pipe.submit(RawLine {
+            text: "127.0.0.1 - - [24/Jun/2016:18:11:03 +0200] \"GET /index.html HTTP/1.1\" 200 1234 \"-\" \"curl/7.0\"".into(),
+            meta: EventMeta {
+                sourcetype: "access_combined".into(),
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+        pipe.drain().await;
+        let events = sink.events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].fields.get("client_ip").map(|v| v.to_text()),
+            Some("127.0.0.1".to_string()),
+            "le pipeline doit appliquer les regles du sourcetype"
+        );
+    }
+
     #[tokio::test]
     async fn backpressure_blocks_when_sink_is_slow() {
         struct SlowSink;
@@ -410,52 +498,79 @@ use crate::config::ConfFile;
 impl ExtractionRules {
     /// Deduit les regles d'extraction index-time d'un props.conf.
     ///
-    /// Stanza cherchee : [sourcetype::<sourcetype>]. Regles reconnues :
-    /// KV_MODE (avec FIELD_DELIMITERS) et EXTRACT-<n> (groupes nommes).
+    /// La stanza [default] s'applique a tous les sourcetypes, la stanza
+    /// [sourcetype::<st>] la complete. Regles reconnues : KV_MODE (avec
+    /// FIELD_DELIMITERS) et EXTRACT-<n> (groupes nommes ou positions).
     pub fn from_props(conf: &ConfFile, sourcetype: &str) -> ExtractionRules {
         let mut rules = ExtractionRules::default();
-        let prefix = format!("sourcetype::{sourcetype}");
-        for (name, kv) in conf.stanzas_with_prefix(&prefix) {
-            for (key, value) in kv {
-                if key == "KV_MODE" {
-                    let delims = conf
-                        .get(name, "FIELD_DELIMITERS")
-                        .map(parse_field_delimiters)
-                        .unwrap_or_else(|| vec![' ', '=', ';', ',']);
-                    rules.kv_delims = Some(delims);
-                }
-                if key.starts_with("EXTRACT-") {
-                    if let Ok(re) = regex::Regex::new(value) {
-                        if let Some((group, named)) = re
-                            .capture_names()
-                            .enumerate()
-                            .find(|(_, n)| n.is_some())
-                        {
-                            rules
-                                .extract
-                                .push((named.unwrap().to_string(), value.to_string(), group));
-                        }
-                    }
-                }
+        rules.apply_stanza(conf, "default");
+        if !sourcetype.is_empty() {
+            let prefix = format!("sourcetype::{sourcetype}");
+            for (name, _) in conf.stanzas_with_prefix(&prefix) {
+                rules.apply_stanza(conf, name);
             }
         }
         rules
     }
+
+    /// Applique une stanza de props.conf aux regles.
+    fn apply_stanza(&mut self, conf: &ConfFile, stanza: &str) {
+        let Some(kv) = conf.stanzas.get(stanza) else { return };
+        for (key, value) in kv {
+            if key == "KV_MODE" {
+                match value.trim().to_ascii_lowercase().as_str() {
+                    "none" => self.kv_delims = None,
+                    "delimited" | "auto" => {
+                        self.kv_delims = Some(
+                            conf.get(stanza, "FIELD_DELIMITERS")
+                                .map(parse_field_delimiters)
+                                .unwrap_or_else(|| vec![' ', '=', ';', ',']),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            if key.starts_with("EXTRACT-") {
+                if let Ok(re) = regex::Regex::new(value) {
+                    for (group, named) in re.capture_names().enumerate() {
+                        if group == 0 {
+                            continue;
+                        }
+                        // Groupe nomme si possible, sinon position (convention
+                        // de Splunk : field1, field2, ...).
+                        let name = named
+                            .map(|n| n.to_string())
+                            .unwrap_or_else(|| format!("field{group}"));
+                        self.extract.push((name, value.to_string(), group));
+                    }
+                }
+            }
+        }
+    }
 }
 
-/// Analyse FIELD_DELIMITERS : liste separee par des virgules.
+/// Analyse FIELD_DELIMITERS : un caractere par separateur, separes par des
+/// espaces ou des virgules (convention Splunk). Un separateur peut etre
+/// echappe : \\t, \\n, \\r.
 fn parse_field_delimiters(spec: &str) -> Vec<char> {
-    spec.split(',')
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| {
-            let mut chars = s.chars();
-            let first = chars.next()?;
-            if first == '\\' {
-                chars.next()
+    let mut out = Vec::new();
+    for part in spec.split_whitespace() {
+        let mut chars = part.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(escaped) = chars.next() {
+                    out.push(match escaped {
+                        't' => '\t',
+                        'n' => '\n',
+                        'r' => '\r',
+                        's' => ' ',
+                        c => c,
+                    });
+                }
             } else {
-                Some(first)
+                out.push(c);
             }
-        })
-        .collect()
+        }
+    }
+    out
 }

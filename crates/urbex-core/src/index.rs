@@ -10,6 +10,7 @@
 //! index par repertoire, ce qui permet de router, comprimer ou deplacer les
 //! buckets independamment l'un de l'autre.
 
+use crate::config::IndexConfig;
 use crate::event::{Event, FieldValue};
 use crate::ingest::EventSink;
 use crate::segment;
@@ -98,6 +99,8 @@ pub struct Bucket {
     pub start_ms: i64,
     pub end_ms: i64,
     pub docs: u64,
+    /// Volume approxime ecrit dans le bucket (octets).
+    pub bytes: u64,
     index: Index,
     writer: Option<IndexWriter>,
 }
@@ -129,6 +132,7 @@ impl Bucket {
             start_ms,
             end_ms,
             docs,
+            bytes: 0,
             index,
             writer: None,
         })
@@ -185,6 +189,8 @@ impl Default for BucketConfig {
 pub struct IndexStore {
     root: PathBuf,
     config: BucketConfig,
+    /// Configuration propre a chaque index (indexes.conf).
+    per_index: HashMap<String, IndexConfig>,
     schema: Schema,
     state: Mutex<HashMap<String, Vec<Bucket>>>,
 }
@@ -192,12 +198,23 @@ pub struct IndexStore {
 impl IndexStore {
     /// Ouvre (ou cree) la racine des index et relit l'etat sur disque.
     pub fn open(root: impl AsRef<Path>, config: BucketConfig) -> Result<IndexStore> {
+        IndexStore::open_with(root, config, HashMap::new())
+    }
+
+    /// Ouvre (ou cree) la racine des index, avec la configuration par index
+    /// issue d'indexes.conf.
+    pub fn open_with(
+        root: impl AsRef<Path>,
+        config: BucketConfig,
+        per_index: HashMap<String, IndexConfig>,
+    ) -> Result<IndexStore> {
         let root = root.as_ref().to_path_buf();
         std::fs::create_dir_all(&root)?;
         let schema = build_schema();
         let store = IndexStore {
             root,
             config,
+            per_index,
             schema,
             state: Mutex::new(HashMap::new()),
         };
@@ -205,33 +222,93 @@ impl IndexStore {
         Ok(store)
     }
 
+    /// Repertoire des buckets d'un index (homePath).
+    pub fn index_dir(&self, name: &str) -> PathBuf {
+        self.per_index
+            .get(name)
+            .map(|c| c.home_path.clone())
+            .unwrap_or_else(|| self.root.join(name))
+    }
+
+    /// Repertoire des buckets froids d'un index (coldPath).
+    pub fn cold_dir(&self, name: &str) -> PathBuf {
+        self.per_index
+            .get(name)
+            .and_then(|c| c.cold_path.clone())
+            .unwrap_or_else(|| self.index_dir(name).join(BucketKind::Cold.dir_name()))
+    }
+
+    /// Regles de gestion des buckets pour un index donne.
+    pub fn config_for(&self, name: &str) -> BucketConfig {
+        let mut cfg = self.config.clone();
+        if let Some(c) = self.per_index.get(name) {
+            cfg.max_bucket_docs = c.max_bucket_docs;
+            cfg.max_bucket_bytes = c.max_bucket_bytes;
+            cfg.warm_retention_secs = c.max_age_secs;
+            cfg.cold_retention_secs = c.max_total_age_secs;
+        }
+        cfg
+    }
+
     /// Relit l'arborescence et reconstruit la liste des buckets.
     pub fn reload(&self) -> Result<()> {
         let mut state: HashMap<String, Vec<Bucket>> = HashMap::new();
-        let entries = match std::fs::read_dir(&self.root) {
-            Ok(e) => e,
-            Err(_) => return Ok(()),
-        };
-        for entry in entries {
-            let index_dir = entry?.path();
-            if !index_dir.is_dir() {
-                continue;
-            }
-            let name = index_dir
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let mut buckets = Vec::new();
-            // Un repertoire par etat : db (hot et warm), colddb, thaweddb.
-            for (sub, dir_kind) in [
-                ("db", BucketKind::Hot),
-                ("colddb", BucketKind::Cold),
-                ("thaweddb", BucketKind::Thawed),
-            ] {
-                let dir = index_dir.join(sub);
-                if !dir.is_dir() {
+
+        // Repertoires a parcourir : les index declares dans indexes.conf, puis
+        // les index non declares, dans la disposition classique <base>/<index>.
+        let mut scan: Vec<(String, PathBuf, BucketKind)> = Vec::new();
+        for (name, cfg) in &self.per_index {
+            scan.push((
+                name.clone(),
+                cfg.home_path.join(BucketKind::Hot.dir_name()),
+                BucketKind::Hot,
+            ));
+            let cold = cfg
+                .cold_path
+                .clone()
+                .unwrap_or_else(|| cfg.home_path.join(BucketKind::Cold.dir_name()));
+            scan.push((name.clone(), cold, BucketKind::Cold));
+            scan.push((
+                name.clone(),
+                cfg.home_path.join(BucketKind::Thawed.dir_name()),
+                BucketKind::Thawed,
+            ));
+        }
+        if let Ok(entries) = std::fs::read_dir(&self.root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
                     continue;
                 }
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if self.per_index.contains_key(&name) {
+                    continue;
+                }
+                scan.push((
+                    name.clone(),
+                    path.join(BucketKind::Hot.dir_name()),
+                    BucketKind::Hot,
+                ));
+                scan.push((
+                    name.clone(),
+                    path.join(BucketKind::Cold.dir_name()),
+                    BucketKind::Cold,
+                ));
+                scan.push((
+                    name.clone(),
+                    path.join(BucketKind::Thawed.dir_name()),
+                    BucketKind::Thawed,
+                ));
+            }
+        }
+
+        for (name, dir, dir_kind) in scan {
+            if !dir.is_dir() {
+                continue;
+            }
                 let mut children: Vec<_> =
                     std::fs::read_dir(&dir)?.filter_map(|e| e.ok()).collect();
                 children.sort_by_key(|e| e.file_name());
@@ -266,12 +343,8 @@ impl IndexStore {
                         (fname.clone(), start, end, kind)
                     };
                     let bucket = Bucket::open(&path, kind, id, start_ms, end_ms, &self.schema)?;
-                    buckets.push(bucket);
+                    state.entry(name.clone()).or_default().push(bucket);
                 }
-            }
-            if !buckets.is_empty() {
-                state.insert(name, buckets);
-            }
         }
         *self.state.lock().unwrap() = state;
         Ok(())
@@ -292,11 +365,29 @@ impl IndexStore {
         if buckets.iter().any(|b| b.kind == BucketKind::Hot) {
             return Ok(());
         }
-        let dir = self.root.join(name).join(BucketKind::Hot.dir_name());
+        let dir = self.index_dir(name).join(BucketKind::Hot.dir_name());
         std::fs::create_dir_all(&dir)?;
         let id = format!("hot_v1_{}", buckets.len() + 1);
         let path = dir.join(&id);
         // Tantivy exige que le repertoire du bucket existe deja.
+        std::fs::create_dir_all(&path)?;
+        let bucket = Bucket::open(&path, BucketKind::Hot, id, i64::MIN, i64::MAX, &self.schema)?;
+        buckets.push(bucket);
+        Ok(())
+    }
+
+    /// Cree un index declare : le repertoire existe meme si l'index n'a pas
+    /// encore recu d'evenement (comme un index vide cote Splunk).
+    pub fn ensure_index(&self, name: &str) -> Result<()> {
+        let dir = self.index_dir(name).join(BucketKind::Hot.dir_name());
+        std::fs::create_dir_all(&dir)?;
+        let mut state = self.state.lock().unwrap();
+        let buckets = state.entry(name.to_string()).or_default();
+        if buckets.iter().any(|b| b.kind == BucketKind::Hot) {
+            return Ok(());
+        }
+        let id = format!("hot_v1_{}", buckets.len() + 1);
+        let path = dir.join(&id);
         std::fs::create_dir_all(&path)?;
         let bucket = Bucket::open(&path, BucketKind::Hot, id, i64::MIN, i64::MAX, &self.schema)?;
         buckets.push(bucket);
@@ -323,7 +414,9 @@ impl IndexStore {
                 writer.add_document(doc)?;
             }
             bucket.docs += 1;
-            bucket.docs >= self.config.max_bucket_docs
+            bucket.bytes += event.raw.len() as u64 + 64;
+            let cfg = self.config_for(name);
+            bucket.docs >= cfg.max_bucket_docs || bucket.bytes >= cfg.max_bucket_bytes
         };
         if should_roll {
             self.roll(name)?;
@@ -388,8 +481,9 @@ impl IndexStore {
     /// au-dela de la retention (freeze).
     pub fn age_buckets(&self, name: &str) -> Result<()> {
         let now_ms = crate::time::now_millis();
-        let warm_cutoff_ms = self.config.warm_retention_secs * 1000;
-        let cold_cutoff_ms = self.config.cold_retention_secs * 1000;
+        let cfg = self.config_for(name);
+        let warm_cutoff_ms = cfg.warm_retention_secs * 1000;
+        let cold_cutoff_ms = cfg.cold_retention_secs * 1000;
 
         // 1. Decision, sous verrou : quels buckets deplacer ou supprimer.
         let mut to_cold: Vec<PathBuf> = Vec::new();
@@ -418,7 +512,7 @@ impl IndexStore {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            let target = self.root.join(name).join("colddb").join(&id);
+            let target = self.cold_dir(name).join(&id);
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
