@@ -148,18 +148,33 @@ fn apply_command<B: Backend>(
             .into_iter()
             .filter(|e| truthy(&eval_expr(e, &expr)))
             .collect()),
-        Command::Fields { keep } => Ok(events
-            .into_iter()
-            .map(|e| {
-                let mut fields = BTreeMap::new();
-                for name in &keep {
-                    if let Some(v) = e.field(name) {
-                        fields.insert(name.clone(), v);
+        Command::Fields { keep, remove } => {
+            if !remove.is_empty() {
+                // « fields - champ » : le champ est retire du resultat.
+                return Ok(events
+                    .into_iter()
+                    .map(|e| {
+                        let mut fields = e.fields.clone();
+                        for name in &remove {
+                            fields.remove(name);
+                        }
+                        e.with_fields(fields)
+                    })
+                    .collect());
+            }
+            Ok(events
+                .into_iter()
+                .map(|e| {
+                    let mut fields = BTreeMap::new();
+                    for name in &keep {
+                        if let Some(v) = e.field(name) {
+                            fields.insert(name.clone(), v);
+                        }
                     }
-                }
-                e.with_fields(fields)
-            })
-            .collect()),
+                    e.with_fields(fields)
+                })
+                .collect())
+        }
         Command::Rename { mapping } => Ok(events
             .into_iter()
             .map(|e| {
@@ -2274,6 +2289,24 @@ mod tests {
         }];
         let (req, _) = build_request(&termes, 10);
         assert!(req.latest.is_some());
+    }
+
+    #[test]
+    fn fields_moins_retire_le_champ() {
+        let events = vec![ev("a", "h1", &[("status", "200"), ("uri", "/x")])];
+        let out = apply_command(
+            &EmptyBackend,
+            None,
+            events,
+            Command::Fields {
+                keep: Vec::new(),
+                remove: vec!["status".to_string()],
+            },
+            100,
+        )
+        .unwrap();
+        assert!(out[0].field("status").is_none());
+        assert_eq!(out[0].field_text("uri").as_deref(), Some("/x"));
     }
 
     #[test]

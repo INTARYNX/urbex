@@ -126,9 +126,7 @@ impl Parser {
             }
             "fields" => {
                 self.idx += 1;
-                Ok(Command::Fields {
-                    keep: self.parse_field_list()?,
-                })
+                self.parse_fields()
             }
             "rename" => {
                 self.idx += 1;
@@ -446,17 +444,7 @@ impl Parser {
         }
         let mut by = Vec::new();
         if self.eat_ident("by") {
-            loop {
-                match self.field_name() {
-                    Some(f) => by.push(f),
-                    None => break,
-                }
-                if matches!(self.peek(), Tok::Comma) {
-                    self.idx += 1;
-                    continue;
-                }
-                break;
-            }
+            by = self.parse_champs();
         }
         self.parse_streamstats_options(&mut window)?;
         Ok(Command::StreamStats { aggs, by, window })
@@ -526,17 +514,7 @@ impl Parser {
 
         let mut by = Vec::new();
         if self.eat_ident("by") {
-            loop {
-                match self.field_name() {
-                    Some(f) => by.push(f),
-                    None => break,
-                }
-                if matches!(self.peek(), Tok::Comma) {
-                    self.idx += 1;
-                    continue;
-                }
-                break;
-            }
+            by = self.parse_champs();
         }
         self.parse_timechart_options(&mut span, &mut limit)?;
 
@@ -761,17 +739,7 @@ impl Parser {
             })?);
         }
         if self.eat_ident("by") {
-            loop {
-                match self.field_name() {
-                    Some(f) => by.push(f),
-                    None => break,
-                }
-                if matches!(self.peek(), Tok::Comma) {
-                    self.idx += 1;
-                    continue;
-                }
-                break;
-            }
+            by = self.parse_champs();
         }
         if aggs.is_empty() {
             aggs.push(("count".to_string(), AggOp::Count, None));
@@ -857,17 +825,7 @@ impl Parser {
         // BY ...
         let mut by = Vec::new();
         if self.eat_ident("by") {
-            loop {
-                match self.field_name() {
-                    Some(f) => by.push(f),
-                    None => break,
-                }
-                if matches!(self.peek(), Tok::Comma) {
-                    self.idx += 1;
-                } else {
-                    break;
-                }
-            }
+            by = self.parse_champs();
         }
 
         // span=1h
@@ -926,23 +884,74 @@ impl Parser {
         }
     }
 
-    fn parse_field_list(&mut self) -> Result<Vec<String>, ParseError> {
-        let mut fields = Vec::new();
-        loop {
-            match self.field_name() {
-                Some(f) => fields.push(f),
-                None => break,
-            }
-            if matches!(self.peek(), Tok::Comma) {
-                self.idx += 1;
-            } else {
-                break;
-            }
+    /// Analyse `fields <champs>` et `fields - <champs>`.
+    ///
+    /// Le signe « - » retire les champs au lieu de les garder.
+    fn parse_fields(&mut self) -> Result<Command, ParseError> {
+        let mut retrait = false;
+        if matches!(self.peek(), Tok::Op(ref o) if o == "-") {
+            self.idx += 1;
+            retrait = true;
         }
+        let champs = self.parse_field_list()?;
+        if retrait {
+            Ok(Command::Fields {
+                keep: Vec::new(),
+                remove: champs,
+            })
+        } else {
+            Ok(Command::Fields {
+                keep: champs,
+                remove: Vec::new(),
+            })
+        }
+    }
+
+    fn parse_field_list(&mut self) -> Result<Vec<String>, ParseError> {
+        let fields = self.parse_champs();
         if fields.is_empty() {
             return self.err("liste de champs vide");
         }
         Ok(fields)
+    }
+
+    /// Lit une liste de champs.
+    ///
+    /// Les champs peuvent se suivre sans virgule, comme chez Splunk :
+    /// `by host source`. La liste s'arrete sur un mot cle qui introduit la
+    /// suite de la commande (« where », « span », « limit », « as »).
+    fn parse_champs(&mut self) -> Vec<String> {
+        let mut champs = Vec::new();
+        loop {
+            match self.field_name() {
+                Some(f) => champs.push(f),
+                None => break,
+            }
+            if matches!(self.peek(), Tok::Comma) {
+                self.idx += 1;
+                continue;
+            }
+            if self.est_mot_de_clause() {
+                break;
+            }
+            if matches!(self.peek(), Tok::Ident(_)) {
+                continue;
+            }
+            break;
+        }
+        champs
+    }
+
+    /// Vrai si le jeton courant est un mot cle qui introduit la suite de la
+    /// commande.
+    fn est_mot_de_clause(&self) -> bool {
+        match self.peek() {
+            Tok::Ident(s) => matches!(
+                s.to_ascii_lowercase().as_str(),
+                "where" | "span" | "limit" | "as" | "from"
+            ),
+            _ => false,
+        }
     }
 
     fn parse_rename(&mut self) -> Result<Vec<(String, String)>, ParseError> {
@@ -1098,17 +1107,7 @@ impl Parser {
         }
         let mut by = Vec::new();
         if self.eat_ident("by") {
-            loop {
-                match self.field_name() {
-                    Some(f) => by.push(f),
-                    None => break,
-                }
-                if matches!(self.peek(), Tok::Comma) {
-                    self.idx += 1;
-                } else {
-                    break;
-                }
-            }
+            by = self.parse_champs();
         }
         if where_terms.is_none() && self.eat_ident("where") {
             where_terms = Some(self.parse_search_terms()?);
@@ -1124,11 +1123,22 @@ impl Parser {
         let mut fields = Vec::new();
         let mut limit = None;
         loop {
+            // « sort -champ » : le signe demande un tri decroissant.
+            let mut dir = SortDir::Asc;
+            let signe = matches!(self.peek(), Tok::Op(ref o) if o == "-");
+            if signe {
+                self.idx += 1;
+                dir = SortDir::Desc;
+            }
             let mut name = match self.field_name() {
                 Some(f) => f,
-                None => break,
+                None => {
+                    if signe {
+                        return self.err("champ de tri attendu");
+                    }
+                    break;
+                }
             };
-            let mut dir = SortDir::Asc;
             if self.eat_ident("desc") {
                 dir = SortDir::Desc;
             } else {
@@ -1621,6 +1631,75 @@ mod tests {
         let p = parse("search index=main | streamstats count").unwrap();
         match &p.commands[1] {
             Command::StreamStats { window, .. } => assert!(window.is_none()),
+            other => panic!("commande inattendue : {other:?}"),
+        }
+    }
+
+    #[test]
+    fn plusieurs_champs_se_suivent_sans_virgule() {
+        // « by host source » : les deux champs sont regroupes.
+        let p = parse("search x | stats count by host source").unwrap();
+        match &p.commands[1] {
+            Command::Stats { by, .. } => {
+                assert_eq!(by, &["host".to_string(), "source".to_string()]);
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // « fields a b » garde les deux champs.
+        let p = parse("search x | fields a b").unwrap();
+        match &p.commands[1] {
+            Command::Fields { keep, .. } => {
+                assert_eq!(keep, &["a".to_string(), "b".to_string()]);
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // Une clause WHERE arrete la liste des champs.
+        let p = parse("search x | stats count by host where status=200").unwrap();
+        match &p.commands[1] {
+            Command::Stats {
+                by, where_terms, ..
+            } => {
+                assert_eq!(by, &["host".to_string()]);
+                assert!(where_terms.is_some());
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_les_idiomes_de_tri_et_de_champs() {
+        // « fields - champ » retire le champ.
+        let p = parse("search x | fields - status uri").unwrap();
+        match &p.commands[1] {
+            Command::Fields { keep, remove } => {
+                assert!(keep.is_empty());
+                assert_eq!(remove, &["status".to_string(), "uri".to_string()]);
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // Sans signe, les champs sont gardes.
+        let p = parse("search x | fields status").unwrap();
+        match &p.commands[1] {
+            Command::Fields { keep, remove } => {
+                assert_eq!(keep, &["status".to_string()]);
+                assert!(remove.is_empty());
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // « sort -champ » trie en decroissant.
+        let p = parse("search x | sort -count").unwrap();
+        match &p.commands[1] {
+            Command::Sort { fields, .. } => {
+                assert_eq!(fields.len(), 1);
+                assert_eq!(fields[0].0, "count");
+                assert_eq!(fields[0].1, SortDir::Desc);
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // Le sens explicite reste compris.
+        let p = parse("search x | sort count desc").unwrap();
+        match &p.commands[1] {
+            Command::Sort { fields, .. } => assert_eq!(fields[0].1, SortDir::Desc),
             other => panic!("commande inattendue : {other:?}"),
         }
     }

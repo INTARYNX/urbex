@@ -12,7 +12,7 @@ l'original.
 
 ## Etat du projet
 
-Le socle fonctionnel est en place et teste (165 tests) :
+Le socle fonctionnel est en place et teste (202 tests) :
 
 | Domaine | Etat |
 |---|---|
@@ -23,7 +23,7 @@ Le socle fonctionnel est en place et teste (165 tests) :
 | RBAC (utilisateurs, roles, capacites), journal d'audit | fait |
 | Cluster d'indexeurs (replication, recherche distribuee) | fait |
 | Data models, tags, tstats, KV Store, lookups | fait |
-| Recherches sauvegardees, cron, alertes | fait |
+| Recherches sauvegardees, cron, alertes, actions (log, webhook, script) | fait |
 | Forwarder leger avec spool sur disque | fait |
 | Serveur MCP | fait |
 | Interface web | hors perimetre |

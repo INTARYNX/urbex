@@ -142,12 +142,18 @@ La comparaison est numérique quand les deux operands peuvent être convertis :
 `"403"` est une chaîne mais `as_f64()` la convertit, donc `status >= 400`
 fonctionne.
 
-### `fields` — ne garder que certains champs
+### `fields` — ne garder (ou retirer) que certains champs
 
 `fields champ1, champ2` ne conserve que les champs **extraits** listés ; les
 métadonnées (`_time`, `_raw`, `host`, `source`, `sourcetype`, `index`) restent
 toujours disponibles.
 Exemple : `urbex query 'search index=main | eval taille = bytes * 2 | fields taille, uri'`.
+
+`fields - champ1, champ2` fait l'inverse : les champs listés sont **retirés**
+du résultat. Les métadonnées ne peuvent pas être retirées : elles font
+partie de l'événement.
+
+Les champs peuvent se suivre sans virgule : `fields uri status`.
 
 ### `rename` — renommer un champ
 
@@ -380,6 +386,12 @@ urbex query 'search index=main | transaction utilisateur=alice'
 en plusieurs transactions.
 
 ### `sort` — trier
+
+`sort [asc|desc] [-] <champ> [,...] [limit N]`. Le signe `-` devant un
+champ demande un tri **décroissant**, comme chez Splunk : `sort -count`
+equivaut à `sort count desc`.
+
+Les champs peuvent se suivre sans virgule : `sort host source`.
 
 `sort champ [asc|desc] [limit N]`. Plusieurs critères sont séparés par des
 virgules. La variante `sort by champ` est acceptée. Le tri est numérique

@@ -96,7 +96,10 @@ pub enum Command {
     },
     Where(Expr),
     Fields {
+        /// Champs a garder (`fields <champs>`).
         keep: Vec<String>,
+        /// Champs a retirer (`fields - <champs>`).
+        remove: Vec<String>,
     },
     Rename {
         mapping: Vec<(String, String)>,
