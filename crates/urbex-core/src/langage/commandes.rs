@@ -1,7 +1,9 @@
 //! Commandes du pipeline, sauf `chart` et ses voisines (voir `graphes`).
 
-use super::agregats::{self, Accu, Agregat, Arg, F};
+use super::agregats::{self, Accu, Agregat, Arg, Plan, Reduit, F};
 use super::expr::{self, E, T};
+use super::flux::{Connu, Lecture, Prepare};
+use super::graphes::Intervalle;
 use super::temps::{self, Pas};
 use super::valeur::{captures_joker, comparer, comparer_axe, fixe, joker, Ligne, Nb, Val};
 use super::{
@@ -44,11 +46,12 @@ pub fn bien_placee(nom: &str, premiere: bool) -> Result<()> {
     }
 }
 
-fn sur_erreur(nom: &str) -> impl Fn(anyhow::Error) -> anyhow::Error + '_ {
+pub(super) fn sur_erreur(nom: &str) -> impl Fn(anyhow::Error) -> anyhow::Error + '_ {
+    let nom = if nom == "eval" { "EvalCommand" } else { nom };
     move |e| {
         let s = e.to_string();
         // Une sous-recherche ou `Percentile must be...` portent deja leur texte.
-        if s.starts_with("Error in '")
+        if s.starts_with("Error in ")
             || s.starts_with("Unknown search command")
             || s.starts_with("Percentile")
         {
@@ -671,7 +674,8 @@ fn dedup(args: &str, tab: &mut Tab) -> Result<()> {
     Ok(())
 }
 
-fn top(nom: &str, args: &str, tab: Tab) -> Result<Tab> {
+/// `top` et `rare`.
+pub(super) fn frequences<'a>(nom: &str, args: &str) -> Result<Prepare<'a>> {
     let o = Options::lire(
         args,
         &[
@@ -694,23 +698,37 @@ fn top(nom: &str, args: &str, tab: Tab) -> Result<Tab> {
         bail!("Missing or invalid field list.");
     }
     let champs = noms(&champs);
-    let mut groupes: BTreeMap<Vec<String>, BTreeMap<Vec<String>, u64>> = BTreeMap::new();
-    for l in &tab.lignes {
-        for g in agregats::cles(l, &by) {
-            for v in agregats::cles(l, &champs) {
-                *groupes.entry(g.clone()).or_default().entry(v).or_default() += 1;
-            }
-        }
+    let plan = Plan::par_champs(
+        vec![Agregat::lire("count")?],
+        [by.clone(), champs.clone()].concat(),
+    );
+    let croissant = nom == "rare";
+    let finir = move |r| Ok(classer(r, &o, max, by, champs, croissant));
+    Ok(Prepare::pret(plan, finir))
+}
+
+/// Classe les valeurs comptees par `top` ou `rare`.
+fn classer(
+    r: Reduit,
+    o: &Options,
+    max: usize,
+    by: Vec<String>,
+    champs: Vec<String>,
+    croissant: bool,
+) -> Tab {
+    let mut groupes: BTreeMap<Vec<String>, Vec<(Vec<String>, u64)>> = BTreeMap::new();
+    for (mut g, n) in r.tries() {
+        let v = g.split_off(by.len());
+        groupes.entry(g).or_default().push((v, n[0].compte()));
     }
     let (cc, cp) = (o.ou("countfield", "count"), o.ou("percentfield", "percent"));
     let mut lignes = Vec::new();
-    for (g, vals) in groupes {
-        let total: u64 = vals.values().sum();
-        let mut l: Vec<(Vec<String>, u64)> = vals.into_iter().collect();
-        if nom == "top" {
-            l.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
-        } else {
+    for (g, mut l) in groupes {
+        let total: u64 = l.iter().map(|x| x.1).sum();
+        if croissant {
             l.sort_by_key(|a| a.1);
+        } else {
+            l.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
         }
         let reste = if max > 0 && l.len() > max {
             l.split_off(max)
@@ -749,7 +767,7 @@ fn top(nom: &str, args: &str, tab: Tab) -> Result<Tab> {
     if o.bool("showperc", true) {
         cols.push(cp);
     }
-    Ok(Tab::de(cols, lignes))
+    Tab::de(cols, lignes)
 }
 
 fn addtotals(args: &str, mut tab: Tab, colonne_seule: bool) -> Result<Tab> {
@@ -800,7 +818,7 @@ fn addtotals(args: &str, mut tab: Tab, colonne_seule: bool) -> Result<Tab> {
 }
 
 /// Un agregat sur une expression doit recevoir un nom.
-fn nommes(aggs: &[Agregat]) -> Result<()> {
+pub(super) fn nommes(aggs: &[Agregat]) -> Result<()> {
     match aggs.iter().find(|a| a.par_defaut && matches!(a.arg, Arg::Eval(_))) {
         Some(a) => bail!(
             "You must specify a rename for the aggregation specifier on the dynamically evaluated field '{}'.",
@@ -1705,6 +1723,56 @@ fn sur_champ(tab: &mut Tab, champ: &str, f: impl Fn(&Val) -> Val) {
     }
 }
 
+/// Analyse les arguments de `stats`.
+pub(super) fn arguments_de_stats(args: &str) -> Result<(Vec<Agregat>, Vec<String>)> {
+    let o = Options::lire(args, &["allnum", "delim", "partitions", "dedup_splitvals"]);
+    let (a, by) = agregats::aggs_by(&o.reste.join(" "));
+    let aggs = Agregat::liste(&a)?;
+    nommes(&aggs)?;
+    if by.is_empty() && o.reste.last().is_some_and(|s| s.eq_ignore_ascii_case("by")) {
+        bail!("You must specify at least one field after 'by'.");
+    }
+    if let Some(c) = by.iter().enumerate().find(|(i, c)| by[..*i].contains(c)) {
+        bail!("Repeated group-by field '{}'.", c.1);
+    }
+    Ok((aggs, by))
+}
+
+/// Nombre d'evenements par tranche de temps, dans l'ecriture de Splunk.
+fn sparkline(a: &Accu, etendue: Option<(f64, f64)>, periode: super::Periode) -> Val {
+    let Some((min, max)) = etendue else {
+        return Val::Nul;
+    };
+    let (debut, fin) = (
+        periode.earliest.unwrap_or(min),
+        periode.latest.unwrap_or(max + 0.001),
+    );
+    let pas = Pas::automatique(fin - debut, 100, 0.0);
+    let mut x = pas.plancher(debut);
+    let mut out = vec!["##__SPARKLINE__##".to_string()];
+    while x < fin && out.len() < 1000 {
+        let y = pas.suivant(x);
+        let n = a.instants().iter().filter(|t| **t >= x && **t < y).count();
+        out.push(n.to_string());
+        x = y;
+    }
+    Val::Mv(out)
+}
+
+/// Les tsidx datent les evenements a la seconde ; `i` decoupe le temps.
+fn dater(lignes: &mut Vec<Ligne>, i: Option<&Intervalle>) {
+    for l in lignes {
+        if let Some(v) = l.get_mut("_time") {
+            if let Some(t) = v.f64() {
+                *v = Val::nb(t.floor());
+                if let Some(i) = i {
+                    *v = i.placer(v);
+                }
+            }
+        }
+    }
+}
+
 impl Moteur<'_> {
     pub(super) fn commande(
         &mut self,
@@ -1720,16 +1788,7 @@ impl Moteur<'_> {
             bail!("Unknown search command '{nom}'.");
         }
         bien_placee(nom, premiere)?;
-        if premiere && nom == "search" {
-            return self.chercher(args);
-        }
-        let nom_erreur = if matches!(nom, "eval") {
-            "EvalCommand"
-        } else {
-            nom
-        };
-        self.appliquer(nom, args, tab)
-            .map_err(sur_erreur(nom_erreur))
+        self.appliquer(nom, args, tab).map_err(sur_erreur(nom))
     }
 
     fn appliquer(&mut self, nom: &str, args: &str, mut tab: Tab) -> Result<Tab> {
@@ -1908,18 +1967,8 @@ impl Moteur<'_> {
             }
             "dedup" => dedup(args, &mut tab)?,
 
-            "stats" => {
-                let o = Options::lire(args, &["allnum", "delim", "partitions", "dedup_splitvals"]);
-                let (a, by) = agregats::aggs_by(&o.reste.join(" "));
-                let aggs = Agregat::liste(&a)?;
-                nommes(&aggs)?;
-                if by.is_empty() && o.reste.last().is_some_and(|s| s.eq_ignore_ascii_case("by")) {
-                    bail!("You must specify at least one field after 'by'.");
-                }
-                if let Some(c) = by.iter().enumerate().find(|(i, c)| by[..*i].contains(c)) {
-                    bail!("Repeated group-by field '{}'.", c.1);
-                }
-                return self.stats(aggs, by, tab);
+            "stats" | "chart" | "timechart" | "top" | "rare" => {
+                return self.reduire(nom, args, &tab)
             }
             "eventstats" => {
                 let o = Options::lire(args, &["allnum"]);
@@ -1938,9 +1987,6 @@ impl Moteur<'_> {
                 }
             }
             "streamstats" => return streamstats(args, tab),
-            "top" | "rare" => return top(nom, args, tab),
-            "chart" => return graphes::chart(args, tab),
-            "timechart" => return self.timechart(args, tab),
             "timewrap" => return graphes::timewrap(args, tab),
             "bin" | "bucket" | "discretize" => return graphes::bin(args, tab),
             "makecontinuous" => return graphes::makecontinuous(args, tab),
@@ -2652,74 +2698,64 @@ impl Moteur<'_> {
         tab.lignes.extend(s.lignes);
     }
 
-    fn stats(&self, aggs: Vec<Agregat>, by: Vec<String>, tab: Tab) -> Result<Tab> {
+    /// `stats` et les commandes qui s'y ramenent.
+    pub(super) fn preparer_stats<'a>(
+        &self,
+        aggs: Vec<Agregat>,
+        by: Vec<String>,
+        connu: &Connu,
+    ) -> Result<Prepare<'a>> {
         if aggs.is_empty() {
             bail!("You must specify at least one aggregation.");
         }
-        let mut colonnes = tab.colonnes();
-        colonnes.retain(|c| !by.contains(c));
-        let aggs = Agregat::developper(aggs, &colonnes);
-        let mut lignes = Vec::new();
-        for (k, accus) in agregats::stats(&tab.lignes, &aggs, &by) {
-            let mut l: Ligne = by
-                .iter()
-                .cloned()
-                .zip(k.into_iter().map(Val::Txt))
-                .collect();
-            for (g, a) in aggs.iter().zip(&accus) {
-                let v = if g.f == F::Sparkline {
-                    self.sparkline(a, &tab)
-                } else {
-                    a.resultat()
-                };
-                poser(&mut l, g.nom.clone(), v);
+        let a_joker = |a: &Agregat| matches!(&a.arg, Arg::Champ(c) if c.contains('*'));
+        let aggs = match &connu.colonnes {
+            None if aggs.iter().any(a_joker) => return Ok(Prepare::Colonnes),
+            None => aggs,
+            Some(cols) => {
+                let cols = cols.iter().filter(|c| !by.contains(c)).cloned();
+                Agregat::developper(aggs, &cols.collect::<Vec<_>>())
             }
-            lignes.push(l);
-        }
-        // Sans evenement, seuls les comptages rendent une ligne.
-        if tab.lignes.is_empty() && !aggs.iter().any(|g| g.f.compte()) {
-            lignes.clear();
-        }
-        let mut cols = by;
-        for g in &aggs {
-            if !cols.contains(&g.nom) {
-                cols.push(g.nom.clone());
-            }
-        }
-        Ok(Tab::de(cols, lignes))
-    }
-
-    fn sparkline(&self, a: &Accu, tab: &Tab) -> Val {
-        let t: Vec<f64> = tab
-            .lignes
-            .iter()
-            .filter_map(|l| l.get("_time")?.f64())
-            .collect();
-        let (Some(min), Some(max)) = (
-            t.iter().copied().reduce(f64::min),
-            t.iter().copied().reduce(f64::max),
-        ) else {
-            return Val::Nul;
         };
-        let (debut, fin) = (
-            self.periode.earliest.unwrap_or(min),
-            self.periode.latest.unwrap_or(max + 0.001),
-        );
-        let pas = Pas::automatique(fin - debut, 100, 0.0);
-        let mut x = pas.plancher(debut);
-        let mut out = vec!["##__SPARKLINE__##".to_string()];
-        while x < fin && out.len() < 1000 {
-            let y = pas.suivant(x);
-            out.push(
-                a.instants()
+        let periode = self.periode;
+        let plan = Plan::par_champs(aggs.clone(), by.clone());
+        Ok(Prepare::pret(plan, move |r: Reduit| {
+            let (etendue, vide) = (r.etendue, r.lignes == 0);
+            let mut groupes = r.tries();
+            if by.is_empty() {
+                groupes
+                    .entry(Vec::new())
+                    .or_insert_with(|| aggs.iter().map(Agregat::accu).collect());
+            }
+            let mut lignes = Vec::new();
+            for (k, accus) in groupes {
+                let mut l: Ligne = by
                     .iter()
-                    .filter(|t| **t >= x && **t < y)
-                    .count()
-                    .to_string(),
-            );
-            x = y;
-        }
-        Val::Mv(out)
+                    .cloned()
+                    .zip(k.into_iter().map(Val::Txt))
+                    .collect();
+                for (g, a) in aggs.iter().zip(&accus) {
+                    let v = if g.f == F::Sparkline {
+                        sparkline(a, etendue, periode)
+                    } else {
+                        a.resultat()
+                    };
+                    poser(&mut l, g.nom.clone(), v);
+                }
+                lignes.push(l);
+            }
+            // Sans evenement, seuls les comptages rendent une ligne.
+            if vide && !aggs.iter().any(|g| g.f.compte()) {
+                lignes.clear();
+            }
+            let mut cols = by;
+            for g in &aggs {
+                if !cols.contains(&g.nom) {
+                    cols.push(g.nom.clone());
+                }
+            }
+            Ok(Tab::de(cols, lignes))
+        }))
     }
 
     fn pour_chaque(&mut self, args: &str, mut tab: Tab) -> Result<Tab> {
@@ -2847,40 +2883,47 @@ impl Moteur<'_> {
         };
         m.periode.earliest = r.earliest.or(self.periode.earliest);
         m.periode.latest = r.latest.or(self.periode.latest);
-        let lignes = match source.transpose()? {
-            None => m.lire(&r)?,
-            Some(source) => {
-                let resumes = o.bool("summariesonly", false);
-                let mut l = m.evenements_du_modele(&source, resumes)?;
-                l.retain(|l| r.accepte(l));
-                l
-            }
-        };
-        let mut tab = Tab {
-            lignes,
-            ..Default::default()
-        };
-        // Les tsidx datent les evenements a la seconde.
-        for l in &mut tab.lignes {
-            if let Some(t) = l.get("_time").and_then(Val::f64) {
-                l.insert("_time".into(), Val::nb(t.floor()));
-            }
-        }
         if o.bool("prestats", false) {
-            return Ok(tab);
+            let mut lignes = match source.transpose()? {
+                None => m.lire(&r)?,
+                Some(s) => m.lignes_du_modele(&s, &r, &o)?,
+            };
+            dater(&mut lignes, None);
+            return Ok(Tab::de(Vec::new(), lignes));
         }
-        if champs.iter().any(|c| c == "_time") {
-            tab = graphes::bin(
-                &format!(
-                    "_time {}",
-                    o.texte("span")
-                        .map(|s| format!("span={s}"))
-                        .unwrap_or_default()
-                ),
-                tab,
-            )?;
+        let source = source.transpose()?;
+        let du_modele = source.map(|s| m.lignes_du_modele(&s, &r, &o)).transpose()?;
+        let par_temps = champs.iter().any(|c| c == "_time");
+        let preparer = |connu: &Connu| -> Result<(Prepare, Option<Intervalle>)> {
+            let i = match graphes::intervalle("_time", &o, false, connu) {
+                _ if !par_temps => None,
+                Ok(Some(i)) => i,
+                Ok(None) => return Ok((Prepare::Etendue("_time".into()), None)),
+                Err(e) => return Err(e),
+            };
+            let p = m.preparer_stats(aggs.clone(), champs.clone(), connu)?;
+            Ok((p, i))
+        };
+        match du_modele {
+            None => m.reduire_la_lecture(&r, Lecture::default(), preparer, dater),
+            Some(lignes) => super::flux::reduire_avec(preparer, |plan, i| {
+                let mut lignes = lignes.clone();
+                dater(&mut lignes, i);
+                Ok(plan.reduire(&lignes))
+            }),
         }
-        self.stats(aggs, champs, tab)
+    }
+
+    /// Lignes de `tstats from datamodel=`, filtrees par son `where`.
+    fn lignes_du_modele(
+        &mut self,
+        source: &str,
+        r: &recherche::Recherche,
+        o: &Options,
+    ) -> Result<Vec<Ligne>> {
+        let mut l = self.evenements_du_modele(source, o.bool("summariesonly", false))?;
+        l.retain(|l| r.accepte(l));
+        Ok(l)
     }
 
     fn metadonnees(&self, nom: &str, args: &str) -> Result<Tab> {
@@ -2912,21 +2955,30 @@ impl Moteur<'_> {
                 niveau: self.niveau,
                 ..*self
             };
-            let tab = Tab {
+            let detail = !o.bool("summarize", true);
+            let by = detail.then(|| "index".to_string());
+            let lecture = Lecture {
                 // Splunk compte l'index entier, sans le filtre du role.
-                lignes: m.lire_sans_filtre(&r)?,
+                sans_filtre: true,
                 ..Default::default()
             };
-            let by = if o.bool("summarize", true) {
-                Vec::new()
-            } else {
-                vec!["index".to_string(), "server".into()]
-            };
-            let mut tab = tab;
-            tab.lignes
-                .iter_mut()
-                .for_each(|l| drop(l.insert("server".into(), Val::txt("urbex"))));
-            return self.stats(aggs("count")?, by, tab);
+            let a = aggs("count")?;
+            let mut tab = m.reduire_la_lecture(
+                &r,
+                lecture,
+                |connu| {
+                    let by = by.iter().cloned().collect();
+                    Ok((m.preparer_stats(a.clone(), by, connu)?, None))
+                },
+                dater,
+            )?;
+            if detail {
+                tab.cols.insert(1, "server".into());
+                for l in &mut tab.lignes {
+                    l.insert("server".into(), Val::txt("urbex"));
+                }
+            }
+            return Ok(tab);
         }
         let champ = match o.ou("type", "").as_str() {
             "hosts" => "host",
@@ -2936,17 +2988,16 @@ impl Moteur<'_> {
                 "Invalid value '{t}' for option 'type'. It must be hosts, sources or sourcetypes."
             ),
         };
-        let mut tab = Tab {
-            lignes: self.lire(&r)?,
-            ..Default::default()
-        };
-        for l in &mut tab.lignes {
-            if let Some(t) = l.get("_time").and_then(Val::f64) {
-                l.insert("_time".into(), Val::nb(t.floor()));
-            }
-        }
         let a = aggs("min(_time) as firstTime max(_time) as lastTime max(_time) as recentTime count as totalCount")?;
-        let mut t = self.stats(a, vec![champ.to_string()], tab)?;
+        let mut t = self.reduire_la_lecture(
+            &r,
+            Lecture::default(),
+            |connu| {
+                let by = vec![champ.to_string()];
+                Ok((self.preparer_stats(a.clone(), by, connu)?, None))
+            },
+            dater,
+        )?;
         t.cols = Vec::new();
         t.lignes
             .iter_mut()

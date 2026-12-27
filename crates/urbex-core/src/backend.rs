@@ -22,15 +22,36 @@ pub struct SearchRequest {
     /// Bornes en millisecondes, incluses.
     pub earliest: Option<i64>,
     pub latest: Option<i64>,
-    /// (champ, valeur, negation) sur les metadonnees indexees.
-    pub field_filters: Vec<(String, String, bool)>,
-    /// Termes plein texte : (groupe, terme). Les termes d'un meme groupe sont
-    /// cumules (ET), les groupes sont cumules entre eux (OU).
-    pub terms: Vec<(usize, String)>,
+    /// Mots que l'index peut verifier ; l'appelant refiltre toujours.
+    pub mots: Mots,
     /// (champ, valeurs) : la metadonnee vaut l'une des valeurs, jokers admis,
     /// sans tenir compte de la casse. Les entrees sont cumulees (ET).
     pub metadata_any: Vec<(String, Vec<String>)>,
+    /// Seuls la date, l'index et les metadonnees importent : ni texte brut ni
+    /// champs dans la reponse.
+    pub leger: bool,
+    /// Taille de page visee.
     pub limit: usize,
+}
+
+/// Condition sur les mots d'un evenement. Elle peut en laisser passer trop,
+/// jamais trop peu.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum Mots {
+    #[default]
+    Tout,
+    Et(Vec<Mots>),
+    Ou(Vec<Mots>),
+    /// Mots tous presents dans le texte brut.
+    Texte(Vec<String>),
+    /// Mots de la valeur d'un champ : dans le texte brut, ou dans les valeurs
+    /// que le texte n'ecrit pas ainsi.
+    Valeur(Vec<String>),
+    /// Forme courte d'un nombre que le texte ecrit autrement (`200.0`).
+    Nombre(String),
+    /// Metadonnee (host, source, sourcetype) qui suit ce motif, sans tenir
+    /// compte de la casse.
+    Meta(String, String),
 }
 
 /// Job dont `loadjob` relit les resultats.
@@ -48,7 +69,11 @@ pub enum RefJob<'a> {
 }
 
 /// Magasin d'evenements, local (Tantivy) ou distribue.
-pub trait Backend {
+pub trait Backend: Sync {
+    /// Une page d'evenements, du plus recent au plus ancien : les `limit`
+    /// derniers, et tous ceux qui partagent la milliseconde du plus ancien
+    /// d'entre eux. La page suivante se demande donc avec `latest` juste
+    /// avant cette date ; une page plus courte que `limit` est la derniere.
     fn search(&self, req: &SearchRequest) -> Result<Vec<Event>>;
 
     /// Ressources annexes : tables de correspondance, data models, tags.

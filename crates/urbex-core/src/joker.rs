@@ -8,34 +8,6 @@
 //! donc sur un mot, pas sur une phrase. C'est la meme limite que celle de
 //! la recherche plein texte.
 
-/// Vrai si la valeur contient un joker.
-pub fn contient_joker(valeur: &str) -> bool {
-    valeur.contains('*') || valeur.contains('?')
-}
-
-/// Convertit un motif a jokers en expression reguliere.
-///
-/// Le motif produit n'est **pas ancre** : il sert a reduire les candidats
-/// dans l'index, qui cherche une correspondance partielle. L'exactitude est
-/// assuree ensuite par `suit_joker`, qui compare la valeur entiere.
-///
-/// Le moteur d'index de tantivy refuse les ancres `^` et `$` : un motif
-/// ancre y serait silencieusement ignore.
-///
-/// Seuls `*` et `?` gardent leur sens ; le reste est echappe. `err*`
-/// devient `err.*`.
-pub fn joker_vers_regex(motif: &str) -> String {
-    let mut out = String::new();
-    for c in motif.chars() {
-        match c {
-            '*' => out.push_str(".*"),
-            '?' => out.push('.'),
-            _ => out.push_str(&regex::escape(&c.to_string())),
-        }
-    }
-    out
-}
-
 /// Vrai si la valeur correspond au motif a jokers.
 ///
 /// La comparaison est sensible a la casse, comme celle des champs
@@ -81,20 +53,6 @@ fn compare(motif: &[char], valeur: &[char]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn detecte_un_joker() {
-        assert!(contient_joker("err*"));
-        assert!(contient_joker("w?b"));
-        assert!(!contient_joker("erreur"));
-    }
-
-    #[test]
-    fn convertit_un_motif_en_expression_reguliere() {
-        assert_eq!(joker_vers_regex("err*"), "err.*");
-        assert_eq!(joker_vers_regex("w?b"), "w.b");
-        assert_eq!(joker_vers_regex("a.b"), "a\\.b");
-    }
 
     #[test]
     fn compare_un_motif_a_jokers() {

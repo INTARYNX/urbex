@@ -4,8 +4,10 @@
 use super::expr::{cidr, regex};
 use super::temps;
 use super::valeur::{joker, Ligne, Nb, Val};
+use crate::backend::Mots;
 use crate::connaissances::Tags;
 use crate::joker::suit_joker;
+use crate::segment::jetons;
 use anyhow::{bail, Result};
 use std::collections::BTreeSet;
 
@@ -422,16 +424,48 @@ impl R {
         }
     }
 
-    /// Mots simples que le texte brut doit contenir.
-    pub fn mots_imposes(&self, out: &mut Vec<String>) {
+    /// Ce que l'index peut verifier de la condition. `indexable` : la valeur
+    /// du champ vient telle quelle de l'evenement.
+    pub fn mots(&self, indexable: &dyn Fn(&str) -> Option<Vec<Mots>>) -> Mots {
+        let tous = |l: &[R]| l.iter().map(|r| r.mots(indexable)).collect::<Vec<_>>();
         match self {
-            R::Et(v) => v.iter().for_each(|r| r.mots_imposes(out)),
-            R::Mot { motif, .. }
-                if !motif.is_empty() && motif.bytes().all(|c| c.is_ascii_alphanumeric()) =>
-            {
-                out.push(motif.clone());
+            R::Tout | R::Non(_) => Mots::Tout,
+            R::Et(l) => Mots::Et(tous(l)),
+            R::Ou(l) => Mots::Ou(tous(l)),
+            // Un joker peut couper un mot en deux.
+            R::Mot { motif, .. } if motif.contains('*') => Mots::Tout,
+            R::Mot { motif, .. } => Mots::Texte(jetons(motif).collect()),
+            R::Champ { nom, op: "=", val } if !val.contains('*') => {
+                let Some(autres) = indexable(nom) else {
+                    return Mots::Tout;
+                };
+                // Un nombre egale toutes ses ecritures, un reseau ses adresses.
+                let ecrite = if let Some(n) = Nb::lire(val) {
+                    let n = n.court();
+                    let mots = jetons(&n).collect();
+                    Mots::Ou(vec![Mots::Valeur(mots), Mots::Nombre(n)])
+                } else if val.contains('/') && cidr(val, "0.0.0.0").is_some() {
+                    return Mots::Tout;
+                } else {
+                    Mots::Valeur(jetons(val).collect())
+                };
+                if autres.is_empty() {
+                    return ecrite;
+                }
+                Mots::Ou([vec![ecrite], autres].concat())
             }
-            _ => {}
+            R::Champ { .. } => Mots::Tout,
+        }
+    }
+
+    /// Vrai si `f` accepte tous les champs lus, et que le texte ne l'est pas.
+    pub fn champs_lus(&self, f: &dyn Fn(&str) -> bool) -> bool {
+        match self {
+            R::Tout => true,
+            R::Et(l) | R::Ou(l) => l.iter().all(|r| r.champs_lus(f)),
+            R::Non(r) => r.champs_lus(f),
+            R::Mot { .. } => false,
+            R::Champ { nom, .. } => f(nom),
         }
     }
 }

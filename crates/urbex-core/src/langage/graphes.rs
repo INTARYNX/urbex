@@ -1,6 +1,9 @@
 //! `chart`, `timechart`, `timewrap` et decoupage en intervalles (`bin`).
 
-use super::agregats::{trier_series, Accu, Agregat, F};
+use super::agregats::{
+    trier_series, verser, Accu, Agregat, Axe, Cle, Groupes, Plan, Reduit, Serie, F, SANS_SERIE,
+};
+use super::flux::{Connu, Prepare};
 use super::temps::{Pas, Unite};
 use super::valeur::{comparer_axe, court, fixe, Ligne, Nb, Val};
 use super::{expr, mots, nu, Moteur, Options, Tab};
@@ -28,6 +31,7 @@ const OPTIONS: &[&str] = &[
 ];
 
 /// Decoupage d'un nombre en intervalles.
+#[derive(Clone)]
 pub enum Intervalle {
     Temps(Pas),
     Lineaire { pas: f64, dec: usize },
@@ -54,10 +58,7 @@ impl Intervalle {
     }
 
     /// Puissance de dix qui donne au plus `bins` intervalles.
-    pub fn automatique(valeurs: &[f64], bins: usize, strict: bool) -> Intervalle {
-        let min = valeurs.iter().copied().fold(f64::INFINITY, f64::min);
-        let max = valeurs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let etendue = (max - min).max(0.0);
+    fn automatique(etendue: f64, bins: usize, strict: bool) -> Intervalle {
         let mut e = if etendue > 0.0 {
             etendue.log10().floor() as i32 - 2
         } else {
@@ -77,10 +78,8 @@ impl Intervalle {
         }
     }
 
-    /// Tous les intervalles entre la plus petite et la plus grande valeur.
-    fn toutes(&self, valeurs: &[f64]) -> Vec<String> {
-        let min = valeurs.iter().copied().fold(f64::INFINITY, f64::min);
-        let max = valeurs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    /// Tous les intervalles entre deux valeurs.
+    fn toutes(&self, (min, max): (f64, f64)) -> Vec<String> {
         let mut out = Vec::new();
         let mut x = match self {
             Intervalle::Temps(p) => p.plancher(min),
@@ -99,6 +98,9 @@ impl Intervalle {
     }
 
     pub fn placer(&self, v: &Val) -> Val {
+        if let (Intervalle::Temps(p), Some(t)) = (self, v.f64()) {
+            return Val::nb(p.plancher(t));
+        }
         // Les bornes se calculent sur le nombre tel qu'il s'affiche.
         let Some(x) = Nb::lire(&v.texte()).map(|n| n.v) else {
             return v.clone();
@@ -185,12 +187,8 @@ impl Mesure {
         Ok(out)
     }
 
-    fn accus(&self) -> Vec<Accu> {
-        self.aggs.iter().map(Agregat::accu).collect()
-    }
-
     /// Valeur d'une case ; `None` pour une case sans evenement.
-    fn valeur(&self, a: Option<&Vec<Accu>>, pas: f64) -> Val {
+    fn valeur(&self, a: Option<&[Accu]>, pas: f64) -> Val {
         let Some(a) = a.filter(|a| a.iter().any(|x| !x.vide())) else {
             return if self.calcul.is_none() && self.aggs[0].f.compte() {
                 Val::nb(0.0)
@@ -260,47 +258,39 @@ impl Demande {
         }
     }
 
-    /// Series d'une ligne ; vide si elle est ecartee.
-    fn series(&self, l: &Ligne) -> Vec<String> {
-        let Some(by) = &self.by else {
-            return vec![String::new()];
-        };
-        match l.get(by).map(Val::valeurs).filter(|v| !v.is_empty()) {
-            Some(v) => v,
-            None if self.usenull => vec![self.nullstr.clone()],
-            None => Vec::new(),
+    fn plan(&self, x: Axe, etendue: Option<String>) -> Plan {
+        Plan {
+            cle: Cle::Case {
+                x,
+                serie: Serie {
+                    champ: self.by.clone(),
+                    sans_valeur: self.usenull.then(|| self.nullstr.clone()),
+                },
+            },
+            aggs: self.mesures.iter().flat_map(|m| m.aggs.clone()).collect(),
+            etendue,
+            colonnes: false,
         }
     }
 
-    /// Construit le tableau : `lignes` associe chaque ligne a ses abscisses.
-    fn tableau(
-        &self,
-        lignes: &[(Vec<String>, &Ligne)],
-        pas: f64,
-    ) -> (Vec<String>, HashMap<String, Ligne>) {
-        type Cases = HashMap<(String, String), Vec<Vec<Accu>>>;
-        let remplir = |renommer: &dyn Fn(String) -> Option<String>| {
-            let mut c: Cases = HashMap::new();
-            for (xs, l) in lignes {
-                for s in self.series(l) {
-                    let Some(s) = renommer(s) else { continue };
-                    for x in xs {
-                        let g = c
-                            .entry((x.clone(), s.clone()))
-                            .or_insert_with(|| self.mesures.iter().map(Mesure::accus).collect());
-                        for (m, accus) in self.mesures.iter().zip(g) {
-                            m.aggs.iter().zip(accus).for_each(|(a, u)| a.pousser(u, l));
-                        }
-                    }
-                }
-            }
-            c
-        };
-        let mut cases = remplir(&Some);
+    /// Construit le tableau a partir des cases [abscisse, serie].
+    fn tableau(&self, mut cases: Groupes, pas: f64) -> (Vec<String>, HashMap<String, Ligne>) {
+        let xs: HashSet<String> = cases.keys().map(|k| k[0].clone()).collect();
+        cases.retain(|k, _| k[1] != SANS_SERIE);
+        // Place des accumulateurs de chaque mesure dans une case.
+        let mut fin = 0;
+        let places: Vec<_> = self
+            .mesures
+            .iter()
+            .map(|m| {
+                fin += m.aggs.len();
+                fin - m.aggs.len()..fin
+            })
+            .collect();
         let null = |s: &String| self.usenull && *s == self.nullstr;
         let mut series: Vec<String> = cases
             .keys()
-            .map(|k| k.1.clone())
+            .map(|k| k[1].clone())
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
@@ -308,9 +298,12 @@ impl Demande {
         if self.by.is_some() {
             // Score d'une serie : cumul de ses cases pour la premiere mesure.
             let mut scores: HashMap<&String, Vec<f64>> = HashMap::new();
-            for ((_, s), c) in &cases {
-                if let Some(v) = self.mesures[0].valeur(Some(&c[0]), pas).f64() {
-                    scores.entry(s).or_default().push(v);
+            for (k, c) in &cases {
+                if let Some(v) = self.mesures[0]
+                    .valeur(Some(&c[places[0].clone()]), pas)
+                    .f64()
+                {
+                    scores.entry(&k[1]).or_default().push(v);
                 }
             }
             let score = |s: &String| {
@@ -346,13 +339,15 @@ impl Demande {
             let a_null = series.iter().any(null);
             if rang.len() < total {
                 let gardees: HashSet<String> = rang.iter().cloned().collect();
-                cases = remplir(&|s| {
-                    if gardees.contains(&s) || null(&s) {
-                        Some(s)
-                    } else {
-                        self.useother.then(|| self.otherstr.clone())
-                    }
-                });
+                let mut autres: Vec<_> = cases
+                    .extract_if(|k, _| !gardees.contains(&k[1]) && !null(&k[1]))
+                    .filter(|_| self.useother)
+                    .collect();
+                autres.sort_by(|a, b| a.0.cmp(&b.0));
+                for (mut k, accus) in autres {
+                    k[1] = self.otherstr.clone();
+                    verser(&mut cases, k, accus);
+                }
             }
             let autres = rang.len() < total && self.useother;
             trier_series(&mut rang);
@@ -375,19 +370,19 @@ impl Demande {
                 });
             }
         }
-        let xs: HashSet<&String> = lignes.iter().flat_map(|l| &l.0).collect();
         let mut out = HashMap::new();
         for x in xs {
             let mut l = Ligne::new();
             let mut i = 0;
-            for (k, m) in self.mesures.iter().enumerate() {
+            for (place, m) in places.iter().zip(&self.mesures) {
                 for s in &series {
-                    let c = cases.get(&(x.clone(), s.clone())).map(|c| &c[k]);
+                    let c = cases.get(&[x.clone(), s.clone()][..]);
+                    let c = c.map(|c| &c[place.clone()]);
                     l.insert(cols[i].clone(), m.valeur(c, pas));
                     i += 1;
                 }
             }
-            out.insert(x.clone(), l);
+            out.insert(x, l);
         }
         if self.by.is_some() && self.mesures.len() > 1 {
             cols.sort();
@@ -480,87 +475,76 @@ fn demande(args: &str) -> Result<(Demande, Vec<String>, Options)> {
     ))
 }
 
-pub fn chart(args: &str, tab: Tab) -> Result<Tab> {
+/// `chart`.
+pub(super) fn chart<'a>(args: &str, connu: &Connu) -> Result<Prepare<'a>> {
     let (mut d, axes, o) = demande(args)?;
     d.by = axes.get(1).cloned();
     if d.par_defaut {
         bail!("You must specify data field(s) to chart.");
     }
-    let mut lignes = tab.lignes;
     let x = axes.first().cloned();
-    let mut plages = Vec::new();
-    let mut largeur = None;
+    let mut decoupe = None;
     if let Some(x) = &x {
         if o.texte("span").is_some() || o.texte("bins").is_some() {
-            let valeurs: Vec<f64> = lignes.iter().filter_map(|l| l.get(x)?.f64()).collect();
-            let i = decouper(&mut lignes, x, x, &o, true)?;
-            if let (Some(i), true) = (i, o.bool("cont", true)) {
-                plages = i.toutes(&valeurs);
-                if let (Intervalle::Temps(p), "_time") = (&i, x.as_str()) {
-                    largeur = Some(p.secondes());
+            decoupe = match intervalle(x, &o, true, connu)? {
+                Some(i) => i,
+                None => return Ok(Prepare::Etendue(x.clone())),
+            };
+        }
+    }
+    let plan = match (&x, &decoupe) {
+        (None, _) => d.plan(Axe::Aucun, None),
+        (Some(x), None) => d.plan(Axe::Champ(x.clone()), None),
+        (Some(x), Some(i)) => d.plan(Axe::Decoupe(x.clone(), i.clone()), Some(x.clone())),
+    };
+    Ok(Prepare::pret(plan, move |r: Reduit| {
+        // Un decoupage demande laisse voir les intervalles vides.
+        let (mut plages, mut largeur) = (Vec::new(), None);
+        if let (Some(i), Some(etendue), true) = (&decoupe, r.etendue, o.bool("cont", true)) {
+            plages = i.toutes(etendue);
+            if let (Intervalle::Temps(p), Some("_time")) = (i, x.as_deref()) {
+                largeur = Some(p.secondes());
+            }
+        }
+        let (cols, cases) = d.tableau(r.groupes, 1.0);
+        let mut out: Vec<(String, Ligne)> = cases.into_iter().collect();
+        let presentes: HashSet<String> = out.iter().map(|l| l.0.clone()).collect();
+        for p in plages {
+            if !presentes.contains(&p) {
+                out.push((p, d.vide(&cols, 1.0)));
+            }
+        }
+        out.sort_by(|a, b| comparer_axe(&a.0, &b.0).then_with(|| a.0.cmp(&b.0)));
+        let lignes = out
+            .into_iter()
+            .map(|(v, mut l)| {
+                if let Some(x) = &x {
+                    l.insert(x.clone(), Val::Txt(v));
                 }
-            }
-        }
-    }
-    let abscisses: Vec<(Vec<String>, &Ligne)> = lignes
-        .iter()
-        .map(|l| {
-            (
-                x.as_ref().map_or(vec![String::new()], |x| {
-                    l.get(x).map(Val::valeurs).unwrap_or_default()
-                }),
-                l,
-            )
-        })
-        .collect();
-    let (cols, cases) = d.tableau(&abscisses, 1.0);
-    let mut out: Vec<(String, Ligne)> = cases.into_iter().collect();
-    // Un decoupage demande laisse voir les intervalles vides.
-    for p in plages {
-        if !out.iter().any(|l| l.0 == p) {
-            out.push((p, d.vide(&cols, 1.0)));
-        }
-    }
-    out.sort_by(|a, b| comparer_axe(&a.0, &b.0));
-    let mut entete = Vec::new();
-    let lignes = out
-        .into_iter()
-        .map(|(v, mut l)| {
-            if let Some(x) = &x {
-                l.insert(x.clone(), Val::Txt(v));
-            }
-            l.extend(largeur.map(|p| ("_span".to_string(), Val::nb(p))));
-            l
-        })
-        .collect();
-    entete.extend(x);
-    entete.extend(cols);
-    Ok(Tab::de(entete, lignes))
+                l.extend(largeur.map(|p| ("_span".to_string(), Val::nb(p))));
+                l
+            })
+            .collect();
+        let entete = x.into_iter().chain(cols).collect();
+        Ok(Tab::de(entete, lignes))
+    }))
 }
 
 impl Moteur<'_> {
-    pub(super) fn timechart(&self, args: &str, tab: Tab) -> Result<Tab> {
+    pub(super) fn timechart<'a>(&self, args: &str, connu: &Connu) -> Result<Prepare<'a>> {
         let (mut d, axes, o) = demande(args)?;
         if let Some(c) = axes.get(1) {
             bail!("The argument '{c}' is invalid.");
         }
         d.by = axes.into_iter().next();
-        let instants: Vec<f64> = tab
-            .lignes
-            .iter()
-            .filter_map(|l| l.get("_time")?.f64())
-            .collect();
-        if instants.is_empty() {
-            return Ok(Tab::default());
-        }
-        let premier = instants.iter().copied().fold(f64::INFINITY, f64::min);
-        let dernier = instants.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let fixe = o.bool("fixedrange", true);
         // Sans borne basse, la periode est celle des donnees.
-        let (debut, fin) = match (self.periode.earliest, self.periode.latest) {
-            (Some(e), l) if fixe => (e, l.unwrap_or_else(super::temps::maintenant)),
-            _ => (premier, dernier + 0.001),
+        let bornes = match (self.periode.earliest, self.periode.latest) {
+            (Some(e), l) if o.bool("fixedrange", true) => {
+                Some((e, l.unwrap_or_else(super::temps::maintenant)))
+            }
+            _ => None,
         };
+        let des_donnees = |e: (f64, f64)| (e.0, e.1 + 0.001);
         // Le `span` d'un champ de decoupage ne vaut pas pour le temps.
         let apres_by = args
             .to_lowercase()
@@ -569,88 +553,92 @@ impl Moteur<'_> {
         let pas = match o.texte("span").filter(|_| !apres_by) {
             Some(s) => Pas::lire(s)
                 .ok_or_else(|| anyhow::anyhow!("The value for option span ({s}) is invalid."))?,
-            None => Pas::automatique(fin - debut, o.nombre("bins", 100)?, minimum(&o)),
+            None => {
+                let (debut, fin) = match (bornes, connu.etendue) {
+                    (Some(b), _) => b,
+                    (None, None) => return Ok(Prepare::Etendue("_time".into())),
+                    (None, Some(e)) => e.map_or((0.0, 0.0), des_donnees),
+                };
+                Pas::automatique(fin - debut, o.nombre("bins", 100)?, minimum(&o))
+            }
         };
-        let secondes = pas.secondes();
-        let lignes: Vec<(Vec<String>, &Ligne)> = tab
-            .lignes
-            .iter()
-            .filter_map(|l| Some((vec![court(pas.plancher(l.get("_time")?.f64()?))], l)))
-            .collect();
-        let (cols, mut cases) = d.tableau(&lignes, secondes);
-        let cont = o.bool("cont", true);
-        let mut out = Vec::new();
-        if cont {
-            // Des evenements hors de la periode (`eval _time=...`) l'etendent.
-            let mut t = pas.plancher(debut.min(premier));
-            while t < fin || t <= dernier {
-                if out.len() >= 50_000 {
-                    bail!("The specified span would result in too many (>50000) rows.");
+        let plan = d.plan(Axe::Temps(pas), Some("_time".into()));
+        Ok(Prepare::pret(plan, move |r: Reduit| {
+            let Some((premier, dernier)) = r.etendue else {
+                return Ok(Tab::default());
+            };
+            let (debut, fin) = bornes.unwrap_or(des_donnees((premier, dernier)));
+            let secondes = pas.secondes();
+            let (cols, mut cases) = d.tableau(r.groupes, secondes);
+            let cont = o.bool("cont", true);
+            let mut out = Vec::new();
+            if cont {
+                // Des evenements hors de la periode (`eval _time=...`) l'etendent.
+                let mut t = pas.plancher(debut.min(premier));
+                while t < fin || t <= dernier {
+                    if out.len() >= 50_000 {
+                        bail!("The specified span would result in too many (>50000) rows.");
+                    }
+                    let mut l = cases
+                        .remove(&court(t))
+                        .unwrap_or_else(|| d.vide(&cols, secondes));
+                    l.insert("_time".into(), Val::nb(t));
+                    let suivant = pas.suivant(t);
+                    if suivant > debut && t < fin {
+                        l.insert("_span".into(), Val::nb(suivant - t));
+                    }
+                    if secondes >= 86400.0 {
+                        l.insert("_spandays".into(), Val::nb((secondes / 86400.0).round()));
+                    }
+                    out.push(l);
+                    t = pas.suivant(t);
                 }
-                let mut l = cases
-                    .remove(&court(t))
-                    .unwrap_or_else(|| d.vide(&cols, secondes));
-                l.insert("_time".into(), Val::nb(t));
-                let suivant = pas.suivant(t);
-                if suivant > debut && t < fin {
-                    l.insert("_span".into(), Val::nb(suivant - t));
+            } else {
+                for (t, mut l) in cases {
+                    l.insert("_time".into(), Val::txt(t));
+                    out.push(l);
                 }
-                if secondes >= 86400.0 {
-                    l.insert("_spandays".into(), Val::nb((secondes / 86400.0).round()));
-                }
-                out.push(l);
-                t = pas.suivant(t);
+                out.sort_by(|a, b| a["_time"].f64().partial_cmp(&b["_time"].f64()).unwrap());
             }
-        } else {
-            for (t, mut l) in cases {
-                l.insert("_time".into(), Val::txt(t));
-                out.push(l);
-            }
-            out.sort_by(|a, b| a["_time"].f64().partial_cmp(&b["_time"].f64()).unwrap());
-        }
-        let mut entete = vec!["_time".to_string()];
-        entete.extend(cols);
-        Ok(Tab::de(entete, out))
+            let mut entete = vec!["_time".to_string()];
+            entete.extend(cols);
+            Ok(Tab::de(entete, out))
+        }))
     }
 }
 
-/// Remplace les valeurs d'un champ par leur intervalle, dans `sortie`.
-fn decouper(
-    lignes: &mut [Ligne],
+/// Decoupage que demandent `span` ou `bins` ; `None` s'il faut d'abord
+/// connaitre l'etendue du champ, `Some(None)` s'il n'y a rien a decouper.
+pub(super) fn intervalle(
     champ: &str,
-    sortie: &str,
     o: &Options,
     strict: bool,
-) -> Result<Option<Intervalle>> {
-    let mut valeurs: Vec<f64> = lignes.iter().filter_map(|l| l.get(champ)?.f64()).collect();
-    if valeurs.is_empty() {
+    connu: &Connu,
+) -> Result<Option<Option<Intervalle>>> {
+    if let Some(s) = o.texte("span") {
+        return Intervalle::lire(s, champ == "_time").map(|i| Some(Some(i)));
+    }
+    let Some(etendue) = connu.etendue else {
         return Ok(None);
-    }
-    // `start` et `end` ne font qu'elargir l'etendue.
-    valeurs.extend(
-        ["start", "end"]
-            .iter()
-            .filter_map(|n| o.texte(n)?.parse::<f64>().ok()),
-    );
-    let i = match o.texte("span") {
-        Some(s) => Intervalle::lire(s, champ == "_time")?,
-        None if champ == "_time" => {
-            let min = valeurs.iter().copied().fold(f64::INFINITY, f64::min);
-            let max = valeurs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            Intervalle::Temps(Pas::automatique(
-                max - min,
-                o.nombre("bins", 100)?,
-                minimum(o),
-            ))
-        }
-        None => Intervalle::automatique(&valeurs, o.nombre("bins", 10)?, strict),
     };
-    for l in lignes {
-        if let Some(v) = l.get(champ).map(|v| i.placer(v)) {
-            l.insert(sortie.to_string(), v);
+    let Some((mut min, mut max)) = etendue else {
+        return Ok(Some(None));
+    };
+    // `start` et `end` ne font qu'elargir l'etendue.
+    for n in ["start", "end"] {
+        if let Some(v) = o.texte(n).and_then(|v| v.parse::<f64>().ok()) {
+            (min, max) = (min.min(v), max.max(v));
         }
     }
-    Ok(Some(i))
+    Ok(Some(Some(if champ == "_time" {
+        Intervalle::Temps(Pas::automatique(
+            max - min,
+            o.nombre("bins", 100)?,
+            minimum(o),
+        ))
+    } else {
+        Intervalle::automatique(max - min, o.nombre("bins", 10)?, strict)
+    })))
 }
 
 pub fn bin(args: &str, mut tab: Tab) -> Result<Tab> {
@@ -662,7 +650,21 @@ pub fn bin(args: &str, mut tab: Tab) -> Result<Tab> {
         Some(a) if a.eq_ignore_ascii_case("as") && o.reste.len() > 2 => nu(&o.reste[2]),
         _ => champ.clone(),
     };
-    decouper(&mut tab.lignes, &champ, &sortie, &o, false)?;
+    let connu = Connu {
+        etendue: Some(
+            Plan::releve(Some(champ.clone()))
+                .reduire(&tab.lignes)
+                .etendue,
+        ),
+        colonnes: None,
+    };
+    if let Some(Some(i)) = intervalle(&champ, &o, false, &connu)? {
+        for l in &mut tab.lignes {
+            if let Some(v) = l.get(&champ).map(|v| i.placer(v)) {
+                l.insert(sortie.clone(), v);
+            }
+        }
+    }
     Ok(tab)
 }
 

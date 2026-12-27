@@ -6,10 +6,11 @@ use super::expr::{self, regex, E};
 use super::recherche::{self, Recherche};
 use super::valeur::{Ligne, Val};
 use super::{extraire, ligne_de_base, paires, Moteur, Tab};
+use crate::backend::Mots;
 use crate::connaissances::{Connaissances, Extraction, Regles, Tags};
 use crate::event::Event;
 use anyhow::Result;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 fn extraire_selon(x: &Extraction, l: &mut Ligne) {
     let Some(texte) = l.get(&x.source).map(Val::texte) else {
@@ -58,6 +59,68 @@ fn extraire_selon(x: &Extraction, l: &mut Ligne) {
         }
         l.entry(k).or_insert(Val::liste(v));
     }
+}
+
+/// Evenements ou les connaissances peuvent creer ou changer un champ.
+#[derive(Default)]
+pub(super) struct Produits {
+    /// La, n'importe quel champ : les noms ne se connaissent qu'a l'execution.
+    pub partout: Vec<Mots>,
+    pub par_champ: HashMap<String, Vec<Mots>>,
+}
+
+/// Evenements que vise une stanza de `props.conf`.
+fn vises(stanza: &str) -> Mots {
+    let (champ, motif) = if let Some(m) = stanza.strip_prefix("host::") {
+        ("host", m.to_string())
+    } else if let Some(m) = stanza.strip_prefix("source::") {
+        ("source", m.replace("...", "*"))
+    } else {
+        ("sourcetype", stanza.to_string())
+    };
+    Mots::Meta(champ.into(), motif)
+}
+
+pub(super) fn produits(c: &Connaissances) -> Produits {
+    let mut p = Produits::default();
+    for (stanza, r) in &c.props.0 {
+        match champs_produits(r) {
+            Some(l) => {
+                for champ in l {
+                    p.par_champ.entry(champ).or_default().push(vises(stanza));
+                }
+            }
+            None => p.partout.push(vises(stanza)),
+        }
+    }
+    p
+}
+
+/// Champs que ces regles produisent ; `None` si leurs noms ne se connaissent
+/// qu'a l'execution.
+fn champs_produits(r: &Regles) -> Option<HashSet<String>> {
+    let mut out = HashSet::new();
+    for x in &r.extractions {
+        if x.delims.len() > 1 || x.format.iter().any(|(nom, _)| nom.contains('$')) {
+            return None;
+        }
+        out.extend(x.champs.iter().cloned());
+        out.extend(x.format.iter().map(|f| f.0.clone()));
+        if let Ok(re) = regex(&x.regex) {
+            out.extend(re.capture_names().flatten().map(String::from));
+        }
+    }
+    out.extend(r.alias.iter().map(|a| a.1.clone()));
+    out.extend(r.calculs.iter().map(|c| c.0.clone()));
+    for l in &r.lookups {
+        let mots = super::mots(l);
+        // Sans OUTPUT, toutes les colonnes de la table sortent.
+        if !mots.iter().any(|m| m.to_uppercase().starts_with("OUTPUT")) {
+            return None;
+        }
+        out.extend(mots.iter().map(|m| super::nu(m)));
+    }
+    Some(out)
 }
 
 /// Connaissances pretes a servir : expressions et recherches analysees.

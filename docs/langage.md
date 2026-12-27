@@ -110,7 +110,10 @@ demandent le serveur, et `savedsearch` n'existe pas dans le serveur MCP.
 - L'extraction automatique respecte les blocs : `[a=1, b=2]` donne `b=2`, et
   `k=[x y]` donne `k=[x y]`.
 - Les dates sont calculées en UTC.
-- Une recherche lit au plus 500 000 événements ; au-delà, le job porte un
-  message `WARN` et son résultat est partiel.
+- `stats`, `chart`, `timechart`, `top`, `rare`, `tstats`, `head`, `tail`, `dedup` et `sort`
+  juste après la recherche, ou après des commandes qui traitent une ligne à la fois,
+  n'ont pas de limite de volume. Les autres (`eventstats`, `transaction`, `join`,
+  `sort 0`…) reçoivent au plus les 500 000 lignes les plus récentes ; au-delà, le job
+  porte un message `WARN` et son résultat est partiel. Un data model a la même limite.
 - En recherche distribuée, le search head demande aux indexeurs leurs événements pour la
   période, les index et les mots cherchés, puis calcule.

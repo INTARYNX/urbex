@@ -2,6 +2,7 @@
 //! models, ecriture, bornes.
 
 use super::*;
+use crate::backend::{Mots, SearchRequest};
 use crate::context::Contexte;
 use crate::kvstore::KvTable;
 use std::sync::{Arc, Mutex};
@@ -16,7 +17,13 @@ struct Faux {
 impl Backend for Faux {
     fn search(&self, req: &SearchRequest) -> Result<Vec<Event>> {
         self.demandes.lock().unwrap().push(req.clone());
-        Ok(self.events.iter().take(req.limit).cloned().collect())
+        let dans = |e: &&Event| {
+            req.earliest.is_none_or(|t| e.time >= t) && req.latest.is_none_or(|t| e.time <= t)
+        };
+        let mut l: Vec<Event> = self.events.iter().filter(dans).cloned().collect();
+        l.sort_by_key(|e| std::cmp::Reverse(e.time));
+        l.truncate(req.limit);
+        Ok(l)
     }
     fn context(&self) -> Option<Arc<Contexte>> {
         Some(self.contexte.clone())
@@ -149,7 +156,8 @@ fn les_filtres_descendent_jusqu_a_l_index() {
     );
     let d = b.demandes.lock().unwrap()[0].clone();
     assert_eq!(d.indexes, ["web"]);
-    assert_eq!(d.terms, [(0, "panne".to_string())]);
+    let Mots::Et(l) = d.mots else { panic!() };
+    assert!(l.contains(&Mots::Texte(vec!["panne".into()])));
     assert_eq!(
         d.metadata_any,
         [("host".to_string(), vec!["A*".to_string()])]
@@ -670,4 +678,114 @@ fn les_commandes_du_serveur_ouvrent_la_recherche() {
         refus(&faux(), "| loadjob 1234.5"),
         "Error in 'SearchOperator:loadjob': Cannot find job_id '1234.5'."
     );
+}
+
+/// 1000 evenements, dans un ordre qui n'est pas celui du temps.
+fn volume() -> Faux {
+    let mut b = faux();
+    b.events = (0..1000u64)
+        .map(|i| i * 37 % 1000)
+        .map(|i| Event {
+            time: 1_000 * i as i64,
+            host: format!("h{}", i % 3),
+            raw: format!("n={i} u=u{} v={}.5", i % 7, i % 10),
+            ..b.events[0].clone()
+        })
+        .collect();
+    b
+}
+
+#[test]
+fn les_calculs_ne_dependent_pas_du_nombre_de_pages() {
+    let b = volume();
+    // Meme calcul sur des lignes toutes en memoire : `reverse` les y met.
+    for q in [
+        "stats count sum(n) avg(v) min(n) max(n) stdev(n) median(n) dc(u) values(u) mode(u) range(v) by host",
+        "stats count",
+        "stats dc(*)",
+        "stats perc90(n) list(u) sparkline",
+        "timechart count by u limit=3",
+        "timechart span=2m avg(v) max(n) by host",
+        "chart sum(n) over u by host",
+        "chart count over n span=100",
+        "chart avg(v) over n bins=5",
+        "top limit=3 u by host",
+        "rare v",
+        "eval k=n%4 | where k!=2 | stats sum(n) by k",
+        "rex \"u=u(?<k>\\d)\" | search k=3 | timechart count",
+    ] {
+        let (a, c) = (
+            jouer(&b, &format!("index=web | {q}")),
+            jouer(&b, &format!("index=web | reverse | reverse | {q}")),
+        );
+        assert_eq!(a, c, "{q}");
+        assert!(!a.is_empty(), "{q}");
+    }
+}
+
+#[test]
+fn les_derniers_evenements_viennent_d_abord() {
+    let b = volume();
+    let n = |q: &str| {
+        let r = executer(&b, q, Periode::lire("", ""), 50).unwrap();
+        let l: Vec<String> = r.lignes.iter().map(|l| l["n"].texte()).collect();
+        (l.join(" "), r.tronque)
+    };
+    let sans = |s: &str| (s.to_string(), false);
+    assert_eq!(n("search index=web | head 3"), sans("999 998 997"));
+    assert_eq!(n("search index=web n<5 | head 2"), sans("4 3"));
+    assert_eq!(n("search index=web | tail 2"), sans("0 1"));
+    assert_eq!(n("search index=web | dedup host"), sans("999 998 997"));
+    assert_eq!(n("search index=web | sort 2 n"), sans("0 1"));
+    assert_eq!(n("search index=web | stats count as n"), sans("1000"));
+    // Rien n'a servi a lire tout l'index pour ses derniers evenements.
+    b.demandes.lock().unwrap().clear();
+    n("search index=web | head 3");
+    assert_eq!(b.demandes.lock().unwrap().len(), 1);
+    // Une commande qui veut tout voir garde les plus recents, et le dit.
+    let (l, tronque) = n("search index=web | reverse");
+    assert!(l.ends_with("998 999") && tronque);
+    assert_eq!(l.split(' ').count(), 50);
+}
+
+#[test]
+fn l_index_ne_verifie_que_les_valeurs_ecrites_dans_l_evenement() {
+    let mots = |q: &str| {
+        let r = recherche::analyser(q).unwrap().r;
+        let access = Mots::Meta("sourcetype".into(), "access".into());
+        r.mots(&|c| match c {
+            "calcule" => None,
+            "extrait" => Some(vec![access.clone()]),
+            _ => Some(Vec::new()),
+        })
+    };
+    let l = |m: &[&str]| m.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        mots("\"Acces Refuse\""),
+        Mots::Texte(l(&["acces", "refuse"]))
+    );
+    assert_eq!(mots("u=A-b"), Mots::Valeur(l(&["a", "b"])));
+    // Une regle d'un sourcetype ne gene que la recherche dans ce sourcetype.
+    assert_eq!(
+        mots("extrait=x"),
+        Mots::Ou(vec![
+            Mots::Valeur(l(&["x"])),
+            Mots::Meta("sourcetype".into(), "access".into())
+        ])
+    );
+    assert_eq!(
+        mots("n=200.0"),
+        Mots::Ou(vec![Mots::Valeur(l(&["200"])), Mots::Nombre("200".into())])
+    );
+    for q in [
+        "u=a*",
+        "err*",
+        "NOT x",
+        "u!=a",
+        "n>3",
+        "ip=10.0.0.0/8",
+        "calcule=x",
+    ] {
+        assert_eq!(mots(q), Mots::Tout, "{q}");
+    }
 }
