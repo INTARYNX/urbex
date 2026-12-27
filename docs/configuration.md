@@ -76,6 +76,7 @@ peers = http://indexer2:8089, http://indexer3:8089
 replication_factor = 2
 search_factor = 2
 site = site1
+pass4SymmKey = secret-partage
 
 [hec]
 token = jeton-secret
@@ -91,9 +92,10 @@ key = $SPLUNK_HOME/etc/auth/server.key
 | `mode` | `[clustering]` | `master`, `peer` ou `standalone` (défaut) |
 | `master_uri` | `[clustering]` | Adresse du master, pour un pair |
 | `peers` | `[clustering]` | Liste d'adresses séparées par des virgules |
-| `replication_factor` | `[clustering]` | Nombre de copies conservées (RF) |
-| `search_factor` | `[clustering]` | Nombre de copies lues par une recherche (SF) |
+| `replication_factor` | `[clustering]` | Nombre de copies conservées sur les pairs (RF), plafonné au nombre de pairs ; `0` désactive la réplication distante. Le master conserve toujours sa copie locale. |
+| `search_factor` | `[clustering]` | Nombre de copies lues par une recherche (SF) ; le master interroge jusqu'à `SF - 1` pairs joignables |
 | `site` | `[clustering]` | Site du nœud |
+| `pass4SymmKey` | `[clustering]` | Secret partagé entre nœuds du cluster, envoyé dans `Authorization: Urbex <secret>` pour les appels internes (réplication, inventaire, recherche, rebalancement). La casse de la clé est tolérée. |
 | `token` | `[hec]` | Jeton exigé par la collecte |
 | `cert` | `[ssl]` | Certificat du serveur en PEM (chaîne complète si CA intermédiaire) |
 | `key` | `[ssl]` | Clé privée du serveur en PEM, non chiffrée |
@@ -439,8 +441,9 @@ indisponible) sont visibles à ce niveau.
 | `401 "unauthorized"` sur une route | En-tête `Authorization` absent, mal formé, ou session invalidée (redémarrage) | Se reconnecter et renvoyer `Authorization: Urbex <sessionKey>` |
 | La table KV est vide (`GET /services/kvstore/tables` ne rend rien) | Les fichiers CSV ne sont pas dans `<--data>/kvstore/`, ou leur en-tête est absent, ou le nombre de valeurs d'une ligne diffère de l'en-tête | Nommer le fichier `<table>.csv`, mettre une ligne d'en-tête, vérifier le nombre de colonnes ; le magasin est lu **au démarrage**, redémarrer |
 | `outputlookup` n'écrit rien | Aucune table dans le contexte SPL, ou le répertoire du KV store inaccessible | Vérifier `<--data>/kvstore` ; la commande renvoie un flux vide **par construction** |
-| Le cluster ne réplique pas | `mode` n'est pas `master`, ou `peers` est vide, ou le bucket n'a pas encore été roulé | Contrôler `[clustering]` ; la réplication n'a lieu qu'au `roll()` ; forcer un roulement (`urbex roll`) ; lire `GET /services/cluster/peers` |
-| Le pair refuse le bucket | Le pair exige `edit_server_config` sur `/services/cluster/replicate/` | Donner le rôle `admin` au compte du cluster, ou aligner les jetons entre nœuds |
+| Le cluster ne réplique pas | `mode` n'est pas `master`, ou `peers` est vide, ou `replication_factor` vaut `0`, ou le bucket n'a pas encore été roulé | Contrôler `[clustering]` ; la réplication n'a lieu qu'au `roll()` ; forcer un roulement (`urbex roll`) ; déclencher `POST /services/cluster/rebalance` ; lire `GET /services/cluster/peers` |
+| Le pair refuse le bucket | Le pair exige `edit_server_config` sur `/services/cluster/replicate/` ou le secret partagé ne correspond pas | Définir le même `pass4SymmKey` sur le master et les pairs, ou donner le rôle `admin` au compte utilisé |
+| Un pair redémarré ne rattrape pas ses buckets | `pass4SymmKey` absent ou différent, ou `master_uri` injoignable au démarrage | Aligner le secret, vérifier `master_uri`, puis appeler `POST /services/cluster/rebalance` sur le master |
 | Le jeton HEC est refusé (`401 "invalid token"`) | Le jeton de `server.conf` ne correspond pas à l'en-tête, ou le serveur n'a pas redémarré | Renvoyer `Authorization: Urbex <token>` ; vérifier `[hec] token` ; redémarrer |
 | La collecte HEC est ouverte à tous | Aucun jeton n'est configuré | Définir `[hec] token` et redémarrer, ou protéger le port par un pare-feu |
 | Une recherche ne rend rien | Mauvais index, bornes temporelles, ou champ extrait absent | Lister les index (`GET /services/data/indexes`), vérifier `GET /services/data/indexes/{nom}/fields`, et noter que les temps relatifs (`-24h`) ne sont pas reconnus |

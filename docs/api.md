@@ -182,8 +182,11 @@ Les droits effectifs d'un compte sont l'union des capacités de ses rôles. Voir
 | GET | `/services/collector/health` | — | Sonde de santé de la collecte |
 | POST | `/services/collector/ack` | — | Accusé de réception d'un lot |
 | POST | `/services/cluster/replicate/{index}/{bucket}` | `edit_server_config` | Réception d'un bucket répliqué (archive UPAK1) |
+| DELETE | `/services/cluster/replicate/{index}/{bucket}` | `edit_server_config` | Suppression d'une copie de bucket (rebalancement) |
 | POST | `/services/cluster/search` | `search` | Recherche exécutée par un pair pour le master |
 | GET | `/services/cluster/peers` | `list_server_info` | Mode, site, facteurs RF/SF et liste des pairs |
+| GET | `/services/cluster/buckets` | `list_server_info` | Inventaire des buckets immuables du nœud |
+| POST | `/services/cluster/rebalance` | `edit_server_config` | Rebalancement de la répartition des buckets sur les pairs |
 
 ## 4. Les routes de recherche
 
@@ -416,19 +419,26 @@ Ces routes sont un **usage réseau interne** entre nœuds du cluster.
 
 | Route | Rôle | Sens |
 |---|---|---|
-| `POST /services/cluster/replicate/{index}/{bucket}` | Réception d'un bucket répliqué. Le corps est l'archive binaire UPAK1 ; la route décompresse le bucket et l'intègre à l'index. | pair |
-| `POST /services/cluster/search` | Recherche exécutée par le master sur un pair. Corps `{"search":…,"max_count":…}`, réponse `{"results":[…]}`. | pair |
+| `POST /services/cluster/replicate/{index}/{bucket}` | Réception d'un bucket répliqué. Le corps est l'archive binaire UPAK1 ; la route décompresse le bucket et l'intègre à l'index. Un nouvel envoi du même identifiant remplace la copie. | pair |
+| `DELETE /services/cluster/replicate/{index}/{bucket}` | Suppression d'une copie de bucket sur un pair (rebalancement). Réponse `{"text":"Success","code":0,"bucket":…,"deleted":true}`. Refuse un bucket chaud. | pair |
+| `POST /services/cluster/search` | Recherche exécutée par le master sur un pair. Corps `{"search":…,"max_count":…,"earliest":…,"latest":…}`, réponse `{"results":[…]}`. | pair |
 | `GET /services/cluster/peers` | État du cluster : mode, site, `replication_factor`, `search_factor`, liste des pairs. | tous |
+| `GET /services/cluster/buckets` | Inventaire des buckets immuables : `{"buckets":[{"index":…,"bucket":…}]}`. | pair |
+| `POST /services/cluster/rebalance` | Rebalancement du master : compare l'inventaire des pairs au placement RF, envoie les copies manquantes, complète avec un repli si un pair est injoignable et supprime les copies en trop. Réponse `{"buckets":…,"copies":…,"sent":…,"deleted":…,"unavailable":[…]} | master |
 
-`/services/cluster/replicate/` exige `edit_server_config` ;
-`/services/cluster/search` exige `search` ; `/services/cluster/peers`
-exige `list_server_info`.
+`/services/cluster/replicate/` (POST et DELETE) et
+`/services/cluster/rebalance` exigent `edit_server_config` ;
+`/services/cluster/search` exige `search` ; `/services/cluster/peers` et
+`/services/cluster/buckets` exigent `list_server_info`.
 
-La réplication utilise le client HTTP interne, qui envoie
-`Authorization: Urbex <clé>` : **le pair doit donc reconnaître cette clé**
-comme une session valide, ou shares le même jeton HEC. En pratique, la
-réplication suppose que les nœuds se font confiance : c'est une
-contrainte réseau à traiter en conséquence.
+Toutes ces routes acceptent aussi le **secret partagé du cluster** :
+`Authorization: Urbex <pass4SymmKey>` avec la même valeur que
+`[clustering] pass4SymmKey` sur le couple master/pairs. C'est ce secret
+qu'utilisent les appels internes (réplication, recherche, inventaire,
+rebalancement, et la demande de rebalancement d'un pair à son démarrage).
+Sans secret configuré, un nœud doit présenter une session ou un jeton d'API
+portant la capacité requise (en pratique un compte `admin`) : les nœuds
+doivent alors se faire confiance, contrainte réseau à traiter en conséquence.
 
 ## 7. Les réponses d'erreur
 

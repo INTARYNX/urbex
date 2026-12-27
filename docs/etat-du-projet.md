@@ -6,8 +6,8 @@ reste à faire.
 
 ## 1. Où en est le projet
 
-Le socle fonctionnel est complet et testé : **256 tests verts** (206 core,
-13 intégration, 25 MCP, 6 forwarder, 6 binaire `urbex` dont 2 CSV), `clippy`
+Le socle fonctionnel est complet et testé : **260 tests verts** (209 core,
+14 intégration, 25 MCP, 6 forwarder, 6 binaire `urbex` dont 2 CSV), `clippy`
 sans avertissement, `fmt` propre, CI verte.
 
 | Domaine | État |
@@ -17,7 +17,7 @@ sans avertissement, `fmt` propre, CI verte.
 | Moteur SPL : recherche, filtres, transformations, agrégations, forme SQL SPL2 | fait |
 | API REST `/services/...`, jobs, export direct, collecte HEC | fait |
 | RBAC (utilisateurs, rôles, capacités), journal d'audit | fait |
-| Cluster d'indexeurs (réplication, recherche distribuée) | fait |
+| Cluster d'indexeurs (répartition RF, reprise après redémarrage, recherche distribuée) | fait |
 | Transport TLS (serveur, forwarder, webhook, client interne) | fait |
 | Data models, tags, `tstats`, KV Store, lookups | fait |
 | Recherches sauvegardées, cron, alertes (log, webhook, script) | fait |
@@ -118,7 +118,12 @@ Par ordre de valeur pour un clone Splunk :
    opérateurs `LIKE` / `NOT LIKE` / `XOR`, tubes SPL en prolongement ; les
    définitions `let`/`import`/`function`, jointures, sous-requêtes et types
    explicites restent hors périmètre.
-5. **Cluster** : rolling upgrade et répartition automatique des buckets.
+5. **Cluster** (fait) : répartition automatique des buckets (placement
+   stable par hachage FNV-1a, RF copies sur les pairs, repli si un pair est
+   absent), rebalancement au démarrage du master et à la reprise d'un pair
+   (`POST /services/cluster/rebalance`), arrêt/redémarrage d'un pair sans
+   perte de copie (rolling upgrade), secret partagé `pass4SymmKey` ; pas de
+   manager dédié ni de consensus.
 6. **`tstats`** : cache de résumés en mémoire (TTL 5 min) au lieu d'un
    index de résumé par processus d'accélération.
 7. **Interface web** : hors périmètre tant qu'il n'est pas redemandé.

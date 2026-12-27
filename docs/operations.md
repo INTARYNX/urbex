@@ -178,41 +178,99 @@ fichier : `--indexer`, `--token`, `--spool`, `--listen`, `--monitor`
 | Réplique vers les pairs | oui | non |
 | Interroge les pairs | oui, si `search_factor > 1` | non |
 
-### 3.2 La réplication
+Les deux rôles déclarent le même secret partagé `pass4SymmKey` dans
+`[clustering]` : les appels internes (réplication, inventaire, suppression,
+recherche, rebalancement) l'envoient dans `Authorization: Urbex <secret>`.
+Sans ce secret, un nœud doit présenter une session ou un jeton d'API portant
+la capacité requise (en pratique un compte `admin`).
+
+### 3.2 La réplication et le placement
 
 La réplication a lieu **au roulement d'un bucket** : le bucket devient
 immuable, il est archivé au format UPAK1, puis envoyé en
-`POST /services/cluster/replicate/{index}/{bucket}` à chaque pair. Un bucket
-chaud n'est jamais répliqué, et il n'existe pas de file de réplication
+`POST /services/cluster/replicate/{index}/{bucket}` aux pairs désignés. Un
+bucket chaud n'est jamais répliqué, et il n'existe pas de file de réplication
 persistante : si l'envoi échoue, le bucket reste local et l'erreur est
 journalisée.
 
-Le pair décompresse l'archive dans son propre répertoire d'index et l
-intègre comme un bucket **warm**.
+Le placement est **automatique et déterministe** : pour chaque bucket, un
+hachage FNV-1a 64 bits de `<identifiant du bucket>\0<URL du pair>` classe les
+pairs ; les `replication_factor` premiers reçoivent la copie. Le classement
+ne dépend pas de l'ordre de la liste `peers` et ne change pas d'un
+redémarrage à l'autre. Si un pair désigné est arrêté, les pairs joignables
+suivants complètent le nombre de copies (repli), puis le placement est
+rétabli à son retour.
+
+Le pair décompresse l'archive dans son propre répertoire d'index et l'intègre
+comme un bucket **warm** ; un nouvel envoi du même identifiant remplace la
+copie existante (opération idempotente).
 
 ### 3.3 Les facteurs RF et SF
 
-- **`replication_factor`** : nombre de copies conservées. Dans l
-  implémentation actuelle, le master envoie à **tous** les pairs listés ; le
-  facteur est déclaratif.
+- **`replication_factor`** : nombre de copies conservées **sur les pairs**,
+  plafonné au nombre de pairs (le master conserve toujours sa copie locale).
+  `0` désactive la réplication distante.
 - **`search_factor`** : nombre de copies lues par une recherche. Si SF > 1,
-  le master interroge en plus `SF - 1` pairs via
-  `POST /services/cluster/search`, fusionne les résultats, puis **déduplique**
-  sur le couple `(_time, _raw)` : les copies d'un même événement sont
-  identiques, un seul exemplaire est conservé.
+  le master interroge en plus jusqu'à `SF - 1` pairs joignables via
+  `POST /services/cluster/search` (un pair indisponible est sauté), fusionne
+  les résultats, puis **déduplique** sur le couple `(_time, _raw)` : les
+  copies d'un même événement sont identiques, un seul exemplaire est conservé.
 
-Le dédoublonnage suppose que les pairs produisent exactement les mêmes
-événements, ce qui est le cas tant qu'ils reçoivent les mêmes buckets.
+### 3.4 Rolling upgrade d'un pair
 
-### 3.4 Limites à connaître
+Un pair peut être arrêté, mis à jour puis redémarré sans configuration
+supplémentaire :
 
-- Pas de *rolling upgrade* : un nœud ne peut pas être arrêté et redémarré
-  sans une perte de réplication pour la période correspondante.
-- Pas de répartition automatique des buckets : la charge reste celle du
-  master.
-- Les routes `/services/cluster/*` s'authentifient par **capacité**
-  (`edit_server_config` pour la réplication), pas par un secret propre au
-  cluster : les nœuds doivent se faire confiance.
+1. Arrêter le pair (ou plusieurs pairs si RF le permet). Le master continue
+   d'ingérer : les nouveaux buckets destinés au pair absent partent en repli
+   chez un autre pair joignable. Les buckets déjà détenus par le pair restent
+   sur le master (source d'origine), donc aucune donnée n'est perdue, même
+   avec RF = 1 ; avec RF ≥ 2, une copie subsiste sur un autre pair.
+2. Remplacer le binaire et redémarrer le pair sur la même adresse.
+3. Au démarrage, le pair appelle `POST /services/cluster/rebalance` sur
+   `master_uri` avec `pass4SymmKey`. Le master renvoie les copies manquantes
+   et supprime les copies de repli en trop. Le master déclenche aussi un
+   rebalancement à son propre démarrage, ce qui rattrape un pair revenu
+   pendant que le master était arrêté.
+
+Si le master n'était pas joignable au redémarrage du pair, appeler le
+rebalancement à la main une fois le master revenu :
+
+```bash
+curl -s -X POST -H "Authorization: Urbex $SECRET" \
+  http://master:8089/services/cluster/rebalance | jq .
+```
+
+La réponse donne `buckets` (buckets immuables examinés), `copies` (copies
+confirmées sur les pairs), `sent`, `deleted` et `unavailable` (pairs
+injoignables pendant l'opération). Les recherches du master restent
+complètes pendant toute l'opération puisque le master conserve ses buckets.
+
+### 3.5 Le rebalancement
+
+`POST /services/cluster/rebalance` (capacité `edit_server_config` ou secret
+partagé) compare l'inventaire de chaque pair (`GET /services/cluster/buckets`)
+au placement voulu :
+
+- pour chaque bucket du master, les pairs désignés sans copie la reçoivent ;
+- si un pair désigné est injoignable, un pair joignable le remplace pour
+  conserver RF copies ;
+- toute copie d'un pair joignable hors du jeu retenu (placement + repli
+  nécessaire) est supprimée via
+  `DELETE /services/cluster/replicate/{index}/{bucket}`.
+
+Le rebalancement n'est pas une boucle de fond : il est déclenché au démarrage
+du master, à la demande d'un pair qui redémarre, ou manuellement par l'API.
+
+### 3.6 Limites à connaître
+
+- Pas de manager dédié ni de consensus : le nœud `master` est l'indexeur
+  d'origine et le coordinateur ; il n'y a pas d'élection.
+- Les buckets chauds ne sont ni répliqués ni déplacés par le rebalancement ;
+  seuls les buckets immuables (warm, cold, thawed) le sont.
+- Les routes `/services/cluster/*` s'authentifient par **capacité** ou par le
+  secret partagé `pass4SymmKey` : sans secret, les nœuds doivent se faire
+  confiance et présenter une session ou un jeton d'API.
 
 ## 4. La supervision
 

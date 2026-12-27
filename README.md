@@ -12,7 +12,7 @@ l'original.
 
 ## Etat du projet
 
-Le socle fonctionnel est en place et teste (256 tests) :
+Le socle fonctionnel est en place et teste (260 tests) :
 
 | Domaine | Etat |
 |---|---|
@@ -21,7 +21,7 @@ Le socle fonctionnel est en place et teste (256 tests) :
 | Moteur SPL (recherche, filtres, transformations, aggregations, forme SQL SPL2) | fait |
 | API REST /services/... , jobs de recherche, collecte HEC | fait |
 | RBAC (utilisateurs, roles, capacites), journal d'audit | fait |
-| Cluster d'indexeurs (replication, recherche distribuee) | fait |
+| Cluster d'indexeurs (repartition RF, reprise apres redemarrage, recherche distribuee) | fait |
 | Transport TLS (serveur, forwarder, webhook, client interne) | fait |
 | Data models, tags, tstats, KV Store, lookups | fait |
 | Recherches sauvegardees, cron, alertes, actions (log, webhook, script) | fait |
@@ -41,7 +41,7 @@ crates/urbex-core/           bibliotheque, sans etat
   src/index.rs               index Tantivy par bucket, cycle hot/warm/cold
   src/http.rs                client HTTP minimal (HTTP/HTTPS)
   src/tls.rs                 utilitaires TLS partages (ring, racines webpki)
-  src/cluster.rs             replication de buckets, archive UPAK1
+  src/cluster.rs             replication, repartition RF, rebalancement, archive UPAK1
   src/auth.rs                utilisateurs, roles, capacites, PBKDF2
   src/audit.rs               journal d'audit JSON
   src/datamodel.rs           data models, tags, durees
@@ -265,17 +265,19 @@ detail est dans
 - L'acceleration des data models est approchee : `tstats` memorise le resultat
   d une requete sur un data model pendant cinq minutes, la ou Splunk maintient
   un index de resume par le processus d'acceleration.
-- Le cluster ne gere ni rolling upgrade ni repartition automatique des
-  buckets ; la replication est declenchee au roulement.
+- Le cluster repartit les buckets par placement stable (FNV-1a, RF copies
+  sur les pairs) et rattrape les pairs apres un redemarrage par
+  rebalancement ; il n'y a pas de manager dedie ni de consensus, et un pair
+  absent est remplace par un repli jusqu'a son retour.
 - TLS : le serveur ne demande pas de certificat client et les clients
   verifient les certificats avec les racines webpki embarquees ; aucun
   magasin de CA systeme n'est configurable par fichier.
 - SPL2 : seule la forme SQL `SELECT ... FROM ...` est reconnue, avec un
   sous-ensemble de clauses (pas de JOIN, HAVING, IN, BETWEEN, CASE WHEN ;
   pas de `let`, `import`, `function` ni de types explicites).
-- Les routes `/services/cluster/*` et la collecte HEC ne sont authentifiees
-  que si un jeton est configure : sur un reseau non sur, ces routes sont a
-  proteger (pare-feu ou jeton HEC).
+- Les routes `/services/cluster/*` s'authentifient par capacite ou par le
+  secret partage `pass4SymmKey` ; la collecte HEC n'est authentifiee que si
+  `[hec] token` est configure : sur un reseau non sur, proteger le port HEC.
 
 ## Documentation
 

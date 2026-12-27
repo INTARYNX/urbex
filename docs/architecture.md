@@ -295,19 +295,37 @@ décompression refuse tout chemin qui sort du répertoire cible
 
 ### 6.2 Facteurs de réplication et de recherche
 
-- `replication_factor` (RF) : nombre de copies conservées. Dans l'implémentation
-  actuelle, le master envoie le bucket à **tous** les pairs listés.
+- `replication_factor` (RF) : nombre de copies conservées **sur les pairs**,
+  plafonné au nombre de pairs (`0` désactive la réplication distante) ; le
+  master conserve toujours sa copie locale. Le placement est automatique et
+  déterministe : un hachage FNV-1a 64 bits de `<bucket>\0<URL du pair>` classe
+  les pairs et les RF premiers reçoivent la copie. Un pair absent est remplacé
+  par un pair joignable suivant (repli).
 - `search_factor` (SF) : nombre de copies lues par une recherche. Si SF > 1
-  et que le nœud est master, il interroge en plus `SF - 1` pairs, fusionne
-  les résultats, puis **déduplique** sur le couple `(time, raw)` : les copies
-  d'un même événement sont identiques, un seul exemplaire est conservé.
+  et que le nœud est master, il interroge en plus jusqu'à `SF - 1` pairs
+  joignables (un pair indisponible est sauté), fusionne les résultats, puis
+  **déduplique** sur le couple `(time, raw)` : les copies d'un même événement
+  sont identiques, un seul exemplaire est conservé.
+- `pass4SymmKey` : secret partagé entre nœuds, présenté dans
+  `Authorization: Urbex <secret>` et accepté par les routes
+  `/services/cluster/*` en plus des capacités habituelles.
 
-### 6.3 Quand la réplication a lieu
+### 6.3 Quand la réplication a lieu, et le rebalancement
 
 Au moment du `roll()`, c'est-à-dire quand le bucket devient immuable. Un
 bucket chaud n'est jamais répliqué. Si l'envoi échoue, l'erreur est journalisée
 (`tracing::warn!`) et le bucket reste local : il n'y a pas de file de
 réplication persistante.
+
+Le rebalancement (`cluster::rebalance`) rétablit la répartition voulue :
+pour chaque bucket immuable du master, il compare l'inventaire de chaque pair
+(`GET /services/cluster/buckets`) au placement, envoie les copies manquantes,
+complète avec un repli joignable si un pair désigné est absent, puis supprime
+les copies en trop (`DELETE /services/cluster/replicate/{index}/{bucket}`).
+Il est déclenché au démarrage du master, par un pair à son démarrage (qui
+appelle `POST /services/cluster/rebalance` sur `master_uri`), ou
+manuellement. C'est ce qui permet l'arrêt/redémarrage d'un pair (rolling
+upgrade) sans perte de copie.
 
 ## 7. Le parcours d'une requête
 
@@ -367,5 +385,5 @@ Client HTTP (curl, script, client Splunk)
 Voir [spl.md](spl.md) et [operations.md](operations.md) pour le détail. En
 résumé : pas de `join`, `transaction`, `chart` ni de fenêtre glissante ;
 pas d'accélération des data models (`tstats` recalcule à chaque exécution) ;
-pas de rolling upgrade ni de répartition automatique dans le cluster ; pas
+pas de manager de cluster dédié ni de consensus dans le cluster ; pas
 d'archivage des buckets (la rétention cold supprime les données).
