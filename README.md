@@ -272,11 +272,16 @@ detail est dans
 - [docs/api.md](docs/api.md) — reference de l'API REST
 - [docs/configuration.md](docs/configuration.md) — guide de configuration
 - [docs/operations.md](docs/operations.md) — exploitation, deploiement, alertes
+- [docs/dossier-splunk.md](docs/dossier-splunk.md) — dossier de reference sur Splunk, source des choix de conception
 
 ## Licences et propriete intellectuelle
 
+Le code de ce depot est distribue sous **licence MIT** (voir [LICENSE](LICENSE)).
+
 Le code de ce depot est propre : il n'utilise ni le code ni les formats
-binaires de Splunk. Les brevets de Splunk (plus de 1000 revendiques) couvrent
+binaires de Splunk. Le dossier [docs/dossier-splunk.md](docs/dossier-splunk.md)
+documente le fonctionnement observe de Splunk et les sources primairees sur
+lesquelles s appuient les choix de conception. Les brevets de Splunk (plus de 1000 revendiques) couvrent
 notamment la generation d'index inverse pilotee par la requete ; l'index
 inverse employe ici est une implementation generique, a verifier avec un
 conseil PI avant toute exploitation. « Splunk » et « SPL » restent des
