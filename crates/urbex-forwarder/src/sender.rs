@@ -22,11 +22,16 @@ pub struct Target {
 
 impl Target {
     /// Analyse une URL de la forme http://hote:port/chemin.
+    ///
+    /// Une URL https:// est refusee : le forwarder n'embarque pas de TLS et
+    /// ne doit pas envoyer en clair un lot cense etre chiffre.
     pub fn parse(url: &str, path: &str) -> Result<Target> {
-        let rest = url
-            .strip_prefix("http://")
-            .or_else(|| url.strip_prefix("https://"))
-            .unwrap_or(url);
+        if url.to_ascii_lowercase().starts_with("https://") {
+            return Err(anyhow!(
+                "TLS non pris en charge : seule une URL http:// est acceptee ({url})"
+            ));
+        }
+        let rest = url.strip_prefix("http://").unwrap_or(url);
         let rest = rest.split('/').next().unwrap_or(rest);
         let (host, port) = match rest.rsplit_once(':') {
             Some((h, p)) => (
@@ -231,6 +236,9 @@ mod tests {
         let t = Target::parse("indexer.lan", "/x").unwrap();
         assert_eq!(t.host, "indexer.lan");
         assert_eq!(t.port, 8089);
+
+        let err = Target::parse("https://indexer.lan/donnees", "/x").unwrap_err();
+        assert!(err.to_string().contains("TLS"));
     }
 
     #[tokio::test]
