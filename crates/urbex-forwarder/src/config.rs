@@ -21,8 +21,9 @@ pub struct MonitorSpec {
 /// Configuration effective du forwarder.
 #[derive(Debug, Clone)]
 pub struct ForwarderConfig {
-    /// Indexeur destinataire.
-    pub target: Target,
+    /// Indexeurs destinataires. Le premier est utilise ; les suivants
+    /// prennent le relais si le premier est indisponible.
+    pub targets: Vec<Target>,
     /// Cle de session utilisee pour l'authentification.
     pub token: Option<String>,
     /// Repertoire du spool (file d'attente sur disque).
@@ -44,8 +45,10 @@ pub struct ForwarderConfig {
 impl Default for ForwarderConfig {
     fn default() -> Self {
         ForwarderConfig {
-            target: Target::parse("http://127.0.0.1:8089", "/services/collector/batch")
-                .expect("cible par defaut valide"),
+            targets: vec![
+                Target::parse("http://127.0.0.1:8089", "/services/collector/batch")
+                    .expect("cible par defaut valide"),
+            ],
             token: None,
             spool_dir: PathBuf::from("./spool"),
             batch_size: 100,
@@ -69,7 +72,19 @@ impl ForwarderConfig {
 
         let forwarder = tree.merged("forwarder.conf");
         if let Some(target) = forwarder.get("forwarder", "target") {
-            cfg.target = Target::parse(target, "/services/collector/batch")?;
+            cfg.targets = vec![Target::parse(target, "/services/collector/batch")?];
+        }
+        // Cibles supplementaires : une stanza [target:<nom>] avec une cle
+        // « url ». Elles prennent le relais si la premiere est indisponible.
+        for (nom, kv) in &forwarder.stanzas {
+            if !nom.starts_with("target:") {
+                continue;
+            }
+            let Some(url) = kv.get("url") else {
+                continue;
+            };
+            cfg.targets
+                .push(Target::parse(url, "/services/collector/batch")?);
         }
         if let Some(token) = forwarder.get("forwarder", "token") {
             cfg.token = Some(token.trim().to_string());

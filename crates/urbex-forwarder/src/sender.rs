@@ -112,30 +112,80 @@ impl HttpClient {
 }
 
 /// Emetteur : regroupe les evenements par lots et les renvoie vers l'indexeur.
+///
+/// Plusieurs indexeurs peuvent etre configures : en cas d echec, le suivant
+/// prend le relais. apres un succes, on reste sur l indexeur qui a repondu.
 #[derive(Debug, Clone)]
 pub struct Sender {
-    client: HttpClient,
+    clients: Vec<HttpClient>,
     batch_size: usize,
     max_retries: u32,
+    /// Index de l indexeur actuellement utilise.
+    courant: usize,
 }
 
+/// Pause de base entre deux tentatives.
+const PAUSE_BASE: Duration = Duration::from_millis(200);
+/// Pause maximale entre deux tentatives.
+const PAUSE_MAX: Duration = Duration::from_secs(30);
+
 impl Sender {
-    pub fn new(client: HttpClient, batch_size: usize, max_retries: u32) -> Sender {
+    /// Emetteur vers plusieurs indexeurs.
+    pub fn with_clients(clients: Vec<HttpClient>, batch_size: usize, max_retries: u32) -> Sender {
         Sender {
-            client,
+            clients,
             batch_size: batch_size.max(1),
             max_retries,
+            courant: 0,
         }
     }
 
     /// Envoie un lot d'evenements, en reessayant en cas d'echec.
-    pub async fn send(&self, events: &[Value]) -> Result<()> {
+    ///
+    /// Les indexeurs sont essayes l'un apres l'autre ; le premier qui
+    /// repond garde la main pour les lots suivants.
+    pub async fn send(&mut self, events: &[Value]) -> Result<()> {
         if events.is_empty() {
             return Ok(());
         }
+        if self.clients.is_empty() {
+            return Err(anyhow!("aucun indexeur configure"));
+        }
+        let corps = serde_json::to_string(events)?;
+        let mut dernier: Option<anyhow::Error> = None;
+        for decalage in 0..self.clients.len() {
+            let index = (self.courant + decalage) % self.clients.len();
+            match self.envoyer_a(index, &corps).await {
+                Ok(()) => {
+                    if index != self.courant {
+                        tracing::info!(
+                            "bascule vers l indexeur {}:{}",
+                            self.clients[index].target.host,
+                            self.clients[index].target.port
+                        );
+                    }
+                    self.courant = index;
+                    return Ok(());
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "indexeur {}:{} indisponible : {e}",
+                        self.clients[index].target.host,
+                        self.clients[index].target.port
+                    );
+                    dernier = Some(e);
+                }
+            }
+        }
+        Err(dernier.unwrap_or_else(|| anyhow!("envoi impossible")))
+    }
+
+    /// Envoie le corps vers un indexeur donne, en reessayant avec un temps
+    /// d'attente croissant.
+    async fn envoyer_a(&self, index: usize, corps: &str) -> Result<()> {
         let mut attempt = 0;
         loop {
-            match self.client.post_json(&serde_json::to_string(events)?).await {
+            match self.clients[index].post_json(corps).await {
                 Ok(resp) if (200..300).contains(&resp.status) => return Ok(()),
                 Ok(resp) => {
                     let err = anyhow!("rejet de l'indexeur ({}): {}", resp.status, resp.body);
@@ -153,8 +203,10 @@ impl Sender {
                     tracing::warn!("echec de l'envoi, nouvel essai ({attempt}) : {e}");
                 }
             }
-            // Attente courte mais croissante entre les essais.
-            let pause = Duration::from_millis(200 * attempt as u64);
+            // Attente exponentielle, plafonnee.
+            let pause = PAUSE_BASE
+                .saturating_mul(1u32 << attempt.min(6))
+                .min(PAUSE_MAX);
             tokio::time::sleep(pause).await;
         }
     }
@@ -179,5 +231,37 @@ mod tests {
         let t = Target::parse("indexer.lan", "/x").unwrap();
         assert_eq!(t.host, "indexer.lan");
         assert_eq!(t.port, 8089);
+    }
+
+    #[tokio::test]
+    async fn le_forwarder_bascule_d_un_indexeur_a_l_autre() {
+        // Premier indexeur : aucun service n'ecoute, la connexion echoue vite.
+        let port_muet = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let muet =
+            HttpClient::new(Target::parse(&format!("http://127.0.0.1:{port_muet}"), "/x").unwrap());
+
+        // Second indexeur : un mini serveur qui repond 200.
+        let serveur = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_serveur = serveur.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut flux, _) = serveur.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = flux.read(&mut buf).await;
+            let reponse = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+            let _ = flux.write_all(reponse.as_bytes()).await;
+            let _ = flux.shutdown().await;
+        });
+        let actif = HttpClient::new(
+            Target::parse(&format!("http://127.0.0.1:{port_serveur}"), "/x").unwrap(),
+        );
+
+        let mut sender = Sender::with_clients(vec![muet, actif], 10, 0);
+        let evenements = vec![serde_json::json!({ "event": "bonjour" })];
+        // Le premier indexeur est muet : le second doit prendre le relais.
+        sender.send(&evenements).await.unwrap();
     }
 }

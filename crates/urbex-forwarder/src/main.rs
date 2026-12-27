@@ -38,9 +38,9 @@ struct Cli {
     /// Repertoire de configuration ($SPLUNK_HOME/etc).
     #[arg(long, default_value = "./etc")]
     etc: PathBuf,
-    /// Indexeur destinataire (surcharge forwarder.conf).
+    /// Indexeur destinataire (option repetable, surcharge forwarder.conf).
     #[arg(long)]
-    indexer: Option<String>,
+    indexer: Vec<String>,
     /// Cle de session utilisee pour l'authentification.
     #[arg(long)]
     token: Option<String>,
@@ -72,8 +72,12 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     let mut cfg = ForwarderConfig::load(&cli.etc)?;
-    if let Some(target) = &cli.indexer {
-        cfg.target = sender::Target::parse(target, "/services/collector/batch")?;
+    if !cli.indexer.is_empty() {
+        let mut cibles = Vec::new();
+        for url in &cli.indexer {
+            cibles.push(sender::Target::parse(url, "/services/collector/batch")?);
+        }
+        cfg.targets = cibles;
     }
     if let Some(token) = &cli.token {
         cfg.token = Some(token.clone());
@@ -97,13 +101,15 @@ async fn main() -> Result<()> {
             sourcetype: "unknown".to_string(),
         });
     }
-    cfg.target.token = cfg.token.clone();
+    for target in &mut cfg.targets {
+        target.token = cfg.token.clone();
+    }
 
     let spool = Arc::new(Spool::new(&cfg.spool_dir)?);
     let (tx, rx) = mpsc::channel::<Value>(cfg.queue_capacity);
 
-    let client = HttpClient::new(cfg.target.clone());
-    let sender = Sender::new(client, cfg.batch_size, cfg.max_retries);
+    let clients: Vec<HttpClient> = cfg.targets.iter().cloned().map(HttpClient::new).collect();
+    let sender = Sender::with_clients(clients, cfg.batch_size, cfg.max_retries);
     let flush_ms = cfg.flush_ms;
     let sender_task = tokio::spawn(sender_task(rx, sender, spool.clone(), flush_ms));
 
@@ -134,8 +140,8 @@ async fn main() -> Result<()> {
     }
 
     tracing::info!(
-        "urbex-forwarder vers {} (spool {})",
-        format_args!("{}:{}", cfg.target.host, cfg.target.port),
+        "urbex-forwarder vers {} indexeur(s) (spool {})",
+        cfg.targets.len(),
         cfg.spool_dir.display()
     );
     tokio::signal::ctrl_c().await?;
@@ -148,7 +154,7 @@ async fn main() -> Result<()> {
 /// (pour ne rien perdre) puis les transmet a l'indexeur.
 async fn sender_task(
     mut rx: mpsc::Receiver<Value>,
-    sender: Sender,
+    mut sender: Sender,
     spool: Arc<Spool>,
     flush_ms: u64,
 ) {

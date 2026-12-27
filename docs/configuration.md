@@ -276,6 +276,28 @@ listen = 127.0.0.1:8088
 | `maxRetries` | 3 | Nombre de tentatives d'envoi |
 | `listen` | — | Adresse de la collecte HTTP entrante |
 
+**Plusieurs indexeurs.** Une stanza `[target:<nom>]` déclare une destination
+supplémentaire, qui prend le relais si la première est indisponible :
+
+```
+[forwarder]
+target = http://indexeur-1.lan:8089
+
+[target:secondaire]
+url = http://indexeur-2.lan:8089
+```
+
+Après un envoi réussi, le forwarder reste sur l'indexeur qui a répondu. Sur la
+ligne de commande, `--indexer` peut être répétée :
+
+```bash
+urbex-forwarder --indexer http://indexeur-1.lan:8089 \
+  --indexer http://indexeur-2.lan:8089
+```
+
+Les tentatives sont espacées d'une pause exponentielle (200 ms, 400 ms,
+800 ms…), plafonnée à 30 s.
+
 `inputs.conf` déclare les entrées surveillées :
 
 ```
