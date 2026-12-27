@@ -409,6 +409,22 @@ compatibilité, seul le type interne existe.
 urbex query 'search index=main | join host [search index=autre | stats count by host]'
 ```
 
+### `selfjoin` — joindre les résultats entre eux
+
+`selfjoin [overwrite=bool] [max=N] [keepsingle=bool] champ1 [champ2 …]`
+joint chaque résultat avec les autres résultats du même flux qui partagent
+les mêmes valeurs de champ (sans se joindre à lui-même). Chaque paire
+produit un résultat : le résultat principal sert de base, les champs de
+« l'autre » le complètent — `overwrite=true` (défaut) les fait gagner en
+cas de conflit, `overwrite=false` garde ceux du résultat principal.
+`max=1` par défaut borne le nombre d'autres résultats joints (`max=0` :
+sans limite). Un résultat sans équivalent est écarté, sauf avec
+`keepsingle=true` qui le conserve tel quel.
+
+```bash
+urbex query 'search index=main | selfjoin keepsingle=true host'
+```
+
 ### `map` — rejouer la recherche pour chaque valeur
 
 `map <champ> over [sous-recherche]` rejoue la recherche de tête une fois par
