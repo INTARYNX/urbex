@@ -11,3 +11,6 @@
 
 # donnees de test local
 /.smoke
+
+# Reponses enregistrees d'un Splunk : produites localement
+/compat/reference.json

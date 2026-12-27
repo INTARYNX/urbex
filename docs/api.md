@@ -586,6 +586,9 @@ formes de Splunk (`output_mode=json`) et s'ajoutent aux précédentes, qui ne
 changent pas. Elles reçoivent des formulaires
 (`application/x-www-form-urlencoded`).
 
+Les recherches y sont exécutées par le moteur compatible, voir
+[spl-splunk.md](spl-splunk.md).
+
 | Route | Rôle |
 |---|---|
 | `GET /services/authentication/current-context` | compte connecté |

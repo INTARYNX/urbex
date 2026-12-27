@@ -21,6 +21,9 @@ pub struct SearchRequest {
     /// Termes plein texte : (groupe, terme). Les termes d'un meme groupe sont
     /// cumules (ET), les groupes sont cumules entre eux (OU).
     pub terms: Vec<(usize, String)>,
+    /// (champ, valeurs) : la metadonnee vaut l'une des valeurs, jokers admis,
+    /// sans tenir compte de la casse. Les entrees sont cumulees (ET).
+    pub metadata_any: Vec<(String, Vec<String>)>,
     pub limit: usize,
 }
 

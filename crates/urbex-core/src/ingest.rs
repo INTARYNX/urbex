@@ -60,7 +60,8 @@ pub struct ExtractionRules {
 
 /// Destination des evenements indexes.
 pub trait EventSink: Send + Sync + 'static {
-    /// Ecrit un lot d'evenements ; l'erreur arrete le pipeline.
+    /// Ecrit un lot d'evenements. Le pipeline reessaie les erreurs de
+    /// fichiers et ecarte, en le journalisant, un evenement invalide.
     fn write(&self, events: &[Event]) -> Result<()>;
 
     /// Vidage final (commit de l'index).
@@ -245,10 +246,23 @@ impl IngestPipeline {
 
         let h4 = tokio::spawn(async move {
             while let Some(raw) = rx_type.recv().await {
-                let event = build_event(&raw, &cfg4);
-                if let Err(e) = sink.write(&[event]) {
-                    tracing::error!("echec d'indexation : {e:#}");
-                    return;
+                let event = [build_event(&raw, &cfg4)];
+                let mut attente = std::time::Duration::from_millis(200);
+                let debut = std::time::Instant::now();
+                // Une panne du disque suspend l'ingestion : les files se
+                // remplissent et la collecte attend, sans rien perdre. Une
+                // erreur propre a l'evenement ne bloque pas les suivants.
+                while let Err(e) = sink.write(&event) {
+                    if !est_passagere(&e) || debut.elapsed() > ABANDON {
+                        tracing::error!(
+                            index = %event[0].index,
+                            "evenement perdu, indexation impossible : {e:#}"
+                        );
+                        break;
+                    }
+                    tracing::warn!("indexation en echec, nouvel essai : {e:#}");
+                    tokio::time::sleep(attente).await;
+                    attente = (attente * 2).min(std::time::Duration::from_secs(10));
                 }
             }
             if let Err(e) = sink.flush() {
@@ -278,6 +292,16 @@ impl IngestPipeline {
             let _ = h.await;
         }
     }
+}
+
+/// Duree au bout de laquelle un evenement impossible a ecrire est abandonne.
+const ABANDON: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Une erreur du systeme de fichiers ou du moteur d'index peut se resorber ;
+/// un evenement ou un nom d'index invalide, non.
+fn est_passagere(e: &anyhow::Error) -> bool {
+    e.chain()
+        .any(|c| c.is::<std::io::Error>() || c.is::<tantivy::TantivyError>())
 }
 
 /// Construit un evenement : horodatage, metadonnees, champs index-time.
@@ -489,6 +513,38 @@ fn parse_field_delimiters(spec: &str) -> Vec<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Destination dont les premieres ecritures echouent.
+    #[derive(Default)]
+    struct Capricieux {
+        essais: std::sync::atomic::AtomicUsize,
+        recus: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl EventSink for Capricieux {
+        fn write(&self, events: &[Event]) -> Result<()> {
+            if events[0].raw == "invalide" {
+                anyhow::bail!("evenement refuse");
+            }
+            if self.essais.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+            }
+            self.recus.lock().unwrap().push(events[0].raw.clone());
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn une_erreur_d_ecriture_n_arrete_pas_le_pipeline() {
+        let sink = Arc::new(Capricieux::default());
+        let pipeline = IngestPipeline::start(sink.clone(), IngestConfig::default());
+        for texte in ["un", "invalide", "deux"] {
+            let raw = RawLine::new(texte, EventMeta::default());
+            pipeline.submit(raw).await.unwrap();
+        }
+        pipeline.drain().await;
+        assert_eq!(*sink.recus.lock().unwrap(), ["un", "deux"]);
+    }
 
     #[test]
     fn les_champs_fournis_sont_indexes_tels_quels() {
