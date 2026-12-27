@@ -213,6 +213,7 @@ async fn main() -> Result<()> {
                     .submit(urbex_core::ingest::RawLine {
                         text: line.to_string(),
                         meta: meta.clone(),
+                        fields: Default::default(),
                     })
                     .await?;
             }

@@ -29,6 +29,22 @@ pub struct EventMeta {
 pub struct RawLine {
     pub text: String,
     pub meta: EventMeta,
+    /// Champs deja connus, indexes tels quels (collecte HEC).
+    ///
+    /// Ils sont ajoutes aux champs extraits, sans passer par les regles
+    /// d'extraction : l'expediteur les a deja nommes.
+    pub fields: BTreeMap<String, FieldValue>,
+}
+
+impl RawLine {
+    /// Une ligne sans champ pre-connu.
+    pub fn new(text: impl Into<String>, meta: EventMeta) -> RawLine {
+        RawLine {
+            text: text.into(),
+            meta,
+            fields: BTreeMap::new(),
+        }
+    }
 }
 
 /// Regles d'extraction appliquees a l'index-time.
@@ -124,7 +140,15 @@ impl IngestPipeline {
                         continue;
                     }
                     let meta = raw.meta.clone();
-                    if tx_parse.send(RawLine { text: line.to_string(), meta }).await.is_err() {
+                    if tx_parse
+                        .send(RawLine {
+                            text: line.to_string(),
+                            meta,
+                            fields: raw.fields.clone(),
+                        })
+                        .await
+                        .is_err()
+                    {
                         return;
                     }
                 }
@@ -138,7 +162,15 @@ impl IngestPipeline {
                 if text.len() > cfg3.max_line_bytes {
                     text.truncate(cfg3.max_line_bytes);
                 }
-                if tx_merge.send(RawLine { text, meta: raw.meta }).await.is_err() {
+                if tx_merge
+                    .send(RawLine {
+                        text,
+                        meta: raw.meta,
+                        fields: raw.fields,
+                    })
+                    .await
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -261,6 +293,11 @@ fn build_event(raw: &RawLine, cfg: &IngestConfig) -> Event {
         "regles d'extraction appliquees"
     );
 
+    // Les champs fournis a la collecte sont indexes tels quels : ils
+    // priment sur les regles d'extraction.
+    for (k, v) in &raw.fields {
+        fields.insert(k.clone(), v.clone());
+    }
     if let Some(delims) = &rules.kv_delims {
         for (k, v) in crate::segment::parse_kv(&raw.text, delims) {
             fields.insert(k, FieldValue::Str(v));
@@ -270,7 +307,10 @@ fn build_event(raw: &RawLine, cfg: &IngestConfig) -> Event {
         if let Ok(re) = regex::Regex::new(pattern) {
             if let Some(caps) = re.captures(&raw.text) {
                 if let Some(m) = caps.get(*group) {
-                    fields.insert(name.clone(), FieldValue::Str(m.as_str().to_string()));
+                    // Un champ deja fourni n'est pas ecrase par l'extraction.
+                    fields
+                        .entry(name.clone())
+                        .or_insert_with(|| FieldValue::Str(m.as_str().to_string()));
                 }
             }
         }
@@ -312,6 +352,46 @@ fn build_event(raw: &RawLine, cfg: &IngestConfig) -> Event {
 mod tests {
     use super::*;
 
+    #[test]
+    fn les_champs_fournis_sont_indexes_tels_quels() {
+        let cfg = IngestConfig::default();
+        let mut champs = BTreeMap::new();
+        champs.insert("uri".to_string(), FieldValue::Str("/index.html".to_string()));
+        champs.insert("status".to_string(), FieldValue::Num(200.0));
+        let raw = RawLine {
+            text: "GET /index.html".to_string(),
+            meta: EventMeta::default(),
+            fields: champs,
+        };
+        let ev = build_event(&raw, &cfg);
+        assert_eq!(ev.field_text("uri").as_deref(), Some("/index.html"));
+        assert_eq!(ev.field_num("status"), Some(200.0));
+    }
+
+    #[test]
+    fn un_champ_fourni_prime_sur_l_extraction() {
+        let conf = crate::config::parse_conf(
+            "[sourcetype::test]\nEXTRACT-status = status=(?<status>\\d+)\n",
+        );
+        let rules = ExtractionRules::from_props(&conf, "test");
+        let cfg = IngestConfig {
+            rules_by_sourcetype: BTreeMap::from([("test".to_string(), rules)]),
+            ..Default::default()
+        };
+        let mut champs = BTreeMap::new();
+        champs.insert("status".to_string(), FieldValue::Num(500.0));
+        let raw = RawLine {
+            text: "status=200".to_string(),
+            meta: EventMeta {
+                sourcetype: "test".into(),
+                ..Default::default()
+            },
+            fields: champs,
+        };
+        let ev = build_event(&raw, &cfg);
+        assert_eq!(ev.field_num("status"), Some(500.0));
+    }
+
     fn meta() -> EventMeta {
         EventMeta {
             index: "main".into(),
@@ -326,7 +406,7 @@ mod tests {
         let sink = Arc::new(MemorySink::default());
         let pipe = IngestPipeline::start(sink.clone(), IngestConfig::default());
         for i in 0..3 {
-            pipe.submit(RawLine { text: format!("event {i}"), meta: meta() })
+            pipe.submit(RawLine { text: format!("event {i}"), meta: meta(), fields: BTreeMap::new() })
                 .await
                 .unwrap();
         }
@@ -342,8 +422,8 @@ mod tests {
     async fn merges_continuation_lines() {
         let sink = Arc::new(MemorySink::default());
         let pipe = IngestPipeline::start(sink.clone(), IngestConfig::default());
-        pipe.submit(RawLine { text: "ligne 1".into(), meta: meta() }).await.unwrap();
-        pipe.submit(RawLine { text: "  suite".into(), meta: meta() }).await.unwrap();
+        pipe.submit(RawLine { text: "ligne 1".into(), meta: meta(), fields: BTreeMap::new() }).await.unwrap();
+        pipe.submit(RawLine { text: "  suite".into(), meta: meta(), fields: BTreeMap::new() }).await.unwrap();
         pipe.drain().await;
         let events = sink.events.lock().unwrap();
         assert_eq!(events.len(), 1);
@@ -361,7 +441,7 @@ mod tests {
             ..Default::default()
         };
         let pipe = IngestPipeline::start(sink.clone(), cfg);
-        pipe.submit(RawLine { text: "status=200; level=error".into(), meta: meta() })
+        pipe.submit(RawLine { text: "status=200; level=error".into(), meta: meta(), fields: BTreeMap::new() })
             .await
             .unwrap();
         pipe.drain().await;
@@ -386,7 +466,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let store = std::sync::Arc::new(IndexStore::open(&dir, BucketConfig::default()).unwrap());
         let pipe = IngestPipeline::start(store.clone() as Arc<dyn EventSink>, IngestConfig::default());
-        pipe.submit(RawLine { text: "hello world".into(), meta: meta() })
+        pipe.submit(RawLine { text: "hello world".into(), meta: meta(), fields: BTreeMap::new() })
             .await
             .unwrap();
         pipe.drain().await;
@@ -419,6 +499,7 @@ mod tests {
                 sourcetype: "access_combined".into(),
                 ..Default::default()
             },
+            fields: BTreeMap::new(),
         };
         let ev = build_event(&raw, &cfg);
         assert_eq!(ev.field_text("client_ip").as_deref(), Some("127.0.0.1"));
@@ -457,6 +538,7 @@ mod tests {
                 sourcetype: "access_combined".into(),
                 ..Default::default()
             },
+            fields: BTreeMap::new(),
         })
         .await
         .unwrap();
@@ -483,7 +565,7 @@ mod tests {
         let pipe = IngestPipeline::start(Arc::new(SlowSink), cfg);
         let start = std::time::Instant::now();
         for i in 0..40 {
-            pipe.submit(RawLine { text: format!("e{i}"), meta: meta() }).await.unwrap();
+            pipe.submit(RawLine { text: format!("e{i}"), meta: meta(), fields: BTreeMap::new() }).await.unwrap();
         }
         assert!(
             start.elapsed().as_millis() >= 20,

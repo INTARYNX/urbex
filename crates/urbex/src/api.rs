@@ -8,7 +8,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -671,6 +671,10 @@ struct HecEvent {
 }
 
 /// Convertit un evenement HEC en ligne a indexer.
+///
+/// Les champs fournis par l'expediteur sont indexes tels quels : ils ne
+/// passent pas par les regles d'extraction, qui ne connaitraient pas leurs
+/// noms. Le texte de l'evenement reste le texte brut.
 fn hec_to_line(body: &HecEvent) -> RawLine {
     let raw = body.event.clone().unwrap_or_default();
     let meta = EventMeta {
@@ -679,20 +683,30 @@ fn hec_to_line(body: &HecEvent) -> RawLine {
         source: body.source.clone().unwrap_or_default(),
         sourcetype: body.sourcetype.clone().unwrap_or_default(),
     };
-    let mut fields: HashMap<String, Value> = body.fields.clone().unwrap_or_default();
-    if let Some(t) = body.time {
-        fields.insert("_time".into(), json!(t));
+    let mut fields: BTreeMap<String, FieldValue> = BTreeMap::new();
+    for (name, value) in body.fields.clone().unwrap_or_default() {
+        let converted = match value {
+            Value::String(s) => FieldValue::Str(s),
+            Value::Number(n) => FieldValue::Num(n.as_f64().unwrap_or(0.0)),
+            Value::Bool(b) => FieldValue::Bool(b),
+            _ => FieldValue::Null,
+        };
+        fields.insert(name, converted);
     }
-    let text = if fields.is_empty() {
-        raw
-    } else {
-        serde_json::to_string(&json!({
-            "event": raw,
-            "fields": fields,
-        }))
-        .unwrap_or(raw)
-    };
-    RawLine { text, meta }
+    if let Some(t) = body.time {
+        // Le temps est en secondes chez Splunk.
+        let millis = if t.abs() > 1_000_000_000_000.0 {
+            t as i64
+        } else {
+            (t * 1000.0) as i64
+        };
+        fields.insert("_time".into(), FieldValue::Num(millis as f64));
+    }
+    RawLine {
+        text: raw,
+        meta,
+        fields,
+    }
 }
 
 /// Verifie le jeton de collecte HEC. Quand aucun jeton n'est configure,
@@ -783,6 +797,7 @@ async fn hec_raw(
             .submit(RawLine {
                 text: line.to_string(),
                 meta: meta.clone(),
+                fields: BTreeMap::new(),
             })
             .await;
         count += 1;
