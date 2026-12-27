@@ -933,9 +933,14 @@ mod tests {
             .timestamp_millis()
     }
 
-    /// Répertoire de test (hors des sources).
-    fn repertoire_test() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-saved")
+    /// Répertoire de test dedie a un test (hors des sources).
+    ///
+    /// Un sous-repertoire par test evite que deux tests paralleles effacent
+    /// ou relisent le meme fichier.
+    fn repertoire_test(nom: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-saved")
+            .join(nom)
     }
 
     #[test]
@@ -969,7 +974,7 @@ mod tests {
 
     #[test]
     fn sauvegarde_et_relecture_du_fichier_json() {
-        let repertoire = repertoire_test();
+        let repertoire = repertoire_test("sauvegarde");
         let _ = std::fs::remove_dir_all(&repertoire);
         std::fs::create_dir_all(&repertoire).unwrap();
         let chemin = repertoire.join("saved-searches.json");
@@ -1307,7 +1312,7 @@ mod tests {
 
     #[test]
     fn persistance_apres_execution_du_planificateur() {
-        let repertoire = repertoire_test();
+        let repertoire = repertoire_test("planificateur");
         let _ = std::fs::remove_dir_all(&repertoire);
         std::fs::create_dir_all(&repertoire).unwrap();
         let chemin = repertoire.join("saved-searches.json");
