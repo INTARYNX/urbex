@@ -5,7 +5,7 @@
 Urbex vise le comportement de Splunk Enterprise 10 : mêmes fichiers, mêmes routes,
 langage compatible. Ce qui était propre à urbex a été retiré ou converti.
 
-**175 tests** : 113 dans `urbex-core` et 1 de comparaison à Splunk, 16 unitaires et 14
+**177 tests** : 114 dans `urbex-core` et 1 de comparaison à Splunk, 17 unitaires et 14
 d'intégration dans `urbex`, 8 pour le forwarder, 23 pour le serveur MCP. La CI
 (`.github/workflows/ci.yml`) rejoue tests, `clippy` et `fmt`.
 

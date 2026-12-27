@@ -485,6 +485,41 @@ fn les_jobs_se_controlent() {
             assert_eq!((code, &v["messages"][0]["text"]), (attendu, &json!(texte)));
         }
     }
+    // Les panneaux d'un tableau de bord partagent une recherche de base.
+    let (_, v) = n.api(
+        &cle,
+        "POST",
+        "/services/search/v2/jobs",
+        "exec_mode=blocking&search=%7C%20makeresults%20count%3D6%20%7C%20streamstats%20count%20as%20n%20%7C%20eval%20g%3Dif%28n%252%3D0%2C%22a%22%2C%22b%22%29",
+    );
+    let sid = v["sid"].as_str().unwrap();
+    let resultats = format!("/services/search/v2/jobs/{sid}/results");
+    for (suite, attendu) in [
+        (
+            "stats sum(n) as s by g",
+            r#"[{"g":"a","s":"12"},{"g":"b","s":"9"}]"#,
+        ),
+        ("| search n>5 | table n", r#"[{"n":"6"}]"#),
+        ("where n<0", "[]"),
+    ] {
+        let corps = format!("search={}", encoder(suite));
+        let (code, v) = n.api(&cle, "POST", &resultats, &corps);
+        assert_eq!((code, &v["results"]), (200, &json_de(attendu)), "{suite}");
+    }
+    let (code, v) = n.api(&cle, "POST", &resultats, "search=g%3Da");
+    let texte = &v["messages"][0]["text"];
+    assert_eq!((code, texte), (400, &json!("Unknown search command 'g'.")));
+    for (base, texte) in [
+        (
+            "v2/",
+            "Postprocessing search is only allowed for POST in API v2+",
+        ),
+        ("", "Postprocessing search is blocked in API v1"),
+    ] {
+        let chemin = format!("/services/search/{base}jobs/{sid}/results?search=head");
+        let (code, v) = n.api(&cle, "GET", &chemin, "");
+        assert_eq!((code, &v["messages"][0]["text"]), (400, &json!(texte)));
+    }
     // Sans output_mode, Splunk repond en XML.
     let soumettre = |q: &str| {
         let corps = format!("search={}", encoder(q));
