@@ -306,6 +306,14 @@ impl Parser {
                     field,
                 })
             }
+            "spath" => {
+                self.idx += 1;
+                let field = self.field_name().ok_or_else(|| ParseError {
+                    message: "champ attendu".into(),
+                    pos: self.pos(),
+                })?;
+                Ok(Command::Spath { field })
+            }
             "transaction" => {
                 self.idx += 1;
                 let mut conditions: Vec<(String, String)> = Vec::new();

@@ -198,6 +198,11 @@ pub enum Command {
         /// Champ de jointure.
         field: String,
     },
+    /// Extrait les segments d'un chemin dans des champs numerotes :
+    /// `spath uri` produit `uri1`, `uri2`, …
+    Spath {
+        field: String,
+    },
     /// Regroupe les evenements qui partagent les memes valeurs de champ.
     Transaction {
         /// Conditions de regroupement (champ, valeur).

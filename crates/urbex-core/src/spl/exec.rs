@@ -251,6 +251,25 @@ fn apply_command<B: Backend>(
             }
             Ok(out)
         }
+        Command::Spath { field } => Ok(events
+            .into_iter()
+            .map(|e| {
+                let mut fields = e.fields.clone();
+                if let Some(texte) = e.field_text(&field) {
+                    for (i, segment) in chemin_de_url(&texte)
+                        .split('/')
+                        .filter(|s| !s.is_empty())
+                        .enumerate()
+                    {
+                        fields.insert(
+                            format!("{field}{}", i + 1),
+                            FieldValue::Str(segment.to_string()),
+                        );
+                    }
+                }
+                e.with_fields(fields)
+            })
+            .collect()),
         Command::Transaction {
             conditions,
             maxspan,
@@ -1336,8 +1355,200 @@ fn eval_call(e: &Event, name: &str, args: &[Expr]) -> Option<FieldValue> {
             Some(FieldValue::Str(chars[s..e].iter().collect()))
         }
         "now" => Some(FieldValue::Num(crate::time::now_millis() as f64)),
+        "true" => Some(FieldValue::Bool(true)),
+        "false" => Some(FieldValue::Bool(false)),
+        "floor" => Some(FieldValue::Num(
+            a0.as_ref()
+                .and_then(|v| v.as_f64())
+                .map(|n| n.floor())
+                .unwrap_or(0.0),
+        )),
+        "ceil" | "ceiling" => Some(FieldValue::Num(
+            a0.as_ref()
+                .and_then(|v| v.as_f64())
+                .map(|n| n.ceil())
+                .unwrap_or(0.0),
+        )),
+        "sqrt" => Some(FieldValue::Num(
+            a0.as_ref()
+                .and_then(|v| v.as_f64())
+                .map(|n| n.sqrt())
+                .unwrap_or(0.0),
+        )),
+        "exp" => Some(FieldValue::Num(
+            a0.as_ref()
+                .and_then(|v| v.as_f64())
+                .map(f64::exp)
+                .unwrap_or(0.0),
+        )),
+        "ln" | "log" => Some(FieldValue::Num(
+            a0.as_ref()
+                .and_then(|v| v.as_f64())
+                .map(|n| n.ln())
+                .unwrap_or(0.0),
+        )),
+        "log10" => Some(FieldValue::Num(
+            a0.as_ref()
+                .and_then(|v| v.as_f64())
+                .map(|n| n.log10())
+                .unwrap_or(0.0),
+        )),
+        "pow" | "power" => {
+            let base = a0.as_ref().and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let exposant = args
+                .get(1)
+                .and_then(|a| eval_expr(e, a))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            Some(FieldValue::Num(base.powf(exposant)))
+        }
+        "like" => {
+            // Comme chez Splunk : la chaine d'abord, le motif ensuite.
+            // « % » vaut une suite de caracteres, « _ » un caractere.
+            let texte = a0.map(|v| v.to_text()).unwrap_or_default();
+            let motif = args
+                .get(1)
+                .and_then(|a| eval_expr(e, a))
+                .map(|v| v.to_text())
+                .unwrap_or_default();
+            Some(FieldValue::Bool(motif_semble(&texte, &motif)))
+        }
+        "case" => {
+            // case(cond1, val1, cond2, val2, …[, defaut])
+            let paires = args.len() / 2;
+            for i in 0..paires {
+                let cond = eval_expr(e, &args[2 * i]);
+                if truthy(&cond) {
+                    return eval_expr(e, &args[2 * i + 1]);
+                }
+            }
+            if args.len() % 2 == 1 {
+                args.last().and_then(|a| eval_expr(e, a))
+            } else {
+                Some(FieldValue::Null)
+            }
+        }
+        "isnum" => Some(FieldValue::Bool(
+            a0.as_ref().and_then(|v| v.as_f64()).is_some(),
+        )),
+        "isint" => Some(FieldValue::Bool(
+            match a0.as_ref().and_then(|v| v.as_f64()) {
+                Some(n) => n.fract() == 0.0,
+                None => false,
+            },
+        )),
+        "isstr" => Some(FieldValue::Bool(matches!(a0, Some(FieldValue::Str(_))))),
+        "strftime" => {
+            let instant = a0.as_ref().and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+            let format = args
+                .get(1)
+                .and_then(|a| eval_expr(e, a))
+                .map(|v| v.to_text())
+                .unwrap_or_default();
+            match chrono::DateTime::from_timestamp_millis(instant) {
+                Some(date) => Some(FieldValue::Str(date.format(&format).to_string())),
+                None => Some(FieldValue::Null),
+            }
+        }
+        "sha256" => {
+            use sha2::{Digest, Sha256};
+            let texte = a0.map(|v| v.to_text()).unwrap_or_default();
+            let empreinte = Sha256::digest(texte.as_bytes());
+            Some(FieldValue::Str(
+                empreinte.iter().map(|b| format!("{b:02x}")).collect(),
+            ))
+        }
+        "printf" => {
+            let format = args
+                .first()
+                .and_then(|a| eval_expr(e, a))
+                .map(|v| v.to_text())
+                .unwrap_or_default();
+            let mut valeurs = args.iter().skip(1).map(|a| eval_expr(e, a));
+            let mut sortie = String::new();
+            let mut caracteres = format.chars().peekable();
+            while let Some(c) = caracteres.next() {
+                if c != '%' {
+                    sortie.push(c);
+                    continue;
+                }
+                match caracteres.next() {
+                    Some('%') => sortie.push('%'),
+                    Some('s') => {
+                        let v = valeurs
+                            .next()
+                            .flatten()
+                            .map(|v| v.to_text())
+                            .unwrap_or_default();
+                        sortie.push_str(&v);
+                    }
+                    Some('d') => {
+                        let v = valeurs
+                            .next()
+                            .flatten()
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0);
+                        sortie.push_str(&(v as i64).to_string());
+                    }
+                    Some('f') => {
+                        let v = valeurs
+                            .next()
+                            .flatten()
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0);
+                        sortie.push_str(&format!("{v}"));
+                    }
+                    Some(autre) => {
+                        sortie.push('%');
+                        sortie.push(autre);
+                    }
+                    None => sortie.push('%'),
+                }
+            }
+            Some(FieldValue::Str(sortie))
+        }
         _ => None,
     }
+}
+
+/// Extrait la partie chemin d'une URL ou d'un chemin.
+///
+/// Le schema et l autorite sont retires, ainsi que la chaine de requete et
+/// l ancre.
+fn chemin_de_url(url: &str) -> &str {
+    let sans_schema = match url.find("://") {
+        Some(i) => match url[i + 3..].find('/') {
+            Some(j) => &url[i + 3 + j..],
+            None => "/",
+        },
+        None => url,
+    };
+    sans_schema.split(['?', '#']).next().unwrap_or(sans_schema)
+}
+
+/// Compare une chaine a un motif ou « % » vaut une suite de caracteres et
+/// « _ » un caractere quelconque (semantique de `like` chez Splunk).
+fn motif_semble(texte: &str, motif: &str) -> bool {
+    let t: Vec<char> = texte.chars().collect();
+    let m: Vec<char> = motif.chars().collect();
+    fn compare(t: &[char], m: &[char], ti: usize, mi: usize) -> bool {
+        if mi == m.len() {
+            return ti == t.len();
+        }
+        match m[mi] {
+            '%' => {
+                for k in ti..=t.len() {
+                    if compare(t, m, k, mi + 1) {
+                        return true;
+                    }
+                }
+                false
+            }
+            '_' => ti < t.len() && compare(t, m, ti + 1, mi + 1),
+            c => ti < t.len() && t[ti] == c && compare(t, m, ti + 1, mi + 1),
+        }
+    }
+    compare(&t, &m, 0, 0)
 }
 
 #[cfg(test)]
@@ -1367,6 +1578,55 @@ mod tests {
             raw: raw.into(),
             fields,
         }
+    }
+
+    #[test]
+    fn les_nouvelles_fonctions_eval_repondent() {
+        let e = ev("x", "h", &[("duree", "12.5"), ("uri", "/admin/list")]);
+
+        // case : premiere condition vraie.
+        let expr = Expr::Call(
+            "case".into(),
+            vec![
+                Expr::Bin(
+                    BinOp::Gt,
+                    Box::new(Expr::Field("duree".into())),
+                    Box::new(Expr::Num(10.0)),
+                ),
+                Expr::Str("long".into()),
+                Expr::Str("court".into()),
+            ],
+        );
+        assert_eq!(eval_expr(&e, &expr), Some(FieldValue::Str("long".into())));
+
+        // like : « % » vaut une suite de caracteres.
+        let expr = Expr::Call(
+            "like".into(),
+            vec![Expr::Field("uri".into()), Expr::Str("/admin/%".into())],
+        );
+        assert_eq!(eval_expr(&e, &expr), Some(FieldValue::Bool(true)));
+
+        // Arrondi au plus proche entier inferieur.
+        let expr = Expr::Call("floor".into(), vec![Expr::Field("duree".into())]);
+        assert_eq!(eval_expr(&e, &expr), Some(FieldValue::Num(12.0)));
+
+        // Empreinte sha256.
+        let expr = Expr::Call("sha256".into(), vec![Expr::Str("abc".into())]);
+        assert_eq!(
+            eval_expr(&e, &expr).map(|v| v.to_text()),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_string())
+        );
+
+        // printf.
+        let expr = Expr::Call(
+            "printf".into(),
+            vec![
+                Expr::Str("%s-%d".into()),
+                Expr::Str("a".into()),
+                Expr::Num(3.0),
+            ],
+        );
+        assert_eq!(eval_expr(&e, &expr), Some(FieldValue::Str("a-3".into())));
     }
 
     #[test]
@@ -1798,6 +2058,24 @@ mod tests {
         // Les champs de gauche l'emportent, ceux de droite sont ajoutes.
         assert_eq!(out[0].field_text("uri").as_deref(), Some("/a"));
         assert_eq!(out[0].field_text("droite").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn spath_extrait_les_segments_du_chemin() {
+        struct Fake;
+        impl Backend for Fake {
+            fn search(&self, _req: &SearchRequest) -> Result<Vec<Event>> {
+                Ok(vec![ev(
+                    "x",
+                    "h1",
+                    &[("uri", "https://exemple.fr/admin/list?a=1")],
+                )])
+            }
+        }
+        let p = crate::spl::parse("search x | spath uri").unwrap();
+        let out = execute(&Fake, &p, 100).unwrap();
+        assert_eq!(out[0].field_text("uri1").as_deref(), Some("admin"));
+        assert_eq!(out[0].field_text("uri2").as_deref(), Some("list"));
     }
 
     #[test]

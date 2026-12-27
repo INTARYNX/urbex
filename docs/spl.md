@@ -156,11 +156,23 @@ provoquent pas d'erreur : le champ vaut `null`.
 | `replace(x, "de", "par")` | Remplacement littéral | `replace(uri, "/", "-")` |
 | `split(x, sep)` | Découpe, recolée par `\|` | `split(uri, "/")` |
 | `substr(x, début[, longueur])` | Sous-chaîne | `substr("/admin", 0, 4)` → `"/adm"` |
+| `floor(x)` | Partie entière inférieure | `floor(1.9)` → `1` |
+| `ceil(x)`, `ceiling(x)` | Partie entière supérieure | `ceil(1.1)` → `2` |
+| `sqrt(x)` | Racine carrée | `sqrt(9)` → `3` |
+| `exp(x)`, `ln(x)`, `log10(x)` | Fonctions logarithmes et exponentielle | |
+| `pow(x, y)`, `power(x, y)` | Puissance | `pow(2, 10)` → `1024` |
+| `like(x, "motif")` | Motif à jokers : `%` = suite, `_` = un caractère | `like(uri, "/admin/%")` |
+| `case(c1, v1, c2, v2, …[, défaut])` | Première condition vraie | `case(s>100, "haut", "bas")` |
+| `isnum(x)`, `isint(x)`, `isstr(x)` | Test du type de la valeur | |
+| `strftime(temps, "format")` | Date formatée (spécificateurs de `strftime`) | `strftime(_time, "%Y-%m-%d")` |
+| `sha256(x)` | Empreinte SHA-256 en hexadécimal | |
+| `printf("format", …)` | Mise en forme (`%s`, `%d`, `%f`, `%%`) | `printf("%s=%d", uri, status)` |
 | `now()` | Horodatage courant en ms | |
+| `true()`, `false()` | Valeurs booléennes | |
 
-**Fonctions absentes**, souvent utilisées ailleurs : `floor`, `ceil`,
-`sqrt`, `like`, `strftime`, `md5`, `relative_time`, `printf`. Une fonction
-inconnue ne provoque pas d'erreur : l'expression vaut `null`.
+**Fonctions absentes**, souvent utilisées ailleurs : `md5`, `sha1`,
+`relative_time`, `strptime`, `random`. Une fonction inconnue ne provoque pas
+d'erreur : l'expression vaut `null`.
 
 Exemple : `urbex query 'search index=main | eval etat = if(status >= 400, "erreur", "ok") | fields etat, status'`.
 
@@ -256,6 +268,16 @@ compatibilité, seul le type interne existe.
 
 ```bash
 urbex query 'search index=main | join host [search index=autre | stats count by host]'
+```
+
+### `spath` — extraire les segments d'un chemin
+
+`spath <champ>` découpe la valeur du champ en segments et les place dans des
+champs numérotés : `uri1`, `uri2`, … Le schéma, l'autorité, la chaîne de
+requête et l'ancre sont retirés.
+
+```bash
+urbex query 'search index=main | spath uri | table uri1, uri2'
 ```
 
 ### `transaction` — regrouper des événements
