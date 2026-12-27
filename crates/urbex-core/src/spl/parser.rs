@@ -250,6 +250,91 @@ impl Parser {
                 let key = self.field_name();
                 Ok(Command::OutputLookup { table, key })
             }
+            "format" => {
+                self.idx += 1;
+                let mut mvsep = "OR".to_string();
+                let mut maxresults = 0usize;
+                let mut emptystr = String::new();
+                let mut positionnels: Vec<String> = Vec::new();
+                loop {
+                    match self.peek().clone() {
+                        Tok::Ident(s) if s.eq_ignore_ascii_case("mvsep") => {
+                            self.idx += 1;
+                            if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                                return self.err("« = » attendu après mvsep");
+                            }
+                            self.idx += 1;
+                            mvsep = self.parse_string()?;
+                        }
+                        Tok::Ident(s) if s.eq_ignore_ascii_case("maxresults") => {
+                            self.idx += 1;
+                            if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                                return self.err("« = » attendu après maxresults");
+                            }
+                            self.idx += 1;
+                            maxresults = self.parse_usize()?;
+                        }
+                        Tok::Ident(s) if s.eq_ignore_ascii_case("emptystr") => {
+                            self.idx += 1;
+                            if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                                return self.err("« = » attendu après emptystr");
+                            }
+                            self.idx += 1;
+                            emptystr = self.parse_string()?;
+                        }
+                        Tok::Str(_) => positionnels.push(self.parse_string()?),
+                        _ => break,
+                    }
+                }
+                // Les six chaines de mise en forme vont ensemble.
+                let (
+                    row_prefix,
+                    column_prefix,
+                    column_separator,
+                    column_end,
+                    row_separator,
+                    row_end,
+                ) = match positionnels.len() {
+                    0 => (
+                        "(".to_string(),
+                        "(".to_string(),
+                        "AND".to_string(),
+                        ")".to_string(),
+                        "OR".to_string(),
+                        ")".to_string(),
+                    ),
+                    6 => {
+                        let mut it = positionnels.into_iter();
+                        (
+                            it.next().unwrap_or_default(),
+                            it.next().unwrap_or_default(),
+                            it.next().unwrap_or_default(),
+                            it.next().unwrap_or_default(),
+                            it.next().unwrap_or_default(),
+                            it.next().unwrap_or_default(),
+                        )
+                    }
+                    n => {
+                        return Err(ParseError {
+                            message: format!(
+                                "format attend 0 ou 6 chaînes de mise en forme ({n} reçues)"
+                            ),
+                            pos: self.pos(),
+                        })
+                    }
+                };
+                Ok(Command::Format {
+                    mvsep,
+                    maxresults,
+                    row_prefix,
+                    column_prefix,
+                    column_separator,
+                    column_end,
+                    row_separator,
+                    row_end,
+                    emptystr,
+                })
+            }
             "collect" => {
                 self.idx += 1;
                 let mut index: Option<String> = None;

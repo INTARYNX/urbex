@@ -159,6 +159,20 @@ pub enum Command {
     Collect {
         index: String,
     },
+    /// Formate les resultats en un seul champ `search`, pour une
+    /// sous-recherche : `( ( champ="valeur" AND ... ) OR ... )`.
+    Format {
+        mvsep: String,
+        /// Nombre de resultats formates ; 0 signifie sans limite.
+        maxresults: usize,
+        row_prefix: String,
+        column_prefix: String,
+        column_separator: String,
+        column_end: String,
+        row_separator: String,
+        row_end: String,
+        emptystr: String,
+    },
     /// Statistiques temporelles sur un data model.
     ///
     /// `tstats count FROM datamodel=Web WHERE ... BY ... span=1h`
@@ -335,6 +349,7 @@ impl Command {
             Command::InputLookup { .. } => "inputlookup",
             Command::OutputLookup { .. } => "outputlookup",
             Command::Collect { .. } => "collect",
+            Command::Format { .. } => "format",
             Command::TStats { .. } => "tstats",
             Command::DataModel { .. } => "datamodel",
             Command::Tags => "tags",

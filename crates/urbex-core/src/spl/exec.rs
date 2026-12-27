@@ -794,6 +794,81 @@ fn apply_command<B: Backend>(
             backend.collect(&index, &events)?;
             Ok(events)
         }
+        Command::Format {
+            mvsep,
+            maxresults,
+            row_prefix,
+            column_prefix,
+            column_separator,
+            column_end,
+            row_separator,
+            row_end,
+            emptystr,
+        } => {
+            let retenus: Vec<&Event> = match maxresults {
+                0 => events.iter().collect(),
+                n => events.iter().take(n).collect(),
+            };
+            // Assemble des elements en les encadrant s ils sont demandes,
+            // separes par des espaces comme chez Splunk : « ( a AND b ) ».
+            let joindre = |prefixe: &str, elements: &[String], sep: &str, fin: &str| -> String {
+                let mut out = String::new();
+                if !prefixe.is_empty() {
+                    out.push_str(prefixe);
+                    out.push(' ');
+                }
+                let separateur = format!(" {} ", sep.trim());
+                out.push_str(&elements.join(&separateur));
+                if !fin.is_empty() {
+                    if !elements.is_empty() {
+                        out.push(' ');
+                    }
+                    out.push_str(fin);
+                }
+                out
+            };
+            let mut lignes: Vec<String> = Vec::new();
+            for e in &retenus {
+                let mut colonnes: Vec<String> = Vec::new();
+                for (nom, valeur) in &e.fields {
+                    let valeurs: Vec<String> =
+                        valeur.as_list().iter().map(|v| v.to_text()).collect();
+                    if valeurs.is_empty() {
+                        continue;
+                    }
+                    // Un champ multi-valeur donne une condition par valeur,
+                    // jointes par mvsep.
+                    let conditions: Vec<String> = valeurs
+                        .iter()
+                        .map(|texte| format!("{nom}=\"{}\"", texte.replace('"', "\\\"")))
+                        .collect();
+                    colonnes.push(conditions.join(&format!(" {} ", mvsep.trim())));
+                }
+                lignes.push(joindre(
+                    &column_prefix,
+                    &colonnes,
+                    &column_separator,
+                    &column_end,
+                ));
+            }
+            let search = if lignes.is_empty() {
+                emptystr.clone()
+            } else {
+                joindre(&row_prefix, &lignes, &row_separator, &row_end)
+            };
+            let mut fields = BTreeMap::new();
+            fields.insert("search".to_string(), FieldValue::Str(search));
+            let premier = events.first();
+            Ok(vec![Event {
+                time: premier.map(|e| e.time).unwrap_or(0),
+                index: premier.map(|e| e.index.clone()).unwrap_or_default(),
+                host: String::new(),
+                source: String::new(),
+                sourcetype: String::new(),
+                raw: String::new(),
+                fields,
+            }])
+        }
         Command::DataModel { name } => {
             let context = context.ok_or_else(|| anyhow::anyhow!("datamodel sans contexte"))?;
             let model = context
@@ -2526,6 +2601,44 @@ mod tests {
         assert_eq!(e.field_num("idx"), Some(1.0));
         // Le rendu texte d une liste separe par des lignes.
         assert_eq!(e.field_text("mv").as_deref(), Some("a\nb\na"));
+    }
+
+    #[test]
+    fn format_condense_les_resultats_en_un_champ_search() {
+        struct Deux;
+        impl Backend for Deux {
+            fn search(&self, _req: &SearchRequest) -> Result<Vec<Event>> {
+                Ok(vec![
+                    ev("x", "h1", &[("status", "200")]),
+                    ev("y", "h2", &[("status", "500")]),
+                ])
+            }
+        }
+        let pipeline = crate::spl::parse("search x | format").unwrap();
+        let out = execute(&Deux, &pipeline, 10).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            out[0].field_text("search").as_deref(),
+            Some(r#"( ( status="200" ) OR ( status="500" ) )"#)
+        );
+
+        // Limite et format personnalise.
+        let pipeline = crate::spl::parse(
+            "search x | format maxresults=1 mvsep=\" OR \" \"<\" \"\" \" AND \" \"\" \" OU \" \">\"",
+        )
+        .unwrap();
+        let out = execute(&Deux, &pipeline, 10).unwrap();
+        assert_eq!(
+            out[0].field_text("search").as_deref(),
+            Some(r#"< status="200" >"#)
+        );
+
+        // Aucun resultat : le texte vide (ou emptystr) est renvoye.
+        let pipeline =
+            crate::spl::parse("search x | where 1=0 | format emptystr=\"vide\"").unwrap();
+        let out = execute(&Deux, &pipeline, 10).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].field_text("search").as_deref(), Some("vide"));
     }
 
     #[test]
