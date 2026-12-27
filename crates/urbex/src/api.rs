@@ -23,13 +23,34 @@ use urbex_core::spl::{Backend, SearchRequest};
 
 use crate::jobs::{JobManager, JobState};
 
+/// Session ouverte : le compte connecte et la date d expiration.
+#[derive(Debug, Clone)]
+pub struct Session {
+    pub username: String,
+    /// Instant d expiration, en millisecondes depuis l epoque Unix.
+    pub expires_at: i64,
+}
+
+/// Jeton d API : un acces de longue duree pour un script.
+#[derive(Debug, Clone)]
+pub struct ApiToken {
+    pub username: String,
+    pub created_at: i64,
+    /// Instant d expiration ; None signifie « sans limite ».
+    pub expires_at: Option<i64>,
+}
+
 /// Etat partage par les handlers.
 pub struct AppState {
     pub store: Arc<IndexStore>,
     pub pipeline: Arc<IngestPipeline>,
     pub jobs: Arc<JobManager>,
-    /// Cle de session -> nom de compte connecte.
-    pub sessions: Arc<Mutex<HashMap<String, String>>>,
+    /// Cle de session -> session ouverte.
+    pub sessions: Arc<Mutex<HashMap<String, Session>>>,
+    /// Jeton d API -> jeton emis.
+    pub tokens: Arc<Mutex<HashMap<String, ApiToken>>>,
+    /// Duree de validite d une session, en secondes.
+    pub session_timeout_secs: i64,
     /// Comptes, roles et capacites.
     pub auth: Arc<AuthStore>,
     /// Journal d'audit, si le fichier est accessible.
@@ -60,12 +81,15 @@ impl AppState {
         hec_token: Option<String>,
         spl_context: Option<Arc<urbex_core::context::SplContext>>,
         scheduler: Option<Arc<Mutex<urbex_core::saved::Scheduler>>>,
+        session_timeout_secs: i64,
     ) -> Arc<AppState> {
         Arc::new(AppState {
             store,
             pipeline,
             jobs,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            tokens: Arc::new(Mutex::new(HashMap::new())),
+            session_timeout_secs,
             auth,
             audit,
             hec_token,
@@ -91,6 +115,8 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/services/auth/login", post(login))
         .route("/services/auth/logout", post(logout))
+        .route("/services/auth/tokens", get(list_tokens).post(create_token))
+        .route("/services/auth/tokens/{token}", delete(delete_token))
         .route("/services/auth/users", get(list_users))
         .route("/services/auth/roles", get(list_roles))
         .route("/services/audit/events", get(list_audit_events))
@@ -166,16 +192,16 @@ async fn login(State(state): State<Arc<AppState>>, Form(form): Form<LoginForm>) 
 
     match state.auth.authenticate(&form.username, &form.password) {
         Ok(id) => {
-            let key = format!(
-                "{:032x}",
-                state.hec_counter.fetch_add(1, Ordering::SeqCst) + 1
+            let key = cle_aleatoire();
+            let expires_at =
+                chrono::Utc::now().timestamp_millis() + state.session_timeout_secs * 1000;
+            state.sessions.lock().unwrap().insert(
+                key.clone(),
+                Session {
+                    username: form.username.clone(),
+                    expires_at,
+                },
             );
-            let key = format!("{key}{:016x}", chrono::Utc::now().timestamp_millis());
-            state
-                .sessions
-                .lock()
-                .unwrap()
-                .insert(key.clone(), form.username.clone());
             state.audit(
                 AuditEvent::new(&form.username, "login", "success")
                     .with_detail(format!("session {key}")),
@@ -184,6 +210,7 @@ async fn login(State(state): State<Arc<AppState>>, Form(form): Form<LoginForm>) 
                 "sessionKey": key,
                 "username": id.username,
                 "capabilities": id.capabilities,
+                "expiresAt": expires_at,
             }))
             .into_response()
         }
@@ -203,11 +230,21 @@ async fn login(State(state): State<Arc<AppState>>, Form(form): Form<LoginForm>) 
 async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Some(key) = session_key(&headers) {
         let removed = state.sessions.lock().unwrap().remove(&key);
-        if let Some(username) = removed {
-            state.audit(AuditEvent::new(&username, "logout", "success"));
+        if let Some(session) = removed {
+            state.audit(AuditEvent::new(&session.username, "logout", "success"));
         }
     }
     Json(json!({ "messages": [], "success": true })).into_response()
+}
+
+/// Genere une cle aleatoire de 32 octets, en hexadecimal.
+///
+/// Les cles de session et les jetons d API doivent etre imprenables : un
+/// compteur ou un horodatage ne suffisent pas.
+fn cle_aleatoire() -> String {
+    let mut octets = [0u8; 32];
+    getrandom::fill(&mut octets).expect("source d aleatoire disponible");
+    octets.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Extrait la cle de session de l'en-tete Authorization.
@@ -234,8 +271,41 @@ fn session_key(headers: &HeaderMap) -> Option<String> {
 /// correspondante (compte et capacites).
 fn identity(state: &AppState, headers: &HeaderMap) -> Option<Identity> {
     let key = session_key(headers)?;
-    let username = state.sessions.lock().unwrap().get(&key).cloned()?;
-    Some(state.auth.effective_identity(&username))
+    let maintenant = chrono::Utc::now().timestamp_millis();
+
+    // Une session expiree est supprimee et refusee.
+    let session = {
+        let mut sessions = state.sessions.lock().unwrap();
+        let expiree = match sessions.get(&key) {
+            Some(session) => session.expires_at <= maintenant,
+            None => true,
+        };
+        if expiree {
+            sessions.remove(&key);
+            None
+        } else {
+            sessions.get(&key).cloned()
+        }
+    };
+    if let Some(session) = session {
+        return Some(state.auth.effective_identity(&session.username));
+    }
+
+    // Un jeton d API donne un acces de longue duree, sans session.
+    let token = {
+        let mut tokens = state.tokens.lock().unwrap();
+        let expire = match tokens.get(&key) {
+            Some(token) => token.expires_at.is_some_and(|limite| limite <= maintenant),
+            None => true,
+        };
+        if expire {
+            tokens.remove(&key);
+            None
+        } else {
+            tokens.get(&key).cloned()
+        }
+    };
+    token.map(|t| state.auth.effective_identity(&t.username))
 }
 
 /// Exige une capacite precise. Renvoie 401 si la session est absente ou
@@ -1257,6 +1327,118 @@ struct ClusterSearch {
     search: String,
     #[serde(default)]
     max_count: Option<usize>,
+}
+
+/// Corps de la creation d un jeton d API.
+#[derive(Debug, Deserialize)]
+struct TokenForm {
+    /// Duree de validite, en heures. Absente ou nulle : sans limite.
+    #[serde(default)]
+    expires_in_hours: Option<i64>,
+}
+
+/// Ne montre que le debut d un jeton : la valeur n est jamais renvoyee.
+fn jeton_masque(token: &str) -> String {
+    if token.len() <= 8 {
+        "\u{2026}".to_string()
+    } else {
+        format!("{}\u{2026}", &token[..8])
+    }
+}
+
+/// Emet un jeton d API pour le compte connecte.
+///
+/// Le jeton porte les memes droits que la session : il donne a un script un
+/// acces de longue duree, sans session a expiration rapide.
+async fn create_token(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(form): Json<TokenForm>,
+) -> Response {
+    let identity = match require(&state, &headers, "search") {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let token = cle_aleatoire();
+    let maintenant = chrono::Utc::now().timestamp_millis();
+    let expires_at = form
+        .expires_in_hours
+        .filter(|h| *h > 0)
+        .map(|h| maintenant + h * 3_600_000);
+    state.tokens.lock().unwrap().insert(
+        token.clone(),
+        ApiToken {
+            username: identity.username.clone(),
+            created_at: maintenant,
+            expires_at,
+        },
+    );
+    state.audit(
+        AuditEvent::new(&identity.username, "token", "created").with_detail(jeton_masque(&token)),
+    );
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "token": token,
+            "username": identity.username,
+            "expiresAt": expires_at,
+        })),
+    )
+        .into_response()
+}
+
+/// Liste les jetons d API du compte connecte.
+async fn list_tokens(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let identity = match require(&state, &headers, "search") {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let tokens = state.tokens.lock().unwrap();
+    let entries: Vec<Value> = tokens
+        .iter()
+        .filter(|(_, t)| t.username == identity.username)
+        .map(|(valeur, t)| {
+            json!({
+                "token": jeton_masque(valeur),
+                "createdAt": t.created_at,
+                "expiresAt": t.expires_at,
+            })
+        })
+        .collect();
+    Json(json!({ "entry": entries })).into_response()
+}
+
+/// Revoque un jeton d API.
+async fn delete_token(
+    State(state): State<Arc<AppState>>,
+    AxPath(token): AxPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let identity = match require(&state, &headers, "search") {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let mut tokens = state.tokens.lock().unwrap();
+    match tokens.get(&token).map(|t| t.username.clone()) {
+        Some(proprietaire) if proprietaire == identity.username => {
+            tokens.remove(&token);
+            state.audit(
+                AuditEvent::new(&identity.username, "token", "revoked")
+                    .with_detail(jeton_masque(&token)),
+            );
+            Json(json!({ "messages": [], "success": true })).into_response()
+        }
+        Some(_) => (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "messages": ["ce jeton appartient a un autre compte"] })),
+        )
+            .into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "messages": ["jeton inconnu"] })),
+        )
+            .into_response(),
+    }
 }
 
 /// Liste des comptes declares dans users.conf.

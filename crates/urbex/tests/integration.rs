@@ -478,6 +478,72 @@ fn les_jobs_se_controlent_et_les_metriques_sont_exposees() {
 }
 
 #[test]
+fn les_jetons_d_api_donnent_un_acces_de_longue_duree() {
+    let rep = rep_test("jetons");
+    ecrire_conf(&rep);
+    let serveur = Serveur::demarrer(&rep);
+    let cle = serveur.connecter("admin", "test");
+    let entete = format!("Urbex {cle}");
+
+    // Emission d un jeton.
+    let (code, corps) = serveur.requete(
+        "POST",
+        "/services/auth/tokens",
+        &[
+            ("Authorization", entete.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        Some("{}"),
+    );
+    assert_eq!(code, 201, "emission refusee : {corps}");
+    let token = serde_json::from_str::<serde_json::Value>(&corps).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let entete_jeton = format!("Urbex {token}");
+
+    // Le jeton donne acces a une route protegee.
+    let (code, corps) = serveur.requete(
+        "GET",
+        "/services/data/indexes",
+        &[("Authorization", entete_jeton.as_str())],
+        None,
+    );
+    assert_eq!(code, 200, "le jeton doit donner acces : {corps}");
+
+    // La liste ne montre jamais le jeton en clair.
+    let (code, corps) = serveur.requete(
+        "GET",
+        "/services/auth/tokens",
+        &[("Authorization", entete.as_str())],
+        None,
+    );
+    assert_eq!(code, 200);
+    assert!(
+        !corps.contains(&token),
+        "le jeton ne doit pas etre renvoye en clair : {corps}"
+    );
+
+    // Revocation.
+    let (code, corps) = serveur.requete(
+        "DELETE",
+        &format!("/services/auth/tokens/{token}"),
+        &[("Authorization", entete.as_str())],
+        None,
+    );
+    assert_eq!(code, 200, "revocation refusee : {corps}");
+
+    // Apres revocation, le jeton est refuse.
+    let (code, _) = serveur.requete(
+        "GET",
+        "/services/data/indexes",
+        &[("Authorization", entete_jeton.as_str())],
+        None,
+    );
+    assert_eq!(code, 401, "un jeton revoque doit etre refuse");
+}
+
+#[test]
 fn les_index_et_les_tables_se_gerent_par_l_api() {
     let rep = rep_test("gestion");
     ecrire_conf(&rep);

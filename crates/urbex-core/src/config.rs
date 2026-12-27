@@ -230,6 +230,9 @@ pub struct ServerSettings {
     pub cluster: ClusterConfig,
     /// Jeton exige par la collecte HEC (server.conf, [hec] token).
     pub hec_token: Option<String>,
+    /// Duree de validite d une session (secondes). Server.conf,
+    /// [auth] sessionTimeout, exprime en minutes.
+    pub session_timeout_secs: i64,
     /// Data models declares (datamodels.conf).
     pub data_models: DataModelRegistry,
     /// Tags declares (tags.conf).
@@ -248,6 +251,7 @@ impl Default for ServerSettings {
             bind: "127.0.0.1:8089".to_string(),
             cluster: ClusterConfig::default(),
             hec_token: None,
+            session_timeout_secs: 3600,
             data_models: DataModelRegistry::default(),
             tags: TagStore::default(),
             indexes: Vec::new(),
@@ -326,6 +330,17 @@ impl ServerSettings {
             let token = token.trim();
             if !token.is_empty() {
                 settings.hec_token = Some(token.to_string());
+            }
+        }
+
+        // server.conf : [auth] sessionTimeout, duree de vie d une session
+        // exprimee en minutes.
+        if let Some(v) = server
+            .get("auth", "sessionTimeout")
+            .and_then(|v| v.trim().parse::<i64>().ok())
+        {
+            if v > 0 {
+                settings.session_timeout_secs = v * 60;
             }
         }
 

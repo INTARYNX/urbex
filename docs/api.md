@@ -56,6 +56,49 @@ Après l'invalidation, la clé renvoie `401` sur les routes protégées. Les
 sessions sont conservées **en mémoire** : elles disparaissent au redémarrage
 du serveur.
 
+Une session a une durée de vie : `server.conf`, `[auth] sessionTimeout`,
+exprimée en minutes (60 par défaut). Passé ce délai, la clé est refusée
+(`401`) et la session supprimée. La réponse de connexion indique la date
+d'expiration :
+
+```json
+{
+  "sessionKey": "1f3c…",
+  "username": "admin",
+  "capabilities": ["*"],
+  "expiresAt": 1798366342000
+}
+```
+
+### 1.4 Les jetons d'API
+
+Une session expire ; un script, lui, a besoin d'un accès durable. Un **jeton
+d'API** porte les mêmes droits que la session qui l'a créé :
+
+```bash
+curl -s -X POST http://127.0.0.1:8089/services/auth/tokens \
+  -H "Authorization: Urbex $SESSION" -H 'Content-Type: application/json' \
+  -d '{"expires_in_hours": 24}'
+```
+
+La réponse est `201` :
+
+```json
+{ "token": "9a7f…", "username": "admin", "expiresAt": 1798366342000 }
+```
+
+- `expires_in_hours` est facultatif : sans lui, le jeton ne expire pas.
+- Le jeton s'utilise dans l'en-tête `Authorization` comme une session :
+  `Authorization: Urbex <jeton>`.
+- `GET /services/auth/tokens` liste les jetons du compte : **seuls les huit
+  premiers caractères** sont renvoyés, la valeur complète n'est jamais
+  réémise.
+- `DELETE /services/auth/tokens/{jeton}` révoque un jeton ; il devient
+  immédiatement inutilisable.
+
+Les jetons sont conservés **en mémoire** : ils disparaissent au redémarrage
+du serveur, comme les sessions.
+
 ## 2. Les capacités
 
 Chaque route protégée exige une capacité. Une capacité absente donne
@@ -101,6 +144,9 @@ Les droits effectifs d'un compte sont l'union des capacités de ses rôles. Voir
 | POST | `/services/auth/logout` | — | Invalidation de la session |
 | GET | `/services/auth/users` | `list_users` | Comptes déclarés, leurs rôles et leurs capacités |
 | GET | `/services/auth/roles` | `list_roles` | Rôles et capacités accordées |
+| POST | `/services/auth/tokens` | `search` | Émet un jeton d'API de longue durée |
+| GET | `/services/auth/tokens` | `search` | Jetons d'API du compte (valeurs masquées) |
+| DELETE | `/services/auth/tokens/{jeton}` | `search` | Révoque un jeton d'API |
 | GET | `/services/audit/events` | `list_audit` | Entrées récentes du journal d'audit |
 | GET | `/services/datamodels` | `list_server_info` | Data models déclarés |
 | GET | `/services/datamodels/{name}` | `list_server_info` | Détail d'un data model |
