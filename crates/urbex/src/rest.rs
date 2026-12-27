@@ -225,22 +225,95 @@ impl Entree {
         }
     }
 
-    /// Filtre `champ=motif`, avec `*`, ou un texte contenu dans le nom.
+    /// Filtre d'une liste : conditions `champ=motif`, `champ!=motif` ou texte libre,
+    /// reliees par `AND` (implicite), `OR`, `NOT` et des parentheses.
     fn correspond(&self, filtre: &str) -> bool {
-        let Some((champ, motif)) = filtre.split_once('=') else {
-            return self.nom.contains(filtre.trim_matches(['*', '"']));
+        let mots = decouper_filtre(filtre);
+        let mut reste = mots.as_slice();
+        let mut garde = true;
+        // Une parenthese fermante en trop separe deux groupes.
+        while !reste.is_empty() {
+            garde &= self.un_de(&mut reste);
+            reste = reste.get(1..).unwrap_or_default();
+        }
+        garde
+    }
+
+    fn un_de(&self, reste: &mut &[String]) -> bool {
+        let mut vrai = self.tous(reste);
+        while reste.first().is_some_and(|m| m == "OR") {
+            *reste = &reste[1..];
+            vrai |= self.tous(reste);
+        }
+        vrai
+    }
+
+    fn tous(&self, reste: &mut &[String]) -> bool {
+        let mut vrai = true;
+        while let Some(mot) = reste.first() {
+            match mot.as_str() {
+                "OR" | ")" => break,
+                "AND" => *reste = &reste[1..],
+                _ => vrai &= self.condition(reste),
+            }
+        }
+        vrai
+    }
+
+    fn condition(&self, reste: &mut &[String]) -> bool {
+        let Some((mot, suite)) = reste.split_first() else {
+            return true;
         };
-        let motif = motif.trim().trim_matches('"');
-        let texte = match champ.trim() {
-            "name" | "title" => self.nom.clone(),
-            c => match self.contenu.as_ref().map(|v| &v[c]) {
-                Some(Value::String(s)) => s.clone(),
-                Some(Value::Bool(b)) => u8::from(*b).to_string(),
-                Some(Value::Null) | None => String::new(),
-                Some(v) => v.to_string(),
+        *reste = suite;
+        match mot.as_str() {
+            "NOT" => !self.condition(reste),
+            "(" => {
+                let vrai = self.un_de(reste);
+                *reste = reste.get(1..).unwrap_or_default();
+                vrai
+            }
+            _ => self.compare(mot),
+        }
+    }
+
+    fn compare(&self, mot: &str) -> bool {
+        use urbex_core::joker::suit_joker;
+        // Un mot entre guillemets est un texte, meme s'il contient `=`.
+        let coupe = mot.split_once('=').filter(|_| !mot.starts_with('"'));
+        let Some((champ, motif)) = coupe else {
+            let motif = format!("*{}*", mot.trim_matches(['*', '"'])).to_lowercase();
+            let textes = self.contenu.iter().filter_map(Value::as_object);
+            return suit_joker(&self.nom.to_lowercase(), &motif)
+                || textes
+                    .flat_map(|c| c.values())
+                    .filter_map(Value::as_str)
+                    .any(|t| suit_joker(&t.to_lowercase(), &motif));
+        };
+        let (champ, egal) = match champ.strip_suffix('!') {
+            Some(c) => (c, false),
+            None => (champ, true),
+        };
+        let motif = motif.trim_matches('"').to_lowercase();
+        let acl = self.acl();
+        let valeur = match champ {
+            "name" | "title" => Some(Value::from(self.nom.clone())),
+            c => match c.strip_prefix("eai:acl.") {
+                Some(c) => acl.get(c).cloned(),
+                None => self.contenu.as_ref().and_then(|v| v.get(c)).cloned(),
             },
         };
-        urbex_core::joker::suit_joker(&texte, motif)
+        // Un champ absent ne convient ni a `=` ni a `!=`.
+        let pareil = match valeur {
+            None | Some(Value::Null) => return false,
+            Some(Value::Bool(b)) => match motif.as_str() {
+                "1" | "t" | "true" | "yes" | "y" | "on" => b,
+                "0" | "f" | "false" | "no" | "n" | "off" => !b,
+                autre => suit_joker(&u8::from(b).to_string(), autre),
+            },
+            Some(Value::String(t)) => suit_joker(&t.to_lowercase(), &motif),
+            Some(v) => suit_joker(&v.to_string().to_lowercase(), &motif),
+        };
+        pareil == egal
     }
 
     fn lien(&self, chemin: &str) -> String {
@@ -368,6 +441,32 @@ pub fn message(code: StatusCode, genre: &str, texte: &str, params: &Params) -> R
     (code, [(CONTENT_TYPE, "text/xml; charset=UTF-8")], corps).into_response()
 }
 
+/// Mots d'un filtre : les parentheses se detachent, les guillemets gardent les espaces.
+fn decouper_filtre(filtre: &str) -> Vec<String> {
+    let mut mots = Vec::new();
+    let mut mot = String::new();
+    let mut cite = false;
+    for c in filtre.chars() {
+        if c == '"' {
+            cite = !cite;
+        }
+        if cite || !(c.is_whitespace() || c == '(' || c == ')') {
+            mot.push(c);
+            continue;
+        }
+        if !mot.is_empty() {
+            mots.push(std::mem::take(&mut mot));
+        }
+        if !c.is_whitespace() {
+            mots.push(c.to_string());
+        }
+    }
+    if !mot.is_empty() {
+        mots.push(mot);
+    }
+    mots
+}
+
 pub fn erreur(code: StatusCode, texte: &str, params: &Params) -> Response {
     message(code, "ERROR", texte, params)
 }
@@ -384,6 +483,40 @@ mod tests {
         assert!(e.correspond("description=\"x\""));
         assert!(e.correspond("disabled=0"));
         assert!(!e.correspond("absent=1"));
+    }
+
+    // Regles relevees sur la liste des vues de Splunk 10.9.
+    #[test]
+    fn le_filtre_combine_des_conditions() {
+        let e = Entree::systeme(
+            "zz_a",
+            json!({ "isDashboard": true, "label": "Simple XML" }),
+        );
+        for oui in [
+            "isDashboard=1 name=zz*",
+            "(isDashboard=true AND label=simple*)",
+            "isDashboard=0 OR name=zz_a",
+            "NOT (isDashboard=1 name=b)",
+            "NOT absent=1",
+            "label!=autre",
+            "label=\"simple xml\"",
+            "simple xml",
+            "\"simple xml\"",
+            "eai:acl.sharing=system",
+        ] {
+            assert!(e.correspond(oui), "{oui}");
+        }
+        for non in [
+            "isDashboard=1 name=b",
+            "isDashboard!=1",
+            "NOT isDashboard=yes",
+            "absent!=1",
+            "isDashboard=1 (name=b OR name=c)",
+            "isDashboard=1 introuvable",
+            "()) name=b",
+        ] {
+            assert!(!e.correspond(non), "{non}");
+        }
     }
 
     #[test]
