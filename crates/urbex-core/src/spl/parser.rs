@@ -348,7 +348,7 @@ impl Parser {
 
     fn parse_usize(&mut self) -> Result<usize, ParseError> {
         match self.next() {
-            Tok::Num(n) if n >= 0.0 => Ok(n as usize),
+            Tok::Num(n, _) if n >= 0.0 => Ok(n as usize),
             other => Err(ParseError {
                 message: format!("nombre attendu, trouvé {other:?}"),
                 pos: self.pos(),
@@ -576,7 +576,7 @@ impl Parser {
             });
             // Un terme suivant (eventuellement precede d'un connective) marque
             // la suite de la recherche ; seul un autre type de jeton l'arrete.
-            let is_next_term = matches!(self.peek(), Tok::Ident(_) | Tok::Num(_) | Tok::Str(_));
+            let is_next_term = matches!(self.peek(), Tok::Ident(_) | Tok::Num(_, _) | Tok::Str(_));
             if !is_next_term {
                 break;
             }
@@ -612,16 +612,39 @@ impl Parser {
         Ok((None, TermOp::Keyword, value))
     }
 
+    /// Analyse la valeur d'un terme de recherche.
+    ///
+    /// Une valeur peut contenir « / » : c'est le separateur de l'operateur
+    /// de division, mais dans une URI, un chemin ou une version il fait
+    /// partie de la valeur. On continue donc tant que le jeton suivant est
+    /// un « / ».
     fn parse_term_value(&mut self) -> Result<String, ParseError> {
-        match self.next() {
-            Tok::Str(s) => Ok(s),
-            Tok::Ident(s) => Ok(s),
-            Tok::Num(n) => Ok(if n.fract() == 0.0 { format!("{}", n as i64) } else { format!("{n}") }),
-            other => Err(ParseError {
-                message: format!("valeur attendue, trouvé {other:?}"),
-                pos: self.pos(),
-            }),
+        let mut out = String::new();
+        loop {
+            match self.next() {
+                Tok::Str(s) => out.push_str(&s),
+                Tok::Ident(s) => out.push_str(&s),
+                Tok::Num(_, texte) => out.push_str(&texte),
+                Tok::Op(ref o) if o == "/" => {
+                    out.push('/');
+                    // Le separateur est suivi de la piece suivante.
+                    continue;
+                }
+                other => {
+                    return Err(ParseError {
+                        message: format!("valeur attendue, trouvé {other:?}"),
+                        pos: self.pos(),
+                    })
+                }
+            }
+            if matches!(self.peek(), Tok::Op(ref o) if o == "/") {
+                self.idx += 1;
+                out.push('/');
+                continue;
+            }
+            break;
         }
+        Ok(out)
     }
 
     // ---- expressions ----
@@ -724,7 +747,7 @@ impl Parser {
 
     fn parse_primary(&mut self) -> Result<Expr, ParseError> {
         match self.peek().clone() {
-            Tok::Num(n) => {
+            Tok::Num(n, _) => {
                 self.idx += 1;
                 Ok(Expr::Num(n))
             }
@@ -837,6 +860,30 @@ mod tests {
                 assert!(matches!(assignments[0].1, Expr::Bin(BinOp::Add, _, _)));
             }
             _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn une_valeur_peut_tenir_un_chemin() {
+        let p = crate::spl::parse("search uri=/page2").unwrap();
+        match &p.commands[0] {
+            Command::Search { terms } => {
+                assert_eq!(terms.len(), 1);
+                assert_eq!(terms[0].field.as_deref(), Some("uri"));
+                assert_eq!(terms[0].value, "/page2");
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+    }
+
+    #[test]
+    fn une_valeur_peut_tenir_un_chemin_et_un_nom() {
+        let p = crate::spl::parse("search agent=Mozilla/5.0").unwrap();
+        match &p.commands[0] {
+            Command::Search { terms } => {
+                assert_eq!(terms[0].value, "Mozilla/5.0");
+            }
+            other => panic!("commande inattendue : {other:?}"),
         }
     }
 

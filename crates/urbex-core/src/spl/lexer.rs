@@ -4,7 +4,9 @@
 pub enum Tok {
     Ident(String),
     Str(String),
-    Num(f64),
+    /// Un nombre et son texte d'origine : « 5.0 » ne doit pas devenir « 5 »
+    /// quand il est la valeur d'une recherche.
+    Num(f64, String),
     Pipe,
     LParen,
     RParen,
@@ -97,7 +99,7 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
                 continue;
             }
             let v: f64 = s.parse().map_err(|_| format!("nombre invalide « {s} »"))?;
-            out.push(Token { tok: Tok::Num(v), pos: start });
+            out.push(Token { tok: Tok::Num(v, s), pos: start });
             continue;
         }
         if c.is_alphabetic() || c == '_' {
@@ -156,6 +158,6 @@ mod tests {
         assert!(toks.iter().any(|t| matches!(&t.tok, Tok::Ident(s) if s == "30s")));
         // Un nombre seul reste un nombre.
         let toks = lex("search 404").unwrap();
-        assert!(toks.iter().any(|t| matches!(t.tok, Tok::Num(404.0))));
+        assert!(toks.iter().any(|t| matches!(t.tok, Tok::Num(404.0, _))));
     }
 }

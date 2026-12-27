@@ -1,0 +1,391 @@
+//! Tests d'integration du serveur Urbex.
+//!
+//! Ils demarrent le serveur sur un port libre, ingerent des evenements,
+//! lancent des recherches et verifient les reponses de l'API. Chaque test
+//! utilise son propre repertoire de donnees, nettoye apres usage.
+
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Repertoire de travail d'un test, sous la cible Cargo.
+fn rep_test(nom: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../target/test-integration")
+        .join(nom);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Le binaire du serveur, compile par Cargo avant le test.
+fn binaire() -> PathBuf {
+    let mut chemin = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    chemin.pop();
+    chemin.pop();
+    chemin.join("target/debug/urbex")
+}
+
+/// Configuration de test : un compte admin et un role « power ».
+fn ecrire_conf(rep: &Path) {
+    let etc = rep.join("etc/system/default");
+    std::fs::create_dir_all(&etc).unwrap();
+    let hash = hash_admin();
+    std::fs::write(
+        etc.join("users.conf"),
+        format!(
+            "[admin]\npassword = {hash}\nrole = admin\n\n[analyste]\npassword = {hash}\nrole = power\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        etc.join("authorization.conf"),
+        "[role_admin]\n* = enabled\n\n[role_power]\nsearch = enabled\nlist_indexes = enabled\n",
+    )
+    .unwrap();
+    std::fs::write(
+        etc.join("indexes.conf"),
+        "[main]\nhomePath = $SPLUNK_DB/main\nmaxBucketSize = 64\n",
+    )
+    .unwrap();
+}
+
+/// Empreinte d'un mot de passe « test », calculee par le binaire lui-meme.
+fn hash_admin() -> String {
+    let sortie = Command::new(binaire())
+        .args(["hash-password", "test"])
+        .output()
+        .expect("le binaire urbex doit etre compile");
+    String::from_utf8_lossy(&sortie.stdout).trim().to_string()
+}
+
+/// Le serveur lance pour un test.
+struct Serveur {
+    enfant: Child,
+    port: u16,
+}
+
+impl Serveur {
+    /// Demarre le serveur et attend qu'il reponde.
+    fn demarrer(rep: &Path) -> Serveur {
+        let port = port_libre();
+        let enfant = Command::new(binaire())
+            .args([
+                "--data",
+                rep.join("data").to_str().unwrap(),
+                "--etc",
+                rep.join("etc").to_str().unwrap(),
+                "serve",
+                "--bind",
+                &format!("127.0.0.1:{port}"),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("le serveur doit demarrer");
+
+        let debut = Instant::now();
+        while debut.elapsed() < Duration::from_secs(20) {
+            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return Serveur { enfant, port };
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("le serveur n'a pas demarre");
+    }
+
+    /// Envoie une requete HTTP et renvoie le code et le corps.
+    fn requete(&self, methode: &str, chemin: &str, entetes: &[(&str, &str)], corps: Option<&str>) -> (u16, String) {
+        let mut flux = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        flux.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut requete = format!("{methode} {chemin} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+        for (cle, valeur) in entetes {
+            requete.push_str(&format!("{cle}: {valeur}\r\n"));
+        }
+        let corps = corps.unwrap_or("");
+        requete.push_str(&format!("Content-Length: {}\r\n\r\n", corps.len()));
+        flux.write_all(requete.as_bytes()).unwrap();
+        flux.write_all(corps.as_bytes()).unwrap();
+        flux.flush().unwrap();
+
+        let mut brut = Vec::new();
+        flux.read_to_end(&mut brut).unwrap();
+        let texte = String::from_utf8_lossy(&brut).to_string();
+        let (tete, corps) = texte.split_once("\r\n\r\n").unwrap_or((texte.as_str(), ""));
+        let code = tete
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
+        (code, corps.to_string())
+    }
+
+    /// Connexion : renvoie la cle de session.
+    fn connecter(&self, utilisateur: &str, mot_de_passe: &str) -> String {
+        let (code, corps) = self.requete(
+            "POST",
+            "/services/auth/login",
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            Some(&format!("username={utilisateur}&password={mot_de_passe}")),
+        );
+        assert_eq!(code, 200, "connexion refusee : {corps}");
+        let reponse: Value = serde_json::from_str(&corps).unwrap();
+        reponse["sessionKey"].as_str().unwrap().to_string()
+    }
+
+    /// Soumet une recherche et renvoie le nombre de resultats.
+    fn rechercher(&self, cle: &str, requete: &str) -> usize {
+        let (code, corps) = self.requete(
+            "POST",
+            "/services/search/jobs",
+            &[
+                ("Authorization", &format!("Urbex {cle}")),
+                ("Content-Type", "application/json"),
+            ],
+            Some(&json!({ "search": requete }).to_string()),
+        );
+        assert_eq!(code, 201, "recherche refusee : {corps}");
+        let sid: Value = serde_json::from_str(&corps).unwrap();
+        let sid = sid["sid"].as_str().unwrap();
+
+        // Le job est asynchrone : on attend son achèvement.
+        for _ in 0..100 {
+            let (code, corps) = self.requete(
+                "GET",
+                &format!("/services/search/jobs/{sid}"),
+                &[("Authorization", &format!("Urbex {cle}"))],
+                None,
+            );
+            assert_eq!(code, 200, "job introuvable : {corps}");
+            let reponse: Value = serde_json::from_str(&corps).unwrap();
+            if reponse["entry"][0]["status"] == "FINISHED" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let (_, corps) = self.requete(
+            "GET",
+            &format!("/services/search/jobs/{sid}/results"),
+            &[("Authorization", &format!("Urbex {cle}"))],
+            None,
+        );
+        let reponse: Value = serde_json::from_str(&corps).unwrap();
+        reponse["results"].as_array().map(|r| r.len()).unwrap_or(0)
+    }
+}
+
+impl Drop for Serveur {
+    fn drop(&mut self) {
+        let _ = self.enfant.kill();
+        let _ = self.enfant.wait();
+    }
+}
+
+/// Reserve un port libre et le rend au systeme.
+fn port_libre() -> u16 {
+    let ecouteur = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = ecouteur.local_addr().unwrap().port();
+    drop(ecouteur);
+    port
+}
+
+/// Envoie des evenements par la collecte HEC.
+fn collecter(serveur: &Serveur, nombre: usize) {
+    for i in 1..=nombre {
+        let corps = json!({
+            "index": "main",
+            "host": "web01",
+            "sourcetype": "access_combined",
+            "event": format!("GET /page{i} 200"),
+            "fields": {
+                "uri": format!("/page{i}"),
+                "status": 200,
+                "client_ip": format!("10.0.0.{i}"),
+                "method": "GET",
+                "bytes": 100 + i,
+            }
+        })
+        .to_string();
+        let (code, _) = serveur.requete(
+            "POST",
+            "/services/collector/event",
+            &[("Content-Type", "application/json")],
+            Some(&corps),
+        );
+        assert_eq!(code, 200, "collecte refusee");
+    }
+    // L'indexation est asynchrone : on laisse le temps au pipeline.
+    std::thread::sleep(Duration::from_millis(1500));
+}
+
+#[test]
+fn ingestion_et_recherche_sont_coherentes() {
+    let rep = rep_test("flux");
+    ecrire_conf(&rep);
+    let serveur = Serveur::demarrer(&rep);
+
+    collecter(&serveur, 4);
+    let cle = serveur.connecter("admin", "test");
+
+    // Tous les evenements indexes sont retrouves.
+    assert_eq!(serveur.rechercher(&cle, "search index=main"), 4);
+
+    // Les champs envoyes par la collecte sont indexes.
+    assert_eq!(serveur.rechercher(&cle, "search index=main | stats count by status"), 1);
+    assert_eq!(
+        serveur.rechercher(&cle, "search index=main uri=/page2"),
+        1
+    );
+}
+
+#[test]
+fn l_authentification_refuse_les_mauvais_mots_de_passe() {
+    let rep = rep_test("auth");
+    ecrire_conf(&rep);
+    let serveur = Serveur::demarrer(&rep);
+
+    let (code, _) = serveur.requete(
+        "POST",
+        "/services/auth/login",
+        &[("Content-Type", "application/x-www-form-urlencoded")],
+        Some("username=admin&password=faux"),
+    );
+    assert_eq!(code, 401, "un mot de passe faux doit etre refuse");
+
+    // Sans session, la route est fermee.
+    let (code, _) = serveur.requete("GET", "/services/data/indexes", &[], None);
+    assert_eq!(code, 401);
+}
+
+#[test]
+fn les_capacites_sont_verifiees() {
+    let rep = rep_test("rbac");
+    ecrire_conf(&rep);
+    let serveur = Serveur::demarrer(&rep);
+
+    let analyste = serveur.connecter("analyste", "test");
+    // Le role « power » peut chercher et lister les index.
+    assert_eq!(
+        serveur.requete(
+            "GET",
+            "/services/data/indexes",
+            &[("Authorization", &format!("Urbex {analyste}"))],
+            None
+        )
+        .0,
+        200
+    );
+    // Mais pas lister les comptes.
+    let (code, corps) = serveur.requete(
+        "GET",
+        "/services/auth/users",
+        &[("Authorization", &format!("Urbex {analyste}"))],
+        None,
+    );
+    assert_eq!(code, 403, "la capacite list_users doit etre refusee : {corps}");
+}
+
+#[test]
+fn le_journal_d_audit_trace_les_actions() {
+    let rep = rep_test("audit");
+    ecrire_conf(&rep);
+    let serveur = Serveur::demarrer(&rep);
+
+    let cle = serveur.connecter("admin", "test");
+    let (_, corps) = serveur.requete(
+        "GET",
+        "/services/audit/events?count=20",
+        &[("Authorization", &format!("Urbex {cle}"))],
+        None,
+    );
+    let reponse: Value = serde_json::from_str(&corps).unwrap();
+    let entrees = reponse["entry"].as_array().unwrap();
+    assert!(!entrees.is_empty(), "le journal doit contenir la connexion");
+    let connexion = entrees
+        .iter()
+        .find(|e| e["action"] == "login" && e["result"] == "success");
+    assert!(connexion.is_some(), "la connexion doit etre tracee : {corps}");
+}
+
+#[test]
+fn les_evenements_sont_visibles_dans_le_journal_d_audit() {
+    let rep = rep_test("audit-events");
+    ecrire_conf(&rep);
+    let serveur = Serveur::demarrer(&rep);
+
+    let cle = serveur.connecter("admin", "test");
+    collecter(&serveur, 2);
+    serveur.rechercher(&cle, "search index=main");
+
+    let (_, corps) = serveur.requete(
+        "GET",
+        "/services/audit/events?count=50",
+        &[("Authorization", &format!("Urbex {cle}"))],
+        None,
+    );
+    let reponse: Value = serde_json::from_str(&corps).unwrap();
+    let entrees = reponse["entry"].as_array().unwrap();
+    let recherche = entrees
+        .iter()
+        .find(|e| e["action"] == "search" && e["result"] == "success");
+    assert!(recherche.is_some(), "la recherche doit etre tracee : {corps}");
+}
+
+#[test]
+fn le_cli_ingere_et_recherche() {
+    let rep = rep_test("cli");
+    ecrire_conf(&rep);
+    let fichier = rep.join("evenements.log");
+    std::fs::write(
+        &fichier,
+        "127.0.0.1 - - [24/Jun/2016:18:11:03 +0200] \"GET /index.html HTTP/1.1\" 200 1234 \"-\" \"curl/7.0\"\n",
+    )
+    .unwrap();
+
+    let ingestion = Command::new(binaire())
+        .args([
+            "--data",
+            rep.join("data").to_str().unwrap(),
+            "--etc",
+            rep.join("etc").to_str().unwrap(),
+            "ingest",
+            "--file",
+            fichier.to_str().unwrap(),
+            "--index",
+            "main",
+            "--host",
+            "web01",
+            "--sourcetype",
+            "access_combined",
+        ])
+        .output()
+        .expect("l'ingestion doit s'executer");
+    assert!(
+        ingestion.status.success(),
+        "ingestion en echec : {}",
+        String::from_utf8_lossy(&ingestion.stderr)
+    );
+
+    let recherche = Command::new(binaire())
+        .args([
+            "--data",
+            rep.join("data").to_str().unwrap(),
+            "--etc",
+            rep.join("etc").to_str().unwrap(),
+            "query",
+            "search index=main | stats count",
+        ])
+        .output()
+        .expect("la recherche doit s'executer");
+    assert!(
+        recherche.status.success(),
+        "recherche en echec : {}",
+        String::from_utf8_lossy(&recherche.stderr)
+    );
+    let sortie = String::from_utf8_lossy(&recherche.stdout);
+    assert!(sortie.contains('1'), "la sortie doit contenir le compte : {sortie}");
+}
