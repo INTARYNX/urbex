@@ -68,6 +68,14 @@ enum Command {
     },
     /// Affiche la configuration effective.
     Config,
+    /// Hache un mot de passe pour users.conf.
+    ///
+    /// La commande affiche l'empreinte a recopier dans le fichier
+    /// users.conf, stanza du compte concerne.
+    HashPassword {
+        /// Le mot de passe a hacher.
+        password: String,
+    },
 }
 
 /// Configuration d'ingestion derivee des .conf.
@@ -115,11 +123,31 @@ async fn main() -> Result<()> {
                 ingest_config(&settings),
             ));
             let jobs = jobs::JobManager::new();
+            // Comptes et roles : lus dans etc/users.conf et
+            // etc/authorization.conf. Sans compte declare, le serveur refuse
+            // toute connexion plutot que de s'ouvrir a tout le monde.
+            let auth = Arc::new(urbex_core::auth::AuthStore::load(&cli.etc)?);
+            if auth.is_open() {
+                tracing::warn!(
+                    "aucun compte declare dans users.conf : l'authentification sera refusee"
+                );
+            }
+            let audit = match urbex_core::audit::AuditLog::open(cli.data.join("audit.log")) {
+                Ok(log) => Some(Arc::new(log)),
+                Err(e) => {
+                    tracing::warn!("journal d'audit indisponible : {e:#}");
+                    None
+                }
+            };
+            let hec_token = settings.hec_token.clone();
             let state = api::AppState::new(
                 store.clone(),
                 pipeline,
                 jobs,
                 Some(settings.cluster.clone()),
+                auth,
+                audit,
+                hec_token,
             );
             let bg = state.clone();
             tokio::spawn(async move { api::maintenance(bg).await });
@@ -188,6 +216,10 @@ async fn main() -> Result<()> {
             store.roll(&index)?;
             store.commit()?;
             println!("bucket hot de l'index {index} roule");
+        }
+        Command::HashPassword { password } => {
+            let hash = urbex_core::auth::hash_password(&password)?;
+            println!("{hash}");
         }
         Command::Config => {
             println!("adresse d'ecoute : {}", settings.bind);
