@@ -29,6 +29,8 @@ search <termes> | commande | commande
 - Une commande inconnue est une erreur explicite :
   `erreur SPL à la position N : commande inconnue « frobnicate »`.
 - Les commandes s'appliquent dans l'ordre, de gauche à droite.
+- Une requête qui commence par `SELECT` est lue comme la **forme SQL de
+  SPL2** puis traduite en pipeline interne (voir section 7).
 
 ## 2. Les termes de recherche
 
@@ -175,7 +177,11 @@ Exemple : `urbex query 'search index=main | rename uri AS chemin | fields chemin
 `eval nom = expression[, nom2 = expression2]`.
 
 Opérateurs : `+`, `-`, `*`, `/`, `%`, `=`, `==`, `!=`, `<`, `>`, `<=`, `>=`,
-`AND`, `OR`, `NOT`, parenthèses, littéraux `true`, `false`, `null`.
+`AND`, `OR`, `XOR`, `NOT`, `LIKE`, `NOT LIKE`, parenthèses, littéraux
+`true`, `false`, `null`. `champ LIKE "a%"` équivaut à
+`like(champ, "a%")` : `%` remplace une suite de caractères et `_` un seul
+caractère ; `NOT LIKE` est la négation. `XOR` est vrai si un seul des deux
+opérandes l'est.
 
 ```bash
 urbex query 'search index=main | eval a = 1 + 2 * 3, b = (1+2)*3, c = 7 % 3 | fields a, b, c'
@@ -771,6 +777,10 @@ fait pas**.
   `mvappend`, `stats values`, …) : ils ne sont pas extraits à l'indexation.
   `mvfilter` n'est pas implémenté. `collect` n'accepte que `index=`
   (pas de `output_format=hec` ni de `marker=`).
+- **SPL2** : seule la forme SQL `SELECT ... FROM ...` est reconnue (voir
+  section 7), avec un sous-ensemble de clauses ; les définitions `let`,
+  `import`, `function`, les jointures, les sous-requêtes et les types
+  explicites de SPL2 ne sont pas implémentés.
 
 ## 6. Exemples complets
 
@@ -807,3 +817,93 @@ urbex query 'search index=main earliest="2016-06-24T16:11:05Z" latest="2016-06-2
 est le mot `health`, qui ne figure que dans une ligne du fichier (`/health`).
 Pour une alternative entre deux mots, utilisez `OR` entre termes plein texte :
 `search GET OR POST`.
+
+## 7. SPL2 — la forme SQL (`SELECT ... FROM ...`)
+
+Splunk SPL2 est bimodal : il accepte la forme SPL en tubes et une forme SQL.
+Urbex sait lire la forme SQL et la traduit en pipeline interne. Les mots-clés
+sont insensibles à la casse ; les chaînes peuvent être entre `'...'` ou
+`"..."`.
+
+```
+SELECT [DISTINCT] <élément> [, <élément> ...]
+FROM <index>
+[WHERE <expression>]
+[GROUP BY <champ> [, ...] | GROUPBY ... | BY ...]
+[ORDER BY <champ> [ASC|DESC] [, ...] | ORDERBY ...]
+[LIMIT <n>] [OFFSET <m>]
+```
+
+- **FROM** : un seul index (nom nu, `index=nom` accepté). La requête
+  commence par une recherche sur cet index.
+- **WHERE** : expression SPL (`=`, `!=`, `<>`, comparaisons, `AND`, `OR`,
+  `XOR`, `NOT`, `LIKE`, `NOT LIKE`, fonctions d'eval telles que `IF`).
+- **SELECT** : noms de champs, `*`, expressions calculées (`expr AS alias`,
+  alias obligatoire) ou agrégations (`count(*)`, `count(champ)`,
+  `count(DISTINCT champ)`, `sum`, `avg`, `min`, `max`, `values`, `distinct`,
+  `dc`). Sans `AS`, le nom de colonne est le nom de la fonction, comme pour
+  `stats`.
+- **GROUP BY** : champs simples (regroupement `stats ... by ...`) ou
+  `SPAN(champ, <durée>)` / `SPAN champ, <durée>` (découpage par `bin` avant
+  l'agrégation). Avec un `GROUP BY`, les éléments non agrégés de `SELECT`
+  doivent être des champs présents dans le `GROUP BY`. Les alias de champs
+  groupés sont calculés par `eval`, y compris pour les métadonnées.
+- **ORDER BY** : noms de champs ou d'alias de sortie, avec `ASC` (défaut) ou
+  `DESC` ; traduit en `sort`.
+- **LIMIT / OFFSET** : `limit` / `offset` sur le flux trié, dans l'ordre ou
+  l'autre ; traduit en `head` avec décalage.
+- **Mélange** : un tube SPL peut prolonger la requête :
+  `SELECT host, status FROM main WHERE status >= 400 | stats count by status`.
+
+Exemples :
+
+```sql
+SELECT host, count(*) AS n
+FROM main
+WHERE status = '404' OR status = '500'
+GROUP BY host
+ORDER BY n DESC
+LIMIT 5
+```
+
+```sql
+SELECT DISTINCT host FROM main ORDER BY host LIMIT 10 OFFSET 20
+```
+
+```sql
+SELECT taille, count(*) AS n
+FROM main
+GROUP BY SPAN(taille, 100)
+ORDER BY taille
+```
+
+```sql
+SELECT uri, host AS machine
+FROM main
+WHERE uri LIKE '/admin/%' AND host NOT LIKE 'web%'
+ORDER BY uri
+```
+
+Équivalences internes : `WHERE` donne `where`, `GROUP BY` donne `stats ... by ...`
+(précédé de `bin` pour `SPAN`), `ORDER BY` donne `sort`, `LIMIT`/`OFFSET`
+donnent `head`, et la liste `SELECT` donne `eval` (alias, expressions) puis
+`fields`.
+
+### Limites de la forme SQL
+
+- Une seule source après `FROM` (pas de `JOIN`, de virgule ni de
+  sous-requête) ; le `FROM` est un index, pas un data model.
+- Pas de `HAVING`, `IN`, `BETWEEN`, `IS NULL`, `CASE WHEN`, ni d'ordinal
+  dans `ORDER BY`.
+- `ORDER BY` porte sur des noms de champs ou d'alias, pas sur des
+  expressions.
+- Les agrégations portent sur un champ simple ; `count(DISTINCT champ)` est
+  la seule forme `DISTINCT` dans une agrégation.
+- `SELECT DISTINCT` n'accepte que des noms de champs (pas de `SELECT DISTINCT *`
+  ni d'expression calculée).
+- Une expression calculée sans `AS` est refusée.
+- Les métadonnées (`_time`, `host`, `source`, `sourcetype`, `index`) restent
+  présentes dans les événements de sortie, comme avec `fields`.
+- Les définitions SPL2 (`let`, `import`, `function`), les types explicites et
+  les opérations de conversion `array_*`/`kv_*`/`object_*` ne sont pas
+  implémentés.

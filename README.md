@@ -12,13 +12,13 @@ l'original.
 
 ## Etat du projet
 
-Le socle fonctionnel est en place et teste (251 tests) :
+Le socle fonctionnel est en place et teste (256 tests) :
 
 | Domaine | Etat |
 |---|---|
 | Ingestion pipelinee, contre-pression, segmentation | fait |
 | Index Tantivy par bucket, cycle hot / warm / cold | fait |
-| Moteur SPL (recherche, filtres, transformations, aggregations) | fait |
+| Moteur SPL (recherche, filtres, transformations, aggregations, forme SQL SPL2) | fait |
 | API REST /services/... , jobs de recherche, collecte HEC | fait |
 | RBAC (utilisateurs, roles, capacites), journal d'audit | fait |
 | Cluster d'indexeurs (replication, recherche distribuee) | fait |
@@ -120,6 +120,10 @@ Fonctions d'eval : `len`, `lower`, `upper`, `trim`, `substr`,
 `contains`, `startswith`, `endswith`, `match`, `replace`, `split`,
 `strftime`, `strptime`, `relative_time`, `sha256`, `printf`, `now`,
 `nullif`, `exact`, `tointeger`, `pi`.
+
+Le moteur accepte aussi la **forme SQL de SPL2** (sous-ensemble) :
+`SELECT ... FROM ... [WHERE ...] [GROUP BY ...] [ORDER BY ...] [LIMIT/OFFSET]`,
+les operateurs `LIKE` / `NOT LIKE` / `XOR` et `SPAN` dans `GROUP BY`.
 
 Le detail, avec les limites connues, est dans [docs/spl.md](docs/spl.md).
 
@@ -266,6 +270,9 @@ detail est dans
 - TLS : le serveur ne demande pas de certificat client et les clients
   verifient les certificats avec les racines webpki embarquees ; aucun
   magasin de CA systeme n'est configurable par fichier.
+- SPL2 : seule la forme SQL `SELECT ... FROM ...` est reconnue, avec un
+  sous-ensemble de clauses (pas de JOIN, HAVING, IN, BETWEEN, CASE WHEN ;
+  pas de `let`, `import`, `function` ni de types explicites).
 - Les routes `/services/cluster/*` et la collecte HEC ne sont authentifiees
   que si un jeton est configure : sur un reseau non sur, ces routes sont a
   proteger (pare-feu ou jeton HEC).

@@ -6,7 +6,7 @@ reste à faire.
 
 ## 1. Où en est le projet
 
-Le socle fonctionnel est complet et testé : **251 tests verts** (201 core,
+Le socle fonctionnel est complet et testé : **256 tests verts** (206 core,
 13 intégration, 25 MCP, 6 forwarder, 6 binaire `urbex` dont 2 CSV), `clippy`
 sans avertissement, `fmt` propre, CI verte.
 
@@ -14,7 +14,7 @@ sans avertissement, `fmt` propre, CI verte.
 |---|---|
 | Ingestion pipelinee, contre-pression, segmentation | fait |
 | Index Tantivy par bucket, cycle hot / warm / cold | fait |
-| Moteur SPL : recherche, filtres, transformations, agrégations | fait |
+| Moteur SPL : recherche, filtres, transformations, agrégations, forme SQL SPL2 | fait |
 | API REST `/services/...`, jobs, export direct, collecte HEC | fait |
 | RBAC (utilisateurs, rôles, capacités), journal d'audit | fait |
 | Cluster d'indexeurs (réplication, recherche distribuée) | fait |
@@ -113,8 +113,11 @@ Par ordre de valeur pour un clone Splunk :
 3. **TLS** (fait) : serveur HTTPS (`[ssl] cert/key`), forwarder, webhook des
    alertes et client interne en HTTPS ; racines webpki, pas de certificat
    client ni de magasin de CA par fichier.
-4. **SPL2** : le dialecte actuel est SPL1, avec quelques formes SPL2
-   tolérées (par exemple `regex <champ>="<motif>"`).
+4. **SPL2** (fait, sous-ensemble SQL) : `SELECT [DISTINCT] ... FROM ...
+   [WHERE ...] [GROUP BY ... [SPAN(...)]] [ORDER BY ...] [LIMIT] [OFFSET]`,
+   opérateurs `LIKE` / `NOT LIKE` / `XOR`, tubes SPL en prolongement ; les
+   définitions `let`/`import`/`function`, jointures, sous-requêtes et types
+   explicites restent hors périmètre.
 5. **Cluster** : rolling upgrade et répartition automatique des buckets.
 6. **`tstats`** : cache de résumés en mémoire (TTL 5 min) au lieu d'un
    index de résumé par processus d'accélération.
