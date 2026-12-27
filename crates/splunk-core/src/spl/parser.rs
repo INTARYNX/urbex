@@ -1,0 +1,641 @@
+//! Analyse syntaxique descendante récursive de SPL.
+
+use super::ast::*;
+use super::lexer::{lex, Tok, Token};
+use std::fmt;
+
+#[derive(Debug)]
+pub struct ParseError {
+    pub message: String,
+    pub pos: usize,
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "erreur SPL à la position {} : {}", self.pos, self.message)
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+struct Parser {
+    toks: Vec<Token>,
+    idx: usize,
+}
+
+impl Parser {
+    fn peek(&self) -> &Tok {
+        &self.toks[self.idx].tok
+    }
+
+    fn next(&mut self) -> Tok {
+        let t = self.toks[self.idx].tok.clone();
+        self.idx += 1;
+        t
+    }
+
+    fn pos(&self) -> usize {
+        self.toks[self.idx].pos
+    }
+
+    fn err<T>(&self, msg: &str) -> Result<T, ParseError> {
+        Err(ParseError { message: msg.to_string(), pos: self.pos() })
+    }
+
+    fn eat_ident(&mut self, kw: &str) -> bool {
+        if let Tok::Ident(s) = self.peek() {
+            if s.eq_ignore_ascii_case(kw) {
+                self.idx += 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn expect_ident(&mut self, kw: &str) -> Result<(), ParseError> {
+        if self.eat_ident(kw) {
+            Ok(())
+        } else {
+            self.err(&format!("« {kw} » attendu"))
+        }
+    }
+
+    /// Un identifiant de champ peut contenir des points (nom de champ Splunk)
+    /// ; le lexer les已经把 déjà avalés.
+    fn field_name(&mut self) -> Option<String> {
+        match self.peek().clone() {
+            Tok::Ident(s) => {
+                self.idx += 1;
+                Some(s)
+            }
+            _ => None,
+        }
+    }
+
+    fn parse_pipeline(&mut self) -> Result<Pipeline, ParseError> {
+        let mut commands = Vec::new();
+        loop {
+            if matches!(self.peek(), Tok::Eof) {
+                break;
+            }
+            commands.push(self.parse_command()?);
+            if matches!(self.peek(), Tok::Pipe) {
+                self.idx += 1;
+                continue;
+            }
+            break;
+        }
+        if commands.is_empty() {
+            return self.err("pipeline vide");
+        }
+        Ok(Pipeline { commands })
+    }
+
+    fn parse_command(&mut self) -> Result<Command, ParseError> {
+        let name = match self.peek().clone() {
+            Tok::Ident(s) => s.to_ascii_lowercase(),
+            _ => return self.err("commande attendue"),
+        };
+        match name.as_str() {
+            "search" => {
+                self.idx += 1;
+                let terms = self.parse_search_terms()?;
+                Ok(Command::Search { terms })
+            }
+            "where" => {
+                self.idx += 1;
+                Ok(Command::Where(self.parse_expr()?))
+            }
+            "fields" => {
+                self.idx += 1;
+                Ok(Command::Fields { keep: self.parse_field_list()? })
+            }
+            "rename" => {
+                self.idx += 1;
+                Ok(Command::Rename { mapping: self.parse_rename()? })
+            }
+            "eval" => {
+                self.idx += 1;
+                Ok(Command::Eval { assignments: self.parse_eval()? })
+            }
+            "stats" => {
+                self.idx += 1;
+                self.parse_stats()
+            }
+            "sort" => {
+                self.idx += 1;
+                self.parse_sort()
+            }
+            "head" => {
+                self.idx += 1;
+                let n = self.parse_usize()?;
+                Ok(Command::Head(n))
+            }
+            "tail" => {
+                self.idx += 1;
+                let n = self.parse_usize()?;
+                Ok(Command::Tail(n))
+            }
+            "regex" => {
+                self.idx += 1;
+                let field = self
+                    .field_name()
+                    .ok_or_else(|| ParseError { message: "champ attendu".into(), pos: self.pos() })?;
+                self.expect_ident("max")?;
+                let pattern = self.parse_string()?;
+                Ok(Command::Regex { field, pattern })
+            }
+            "dedup" => {
+                self.idx += 1;
+                let mut keep_last = false;
+                let mut fields = Vec::new();
+                if self.eat_ident("keep_last") {
+                    keep_last = true;
+                } else {
+                    self.eat_ident("keep_first");
+                }
+                loop {
+                    match self.field_name() {
+                        Some(f) => fields.push(f),
+                        None => break,
+                    }
+                }
+                Ok(Command::Dedup { fields, keep_last })
+            }
+            "table" => {
+                self.idx += 1;
+                Ok(Command::Table { fields: self.parse_field_list()? })
+            }
+            _ => self.err(&format!("commande inconnue « {name} »")),
+        }
+    }
+
+    fn parse_usize(&mut self) -> Result<usize, ParseError> {
+        match self.next() {
+            Tok::Num(n) if n >= 0.0 => Ok(n as usize),
+            other => Err(ParseError {
+                message: format!("nombre attendu, trouvé {other:?}"),
+                pos: self.pos(),
+            }),
+        }
+    }
+
+    fn parse_string(&mut self) -> Result<String, ParseError> {
+        match self.next() {
+            Tok::Str(s) => Ok(s),
+            Tok::Ident(s) => Ok(s),
+            other => Err(ParseError {
+                message: format!("valeur attendue, trouvé {other:?}"),
+                pos: self.pos(),
+            }),
+        }
+    }
+
+    fn parse_field_list(&mut self) -> Result<Vec<String>, ParseError> {
+        let mut fields = Vec::new();
+        loop {
+            match self.field_name() {
+                Some(f) => fields.push(f),
+                None => break,
+            }
+            if matches!(self.peek(), Tok::Comma) {
+                self.idx += 1;
+            } else {
+                break;
+            }
+        }
+        if fields.is_empty() {
+            return self.err("liste de champs vide");
+        }
+        Ok(fields)
+    }
+
+    fn parse_rename(&mut self) -> Result<Vec<(String, String)>, ParseError> {
+        let mut out = Vec::new();
+        loop {
+            let from = match self.field_name() {
+                Some(f) => f,
+                None => break,
+            };
+            self.expect_ident("as")?;
+            let to = match self.field_name() {
+                Some(f) => f,
+                None => return self.err("nom de champ cible attendu"),
+            };
+            out.push((from, to));
+            if matches!(self.peek(), Tok::Comma) {
+                self.idx += 1;
+            } else {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn parse_eval(&mut self) -> Result<Vec<(String, Expr)>, ParseError> {
+        let mut out = Vec::new();
+        loop {
+            let name = match self.field_name() {
+                Some(f) => f,
+                None => break,
+            };
+            if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                return self.err("« = » attendu dans eval");
+            }
+            self.idx += 1;
+            let expr = self.parse_expr()?;
+            out.push((name, expr));
+            if matches!(self.peek(), Tok::Comma) {
+                self.idx += 1;
+            } else {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn parse_stats(&mut self) -> Result<Command, ParseError> {
+        let mut aggs = Vec::new();
+        let mut by = Vec::new();
+        loop {
+            // stats count BY x  |  stats avg(y) AS z BY x
+            let fname = match self.field_name() {
+                Some(f) => f.to_ascii_lowercase(),
+                None => break,
+            };
+            let (op, field) = match fname.as_str() {
+                "count" => (AggOp::Count, None),
+                "sum" | "avg" | "min" | "max" | "values" | "distinct" | "dc" => {
+                    let arg = match self.next() {
+                        Tok::Ident(s) => s,
+                        Tok::Str(s) => s,
+                        other => {
+                            return Err(ParseError {
+                                message: format!("champ attendu, trouvé {other:?}"),
+                                pos: self.pos(),
+                            })
+                        }
+                    };
+                    let op = match fname.as_str() {
+                        "sum" => AggOp::Sum,
+                        "avg" => AggOp::Avg,
+                        "min" => AggOp::Min,
+                        "max" => AggOp::Max,
+                        "values" => AggOp::Values,
+                        "distinct" => AggOp::Distinct,
+                        _ => AggOp::Dc,
+                    };
+                    (op, Some(arg))
+                }
+                _ => return self.err(&format!("agrégation inconnue « {fname} »")),
+            };
+            let mut alias = fname.clone();
+            if self.eat_ident("as") {
+                alias = self
+                    .field_name()
+                    .ok_or_else(|| ParseError { message: "alias attendu".into(), pos: self.pos() })?;
+            }
+            aggs.push((alias, op, field));
+            if matches!(self.peek(), Tok::Comma) {
+                self.idx += 1;
+                continue;
+            }
+            break;
+        }
+        if self.eat_ident("by") {
+            loop {
+                match self.field_name() {
+                    Some(f) => by.push(f),
+                    None => break,
+                }
+                if matches!(self.peek(), Tok::Comma) {
+                    self.idx += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        if aggs.is_empty() {
+            return self.err("stats sans agrégation");
+        }
+        Ok(Command::Stats { aggs, by })
+    }
+
+    fn parse_sort(&mut self) -> Result<Command, ParseError> {
+        let mut fields = Vec::new();
+        let mut limit = None;
+        loop {
+            let mut name = match self.field_name() {
+                Some(f) => f,
+                None => break,
+            };
+            let mut dir = SortDir::Asc;
+            if self.eat_ident("desc") {
+                dir = SortDir::Desc;
+            } else {
+                self.eat_ident("asc");
+            }
+            // "sort by field" : le "by" initial est ignoré
+            if name.eq_ignore_ascii_case("by") {
+                name = match self.field_name() {
+                    Some(f) => f,
+                    None => return self.err("champ de tri attendu"),
+                };
+                if self.eat_ident("desc") {
+                    dir = SortDir::Desc;
+                } else {
+                    self.eat_ident("asc");
+                }
+            }
+            fields.push((name, dir));
+            if matches!(self.peek(), Tok::Comma) {
+                self.idx += 1;
+                continue;
+            }
+            break;
+        }
+        if self.eat_ident("limit") {
+            limit = Some(self.parse_usize()?);
+        }
+        Ok(Command::Sort { fields, limit })
+    }
+
+    fn parse_search_terms(&mut self) -> Result<Vec<SearchTerm>, ParseError> {
+        let mut terms = Vec::new();
+        let mut pending_or = false;
+        loop {
+            // connective booléen
+            if let Tok::Ident(s) = self.peek().clone() {
+                let low = s.to_ascii_lowercase();
+                if low == "or" {
+                    self.idx += 1;
+                    pending_or = true;
+                    continue;
+                }
+                if low == "and" {
+                    self.idx += 1;
+                    continue;
+                }
+            }
+            let (field, op, value) = self.parse_term()?;
+            terms.push(SearchTerm { field, op, value });
+            if pending_or {
+                // Le OR n'est pas encore implémenté : les termes sont concaténés (ET).
+                pending_or = false;
+            }
+            // Un terme suivant sans connective marque la fin des termes.
+            let is_next_term = matches!(self.peek(), Tok::Ident(ref s) if !["or", "and"].contains(&s.to_ascii_lowercase().as_str()));
+            if !is_next_term {
+                break;
+            }
+        }
+        Ok(terms)
+    }
+
+    fn parse_term(&mut self) -> Result<(Option<String>, TermOp, String), ParseError> {
+        // champ opérateur valeur
+        if let Tok::Ident(name) = self.peek().clone() {
+            let after = self.toks.get(self.idx + 1).map(|t| t.tok.clone());
+            if let Some(Tok::Op(op)) = after {
+                let op = match op.as_str() {
+                    "=" => Some(TermOp::Eq),
+                    "==" => Some(TermOp::Eq),
+                    "!=" => Some(TermOp::Ne),
+                    "<>" => Some(TermOp::Ne),
+                    ">" => Some(TermOp::Gt),
+                    ">=" => Some(TermOp::Ge),
+                    "<" => Some(TermOp::Lt),
+                    "<=" => Some(TermOp::Le),
+                    _ => None,
+                };
+                if let Some(op) = op {
+                    self.idx += 2;
+                    let value = self.parse_term_value()?;
+                    return Ok((Some(name), op, value));
+                }
+            }
+        }
+        // terme nu
+        let value = self.parse_term_value()?;
+        Ok((None, TermOp::Keyword, value))
+    }
+
+    fn parse_term_value(&mut self) -> Result<String, ParseError> {
+        match self.next() {
+            Tok::Str(s) => Ok(s),
+            Tok::Ident(s) => Ok(s),
+            Tok::Num(n) => Ok(if n.fract() == 0.0 { format!("{}", n as i64) } else { format!("{n}") }),
+            other => Err(ParseError {
+                message: format!("valeur attendue, trouvé {other:?}"),
+                pos: self.pos(),
+            }),
+        }
+    }
+
+    // ---- expressions ----
+
+    pub fn parse_expr(&mut self) -> Result<Expr, ParseError> {
+        self.parse_or()
+    }
+
+    fn parse_or(&mut self) -> Result<Expr, ParseError> {
+        let mut left = self.parse_and()?;
+        while self.eat_ident("or") {
+            let right = self.parse_and()?;
+            left = Expr::Bin(BinOp::Or, Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
+    fn parse_and(&mut self) -> Result<Expr, ParseError> {
+        let mut left = self.parse_not()?;
+        while self.eat_ident("and") {
+            let right = self.parse_not()?;
+            left = Expr::Bin(BinOp::And, Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
+    fn parse_not(&mut self) -> Result<Expr, ParseError> {
+        if self.eat_ident("not") {
+            let inner = self.parse_not()?;
+            return Ok(Expr::Not(Box::new(inner)));
+        }
+        self.parse_cmp()
+    }
+
+    fn parse_cmp(&mut self) -> Result<Expr, ParseError> {
+        let left = self.parse_add()?;
+        let op = match self.peek().clone() {
+            Tok::Op(o) => match o.as_str() {
+                "=" | "==" => Some(BinOp::Eq),
+                "!=" | "<>" => Some(BinOp::Ne),
+                ">" => Some(BinOp::Gt),
+                ">=" => Some(BinOp::Ge),
+                "<" => Some(BinOp::Lt),
+                "<=" => Some(BinOp::Le),
+                _ => None,
+            },
+            _ => None,
+        };
+        match op {
+            Some(op) => {
+                self.idx += 1;
+                let right = self.parse_add()?;
+                Ok(Expr::Bin(op, Box::new(left), Box::new(right)))
+            }
+            None => Ok(left),
+        }
+    }
+
+    fn parse_add(&mut self) -> Result<Expr, ParseError> {
+        let mut left = self.parse_mul()?;
+        loop {
+            let op = match self.peek().clone() {
+                Tok::Op(o) if o == "+" => BinOp::Add,
+                Tok::Op(o) if o == "-" => BinOp::Sub,
+                _ => break,
+            };
+            self.idx += 1;
+            let right = self.parse_mul()?;
+            left = Expr::Bin(op, Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
+    fn parse_mul(&mut self) -> Result<Expr, ParseError> {
+        let mut left = self.parse_unary()?;
+        loop {
+            let op = match self.peek().clone() {
+                Tok::Op(o) if o == "*" => BinOp::Mul,
+                Tok::Op(o) if o == "/" => BinOp::Div,
+                Tok::Op(o) if o == "%" => BinOp::Mod,
+                _ => break,
+            };
+            self.idx += 1;
+            let right = self.parse_unary()?;
+            left = Expr::Bin(op, Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
+    fn parse_unary(&mut self) -> Result<Expr, ParseError> {
+        if let Tok::Op(o) = self.peek().clone() {
+            if o == "-" {
+                self.idx += 1;
+                let inner = self.parse_unary()?;
+                return Ok(Expr::Neg(Box::new(inner)));
+            }
+        }
+        self.parse_primary()
+    }
+
+    fn parse_primary(&mut self) -> Result<Expr, ParseError> {
+        match self.peek().clone() {
+            Tok::Num(n) => {
+                self.idx += 1;
+                Ok(Expr::Num(n))
+            }
+            Tok::Str(s) => {
+                self.idx += 1;
+                Ok(Expr::Str(s))
+            }
+            Tok::LParen => {
+                self.idx += 1;
+                let e = self.parse_expr()?;
+                if !matches!(self.peek(), Tok::RParen) {
+                    return self.err("« ) » attendu");
+                }
+                self.idx += 1;
+                Ok(e)
+            }
+            Tok::Ident(name) => {
+                let low = name.to_ascii_lowercase();
+                if low == "true" {
+                    self.idx += 1;
+                    return Ok(Expr::Bool(true));
+                }
+                if low == "false" {
+                    self.idx += 1;
+                    return Ok(Expr::Bool(false));
+                }
+                if low == "null" {
+                    self.idx += 1;
+                    return Ok(Expr::Null);
+                }
+                // appel de fonction si "(" suit
+                if matches!(self.toks.get(self.idx + 1).map(|t| t.tok.clone()), Some(Tok::LParen)) {
+                    self.idx += 2;
+                    let mut args = Vec::new();
+                    if !matches!(self.peek(), Tok::RParen) {
+                        loop {
+                            args.push(self.parse_expr()?);
+                            if matches!(self.peek(), Tok::Comma) {
+                                self.idx += 1;
+                                continue;
+                            }
+                            break;
+                        }
+                    }
+                    if !matches!(self.peek(), Tok::RParen) {
+                        return self.err("« ) » attendu");
+                    }
+                    self.idx += 1;
+                    return Ok(Expr::Call(low, args));
+                }
+                self.idx += 1;
+                Ok(Expr::Field(name))
+            }
+            other => Err(ParseError {
+                message: format!("expression inattendue {other:?}"),
+                pos: self.pos(),
+            }),
+        }
+    }
+}
+
+/// Parse un pipeline SPL complet.
+pub fn parse(input: &str) -> Result<Pipeline, ParseError> {
+    let toks = lex(input).map_err(|message| ParseError { message, pos: 0 })?;
+    let mut p = Parser { toks, idx: 0 };
+    p.parse_pipeline()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_search_and_stats() {
+        let p = parse("search index=main error | stats count by host").unwrap();
+        assert_eq!(p.commands.len(), 2);
+        match &p.commands[0] {
+            Command::Search { terms } => {
+                assert_eq!(terms.len(), 2);
+                assert_eq!(terms[0].field.as_deref(), Some("index"));
+            }
+            _ => panic!(),
+        }
+        match &p.commands[1] {
+            Command::Stats { by, .. } => assert_eq!(by, &vec!["host".to_string()]),
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn parses_eval_with_expression() {
+        let p = parse("| eval x = len(status) + 1").unwrap();
+        match &p.commands[0] {
+            Command::Eval { assignments } => {
+                assert_eq!(assignments.len(), 1);
+                assert!(matches!(assignments[0].1, Expr::Bin(BinOp::Add, _, _)));
+            }
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_command() {
+        assert!(parse("| frobnicate x").is_err());
+    }
+}
