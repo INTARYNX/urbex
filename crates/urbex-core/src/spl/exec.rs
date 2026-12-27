@@ -828,10 +828,8 @@ fn apply_command<B: Backend>(
             }
             Ok(out)
         }
-        Command::Head(n) => {
-            let mut events = events;
-            events.truncate(n);
-            Ok(events)
+        Command::Head { count, offset } => {
+            Ok(events.into_iter().skip(offset).take(count).collect())
         }
         Command::Tail(n) => {
             let skip = events.len().saturating_sub(n);
@@ -2072,6 +2070,11 @@ fn eval_bin(e: &Event, op: BinOp, l: &Expr, r: &Expr) -> Option<FieldValue> {
             let lv = truthy(&eval_expr(e, l));
             let rv = if lv { true } else { truthy(&eval_expr(e, r)) };
             Some(FieldValue::Bool(lv || rv))
+        }
+        BinOp::Xor => {
+            let lv = truthy(&eval_expr(e, l));
+            let rv = truthy(&eval_expr(e, r));
+            Some(FieldValue::Bool(lv ^ rv))
         }
         _ => {
             let lv = eval_expr(e, l)?;
@@ -4120,5 +4123,101 @@ mod tests {
             }
             other => panic!("commande inattendue : {other:?}"),
         }
+    }
+
+    #[test]
+    fn sql2_execute_les_clauses_sur_des_evenements() {
+        struct Donnees;
+        impl Backend for Donnees {
+            fn search(&self, _req: &SearchRequest) -> Result<Vec<Event>> {
+                Ok(vec![
+                    ev(
+                        "a",
+                        "h1",
+                        &[("status", "200"), ("uri", "/api/a"), ("taille", "10")],
+                    ),
+                    ev(
+                        "b",
+                        "h1",
+                        &[("status", "404"), ("uri", "/admin/b"), ("taille", "20")],
+                    ),
+                    ev(
+                        "c",
+                        "h2",
+                        &[("status", "200"), ("uri", "/api/c"), ("taille", "250")],
+                    ),
+                    ev(
+                        "d",
+                        "h2",
+                        &[("status", "500"), ("uri", "/admin/d"), ("taille", "12")],
+                    ),
+                    ev(
+                        "e",
+                        "h2",
+                        &[("status", "404"), ("uri", "/api/e"), ("taille", "300")],
+                    ),
+                ])
+            }
+        }
+        let executer = |requete: &str| -> Vec<Event> {
+            let pipeline = crate::spl::parse(requete).unwrap();
+            execute(&Donnees, &pipeline, 100).unwrap()
+        };
+
+        // WHERE + GROUP BY + alias + ORDER BY.
+        let out = executer(
+            "SELECT host, count(*) AS n FROM main WHERE status = '404' OR status = '500' GROUP BY host ORDER BY n DESC",
+        );
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].host, "h2");
+        assert_eq!(out[0].field_num("n"), Some(2.0));
+        assert_eq!(out[1].host, "h1");
+        assert_eq!(out[1].field_num("n"), Some(1.0));
+
+        // Alias d'un champ de GROUP BY (y compris une metadonnee).
+        let out = executer(
+            "SELECT host AS machine, count(*) AS n FROM main GROUP BY host ORDER BY n DESC LIMIT 1",
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].field_text("machine").as_deref(), Some("h2"));
+        assert_eq!(out[0].field_num("n"), Some(3.0));
+
+        // LIKE et NOT LIKE.
+        let out = executer("SELECT host FROM main WHERE uri LIKE '/admin/%' ORDER BY host");
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].host, "h1");
+        assert_eq!(out[1].host, "h2");
+        let out = executer("SELECT count(*) AS total FROM main WHERE uri NOT LIKE '/api/%'");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].field_num("total"), Some(2.0));
+
+        // XOR.
+        let out = executer("SELECT count(*) AS n FROM main WHERE status = '200' XOR host = 'h1'");
+        assert_eq!(out[0].field_num("n"), Some(2.0));
+
+        // DISTINCT + LIMIT + OFFSET.
+        let out = executer("SELECT DISTINCT host FROM main ORDER BY host LIMIT 1 OFFSET 1");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].host, "h2");
+
+        // Projection calculee avec alias.
+        let out = executer(
+            "SELECT uri, host AS machine FROM main WHERE uri LIKE '/api/%' ORDER BY uri LIMIT 2",
+        );
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].field_text("uri").as_deref(), Some("/api/a"));
+        assert_eq!(out[0].field_text("machine").as_deref(), Some("h1"));
+        assert_eq!(out[1].field_text("uri").as_deref(), Some("/api/c"));
+
+        // SPAN dans GROUP BY.
+        let out = executer(
+            "SELECT taille, count(*) AS n FROM main GROUP BY SPAN(taille, 100) ORDER BY taille",
+        );
+        assert_eq!(out.len(), 3);
+        let bins: Vec<(f64, f64)> = out
+            .iter()
+            .map(|e| (e.field_num("taille").unwrap(), e.field_num("n").unwrap()))
+            .collect();
+        assert_eq!(bins, vec![(0.0, 3.0), (200.0, 1.0), (300.0, 1.0)]);
     }
 }

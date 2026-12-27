@@ -17,6 +17,7 @@ pub enum BinOp {
     Le,
     And,
     Or,
+    Xor,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -118,7 +119,10 @@ pub enum Command {
         fields: Vec<(String, SortDir)>,
         limit: Option<usize>,
     },
-    Head(usize),
+    Head {
+        count: usize,
+        offset: usize,
+    },
     Tail(usize),
     Regex {
         field: String,
@@ -373,7 +377,7 @@ impl Command {
             Command::Eval { .. } => "eval",
             Command::Stats { .. } => "stats",
             Command::Sort { .. } => "sort",
-            Command::Head(_) => "head",
+            Command::Head { .. } => "head",
             Command::Tail(_) => "tail",
             Command::Regex { .. } => "regex",
             Command::Rex { .. } => "rex",

@@ -28,34 +28,43 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-struct Parser {
-    toks: Vec<Token>,
-    idx: usize,
+pub(super) struct Parser {
+    pub(super) toks: Vec<Token>,
+    pub(super) idx: usize,
 }
 
 impl Parser {
-    fn peek(&self) -> &Tok {
+    /// Construit un parseur sur une liste de jetons deja produite.
+    pub(super) fn depuis(toks: Vec<Token>) -> Parser {
+        Parser { toks, idx: 0 }
+    }
+
+    pub(super) fn peek(&self) -> &Tok {
         &self.toks[self.idx].tok
     }
 
-    fn next(&mut self) -> Tok {
+    pub(super) fn next(&mut self) -> Tok {
         let t = self.toks[self.idx].tok.clone();
         self.idx += 1;
         t
     }
 
-    fn pos(&self) -> usize {
-        self.toks[self.idx].pos
+    pub(super) fn pos(&self) -> usize {
+        self.toks
+            .get(self.idx)
+            .or_else(|| self.toks.last())
+            .map(|t| t.pos)
+            .unwrap_or(0)
     }
 
-    fn err<T>(&self, msg: &str) -> Result<T, ParseError> {
+    pub(super) fn err<T>(&self, msg: &str) -> Result<T, ParseError> {
         Err(ParseError {
             message: msg.to_string(),
             pos: self.pos(),
         })
     }
 
-    fn eat_ident(&mut self, kw: &str) -> bool {
+    pub(super) fn eat_ident(&mut self, kw: &str) -> bool {
         if let Tok::Ident(s) = self.peek() {
             if s.eq_ignore_ascii_case(kw) {
                 self.idx += 1;
@@ -65,7 +74,7 @@ impl Parser {
         false
     }
 
-    fn expect_ident(&mut self, kw: &str) -> Result<(), ParseError> {
+    pub(super) fn expect_ident(&mut self, kw: &str) -> Result<(), ParseError> {
         if self.eat_ident(kw) {
             Ok(())
         } else {
@@ -73,9 +82,17 @@ impl Parser {
         }
     }
 
+    /// Vrai si le jeton a l'avance donne est le mot cle (insensible a la casse).
+    fn est_ident_a(&self, decalage: usize, mot: &str) -> bool {
+        matches!(
+            self.toks.get(self.idx + decalage).map(|t| &t.tok),
+            Some(Tok::Ident(s)) if s.eq_ignore_ascii_case(mot)
+        )
+    }
+
     /// Un identifiant de champ peut contenir des points (nom de champ Splunk) ;
     /// le lexer les a déjà avalés.
-    fn field_name(&mut self) -> Option<String> {
+    pub(super) fn field_name(&mut self) -> Option<String> {
         match self.peek().clone() {
             Tok::Ident(s) => {
                 self.idx += 1;
@@ -85,7 +102,7 @@ impl Parser {
         }
     }
 
-    fn parse_pipeline(&mut self) -> Result<Pipeline, ParseError> {
+    pub(super) fn parse_pipeline(&mut self) -> Result<Pipeline, ParseError> {
         let mut commands = Vec::new();
         loop {
             if matches!(self.peek(), Tok::Eof) {
@@ -150,8 +167,8 @@ impl Parser {
             }
             "head" => {
                 self.idx += 1;
-                let n = self.parse_usize()?;
-                Ok(Command::Head(n))
+                let count = self.parse_usize()?;
+                Ok(Command::Head { count, offset: 0 })
             }
             "tail" => {
                 self.idx += 1;
@@ -1214,7 +1231,7 @@ impl Parser {
         }
     }
 
-    fn parse_usize(&mut self) -> Result<usize, ParseError> {
+    pub(super) fn parse_usize(&mut self) -> Result<usize, ParseError> {
         match self.next() {
             Tok::Num(n, _) if n >= 0.0 => Ok(n as usize),
             other => Err(ParseError {
@@ -1744,15 +1761,22 @@ impl Parser {
 
     // ---- expressions ----
 
-    pub fn parse_expr(&mut self) -> Result<Expr, ParseError> {
+    pub(super) fn parse_expr(&mut self) -> Result<Expr, ParseError> {
         self.parse_or()
     }
 
     fn parse_or(&mut self) -> Result<Expr, ParseError> {
         let mut left = self.parse_and()?;
-        while self.eat_ident("or") {
-            let right = self.parse_and()?;
-            left = Expr::Bin(BinOp::Or, Box::new(left), Box::new(right));
+        loop {
+            if self.eat_ident("or") {
+                let right = self.parse_and()?;
+                left = Expr::Bin(BinOp::Or, Box::new(left), Box::new(right));
+            } else if self.eat_ident("xor") {
+                let right = self.parse_and()?;
+                left = Expr::Bin(BinOp::Xor, Box::new(left), Box::new(right));
+            } else {
+                break;
+            }
         }
         Ok(left)
     }
@@ -1775,7 +1799,23 @@ impl Parser {
     }
 
     fn parse_cmp(&mut self) -> Result<Expr, ParseError> {
-        let left = self.parse_add()?;
+        let mut left = self.parse_add()?;
+        // Operateurs SPL2 `LIKE` et `NOT LIKE` : traduits vers la fonction
+        // `like(chaine, motif)` deja geree par l'evaluateur.
+        loop {
+            if self.eat_ident("like") {
+                let right = self.parse_add()?;
+                left = Expr::Call("like".to_string(), vec![left, right]);
+                continue;
+            }
+            if self.est_ident_a(0, "not") && self.est_ident_a(1, "like") {
+                self.idx += 2;
+                let right = self.parse_add()?;
+                left = Expr::Not(Box::new(Expr::Call("like".to_string(), vec![left, right])));
+                continue;
+            }
+            break;
+        }
         let op = match self.peek().clone() {
             Tok::Op(o) => match o.as_str() {
                 "=" | "==" => Some(BinOp::Eq),
@@ -1908,9 +1948,19 @@ impl Parser {
 }
 
 /// Parse un pipeline SPL complet.
+///
+/// Une requete qui commence par `SELECT` est lue comme la forme SQL de SPL2
+/// (voir `sql2`) puis traduite en pipeline interne.
 pub fn parse(input: &str) -> Result<Pipeline, ParseError> {
     let toks = lex(input).map_err(|message| ParseError { message, pos: 0 })?;
-    let mut p = Parser { toks, idx: 0 };
+    let commence_select = matches!(
+        toks.first().map(|t| &t.tok),
+        Some(Tok::Ident(s)) if s.eq_ignore_ascii_case("select")
+    );
+    if commence_select {
+        return super::sql2::parse_select(toks);
+    }
+    let mut p = Parser::depuis(toks);
     p.parse_pipeline()
 }
 
@@ -2289,5 +2339,135 @@ mod tests {
     #[test]
     fn rejects_unknown_command() {
         assert!(parse("| frobnicate x").is_err());
+    }
+
+    #[test]
+    fn parses_la_forme_sql_spl2() {
+        let p = parse(
+            "SELECT host, count(*) AS n FROM main WHERE status = '404' GROUP BY host ORDER BY n DESC LIMIT 5",
+        )
+        .unwrap();
+        assert_eq!(p.commands.len(), 6);
+        match &p.commands[0] {
+            Command::Search { terms } => {
+                assert_eq!(terms[0].field.as_deref(), Some("index"));
+                assert_eq!(terms[0].value, "main");
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        assert!(matches!(p.commands[1], Command::Where(_)));
+        match &p.commands[2] {
+            Command::Stats { aggs, by, .. } => {
+                assert_eq!(aggs, &vec![("n".to_string(), AggOp::Count, None)]);
+                assert_eq!(by, &vec!["host".to_string()]);
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        match &p.commands[3] {
+            Command::Sort { fields, .. } => {
+                assert_eq!(fields, &vec![("n".to_string(), SortDir::Desc)]);
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        match &p.commands[4] {
+            Command::Fields { keep, .. } => {
+                assert_eq!(keep, &vec!["host".to_string(), "n".to_string()]);
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        assert!(matches!(
+            p.commands[5],
+            Command::Head {
+                count: 5,
+                offset: 0
+            }
+        ));
+    }
+
+    #[test]
+    fn parses_distinct_span_et_offset_sql2() {
+        let p = parse("SELECT DISTINCT host FROM main ORDER BY host LIMIT 2 OFFSET 1").unwrap();
+        assert!(
+            matches!(&p.commands[1], Command::Stats { by, .. } if by == &vec!["host".to_string()])
+        );
+        assert!(matches!(
+            p.commands.last(),
+            Some(Command::Head {
+                count: 2,
+                offset: 1
+            })
+        ));
+
+        let p = parse("SELECT count(*) AS n FROM main GROUP BY SPAN(_time, 1h)").unwrap();
+        match &p.commands[1] {
+            Command::Bin { field, span } => {
+                assert_eq!(field, "_time");
+                assert_eq!(span, "1h");
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        match &p.commands[2] {
+            Command::Stats { by, .. } => assert_eq!(by, &vec!["_time".to_string()]),
+            other => panic!("commande inattendue : {other:?}"),
+        }
+
+        let p = parse("SELECT SUM(bytes) AS total FROM index=main").unwrap();
+        match &p.commands[1] {
+            Command::Stats { aggs, by, .. } => {
+                assert_eq!(
+                    aggs[0],
+                    ("total".to_string(), AggOp::Sum, Some("bytes".to_string()))
+                );
+                assert!(by.is_empty());
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+
+        let p = parse("SELECT COUNT(DISTINCT uri) AS n FROM main").unwrap();
+        match &p.commands[1] {
+            Command::Stats { aggs, .. } => {
+                assert_eq!(
+                    aggs[0],
+                    ("n".to_string(), AggOp::Dc, Some("uri".to_string()))
+                );
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+
+        // Un tube SPL prolonge la requete SQL.
+        let p = parse("SELECT host FROM main | stats count").unwrap();
+        assert!(matches!(p.commands[2], Command::Stats { .. }));
+    }
+
+    #[test]
+    fn like_not_like_et_xor_sont_analyses() {
+        let p = parse("SELECT host FROM main WHERE uri LIKE '/admin/%' AND host NOT LIKE 'web%'")
+            .unwrap();
+        match &p.commands[1] {
+            Command::Where(Expr::Bin(BinOp::And, gauche, droite)) => {
+                assert!(matches!(gauche.as_ref(), Expr::Call(nom, _) if nom == "like"));
+                assert!(matches!(droite.as_ref(), Expr::Not(_)));
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        let p = parse("SELECT host FROM main WHERE status = '200' XOR host = 'h1'").unwrap();
+        assert!(matches!(
+            &p.commands[1],
+            Command::Where(Expr::Bin(BinOp::Xor, _, _))
+        ));
+    }
+
+    #[test]
+    fn sql2_signale_les_requetes_invalides() {
+        assert!(parse("SELECT host, count(*) FROM main").is_err());
+        assert!(parse("SELECT sum(bytes * 2) FROM main").is_err());
+        assert!(parse("SELECT * FROM main GROUP BY host").is_err());
+        assert!(parse("SELECT host FROM main LIMIT").is_err());
+        let err = parse("SELECT host, count(*) FROM main").unwrap_err();
+        assert!(
+            err.message.contains("GROUP BY"),
+            "message : {}",
+            err.message
+        );
     }
 }

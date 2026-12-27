@@ -9,6 +9,7 @@ pub mod ast;
 pub mod exec;
 pub mod lexer;
 pub mod parser;
+mod sql2;
 
 pub use ast::{AggOp, Command, Expr, Pipeline, SearchTerm};
 pub use exec::{execute, Backend, SearchRequest};
