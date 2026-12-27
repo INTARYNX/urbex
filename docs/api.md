@@ -221,8 +221,12 @@ message du parseur.
 `GET /services/search/jobs/{sid}/results?offset=0&count=30&output_mode=json`.
 
 - `offset` (0) et `count` (30) pilotent la pagination.
-- `output_mode=csv` renvoie du texte `text/csv` avec quatre colonnes :
-  `_time,host,sourcetype,_raw`.
+- `output_mode=csv` renvoie du texte `text/csv` : une ligne d'en-tête puis une
+  ligne par résultat. Les colonnes sont l'union des champs portés par les
+  résultats, après les métadonnées (`_time`, `host`, `sourcetype`,
+  `source`, `index`, `_raw`) ; les valeurs contenant une virgule sont
+  encadrées par des guillemets. C'est le même format que celui du CLI
+  (`urbex query --output csv`).
 - `output_mode=xml` renvoie du texte `text/xml` : un élément `<event>` par
   résultat, avec un élément par champ.
 - `output_mode=json` (défaut) renvoie `{"results": [ … ]}`. Chaque objet

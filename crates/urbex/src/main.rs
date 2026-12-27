@@ -7,6 +7,7 @@
 //!   roll    force le roulement des buckets d'un index
 
 mod api;
+mod csv;
 mod jobs;
 
 use anyhow::Result;
@@ -90,16 +91,6 @@ enum Command {
         /// Le mot de passe a hacher.
         password: String,
     },
-}
-
-/// Echappe une valeur CSV : les guillemets sont doubles, les separateurs
-/// sont proteges par des guillemets.
-fn csv_champ(valeur: &str) -> String {
-    if valeur.contains(',') || valeur.contains('"') || valeur.contains('\n') {
-        format!("\"{}\"", valeur.replace('"', "\"\""))
-    } else {
-        valeur.to_string()
-    }
 }
 
 /// Configuration d'ingestion derivee des .conf.
@@ -257,45 +248,8 @@ async fn main() -> Result<()> {
             if output == "csv" {
                 // Les colonnes sont l union des champs ports par les
                 // resultats, apres les metadonnees.
-                let mut colonnes: Vec<String> = vec![
-                    "_time".into(),
-                    "host".into(),
-                    "sourcetype".into(),
-                    "source".into(),
-                    "index".into(),
-                    "_raw".into(),
-                ];
-                for e in &events {
-                    for k in e.fields.keys() {
-                        if !colonnes.contains(k) {
-                            colonnes.push(k.clone());
-                        }
-                    }
-                }
-                println!(
-                    "{}",
-                    colonnes
-                        .iter()
-                        .map(|c| csv_champ(c))
-                        .collect::<Vec<String>>()
-                        .join(",")
-                );
-                for e in events {
-                    let valeurs: Vec<String> = colonnes
-                        .iter()
-                        .map(|c| match c.as_str() {
-                            "_time" => e.time.to_string(),
-                            "host" => e.host.clone(),
-                            "sourcetype" => e.sourcetype.clone(),
-                            "source" => e.source.clone(),
-                            "index" => e.index.clone(),
-                            "_raw" => e.raw.clone(),
-                            autre => e.field_text(autre).unwrap_or_default(),
-                        })
-                        .map(|v| csv_champ(&v))
-                        .collect();
-                    println!("{}", valeurs.join(","));
-                }
+                let refs: Vec<&urbex_core::event::Event> = events.iter().collect();
+                print!("{}", csv::evenements_csv(&refs));
             } else {
                 for e in events {
                     let mut line = serde_json::Map::new();

@@ -591,7 +591,7 @@ fn apply_command<B: Backend>(
         } => {
             let context =
                 context.ok_or_else(|| anyhow::anyhow!("lookup sans contexte de tables"))?;
-            let table = context.table(&table).ok_or_else(|| {
+            let table = table_de_correspondance(context, &table).ok_or_else(|| {
                 anyhow::anyhow!("table de correspondance « {table} » introuvable")
             })?;
             Ok(apply_lookup(&table, &field, &output, events, None))
@@ -599,7 +599,7 @@ fn apply_command<B: Backend>(
         Command::InputLookup { table } => {
             let context =
                 context.ok_or_else(|| anyhow::anyhow!("inputlookup sans contexte de tables"))?;
-            let table = context.table(&table).ok_or_else(|| {
+            let table = table_de_correspondance(context, &table).ok_or_else(|| {
                 anyhow::anyhow!("table de correspondance « {table} » introuvable")
             })?;
             Ok(table_to_events(&table))
@@ -1536,6 +1536,18 @@ fn eval_term(e: &Event, t: &SearchTerm) -> bool {
     }
 }
 
+/// Retrouve une table de correspondance.
+///
+/// Le suffixe « .csv » est tolere : comme chez Splunk, la table peut etre
+/// designee par le nom de son fichier.
+fn table_de_correspondance(context: &SplContext, nom: &str) -> Option<KvTable> {
+    if let Some(table) = context.table(nom) {
+        return Some(table);
+    }
+    let sans_extension = nom.strip_suffix(".csv")?;
+    context.table(sans_extension)
+}
+
 /// Ne garde que les événements qui satisfont les termes.
 ///
 /// Les termes d'un même groupe sont cumulés (ET) ; un groupe suffit (OU).
@@ -2425,6 +2437,19 @@ mod tests {
             events: vec![ev("a", "h1", &[("code", "1")])],
         };
         let p = crate::spl::parse("search a | lookup vendeurs code AS nom").unwrap();
+        let out = execute(&backend, &p, 100).unwrap();
+        assert_eq!(out[0].field_text("nom").as_deref(), Some("Alice"));
+    }
+
+    #[test]
+    fn lookup_accepte_le_suffixe_csv() {
+        let ctx = contexte_avec_table();
+        let backend = AvecContexte {
+            context: ctx.clone(),
+            events: vec![ev("a", "h1", &[("code", "1")])],
+        };
+        // Comme chez Splunk, la table peut etre designee par son fichier.
+        let p = crate::spl::parse("search a | lookup vendeurs.csv code AS nom").unwrap();
         let out = execute(&backend, &p, 100).unwrap();
         assert_eq!(out[0].field_text("nom").as_deref(), Some("Alice"));
     }

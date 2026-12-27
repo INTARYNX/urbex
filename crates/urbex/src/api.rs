@@ -905,16 +905,9 @@ async fn job_results(
 
     match params.output_mode.as_deref() {
         Some("csv") => {
-            let mut out = String::new();
-            for e in &slice {
-                out.push_str(&format!(
-                    "{},{},{},{}\n",
-                    e.time,
-                    e.host,
-                    e.sourcetype,
-                    e.raw.replace('\n', " ")
-                ));
-            }
+            // Le meme rendu que le CLI : en-tete puis une ligne par
+            // resultat, avec tous les champs.
+            let out = crate::csv::evenements_csv(&slice);
             ([(axum::http::header::CONTENT_TYPE, "text/csv")], out).into_response()
         }
         Some("xml") => {

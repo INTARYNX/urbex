@@ -410,7 +410,8 @@ Exemple : `urbex query 'search index=main | fillnull value=0 bytes | table uri, 
 (`data/kvstore/<table>.csv`) : la première ligne nomme les colonnes, la
 colonne dont le nom est passé à la commande est la clé, la colonne `value`
 sinon la première colonne restante est la valeur. Si la clé n'est pas
-trouvée, le champ de sortie **n'est pas créé**.
+trouvée, le champ de sortie **n'est pas créé**. Comme chez Splunk, la
+table peut être désignée par le nom de son fichier (`urls.csv`).
 
 Avec la table `data/kvstore/urls.csv` :
 
@@ -544,8 +545,10 @@ fait pas**.
   changement ne modifie l'index.
 - **Pas de `stats` sur une fenêtre temporelle** ; seul `tstats` sait
   découper le temps.
-- **Pas de `inputlookup` depuis un fichier** : seules les tables du KV store
-  sont accessibles. Il n'y a pas de lookup « inline » dans une requête.
+- **Pas de lookup « inline » dans une requête** : une table se désigne par
+  son nom dans le KV store (`data/kvstore/<table>.csv`) ou par son nom de
+  fichier (`urls.csv`) ; elle ne peut pas être définie dans la commande
+  elle-même.
 - **Les agrégations ignorent les valeurs non numériques** : `sum` et `avg`
   ne retenent que les champs convertibles en `f64`.
 - **Les jobs sont en mémoire** : les résultats d'une recherche disparaisent au
