@@ -344,14 +344,23 @@ L'alerte se déclenche quand le nombre de résultats atteint `threshold`.
 La gravité est `info`, `warning` (défaut) ou `critical`. Les actions
 possibles sont `log`, `email`, `webhook` et `script`.
 
-**Point important** : les actions sont *enregistrées* avec la recherche, mais
-le serveur ne les exécute pas. La bibliothèque sait les rendre
-(`render_actions()`, avec substitution des motifs `{name}`, `{search}`,
-`{severity}`, `{count}` et `{message}`), mais aucun chemin du serveur
-n'appelle cette fonction. L'alerte est donc **observée** — visible sur
-`GET /services/alerts` et dans le journal — mais **notifiée** par le
-serveur lui-même : branchez la notification en externe (cron, superviseur,
-agent qui relit `/services/alerts`).
+Les actions sont **exécutées** par le serveur, dans l'ordre où elles sont
+déclarées. Chacune produit une ligne de compte rendu dans le journal ; une
+action qui échoue n'interrompt pas les suivantes.
+
+| Action | Effet |
+|---|---|
+| `log` | écrit l'alerte dans le journal |
+| `email [destinataire]` | rend le message et l'écrit dans le journal — le SMTP n'est pas implémenté |
+| `webhook <url>` | envoie la charge utile JSON sur l'URL — **HTTP seul**, le TLS n'est pas implémenté |
+| `script <commande>` | lance la commande dans un shell, avec les droits du serveur |
+
+Les motifs `{name}`, `{search}`, `{severity}`, `{count}` et `{message}` sont
+remplacés dans la commande du script. Le webhook et le script ont un délai
+d'attente (10 s et 60 s) : au-delà, l'action est abandonnée.
+
+**Point de vigilance** : une action `script` execute une commande libre
+avec les droits du serveur. Ne déclarez que des commandes de confiance.
 
 ### 6.4 Lire les alertes déclenchées
 

@@ -2037,19 +2037,43 @@ pub async fn maintenance(state: Arc<AppState>) {
             let now = chrono::Utc::now().timestamp_millis();
             let outcome = {
                 let mut guard = scheduler.lock().unwrap();
-                guard.tick(state.store.as_ref(), now)
-            };
-            match outcome {
-                Ok(events) => {
-                    if !events.is_empty() {
-                        let mut alerts = state.alerts.lock().unwrap();
-                        alerts.extend(events);
-                        // Le journal ne garde que les hundred dernieres alertes.
-                        let excess = alerts.len().saturating_sub(100);
-                        alerts.drain(0..excess);
+                match guard.tick(state.store.as_ref(), now) {
+                    Ok(events) => {
+                        // Les specifications d'alerte sont relevees avant de
+                        // rendre le verrou : les actions sont executees
+                        // ensuite, hors du planificateur.
+                        let actions: Vec<(
+                            urbex_core::saved::AlertSpec,
+                            urbex_core::saved::AlertEvent,
+                        )> = events
+                            .iter()
+                            .filter_map(|e| {
+                                guard.spec_alerte(&e.search).map(|spec| (spec, e.clone()))
+                            })
+                            .collect();
+                        Some((events, actions))
+                    }
+                    Err(e) => {
+                        tracing::warn!("planificateur en erreur : {e:#}");
+                        None
                     }
                 }
-                Err(e) => tracing::warn!("planificateur en erreur : {e:#}"),
+            };
+            if let Some((events, actions)) = outcome {
+                // Les actions declarees par la recherche sont executees :
+                // journal, courriel, webhook ou script.
+                for (spec, event) in &actions {
+                    for ligne in urbex_core::saved::executer_actions(spec, event).await {
+                        tracing::info!("action d'alerte : {ligne}");
+                    }
+                }
+                if !events.is_empty() {
+                    let mut alerts = state.alerts.lock().unwrap();
+                    alerts.extend(events);
+                    // Le journal ne garde que les hundred dernieres alertes.
+                    let excess = alerts.len().saturating_sub(100);
+                    alerts.drain(0..excess);
+                }
             }
         }
     }

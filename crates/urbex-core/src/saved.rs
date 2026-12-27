@@ -9,7 +9,7 @@
 //! mémoire, éventuellement adossé à un fichier JSON sur disque. Le
 //! « Scheduler » exécute les recherches arrivées à échéance et produit des
 //! « AlertEvent », que l'appelant transforme ensuite en notifications avec
-//! « render_actions ».
+//! « render_actions » ou « executer_actions ».
 
 use crate::spl::Backend;
 use anyhow::{anyhow, bail, Context, Result};
@@ -560,6 +560,14 @@ impl Scheduler {
         &mut self.store
     }
 
+    /// Specification d'alerte d'une recherche sauvegardee.
+    ///
+    /// Elle permet a l'appelant d'executer les actions declarees quand le
+    /// planificateur a produit un evenement.
+    pub fn spec_alerte(&self, recherche: &str) -> Option<AlertSpec> {
+        self.store.get(recherche).and_then(|s| s.alert.clone())
+    }
+
     /// Exécute les recherches dues et renvoie les alertes déclenchées.
     ///
     /// Pour chaque recherche due : la requête SPL est analysée puis
@@ -629,6 +637,214 @@ fn build_alert(search: &SavedSearch, spec: &AlertSpec, count: usize, ts: i64) ->
     }
 }
 
+/// Type d'action d'alerte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionKind {
+    /// Ecrit l'alerte dans le journal.
+    Log,
+    /// Envoie un courriel. Le SMTP n'est pas implemente : le message est
+    /// ecrit dans le journal.
+    Email,
+    /// Envoie la charge utile sur une URL HTTP.
+    Webhook,
+    /// Execute une commande.
+    Script,
+}
+
+/// Une action d'alerte analysee.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Action {
+    /// Type d'action.
+    pub kind: ActionKind,
+    /// Parametre de l'action : destinataire, URL ou commande.
+    pub argument: String,
+}
+
+impl Action {
+    /// Analyse une action declaree dans une recherche sauvegardee.
+    ///
+    /// Le format est `type` ou `type argument` : `webhook http://…`,
+    /// `script /chemin/vers/script.sh`, `email admin@example.org`. Une
+    /// action inconnue est ignoree.
+    pub fn analyser(declaration: &str) -> Option<Action> {
+        let texte = declaration.trim();
+        let (mot, argument) = match texte.split_once(char::is_whitespace) {
+            Some((mot, reste)) => (mot, reste.trim().to_string()),
+            None => (texte, String::new()),
+        };
+        let kind = match mot.to_ascii_lowercase().as_str() {
+            "log" => ActionKind::Log,
+            "email" => ActionKind::Email,
+            "webhook" => ActionKind::Webhook,
+            "script" => ActionKind::Script,
+            _ => return None,
+        };
+        Some(Action { kind, argument })
+    }
+}
+
+/// Execute les actions d'une alerte et renvoie le compte rendu.
+///
+/// Les actions sont executees dans l'ordre de la declaration. Une action
+/// qui echoue n'interrompt pas les suivantes : chacune produit une ligne
+/// de compte rendu, prefixedee par le nom de l'alerte.
+pub async fn executer_actions(spec: &AlertSpec, event: &AlertEvent) -> Vec<String> {
+    let mut out = Vec::new();
+    for declaration in &spec.actions {
+        let Some(action) = Action::analyser(declaration) else {
+            continue;
+        };
+        let ligne = match action.kind {
+            ActionKind::Log => executer_log(&action, event),
+            ActionKind::Email => executer_email(&action, event),
+            ActionKind::Webhook => executer_webhook(&action, event).await,
+            ActionKind::Script => executer_script(&action, event).await,
+        };
+        tracing::warn!("alerte « {} » : {}", event.name, ligne);
+        out.push(ligne);
+    }
+    out
+}
+
+/// Ecrit l'alerte dans le journal.
+fn executer_log(_action: &Action, event: &AlertEvent) -> String {
+    let message = substitute(
+        "log [{severity}] {name} | {search} | {count} | {message}",
+        event,
+    );
+    tracing::warn!("{message}");
+    message
+}
+
+/// Rend le message d'un courriel.
+///
+/// L'envoi n'est pas assure : le SMTP n'est pas implemente. Le message est
+/// ecrit dans le journal, comme l'action « log ».
+fn executer_email(action: &Action, event: &AlertEvent) -> String {
+    let mut message = substitute("email [{severity}] {name} | {search} | {message}", event);
+    if !action.argument.is_empty() {
+        message = format!("{message} | {destinataire}", destinataire = action.argument);
+    }
+    tracing::warn!("{message}");
+    message
+}
+
+/// Envoie la charge utile de l'alerte sur une URL HTTP.
+///
+/// Seul `http` est gere : le TLS n'est pas implemente. Les delais
+/// d'attente evitent qu'une cible muette ne bloque le planificateur.
+async fn executer_webhook(action: &Action, event: &AlertEvent) -> String {
+    let payload = charge_webhook(event);
+    match envoyer_webhook(&action.argument, &payload).await {
+        Ok(code) => format!(
+            "webhook {code} | {action_argument}",
+            action_argument = action.argument
+        ),
+        Err(e) => format!("webhook en echec : {e} | {}", action.argument),
+    }
+}
+
+/// Execute la commande d'un script.
+///
+/// La commande est passee a un shell : elle herite des droits du
+/// serveur. Elle est lancee dans une tache de fond, avec un delai
+/// d'attente : au-dela, l'action est abandonnee, mais le script continue.
+async fn executer_script(action: &Action, event: &AlertEvent) -> String {
+    let commande = substitute(&action.argument, event);
+    if commande.trim().is_empty() {
+        return "script sans commande".to_string();
+    }
+    let tache = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&commande)
+            .output()
+    });
+    match tokio::time::timeout(std::time::Duration::from_secs(60), tache).await {
+        Ok(Ok(Ok(sortie))) => {
+            let code = sortie.status.code().unwrap_or(-1);
+            let texte = String::from_utf8_lossy(&sortie.stderr);
+            if code == 0 {
+                format!("script ok ({code})")
+            } else {
+                format!("script en echec ({code}) : {}", texte.trim())
+            }
+        }
+        Ok(Ok(Err(e))) => format!("script impossible : {e}"),
+        Ok(Err(e)) => format!("script abandonne : {e}"),
+        Err(_) => "script abandonne : delai depasse".to_string(),
+    }
+}
+
+/// Charge utile envoyee par l'action « webhook ».
+fn charge_webhook(event: &AlertEvent) -> String {
+    let payload = serde_json::json!({
+        "severity": event.severity.as_str(),
+        "name": event.name.clone(),
+        "search": event.search.clone(),
+        "count": event.count,
+        "message": event.message.clone(),
+    });
+    payload.to_string()
+}
+
+/// Envoie une charge utile JSON sur une URL HTTP.
+///
+/// Le client est minimal : une seule requete, sans TLS, avec un delai
+/// d'attente. Il renvoie le code de reponse.
+async fn envoyer_webhook(url: &str, payload: &str) -> Result<String, String> {
+    let reste = url
+        .strip_prefix("http://")
+        .ok_or("seule une URL http:// est gerée")?;
+    let (hote, chemin) = match reste.find('/') {
+        Some(i) => (&reste[..i], &reste[i..]),
+        None => (reste, "/"),
+    };
+    if hote.is_empty() {
+        return Err("hote vide".to_string());
+    }
+    let delai = std::time::Duration::from_secs(10);
+    let mut flux = tokio::time::timeout(delai, tokio::net::TcpStream::connect(hote))
+        .await
+        .map_err(|_| "delai depasse")?
+        .map_err(|e| e.to_string())?;
+    let requete = format!(
+        "POST {chemin} HTTP/1.1\r\nHost: {hote}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    tokio::io::AsyncWriteExt::write_all(&mut flux, requete.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut reponse = Vec::new();
+    let mut tampon = [0u8; 512];
+    loop {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::io::AsyncReadExt::read(&mut flux, &mut tampon),
+        )
+        .await
+        {
+            Ok(Ok(0)) => break,
+            Ok(Ok(n)) => {
+                reponse.extend_from_slice(&tampon[..n]);
+                if reponse.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            Ok(Err(e)) => return Err(e.to_string()),
+            Err(_) => break,
+        }
+    }
+    let texte = String::from_utf8_lossy(&reponse);
+    let code = texte
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .unwrap_or("?")
+        .to_string();
+    Ok(code)
+}
+
 /// Rend les messages correspondant aux actions d'une alerte.
 ///
 /// Les motifs « {name} », « {search} », « {severity} », « {count} » et
@@ -644,31 +860,19 @@ pub fn render_actions(spec: &AlertSpec, event: &AlertEvent) -> Vec<String> {
 
 /// Rend une action individuelle, ou « None » si l'action est inconnue.
 fn render_action(action: &str, event: &AlertEvent) -> Option<String> {
-    match action.trim().to_ascii_lowercase().as_str() {
-        "log" => Some(substitute(
+    let analyse = Action::analyser(action)?;
+    match analyse.kind {
+        ActionKind::Log => Some(substitute(
             "log [{severity}] {name} | {search} | {count} | {message}",
             event,
         )),
-        "email" => Some(substitute(
+        ActionKind::Email => Some(substitute(
             "email [{severity}] {name} | {search} | {message}",
             event,
         )),
-        "webhook" => Some(render_webhook(event)),
-        "script" => Some(substitute("script {message}", event)),
-        _ => None,
+        ActionKind::Webhook => Some(format!("webhook {}", charge_webhook(event))),
+        ActionKind::Script => Some(substitute("script {message}", event)),
     }
-}
-
-/// Rend la charge utile d'un « webhook ».
-fn render_webhook(event: &AlertEvent) -> String {
-    let payload = serde_json::json!({
-        "severity": event.severity.as_str(),
-        "name": event.name.clone(),
-        "search": event.search.clone(),
-        "count": event.count,
-        "message": event.message.clone(),
-    });
-    format!("webhook {payload}")
 }
 
 /// Remplace les motifs d'un modèle par les valeurs de l'événement.
@@ -1006,6 +1210,90 @@ mod tests {
         assert!(rendus[2].contains("\"severity\":\"warning\""));
         assert!(rendus[3].contains("script"));
         assert!(rendus[3].contains("trois resultats"));
+    }
+
+    #[test]
+    fn analyse_les_actions() {
+        let action = Action::analyser("webhook http://exemple.test/hook").unwrap();
+        assert_eq!(action.kind, ActionKind::Webhook);
+        assert_eq!(action.argument, "http://exemple.test/hook");
+        let action = Action::analyser("log").unwrap();
+        assert_eq!(action.kind, ActionKind::Log);
+        assert!(action.argument.is_empty());
+        let action = Action::analyser("script /bin/true").unwrap();
+        assert_eq!(action.kind, ActionKind::Script);
+        assert_eq!(action.argument, "/bin/true");
+        // Une action inconnue est ignoree.
+        assert!(Action::analyser("inconnue").is_none());
+    }
+
+    #[tokio::test]
+    async fn execute_les_actions() {
+        let spec = AlertSpec::new("alerte", "count >= 3").with_actions(vec![
+            "log".to_string(),
+            "script echo bonjour".to_string(),
+            "inconnue".to_string(),
+        ]);
+        let event = AlertEvent {
+            name: "alerte".to_string(),
+            search: "recherche".to_string(),
+            severity: Severity::Warning,
+            count: 3,
+            message: "trois resultats".to_string(),
+            ts: instant(9, 0),
+        };
+        let compte = executer_actions(&spec, &event).await;
+        // L'action inconnue est ignoree, les deux autres sont executees.
+        assert_eq!(compte.len(), 2);
+        assert!(compte[0].contains("trois resultats"));
+        assert!(compte[1].contains("script ok"));
+    }
+
+    #[tokio::test]
+    async fn le_webhook_envoie_la_charge_utile() {
+        let serveur = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let adresse = serveur.local_addr().unwrap();
+        let tache = tokio::spawn(async move {
+            let (mut flux, _) = serveur.accept().await.unwrap();
+            let mut recu = Vec::new();
+            let mut tampon = [0u8; 1024];
+            loop {
+                let n = tokio::io::AsyncReadExt::read(&mut flux, &mut tampon)
+                    .await
+                    .unwrap();
+                if n == 0 {
+                    break;
+                }
+                recu.extend_from_slice(&tampon[..n]);
+                if recu.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let reponse = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+            tokio::io::AsyncWriteExt::write_all(&mut flux, reponse.as_bytes())
+                .await
+                .unwrap();
+            String::from_utf8_lossy(&recu).to_string()
+        });
+
+        let spec = AlertSpec::new("alerte", "count >= 3")
+            .with_actions(vec![format!("webhook http://{adresse}/hook")]);
+        let event = AlertEvent {
+            name: "alerte".to_string(),
+            search: "recherche".to_string(),
+            severity: Severity::Critical,
+            count: 3,
+            message: "trois resultats".to_string(),
+            ts: instant(9, 0),
+        };
+        let compte = executer_actions(&spec, &event).await;
+        assert_eq!(compte.len(), 1);
+        assert!(compte[0].contains("200"), "compte rendu : {}", compte[0]);
+
+        let requete = tache.await.unwrap();
+        assert!(requete.contains("POST /hook HTTP/1.1"));
+        assert!(requete.contains("\"name\":\"alerte\""));
+        assert!(requete.contains("\"count\":3"));
     }
 
     #[test]

@@ -437,8 +437,16 @@ curl -s -X POST http://127.0.0.1:8089/services/saved/searches \
   jour-semaine). Une expression mal formée est refusée en `400`.
 - `severity` : `info`, `warning` (défaut) ou `critical`.
 - `threshold` : nombre de résultats à partir duquel l'alerte se déclenche.
-- `actions` : `log`, `email`, `webhook`, `script`. Une action inconnue
-  est ignorée.
+- `actions` : `log`, `email`, `webhook`, `script`. Une action peut
+  porter un paramètre : `webhook http://cible/hook`,
+  `script /chemin/script.sh`, `email admin@example.org`. Une action
+  inconnue est ignorée.
+
+Les actions sont **exécutées** par le serveur quand l'alerte se déclenche.
+`log` écrit l'alerte dans le journal, `script` lance la commande (dans un
+shell, avec les droits du serveur), `webhook` envoie la charge utile JSON
+sur l'URL (HTTP seul : le TLS n'est pas implémenté) et `email` se limite au
+journal, le SMTP n'étant pas implémenté.
 
 La réponse est `201 {"messages":[],"success":true}`. La liste se lit sur
 `GET /services/saved/searches`, le détail sur
