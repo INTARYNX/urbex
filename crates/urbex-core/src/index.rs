@@ -275,6 +275,7 @@ impl IndexStore {
             cfg.max_bucket_bytes = c.max_bucket_bytes;
             cfg.warm_retention_secs = c.max_age_secs;
             cfg.cold_retention_secs = c.max_total_age_secs;
+            cfg.max_buckets = c.max_buckets;
         }
         cfg
     }
