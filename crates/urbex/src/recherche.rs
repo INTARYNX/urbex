@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use axum::extract::{Path as AxPath, State};
-use axum::http::{header::CONTENT_TYPE, StatusCode};
+use axum::http::{header::CONTENT_TYPE, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -41,7 +41,7 @@ pub fn router() -> Router<Arc<AppState>> {
             .route(&r("/{sid}/results"), get(resultats))
             .route(&r("/{sid}/summary"), get(resume));
     }
-    routes
+    routes.route("/services/search/v2/jobs/{sid}/results", post(post_traiter))
 }
 
 // -------------------------------------------------------------- reponses
@@ -190,9 +190,9 @@ pub async fn executer_job(
 }
 
 /// Verifie le droit de chercher, puis la requete.
-fn recevoir(app: &Arc<AppState>, a: &Appel) -> Result<(), Response> {
+fn recevoir(app: &Arc<AppState>, a: &Appel, params: &Params) -> Result<(), Response> {
     a.exiger(app, "search")?;
-    let requete = a.param("search");
+    let requete = params.get("search").map_or("", String::as_str);
     if requete.is_empty() {
         return Err(refus(
             "The required 'search' parameter for the Splunk platform REST API search/jobs endpoint is not specified. Specify the required 'search' parameter for the POST request on the endpoint and then retry your request.",
@@ -204,7 +204,7 @@ fn recevoir(app: &Arc<AppState>, a: &Appel) -> Result<(), Response> {
 }
 
 async fn soumettre(State(app): App, a: Appel) -> Reponse {
-    recevoir(&app, &a)?;
+    recevoir(&app, &a, &a.params)?;
     let execution = a.param("exec_mode");
     if execution == "oneshot" {
         let compte = &a.id.username;
@@ -239,7 +239,7 @@ pub fn sid_xml(sid: &str) -> Response {
 /// Recherche sans job. Splunk envoie les lignes au fil de l'eau ; urbex
 /// repond quand la recherche est finie.
 async fn exporter(State(app): App, a: Appel) -> Reponse {
-    recevoir(&app, &a)?;
+    recevoir(&app, &a, &a.params)?;
     let r = executer_pour(
         &app,
         Some(a.id.clone()),
@@ -395,8 +395,32 @@ async fn evenements(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> R
     Ok(rendre(&Rendu::tranche(r, debut, nombre), false, &a.params))
 }
 
-async fn resultats(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Reponse {
+async fn resultats(State(app): App, uri: Uri, AxPath(sid): AxPath<String>, a: Appel) -> Reponse {
+    if !a.param("search").is_empty() {
+        let texte = if uri.path().contains("/search/v2/") {
+            "Postprocessing search is only allowed for POST in API v2+"
+        } else {
+            "Postprocessing search is blocked in API v1"
+        };
+        return Err(refus(texte, &a.params));
+    }
     let r = termine(&app, &a, &sid)?;
+    let (debut, nombre) = tranche(&a.params, 100);
+    Ok(rendre(&Rendu::tranche(&r, debut, nombre), false, &a.params))
+}
+
+/// Applique d'autres commandes aux resultats d'un job, sans le relancer : les
+/// tableaux de bord tirent ainsi plusieurs panneaux d'une seule recherche.
+async fn post_traiter(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Reponse {
+    let mut r = termine(&app, &a, &sid)?;
+    let suite = a.param("search").trim().trim_start_matches('|').trim();
+    if !suite.is_empty() {
+        let mut params = a.params.clone();
+        params.insert("search".into(), format!("| loadjob {sid} | {suite}"));
+        recevoir(&app, &a, &params)?;
+        let issue = executer(&app, Some(a.id.clone()), &params).await;
+        r = Arc::new(issue.map_err(|e| refus(&e, &a.params))?);
+    }
     let (debut, nombre) = tranche(&a.params, 100);
     Ok(rendre(&Rendu::tranche(&r, debut, nombre), false, &a.params))
 }

@@ -83,6 +83,7 @@ ajouter `search` est le travail de l'interface ou de la ligne de commande.
 |---|---|
 | `GET search/jobs/{sid}` | état : `dispatchState`, `isDone`, `isFailed`, `eventCount`, `resultCount`, `messages` |
 | `GET …/{sid}/results` | résultats ; `count` vaut 100 par défaut, 0 pour tout ; `204` tant que la recherche tourne |
+| `POST …/v2/jobs/{sid}/results` | les mêmes, après les commandes de `search` : c'est le post-traitement des tableaux de bord |
 | `GET …/{sid}/events` | événements ; vide pour une recherche statistique |
 | `GET …/{sid}/summary` | résumé des champs |
 | `POST …/{sid}/control` | `action` : `cancel`, `finalize` (sans résultat partiel) ou `touch` |
