@@ -61,6 +61,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/services/search/jobs/{sid}/results", get(job_results))
         .route("/services/search/jobs/{sid}/events", get(job_events))
         .route("/services/collector/event", post(hec_event))
+        .route("/services/collector/batch", post(hec_batch))
         .route("/services/collector/raw", post(hec_raw))
         .route("/services/collector/health", get(hec_health))
         .route("/services/collector/ack", post(hec_ack))
@@ -459,7 +460,8 @@ struct HecEvent {
     fields: Option<HashMap<String, Value>>,
 }
 
-async fn hec_event(State(state): State<Arc<AppState>>, Json(body): Json<HecEvent>) -> Response {
+/// Convertit un evenement HEC en ligne a indexer.
+fn hec_to_line(body: &HecEvent) -> RawLine {
     let raw = body.event.clone().unwrap_or_default();
     let meta = EventMeta {
         index: body.index.clone().unwrap_or_else(|| "main".into()),
@@ -471,7 +473,7 @@ async fn hec_event(State(state): State<Arc<AppState>>, Json(body): Json<HecEvent
     if let Some(t) = body.time {
         fields.insert("_time".into(), json!(t));
     }
-    let raw_line = if fields.is_empty() {
+    let text = if fields.is_empty() {
         raw
     } else {
         serde_json::to_string(&json!({
@@ -480,12 +482,11 @@ async fn hec_event(State(state): State<Arc<AppState>>, Json(body): Json<HecEvent
         }))
         .unwrap_or(raw)
     };
-    if state
-        .pipeline
-        .submit(RawLine { text: raw_line, meta })
-        .await
-        .is_err()
-    {
+    RawLine { text, meta }
+}
+
+async fn hec_event(State(state): State<Arc<AppState>>, Json(body): Json<HecEvent>) -> Response {
+    if state.pipeline.submit(hec_to_line(&body)).await.is_err() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "text": "pipeline unavailable", "code": 1 })),
@@ -493,6 +494,17 @@ async fn hec_event(State(state): State<Arc<AppState>>, Json(body): Json<HecEvent
             .into_response();
     }
     Json(json!({ "text": "Success", "code": 0 })).into_response()
+}
+
+/// Reception d'un lot d'evenements : utilise par les forwarders.
+async fn hec_batch(State(state): State<Arc<AppState>>, Json(body): Json<Vec<HecEvent>>) -> Response {
+    let mut accepted = 0usize;
+    for event in &body {
+        if state.pipeline.submit(hec_to_line(event)).await.is_ok() {
+            accepted += 1;
+        }
+    }
+    Json(json!({ "text": "Success", "code": 0, "accepted": accepted })).into_response()
 }
 
 async fn hec_raw(State(state): State<Arc<AppState>>, body: String) -> Response {
