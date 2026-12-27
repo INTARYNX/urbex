@@ -5,8 +5,8 @@
 //! apps/*/default > system/default) est appliquée par le chargeur.
 
 use crate::cluster::ClusterConfig;
-use crate::datamodel::{DataModelRegistry, TagStore};
-use crate::ingest::ExtractionRules;
+use crate::connaissances::Connaissances;
+use crate::ingest::Analyse;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -21,6 +21,29 @@ impl ConfFile {
         self.stanzas.get(stanza)?.get(key).map(|s| s.as_str())
     }
 
+    /// Valeur d'une cle, ou a defaut celle de la stanza [default].
+    pub fn valeur(&self, stanza: &str, key: &str) -> Option<&str> {
+        self.get(stanza, key).or_else(|| self.get("default", key))
+    }
+
+    /// Noms des stanzas, sans [default].
+    pub fn noms(&self) -> impl Iterator<Item = &str> {
+        self.stanzas
+            .keys()
+            .map(String::as_str)
+            .filter(|n| *n != "default" && !n.is_empty())
+    }
+
+    /// Cles d'une stanza, completees par celles de [default].
+    pub fn cles(&self, stanza: &str) -> BTreeMap<&str, &str> {
+        ["default", stanza]
+            .iter()
+            .filter_map(|s| self.stanzas.get(*s))
+            .flatten()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect()
+    }
+
     /// Toutes les stanzas qui correspondent au préfixe (ex. "tcpout").
     pub fn stanzas_with_prefix(&self, prefix: &str) -> Vec<(&str, &BTreeMap<String, String>)> {
         self.stanzas
@@ -31,12 +54,29 @@ impl ConfFile {
     }
 }
 
-/// Parse le contenu d'un .conf.
+/// Booleen d'un .conf : `1`, `true`, `t`, `yes`, `enabled`.
+pub fn booleen(v: &str) -> bool {
+    ["1", "true", "t", "yes", "y", "enabled"]
+        .iter()
+        .any(|x| v.trim().eq_ignore_ascii_case(x))
+}
+
+/// Parse le contenu d'un .conf. Une ligne finie par `\` continue sur la
+/// suivante.
 pub fn parse_conf(content: &str) -> ConfFile {
     let mut file = ConfFile::default();
     let mut current = String::from("default");
-    for raw in content.lines() {
-        let line = raw.trim();
+    let mut lignes = content.lines();
+    while let Some(raw) = lignes.next() {
+        let mut entiere = raw.to_string();
+        while !raw.trim_start().starts_with('#') && entiere.ends_with('\\') {
+            entiere.pop();
+            match lignes.next() {
+                Some(suite) => entiere = format!("{entiere}\n{suite}"),
+                None => break,
+            }
+        }
+        let line = entiere.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -57,6 +97,51 @@ pub fn parse_conf(content: &str) -> ConfFile {
     file
 }
 
+/// Remplace une stanza d'un .conf, ou la supprime, sans toucher au reste du
+/// fichier. Le fichier est cree s'il manque.
+pub fn ecrire_stanza(
+    chemin: &Path,
+    nom: &str,
+    cles: Option<&BTreeMap<String, String>>,
+) -> anyhow::Result<()> {
+    let ancien = match std::fs::read_to_string(chemin) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let (mut texte, mut dedans, mut suite) = (String::new(), false, false);
+    for ligne in ancien.lines() {
+        let l = ligne.trim();
+        if !suite {
+            if let Some(n) = l.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                dedans = n.trim() == nom;
+            }
+        }
+        suite = ligne.ends_with('\\') && (suite || !l.starts_with('#'));
+        if !dedans {
+            texte += ligne;
+            texte.push('\n');
+        }
+    }
+    if let Some(cles) = cles {
+        texte += &format!("[{nom}]\n");
+        for (k, v) in cles {
+            let v = v.replace("\r\n", "\n").replace('\n', "\\\n");
+            // Un `\` final annoncerait une suite.
+            let fin = if v.ends_with('\\') { " " } else { "" };
+            texte += &format!("{k} = {v}{fin}\n");
+        }
+        texte.push('\n');
+    }
+    if let Some(dir) = chemin.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    // Par fichier temporaire : un arret brutal ne tronque rien.
+    let temporaire = chemin.with_extension("conf.tmp");
+    std::fs::write(&temporaire, texte)?;
+    Ok(std::fs::rename(&temporaire, chemin)?)
+}
+
 /// Charge un .conf depuis le disque.
 pub fn load_conf(path: &Path) -> anyhow::Result<ConfFile> {
     let content = std::fs::read_to_string(path)?;
@@ -68,6 +153,24 @@ pub fn load_conf(path: &Path) -> anyhow::Result<ConfFile> {
 pub struct ConfTree {
     /// chemin relatif (ex. "system/default/props.conf") -> contenu fusionné
     files: BTreeMap<PathBuf, ConfFile>,
+    /// Data models : nom -> contenu JSON le plus prioritaire.
+    pub modeles: BTreeMap<String, String>,
+}
+
+/// Fichiers d'une extension dans un repertoire, absent compris.
+fn fichiers(dir: &Path, extension: &str) -> anyhow::Result<Vec<String>> {
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut noms = Vec::new();
+    for entree in std::fs::read_dir(dir)? {
+        let chemin = entree?.path();
+        if chemin.extension().and_then(|e| e.to_str()) == Some(extension) {
+            noms.extend(chemin.file_name().map(|n| n.to_string_lossy().into_owned()));
+        }
+    }
+    noms.sort();
+    Ok(noms)
 }
 
 /// Rang de précédence d'un fichier : plus il est élevé, plus ses valeurs
@@ -116,7 +219,12 @@ impl ConfTree {
             .keys()
             .filter(|p| p.file_name().and_then(|f| f.to_str()) == Some(name))
             .collect();
-        paths.sort_by_key(|p| (precedence_rank(p), p.to_string_lossy().to_string()));
+        // La premiere application par ordre alphabetique gagne : elle passe
+        // donc en dernier.
+        paths.sort_by_key(|p| {
+            let nom = p.to_string_lossy().to_string();
+            (precedence_rank(p), std::cmp::Reverse(nom))
+        });
         let mut out = ConfFile::default();
         for path in paths {
             let Some(file) = self.files.get(path) else {
@@ -136,50 +244,30 @@ impl ConfTree {
     /// system/local > apps/<app>/local > apps/<app>/default > system/default.
     pub fn load_etc(root: &Path) -> anyhow::Result<ConfTree> {
         let mut tree = ConfTree::default();
-        let system_default = root.join("system/default");
-        if system_default.is_dir() {
-            for entry in std::fs::read_dir(&system_default)? {
-                let path = entry?.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("conf") {
-                    let rel = Path::new("system/default").join(path.file_name().unwrap());
-                    tree.insert(rel, load_conf(&path)?);
-                }
+        let mut dossiers = vec![PathBuf::from("system/default")];
+        let mut apps: Vec<_> = match std::fs::read_dir(root.join("apps")) {
+            Ok(l) => l.filter_map(|e| Some(e.ok()?.file_name())).collect(),
+            Err(_) => Vec::new(),
+        };
+        // Entre deux applications, la premiere par ordre alphabetique gagne.
+        apps.sort();
+        apps.reverse();
+        for couche in ["default", "local"] {
+            for app in &apps {
+                dossiers.push(Path::new("apps").join(app).join(couche));
             }
         }
-        let apps = root.join("apps");
-        if apps.is_dir() {
-            for app in std::fs::read_dir(&apps)? {
-                let app_path = app?.path();
-                if !app_path.is_dir() {
-                    continue;
-                }
-                let app_name = app_path.file_name().unwrap().to_string_lossy().to_string();
-                for kind in ["default", "local"] {
-                    let dir = app_path.join(kind);
-                    if !dir.is_dir() {
-                        continue;
-                    }
-                    for entry in std::fs::read_dir(&dir)? {
-                        let path = entry?.path();
-                        if path.extension().and_then(|e| e.to_str()) == Some("conf") {
-                            let rel = Path::new("apps")
-                                .join(&app_name)
-                                .join(kind)
-                                .join(path.file_name().unwrap());
-                            tree.insert(rel, load_conf(&path)?);
-                        }
-                    }
-                }
+        dossiers.push(PathBuf::from("system/local"));
+        for rel in dossiers {
+            for nom in fichiers(&root.join(&rel), "conf")? {
+                let conf = load_conf(&root.join(&rel).join(&nom))?;
+                tree.insert(rel.join(&nom), conf);
             }
-        }
-        let system_local = root.join("system/local");
-        if system_local.is_dir() {
-            for entry in std::fs::read_dir(&system_local)? {
-                let path = entry?.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("conf") {
-                    let rel = Path::new("system/local").join(path.file_name().unwrap());
-                    tree.insert(rel, load_conf(&path)?);
-                }
+            for nom in fichiers(&root.join(&rel).join("data/models"), "json")? {
+                let contenu =
+                    std::fs::read_to_string(root.join(&rel).join("data/models").join(&nom))?;
+                let nom = nom.trim_end_matches(".json").to_string();
+                tree.modeles.insert(nom, contenu);
             }
         }
         Ok(tree)
@@ -187,84 +275,208 @@ impl ConfTree {
 }
 
 /// Configuration d'un index, lue dans indexes.conf.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct IndexConfig {
     pub name: String,
-    /// Répertoire des buckets chauds (homePath).
+    /// Repertoire des buckets hot et warm (`homePath`).
     pub home_path: PathBuf,
-    /// Répertoire des buckets froids (coldPath), s'il est défini.
-    pub cold_path: Option<PathBuf>,
-    /// Taille maximale d'un bucket (octets).
-    pub max_bucket_bytes: u64,
-    /// Nombre maximum de documents dans un bucket.
-    pub max_bucket_docs: u64,
-    /// Durée de vie d'un bucket chaud avant bascule en cold (secondes).
-    pub max_age_secs: i64,
-    /// Durée de vie d'un bucket cold avant suppression (secondes).
-    pub max_total_age_secs: i64,
-    /// Nombre maximum de buckets archives (maxBuckets).
-    pub max_buckets: Option<u64>,
+    /// Repertoire des buckets cold (`coldPath`).
+    pub cold_path: PathBuf,
+    /// Repertoire des buckets restaures (`thawedPath`).
+    pub thawed_path: PathBuf,
+    /// Taille d'un bucket hot avant roulement (`maxDataSize`).
+    pub max_data_bytes: u64,
+    /// Etendue de temps d'un bucket hot (`maxHotSpanSecs`).
+    pub max_hot_span_secs: i64,
+    /// Nombre de buckets warm avant passage en cold (`maxWarmDBCount`).
+    pub max_warm: usize,
+    /// Age des evenements avant gel (`frozenTimePeriodInSecs`).
+    pub frozen_secs: i64,
+    /// Taille totale de l'index avant gel (`maxTotalDataSizeMB`).
+    pub max_total_bytes: u64,
+    /// Destination des buckets geles (`coldToFrozenDir`) ; sinon supprimes.
+    pub frozen_dir: Option<PathBuf>,
 }
 
-impl Default for IndexConfig {
-    fn default() -> Self {
+const MO: u64 = 1024 * 1024;
+
+impl IndexConfig {
+    /// Valeurs par defaut de Splunk, sous `$SPLUNK_DB/<nom>`.
+    pub fn defaut(name: &str, db: &Path) -> IndexConfig {
+        let base = db.join(name);
         IndexConfig {
-            name: "main".to_string(),
-            home_path: PathBuf::from("main"),
-            cold_path: None,
-            max_bucket_bytes: 256 * 1024 * 1024,
-            max_bucket_docs: 50_000,
-            max_age_secs: 7 * 24 * 3600,
-            max_total_age_secs: 90 * 24 * 3600,
-            max_buckets: None,
+            name: name.to_string(),
+            home_path: base.join("db"),
+            cold_path: base.join("colddb"),
+            thawed_path: base.join("thaweddb"),
+            max_data_bytes: 750 * MO,
+            max_hot_span_secs: 7_776_000,
+            max_warm: 300,
+            frozen_secs: 188_697_600,
+            max_total_bytes: 500_000 * MO,
+            frozen_dir: None,
         }
     }
+
+    fn lire(conf: &ConfFile, name: &str, home: &Path, db: &Path) -> IndexConfig {
+        let mut c = IndexConfig::defaut(name, db);
+        let v = |cle: &str| {
+            conf.valeur(name, cle)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        };
+        let chemin =
+            |cle: &str| v(cle).map(|p| resolve_path(&p.replace("$_index_name", name), home, db));
+        let nombre = |cle: &str, defaut: u64| match v(cle).map(str::parse) {
+            Some(Ok(n)) => n,
+            Some(Err(_)) => {
+                tracing::warn!("indexes.conf [{name}] : valeur de {cle} invalide, ignoree");
+                defaut
+            }
+            None => defaut,
+        };
+        c.home_path = chemin("homePath").unwrap_or(c.home_path);
+        c.cold_path = chemin("coldPath").unwrap_or(c.cold_path);
+        c.thawed_path = chemin("thawedPath").unwrap_or(c.thawed_path);
+        c.frozen_dir = chemin("coldToFrozenDir");
+        c.max_data_bytes = match v("maxDataSize") {
+            Some("auto") => 750 * MO,
+            Some("auto_high_volume") => 10_240 * MO,
+            _ => nombre("maxDataSize", c.max_data_bytes / MO) * MO,
+        };
+        c.max_hot_span_secs = nombre("maxHotSpanSecs", c.max_hot_span_secs as u64) as i64;
+        c.max_warm = nombre("maxWarmDBCount", c.max_warm as u64) as usize;
+        c.frozen_secs = nombre("frozenTimePeriodInSecs", c.frozen_secs as u64) as i64;
+        c.max_total_bytes = nombre("maxTotalDataSizeMB", c.max_total_bytes / MO) * MO;
+        c
+    }
+}
+
+/// Un jeton de collecte (inputs.conf, [http://<nom>]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct JetonHec {
+    pub nom: String,
+    pub token: String,
+    pub index: String,
+    /// Index permis ; tous si la liste est vide.
+    pub indexes: Vec<String>,
+    pub sourcetype: String,
+    pub source: String,
+    pub host: String,
+}
+
+/// Collecte HTTP (inputs.conf, [http]), sur son propre port.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HecConfig {
+    pub port: u16,
+    pub tls: bool,
+    pub jetons: Vec<JetonHec>,
+}
+
+impl HecConfig {
+    /// La collecte est fermee tant que `[http] disabled = 0` n'est pas ecrit.
+    fn lire(conf: &ConfFile) -> Option<HecConfig> {
+        let g = |cle: &str| conf.get("http", cle);
+        if g("disabled").is_none_or(booleen) {
+            return None;
+        }
+        let jetons = conf.noms().filter_map(|stanza| {
+            let nom = stanza.strip_prefix("http://")?;
+            let v = |cle: &str| conf.valeur(stanza, cle).unwrap_or_default().to_string();
+            if booleen(&v("disabled")) || v("token").is_empty() {
+                return None;
+            }
+            Some(JetonHec {
+                nom: nom.to_string(),
+                token: v("token"),
+                index: v("index"),
+                indexes: v("indexes")
+                    .split(',')
+                    .map(|i| i.trim().to_string())
+                    .filter(|i| !i.is_empty())
+                    .collect(),
+                sourcetype: v("sourcetype"),
+                source: v("source"),
+                host: v("host"),
+            })
+        });
+        Some(HecConfig {
+            port: g("port").and_then(|p| p.parse().ok()).unwrap_or(8088),
+            tls: g("enableSSL").is_none_or(booleen),
+            jetons: jetons.collect(),
+        })
+    }
+}
+
+/// Duree d'un .conf : `3600`, `60s`, `30m`, `1h`, `2d`.
+fn duree(v: &str) -> Option<i64> {
+    let v = v.trim();
+    let fin = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
+    let n: i64 = v[..fin].parse().ok()?;
+    let unite = match v[fin..].trim() {
+        "" | "s" | "sec" | "secs" | "second" | "seconds" => 1,
+        "m" | "min" | "mins" | "minute" | "minutes" => 60,
+        "h" | "hr" | "hrs" | "hour" | "hours" => 3600,
+        "d" | "day" | "days" => 86_400,
+        _ => return None,
+    };
+    Some(n * unite)
 }
 
 /// Configuration effective du serveur, assemblée depuis les .conf.
 #[derive(Debug, Clone)]
 pub struct ServerSettings {
-    /// Adresse d'écoute (server.conf, [splunkd] listen).
+    /// Adresse de gestion (web.conf, [settings] mgmtHostPort).
     pub bind: String,
-    /// Configuration du cluster (server.conf, [clustering]).
+    /// Nom du serveur (server.conf, [general] serverName).
+    pub nom: String,
+    /// Role du noeud (server.conf, [clustering]).
     pub cluster: ClusterConfig,
-    /// Jeton exige par la collecte HEC (server.conf, [hec] token).
-    pub hec_token: Option<String>,
-    /// Certificat TLS du serveur (server.conf, [ssl] cert), en PEM.
-    pub tls_cert: Option<PathBuf>,
-    /// Cle privee TLS du serveur (server.conf, [ssl] key), en PEM.
-    pub tls_key: Option<PathBuf>,
-    /// Duree de validite d une session (secondes). Server.conf,
-    /// [auth] sessionTimeout, exprime en minutes.
+    /// Indexeurs interroges (distsearch.conf, [distributedSearch] servers).
+    pub pairs_recherche: Vec<String>,
+    /// Collecte HTTP (inputs.conf, [http]).
+    pub hec: Option<HecConfig>,
+    /// Certificat et cle du serveur (server.conf, [sslConfig] serverCert).
+    pub tls: Option<PathBuf>,
+    /// Autorite des autres noeuds (server.conf, [sslConfig] sslRootCAPath).
+    pub autorite: Option<PathBuf>,
+    /// Duree d'une session (server.conf, [general] sessionTimeout).
     pub session_timeout_secs: i64,
-    /// Data models declares (datamodels.conf).
-    pub data_models: DataModelRegistry,
-    /// Tags declares (tags.conf).
-    pub tags: TagStore,
-    /// Index déclarés dans indexes.conf.
+    /// Extractions, eventtypes, tags et data models du search head.
+    pub connaissances: Connaissances,
+    /// Index declares dans indexes.conf.
     pub indexes: Vec<IndexConfig>,
-    /// Règles d'extraction index-time, par sourcetype.
-    pub rules_by_sourcetype: BTreeMap<String, ExtractionRules>,
-    /// Règles d'extraction par défaut (stanza [default] de props.conf).
-    pub default_rules: ExtractionRules,
+    /// Decoupage et horodatage de l'indexeur (props.conf, transforms.conf).
+    pub analyse: Analyse,
 }
 
 impl Default for ServerSettings {
     fn default() -> Self {
         ServerSettings {
             bind: "127.0.0.1:8089".to_string(),
+            nom: machine(),
             cluster: ClusterConfig::default(),
-            hec_token: None,
-            tls_cert: None,
-            tls_key: None,
+            pairs_recherche: Vec::new(),
+            hec: None,
+            tls: None,
+            autorite: None,
             session_timeout_secs: 3600,
-            data_models: DataModelRegistry::default(),
-            tags: TagStore::default(),
+            connaissances: Connaissances::default(),
             indexes: Vec::new(),
-            rules_by_sourcetype: BTreeMap::new(),
-            default_rules: ExtractionRules::default(),
+            analyse: Analyse::default(),
         }
     }
+}
+
+/// Nom de la machine, valeur par defaut de `serverName`.
+fn machine() -> String {
+    ["HOSTNAME", "COMPUTERNAME"]
+        .iter()
+        .find_map(|v| std::env::var(v).ok())
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "urbex".into())
 }
 
 /// Résout les variables d'environnement Splunk d'un chemin configuré.
@@ -277,179 +489,61 @@ fn resolve_path(value: &str, home: &Path, db: &Path) -> PathBuf {
 
 impl ServerSettings {
     /// Charge la configuration depuis un répertoire $SPLUNK_HOME/etc.
-    ///
-    /// Un répertoire absent ou incomplet n'est pas une erreur : on retombe sur
-    /// les valeurs par defaut (un index "main", une adresse locale).
     pub fn load(etc: &Path, db_root: &Path) -> anyhow::Result<ServerSettings> {
         let tree = ConfTree::load_etc(etc)?;
         let home = etc.parent().unwrap_or(Path::new("."));
         let mut settings = ServerSettings::default();
 
-        // server.conf : [splunkd] listen = 8089
+        let web = tree.merged("web.conf");
+        if let Some(adresse) = web.get("settings", "mgmtHostPort") {
+            settings.bind = adresse.to_string();
+        }
+
         let server = tree.merged("server.conf");
-        if let Some(listen) = server.get("splunkd", "listen") {
-            let listen = listen.trim();
-            if !listen.is_empty() {
-                settings.bind = if listen.contains(':') {
-                    listen.to_string()
-                } else {
-                    format!("127.0.0.1:{listen}")
-                };
-            }
-        }
-
-        // server.conf : [clustering] mode, peers, RF et SF.
-        let clustering = server
-            .get("clustering", "mode")
-            .map(|m| m.trim().to_ascii_lowercase());
-        if let Some(mode) = clustering {
-            settings.cluster.mode = mode;
-        }
-        if let Some(master) = server.get("clustering", "master_uri") {
-            settings.cluster.master_uri = Some(master.trim().to_string());
-        }
-        if let Some(peers) = server.get("clustering", "peers") {
-            settings.cluster.peers = peers
-                .split(',')
-                .map(|p| p.trim().to_string())
-                .filter(|p| !p.is_empty())
-                .collect();
-        }
-        if let Some(v) = server
-            .get("clustering", "replication_factor")
-            .and_then(|v| v.trim().parse().ok())
+        let chemin = |cle: &str| {
+            server
+                .get("sslConfig", cle)
+                .filter(|v| !v.is_empty())
+                .map(|v| resolve_path(v, home, db_root))
+        };
+        if server
+            .get("sslConfig", "enableSplunkdSSL")
+            .is_none_or(booleen)
         {
-            settings.cluster.replication_factor = v;
+            settings.tls = chemin("serverCert");
         }
-        if let Some(v) = server
-            .get("clustering", "search_factor")
-            .and_then(|v| v.trim().parse().ok())
-        {
-            settings.cluster.search_factor = v;
+        settings.autorite = chemin("sslRootCAPath");
+        if let Some(nom) = server.get("general", "serverName") {
+            settings.nom = nom.to_string();
         }
-        if let Some(site) = server.get("clustering", "site") {
-            settings.cluster.site = site.trim().to_string();
+        if let Some(d) = server.get("general", "sessionTimeout").and_then(duree) {
+            settings.session_timeout_secs = d;
         }
-        // pass4SymmKey : la casse de la cle est tolerée, comme chez Splunk.
-        if let Some(secret) = server
-            .stanzas
-            .get("clustering")
-            .and_then(|kv| {
-                kv.iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case("pass4symmkey"))
-                    .map(|(_, v)| v.as_str())
-            })
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            settings.cluster.secret = Some(secret.to_string());
-        }
+        settings.cluster = ClusterConfig::lire(&server)?;
 
-        // server.conf : [ssl] cert et key, certificat et cle du serveur en
-        // PEM. Les deux sont exiges ensemble.
-        let cert = server
-            .get("ssl", "cert")
-            .map(str::trim)
-            .filter(|v| !v.is_empty());
-        let key = server
-            .get("ssl", "key")
-            .map(str::trim)
-            .filter(|v| !v.is_empty());
-        match (cert, key) {
-            (Some(c), Some(k)) => {
-                settings.tls_cert = Some(resolve_path(c, home, db_root));
-                settings.tls_key = Some(resolve_path(k, home, db_root));
-            }
-            (None, None) => {}
-            _ => {
-                anyhow::bail!("server.conf [ssl] : cert et key doivent etre declares ensemble");
-            }
-        }
+        let dist = tree.merged("distsearch.conf");
+        settings.pairs_recherche = dist
+            .get("distributedSearch", "servers")
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
 
-        // server.conf : [hec] token, exige par la collecte.
-        if let Some(token) = server.get("hec", "token") {
-            let token = token.trim();
-            if !token.is_empty() {
-                settings.hec_token = Some(token.to_string());
-            }
-        }
+        settings.hec = HecConfig::lire(&tree.merged("inputs.conf"));
+        settings.connaissances = Connaissances::lire(&tree);
+        settings.analyse = Analyse::new(tree.merged("props.conf"), tree.merged("transforms.conf"));
 
-        // server.conf : [auth] sessionTimeout, duree de vie d une session
-        // exprimee en minutes.
-        if let Some(v) = server
-            .get("auth", "sessionTimeout")
-            .and_then(|v| v.trim().parse::<i64>().ok())
-        {
-            if v > 0 {
-                settings.session_timeout_secs = v * 60;
-            }
-        }
-
-        // datamodels.conf : les data models.
-        settings.data_models = DataModelRegistry::from_conf(&tree.merged("datamodels.conf"));
-
-        // tags.conf : les tags poses sur les evenements.
-        settings.tags = TagStore::from_conf(&tree.merged("tags.conf"));
-
-        // indexes.conf : une stanza par index.
         let indexes = tree.merged("indexes.conf");
-        for (name, kv) in &indexes.stanzas {
-            if name == "default" || name.is_empty() {
-                continue;
-            }
-            let mut cfg = IndexConfig {
-                name: name.clone(),
-                ..Default::default()
-            };
-            if let Some(home_path) = kv.get("homePath") {
-                cfg.home_path = resolve_path(home_path, home, db_root);
-            } else {
-                cfg.home_path = db_root.join(name);
-            }
-            if let Some(cold_path) = kv.get("coldPath") {
-                cfg.cold_path = Some(resolve_path(cold_path, home, db_root));
-            }
-            if let Some(v) = kv
-                .get("maxBucketSize")
-                .and_then(|v| v.trim().parse::<u64>().ok())
-            {
-                cfg.max_bucket_bytes = v * 1024 * 1024;
-            }
-            if let Some(v) = kv
-                .get("maxBuckets")
-                .and_then(|v| v.trim().parse::<u64>().ok())
-            {
-                cfg.max_buckets = Some(v);
-            }
-            if let Some(v) = kv.get("maxAge").and_then(|v| v.trim().parse::<i64>().ok()) {
-                cfg.max_age_secs = v * 24 * 3600;
-            }
-            if let Some(v) = kv
-                .get("maxTotalAge")
-                .and_then(|v| v.trim().parse::<i64>().ok())
-            {
-                cfg.max_total_age_secs = v * 24 * 3600;
-            }
-            settings.indexes.push(cfg);
-        }
-
-        // props.conf : regles d'extraction index-time.
-        let props = tree.merged("props.conf");
-        settings.default_rules = ExtractionRules::from_props(&props, "");
-        for name in props.stanzas.keys() {
-            if let Some(st) = name.strip_prefix("sourcetype::") {
-                let rules = ExtractionRules::from_props(&props, st);
-                settings.rules_by_sourcetype.insert(st.to_string(), rules);
-            }
-        }
-
-        // Sans indexes.conf, on garde un index "main" implicite.
-        if settings.indexes.is_empty() {
-            settings.indexes.push(IndexConfig {
-                name: "main".to_string(),
-                home_path: db_root.join("main"),
-                ..Default::default()
-            });
+        settings.indexes = indexes
+            .noms()
+            // [volume:x] et [provider:x] ne sont pas des index.
+            .filter(|n| !n.contains(':'))
+            .filter(|n| !indexes.valeur(n, "disabled").is_some_and(booleen))
+            .map(|n| IndexConfig::lire(&indexes, n, home, db_root))
+            .collect();
+        if !settings.indexes.iter().any(|i| i.name == "main") {
+            settings.indexes.push(IndexConfig::defaut("main", db_root));
         }
         Ok(settings)
     }
@@ -458,6 +552,23 @@ impl ServerSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn une_stanza_se_remplace_sans_toucher_aux_autres() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-conf");
+        let f = dir.join("savedsearches.conf");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&f, "# note\n[a]\nk = 1\n[b]\nsearch = x \\\n[piege]\n").unwrap();
+        let cles = BTreeMap::from([("search".to_string(), "p\n| q\\".to_string())]);
+        ecrire_stanza(&f, "a", Some(&cles)).unwrap();
+        let c = load_conf(&f).unwrap();
+        assert_eq!(c.get("a", "search"), Some("p\n| q\\"));
+        assert_eq!(c.get("a", "k"), None);
+        assert_eq!(c.get("b", "search"), Some("x \n[piege]"));
+        assert!(std::fs::read_to_string(&f).unwrap().starts_with("# note\n"));
+        ecrire_stanza(&f, "a", None).unwrap();
+        assert!(!load_conf(&f).unwrap().stanzas.contains_key("a"));
+    }
 
     #[test]
     fn parses_stanzas_and_keys() {
@@ -513,85 +624,101 @@ mod tests {
         assert_eq!(merged.get("splunkd", "listen"), Some("8181"));
     }
 
-    #[test]
-    fn settings_read_indexes_and_server() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    fn charger(nom: &str, fichiers: &[(&str, &str)]) -> anyhow::Result<ServerSettings> {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-config")
-            .join("etc");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("system/default")).unwrap();
-        std::fs::write(
-            dir.join("system/default/server.conf"),
-            "[splunkd]\nlisten = 8090\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("system/default/indexes.conf"),
-            "[main]\nhomePath = $SPLUNK_DB/main\nmaxBucketSize = 10\nmaxAge = 3\n",
-        )
-        .unwrap();
-        let db =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-config/db");
-        let settings = ServerSettings::load(&dir, &db).unwrap();
-        assert_eq!(settings.bind, "127.0.0.1:8090");
-        assert_eq!(settings.indexes.len(), 1);
-        assert_eq!(settings.indexes[0].name, "main");
-        assert_eq!(settings.indexes[0].max_bucket_bytes, 10 * 1024 * 1024);
-        assert_eq!(settings.indexes[0].max_age_secs, 3 * 24 * 3600);
-        assert_eq!(settings.indexes[0].home_path, db.join("main"));
+            .join(nom);
+        let _ = std::fs::remove_dir_all(&base);
+        for (chemin, contenu) in fichiers {
+            let f = base.join("etc").join(chemin);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, contenu).unwrap();
+        }
+        ServerSettings::load(&base.join("etc"), Path::new("/db"))
     }
 
     #[test]
-    fn settings_read_cluster_secret() {
-        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/test-config-cluster");
-        let dir = base.join("etc");
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(dir.join("system/default")).unwrap();
-        std::fs::write(
-            dir.join("system/default/server.conf"),
-            "[clustering]\nmode = master\npeers = http://p1:8089, http://p2:8089\nreplication_factor = 2\nsearch_factor = 2\npass4SymmKey = s3cret\n",
+    fn les_reglages_du_serveur_viennent_des_fichiers_de_splunk() {
+        let s = charger(
+            "serveur",
+            &[
+                ("system/default/web.conf", "[settings]\nmgmtHostPort = 0.0.0.0:9089\n"),
+                (
+                    "system/local/server.conf",
+                    "[general]\nserverName = idx1\nsessionTimeout = 30m\n[sslConfig]\nserverCert = $SPLUNK_HOME/etc/auth/server.pem\n[clustering]\nmode = peer\nmanager_uri = https://cm:8089\npass4SymmKey = s\n",
+                ),
+                ("system/local/distsearch.conf", "[distributedSearch]\nservers = https://a:8089, https://b:8089\n"),
+                (
+                    "apps/x/local/inputs.conf",
+                    "[http]\ndisabled = 0\nenableSSL = 0\n[http://app]\ntoken = t1\nindex = web\nindexes = web, main\n[http://vieux]\ntoken = t2\ndisabled = 1\n",
+                ),
+            ],
         )
         .unwrap();
-        let db = base.join("db");
-        let settings = ServerSettings::load(&dir, &db).unwrap();
-        assert_eq!(settings.cluster.mode, "master");
-        assert_eq!(settings.cluster.peers.len(), 2);
-        assert_eq!(settings.cluster.replication_factor, 2);
-        assert_eq!(settings.cluster.search_factor, 2);
-        assert_eq!(settings.cluster.secret.as_deref(), Some("s3cret"));
+        assert_eq!((s.bind.as_str(), s.nom.as_str()), ("0.0.0.0:9089", "idx1"));
+        assert_eq!(s.session_timeout_secs, 1800);
+        assert!(s.tls.unwrap().ends_with("etc/auth/server.pem"));
+        assert_eq!(s.pairs_recherche.len(), 2);
+        assert_eq!(s.cluster.mode, crate::cluster::Mode::Peer);
+        let hec = s.hec.unwrap();
+        assert_eq!((hec.port, hec.tls, hec.jetons.len()), (8088, false, 1));
+        assert_eq!(hec.jetons[0].indexes, ["web", "main"]);
     }
 
     #[test]
-    fn settings_read_ssl_certificate() {
-        let base =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-config-ssl");
-        let dir = base.join("etc");
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(dir.join("system/default")).unwrap();
-        std::fs::write(
-            dir.join("system/default/server.conf"),
-            "[ssl]\ncert = $SPLUNK_HOME/etc/auth/server.pem\nkey = $SPLUNK_HOME/etc/auth/server.key\n",
-        )
-        .unwrap();
-        let db = base.join("db");
-        let settings = ServerSettings::load(&dir, &db).unwrap();
-        assert_eq!(
-            settings.tls_cert,
-            Some(base.join("etc").join("auth").join("server.pem"))
-        );
-        assert_eq!(
-            settings.tls_key,
-            Some(base.join("etc").join("auth").join("server.key"))
-        );
+    fn sans_configuration_la_collecte_est_fermee() {
+        let s = charger("vide", &[]).unwrap();
+        assert!(s.hec.is_none() && s.tls.is_none());
+        assert_eq!(s.indexes, [IndexConfig::defaut("main", Path::new("/db"))]);
+    }
 
-        // Un seul des deux fichiers est refuse.
-        std::fs::write(
-            dir.join("system/default/server.conf"),
-            "[ssl]\ncert = $SPLUNK_HOME/etc/auth/server.pem\n",
+    #[test]
+    fn indexes_conf_suit_les_cles_de_splunk() {
+        let s = charger(
+            "index",
+            &[(
+                "system/local/indexes.conf",
+                "[default]\nfrozenTimePeriodInSecs = 86400\n[volume:v]\npath = /v\n[web]\nhomePath = $SPLUNK_DB/$_index_name/db\nmaxDataSize = auto_high_volume\nmaxWarmDBCount = 2\n[vieux]\ndisabled = 1\n[logs]\nmaxDataSize = 10\nfrozenTimePeriodInSecs = 60\n",
+            )],
         )
         .unwrap();
-        let err = ServerSettings::load(&dir, &db).unwrap_err();
-        assert!(err.to_string().contains("[ssl]"));
+        let noms: Vec<_> = s.indexes.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(noms, ["logs", "web", "main"]);
+        assert_eq!(
+            (s.indexes[0].max_data_bytes, s.indexes[0].frozen_secs),
+            (10 * MO, 60)
+        );
+        let web = &s.indexes[1];
+        assert_eq!(
+            (web.max_data_bytes, web.max_warm, web.frozen_secs),
+            (10_240 * MO, 2, 86_400)
+        );
+        assert_eq!(web.home_path, Path::new("/db/web/db"));
+    }
+
+    #[test]
+    fn les_modeles_suivent_la_precedence() {
+        let m = |d: &str| format!("{{\"description\":\"{d}\",\"objects\":[]}}");
+        let s = charger(
+            "modeles",
+            &[
+                ("apps/a/default/data/models/Web.json", &m("defaut")),
+                ("apps/a/local/data/models/Web.json", &m("local")),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            s.connaissances.modeles.0["Web"].json["description"],
+            "local"
+        );
+    }
+
+    #[test]
+    fn une_ligne_se_prolonge_par_une_barre_inverse() {
+        let c = parse_conf("[a]\nsearch = x \\\n  y\nk = 1\n");
+        assert_eq!(c.get("a", "search"), Some("x \n  y"));
+        assert_eq!(c.get("a", "k"), Some("1"));
+        assert_eq!(duree("2 h"), Some(7200));
+        assert_eq!(duree("x"), None);
     }
 }

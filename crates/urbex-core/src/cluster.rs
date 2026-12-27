@@ -1,69 +1,219 @@
-//! Cluster d'indexeurs : replication des buckets entre noeuds.
+//! Roles d'un cluster d'indexeurs : manager, pairs et search heads.
 //!
-//! Comme chez Splunk, un indexeur peut etre « master » (il replic ses
-//! buckets vers ses pairs) ou « pair » (il recoit les buckets du master). Le
-//! facteur de replication (RF) dit combien de copies sont conservees sur les
-//! pairs, le facteur de recherche (SF) combien de copies sont lues par une
-//! recherche.
-//!
-//! La repartition est deterministe : pour chaque bucket, un hachage stable
-//! (FNV-1a sur l'identifiant du bucket et l'adresse du pair) classe les pairs
-//! et les RF premiers recoivent une copie. Un pair absent (arret pour une
-//! mise a jour) est remplace par un pair joignable suivant ; la repartition
-//! voulue est retablie au retour du pair par `rebalance()`.
+//! Comme chez Splunk :
+//! - le **manager** ne detient pas de donnees. Il connait les pairs par leurs
+//!   battements, decide des copies manquantes (`replication_factor`) et
+//!   designe pour chaque bucket la copie primaire ;
+//! - un **pair** indexe, fait rouler ses buckets et les copie vers les pairs
+//!   que le manager designe. Il ne repond a une recherche que pour ses copies
+//!   primaires : aucun evenement n'est compte deux fois ;
+//! - un **search head** demande au manager la liste des pairs, puis les
+//!   interroge tous.
 
+use crate::backend::SearchRequest;
+use crate::config::ConfFile;
 use crate::http::HttpClient;
-use crate::index::IndexStore;
 use anyhow::{anyhow, bail, Result};
-use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// Signature des archives de bucket.
 const MAGIC: &[u8; 5] = b"UPAK1";
 
-/// Configuration du cluster (server.conf, [clustering]).
-#[derive(Debug, Clone)]
-pub struct ClusterConfig {
-    /// « master » ou « peer ».
-    pub mode: String,
-    /// URI du master (pour un pair).
-    pub master_uri: Option<String>,
-    /// Pairs vers lesquels replic (pour le master).
-    pub peers: Vec<String>,
-    /// Nombre de copies conservees sur les pairs (RF).
-    pub replication_factor: u32,
-    /// Nombre de copies lues par la recherche (SF).
-    pub search_factor: u32,
-    /// Site du noeud.
-    pub site: String,
-    /// Secret partage entre les noeuds du cluster (pass4SymmKey).
-    pub secret: Option<String>,
+/// Role du noeud (`mode`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Disabled,
+    Manager,
+    Peer,
+    SearchHead,
 }
 
-impl Default for ClusterConfig {
-    fn default() -> Self {
-        ClusterConfig {
-            mode: "standalone".to_string(),
-            master_uri: None,
-            peers: Vec::new(),
-            replication_factor: 1,
-            search_factor: 1,
-            site: "default".to_string(),
-            secret: None,
-        }
-    }
+/// Configuration du cluster (server.conf, [clustering]).
+#[derive(Debug, Clone, Default)]
+pub struct ClusterConfig {
+    pub mode: Mode,
+    pub manager_uri: String,
+    /// Nombre de copies d'un bucket dans le cluster, original compris.
+    pub replication_factor: usize,
+    pub search_factor: usize,
+    /// Secret partage des noeuds (`pass4SymmKey`).
+    pub secret: Option<String>,
+    /// Secondes entre deux battements.
+    pub heartbeat_period: u64,
+    /// Secondes sans battement avant de declarer un pair absent.
+    pub heartbeat_timeout: i64,
+    /// Adresse `hote:port` que le pair annonce aux search heads.
+    pub adresse: Option<String>,
 }
 
 impl ClusterConfig {
-    /// Le noeud replic-t-il vers ses pairs ?
-    pub fn is_master(&self) -> bool {
-        self.mode.eq_ignore_ascii_case("master") && !self.peers.is_empty()
+    /// Lit `[clustering]` ; les anciens noms `master`, `slave` et
+    /// `master_uri` restent acceptes, comme chez Splunk.
+    pub fn lire(server: &ConfFile) -> Result<ClusterConfig> {
+        let v = |cle: &str| {
+            server
+                .get("clustering", cle)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        };
+        let mode = match v("mode").unwrap_or("disabled") {
+            "disabled" => Mode::Disabled,
+            "manager" | "master" => Mode::Manager,
+            "peer" | "slave" => Mode::Peer,
+            "searchhead" => Mode::SearchHead,
+            autre => bail!("server.conf [clustering] : mode inconnu '{autre}'"),
+        };
+        let nombre = |cle: &str, defaut: u64| -> Result<u64> {
+            v(cle).map_or(Ok(defaut), |n| {
+                n.parse()
+                    .map_err(|_| anyhow!("server.conf [clustering] : {cle} invalide '{n}'"))
+            })
+        };
+        let c = ClusterConfig {
+            mode,
+            manager_uri: v("manager_uri")
+                .or(v("master_uri"))
+                .unwrap_or_default()
+                .to_string(),
+            replication_factor: nombre("replication_factor", 3)? as usize,
+            search_factor: nombre("search_factor", 2)? as usize,
+            secret: v("pass4SymmKey")
+                .or(server.get("general", "pass4SymmKey"))
+                .map(str::to_string)
+                .filter(|s| !s.is_empty()),
+            heartbeat_period: nombre("heartbeat_period", 1)?.max(1),
+            heartbeat_timeout: nombre("heartbeat_timeout", 60)? as i64,
+            adresse: v("register_search_address").map(str::to_string),
+        };
+        if matches!(mode, Mode::Peer | Mode::SearchHead) && c.manager_uri.is_empty() {
+            bail!("server.conf [clustering] : manager_uri est obligatoire dans ce mode");
+        }
+        if mode != Mode::Disabled && c.secret.is_none() {
+            bail!("server.conf [clustering] : pass4SymmKey est obligatoire");
+        }
+        if mode == Mode::Manager && c.search_factor > c.replication_factor {
+            bail!("server.conf [clustering] : search_factor depasse replication_factor");
+        }
+        Ok(c)
+    }
+}
+
+/// Un bucket : index et identifiant, le meme sur tous les pairs.
+pub type Cle = (String, String);
+
+/// Ce qu'un pair dit au manager a chaque battement.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Battement {
+    pub guid: String,
+    pub nom: String,
+    /// Adresse de gestion : `https://hote:port`. Un hote vide est complete
+    /// par l'adresse d'ou vient l'appel.
+    pub uri: String,
+    /// Buckets immuables que le pair detient.
+    pub buckets: Vec<Cle>,
+}
+
+/// Copie demandee a un pair.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Copie {
+    pub bucket: Cle,
+    pub vers: Vec<String>,
+}
+
+/// Ce que le manager repond.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Consignes {
+    /// Copies que le pair ne doit pas chercher : une autre est primaire.
+    pub secondaires: Vec<Cle>,
+    pub copies: Vec<Copie>,
+}
+
+/// Un pair connu du manager.
+#[derive(Debug, Clone, Serialize)]
+pub struct Pair {
+    pub nom: String,
+    pub uri: String,
+    pub buckets: Vec<Cle>,
+    pub vu_ms: i64,
+}
+
+/// Duree pendant laquelle une copie demandee n'est pas redemandee.
+const ATTENTE_COPIE_MS: i64 = 60_000;
+
+/// Etat du manager.
+#[derive(Debug, Default)]
+pub struct Registre {
+    pairs: Mutex<BTreeMap<String, Pair>>,
+    demandees: Mutex<HashMap<(Cle, String), i64>>,
+}
+
+impl Registre {
+    /// Pairs vus recemment, par guid.
+    pub fn actifs(&self, config: &ClusterConfig, ms: i64) -> BTreeMap<String, Pair> {
+        let mut p = self.pairs.lock().unwrap().clone();
+        p.retain(|_, p| ms - p.vu_ms <= config.heartbeat_timeout * 1000);
+        p
     }
 
-    /// Le noeud est-il un pair d'un master ?
-    pub fn is_peer(&self) -> bool {
-        self.mode.eq_ignore_ascii_case("peer") && self.master_uri.is_some()
+    pub fn tous(&self) -> BTreeMap<String, Pair> {
+        self.pairs.lock().unwrap().clone()
+    }
+
+    /// Enregistre un battement et rend les consignes du pair.
+    pub fn battre(&self, config: &ClusterConfig, b: Battement, ms: i64) -> Consignes {
+        self.pairs.lock().unwrap().insert(
+            b.guid.clone(),
+            Pair {
+                nom: b.nom,
+                uri: b.uri,
+                buckets: b.buckets.clone(),
+                vu_ms: ms,
+            },
+        );
+        let actifs = self.actifs(config, ms);
+        let mut detenteurs: HashMap<&Cle, Vec<&String>> = HashMap::new();
+        for (guid, p) in &actifs {
+            for c in &p.buckets {
+                detenteurs.entry(c).or_default().push(guid);
+            }
+        }
+        let mut demandees = self.demandees.lock().unwrap();
+        demandees.retain(|_, t| ms - *t < ATTENTE_COPIE_MS);
+        let mut consignes = Consignes::default();
+        for cle in &b.buckets {
+            // L'original est primaire tant que son pair repond.
+            let rang = |g: &String| (!cle.1.ends_with(g.as_str()), score(&cle.1, g));
+            let ont = &detenteurs[cle];
+            if ont.iter().min_by_key(|g| rang(g)) != Some(&&b.guid) {
+                consignes.secondaires.push(cle.clone());
+                continue;
+            }
+            let mut libres: Vec<&String> = actifs.keys().filter(|g| !ont.contains(g)).collect();
+            libres.sort_by_key(|g| rang(g));
+            let manquantes = config.replication_factor.saturating_sub(ont.len());
+            let vers: Vec<String> = libres
+                .into_iter()
+                .take(manquantes)
+                .filter(|g| demandees.insert((cle.clone(), g.to_string()), ms).is_none())
+                .map(|g| actifs[g].uri.clone())
+                .collect();
+            if !vers.is_empty() {
+                consignes.copies.push(Copie {
+                    bucket: cle.clone(),
+                    vers,
+                });
+            }
+        }
+        consignes
+    }
+
+    /// Oublie les copies demandees d'un bucket, pour les redemander.
+    pub fn relancer(&self) {
+        self.demandees.lock().unwrap().clear();
     }
 }
 
@@ -187,354 +337,68 @@ fn hash64(bytes: &[u8]) -> u64 {
 }
 
 /// Score de placement d'un pair pour un bucket.
-fn score(bucket_id: &str, peer: &str) -> u64 {
-    hash64(format!("{bucket_id}\0{peer}").as_bytes())
+fn score(bucket: &str, guid: &str) -> u64 {
+    hash64(format!("{bucket}\0{guid}").as_bytes())
 }
 
-/// Pairs uniques, dans l'ordre de configuration.
-fn unique_peers(config: &ClusterConfig) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for peer in &config.peers {
-        if seen.insert(peer.clone()) {
-            out.push(peer.clone());
-        }
-    }
-    out
-}
-
-/// Classe les pairs pour un bucket : les plus proches du hachage d'abord.
-fn placement_order(config: &ClusterConfig, bucket_id: &str) -> Vec<String> {
-    let mut scored: Vec<(u64, String)> = unique_peers(config)
-        .into_iter()
-        .map(|peer| (score(bucket_id, &peer), peer))
-        .collect();
-    scored.sort();
-    scored.into_iter().map(|(_, peer)| peer).collect()
-}
-
-/// Pairs designes pour recevoir une copie d'un bucket, dans l'ordre.
-///
-/// Le facteur RF est plafonne au nombre de pairs ; 0 signifie aucune copie
-/// distante.
-pub fn choose_peers(config: &ClusterConfig, bucket_id: &str) -> Vec<String> {
-    let order = placement_order(config, bucket_id);
-    let count = (config.replication_factor as usize).min(order.len());
-    order.into_iter().take(count).collect()
-}
-
-/// Replique un bucket vers les pairs du cluster.
-///
-/// Les RF pairs designes par le placement sont servis en priorite ; si un
-/// pair est absent, les autres pairs joignables completent pour conserver le
-/// nombre de copies. Renvoie la liste des pairs qui ont bien recu le bucket.
-pub fn replicate_bucket(
-    config: &ClusterConfig,
-    index: &str,
-    bucket_id: &str,
-    dir: &Path,
-) -> Result<Vec<String>> {
-    if !config.is_master() {
-        return Ok(Vec::new());
-    }
-    let order = placement_order(config, bucket_id);
-    let wanted = (config.replication_factor as usize).min(order.len());
-    if wanted == 0 {
-        return Ok(Vec::new());
-    }
-    let targets: Vec<String> = order.iter().take(wanted).cloned().collect();
-    let archive = pack_dir(dir)?;
-    let token = config.secret.as_deref();
-    let mut delivered = Vec::new();
-    let send = |peer: &str, delivered: &mut Vec<String>| match send_bucket(
-        peer, index, bucket_id, &archive, token,
-    ) {
-        Ok(()) => {
-            tracing::info!("bucket {bucket_id} replique vers {peer}");
-            delivered.push(peer.to_string());
-        }
-        Err(e) => tracing::warn!("replication vers {peer} impossible : {e:#}"),
-    };
-    for peer in &targets {
-        if delivered.len() >= wanted {
-            break;
-        }
-        send(peer, &mut delivered);
-    }
-    // Un pair designe peut etre arrete (rolling upgrade) : on complete avec
-    // les pairs joignables suivants pour ne pas perdre de copie.
-    if delivered.len() < wanted {
-        for peer in &order {
-            if delivered.len() >= wanted {
-                break;
-            }
-            if targets.contains(peer) {
-                continue;
-            }
-            send(peer, &mut delivered);
-        }
-    }
-    Ok(delivered)
-}
-
-/// Envoie une archive de bucket a un pair.
-pub fn send_bucket(
-    peer: &str,
-    index: &str,
-    bucket_id: &str,
-    archive: &[u8],
-    token: Option<&str>,
-) -> Result<()> {
-    let client = HttpClient::from_url(peer)?.with_token(token.map(str::to_string));
-    let path = format!("/services/cluster/replicate/{index}/{bucket_id}");
-    let response = client.post(&path, "application/octet-stream", archive)?;
-    if !(200..300).contains(&response.status) {
-        bail!(
-            "le pair {peer} a refuse le bucket ({}): {}",
-            response.status,
-            response.body_text()
-        );
-    }
-    Ok(())
-}
-
-/// Demande a un pair la liste de ses buckets immuables (index, bucket).
-pub fn peer_buckets(peer: &str, token: Option<&str>) -> Result<Vec<(String, String)>> {
-    let client = HttpClient::from_url(peer)?.with_token(token.map(str::to_string));
-    let response = client.get("/services/cluster/buckets")?;
-    if !(200..300).contains(&response.status) {
-        bail!(
-            "inventaire du pair {peer} refuse ({}): {}",
-            response.status,
-            response.body_text()
-        );
-    }
-    let value: Value = serde_json::from_slice(&response.body)
-        .map_err(|e| anyhow!("inventaire du pair {peer} illisible : {e}"))?;
-    let mut out = Vec::new();
-    if let Some(rows) = value.get("buckets").and_then(Value::as_array) {
-        for row in rows {
-            let index = row.get("index").and_then(Value::as_str).unwrap_or("");
-            let bucket = row.get("bucket").and_then(Value::as_str).unwrap_or("");
-            if !index.is_empty() && !bucket.is_empty() {
-                out.push((index.to_string(), bucket.to_string()));
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Demande a un pair de supprimer une copie de bucket.
-pub fn delete_bucket_remote(
-    peer: &str,
-    index: &str,
-    bucket_id: &str,
-    token: Option<&str>,
-) -> Result<()> {
-    let client = HttpClient::from_url(peer)?.with_token(token.map(str::to_string));
-    let path = format!("/services/cluster/replicate/{index}/{bucket_id}");
-    let response = client.delete(&path)?;
-    if !(200..300).contains(&response.status) {
-        bail!(
-            "le pair {peer} a refuse la suppression de {bucket_id} ({}): {}",
-            response.status,
-            response.body_text()
-        );
-    }
-    Ok(())
-}
-
-/// Demande au master de rebalancer le cluster.
-///
-/// Utilise au demarrage d'un pair pour rattraper les buckets manques pendant
-/// son arret.
-pub fn demander_rebalance(master: &str, token: Option<&str>) -> Result<()> {
-    let client = HttpClient::from_url(master)?.with_token(token.map(str::to_string));
-    let response = client.post("/services/cluster/rebalance", "application/json", b"{}")?;
-    if !(200..300).contains(&response.status) {
-        bail!(
-            "le master {master} a refuse la repartition ({}): {}",
-            response.status,
-            response.body_text()
-        );
-    }
-    Ok(())
-}
-
-/// Demande a un pair ses evenements pour une recherche.
-pub fn search_peer(
-    peer: &str,
-    req: &crate::backend::SearchRequest,
-    token: Option<String>,
-) -> Result<Vec<crate::event::Event>> {
-    let client = HttpClient::from_url(peer)?.with_token(token);
-    let response = client.post_json("/services/cluster/search", &serde_json::to_string(req)?)?;
-    if !(200..300).contains(&response.status) {
-        bail!(
-            "la recherche sur le pair {peer} a echoue ({}): {}",
-            response.status,
-            response.body_text()
-        );
-    }
-    Ok(serde_json::from_str(&response.body_text())?)
-}
-
-/// Liste les pairs du cluster.
-pub fn peers(config: &ClusterConfig) -> Vec<String> {
-    config.peers.clone()
-}
-
-/// Resultat d'un rebalancement.
+/// Client d'un autre noeud, qui s'identifie par le secret partage.
 #[derive(Debug, Clone, Default)]
-pub struct RebalanceReport {
-    /// Buckets immuables examines sur le master.
-    pub buckets: usize,
-    /// Copies confirmees sur les pairs a la fin du rebalancement.
-    pub copies: usize,
-    /// Copies envoyees.
-    pub sent: usize,
-    /// Copies supprimees (surcharge ou mauvais placement).
-    pub deleted: usize,
-    /// Pairs injoignables pendant l'operation.
-    pub unavailable: Vec<String>,
+pub struct Reseau {
+    pub secret: Option<String>,
+    /// Autorite de certification des noeuds, en PEM.
+    pub autorite: Option<Vec<u8>>,
 }
 
-fn oublier_peer(
-    inventories: &mut HashMap<String, HashSet<(String, String)>>,
-    unavailable: &mut Vec<String>,
-    peer: &str,
-) {
-    inventories.remove(peer);
-    if !unavailable.iter().any(|p| p == peer) {
-        unavailable.push(peer.to_string());
+impl Reseau {
+    fn client(&self, uri: &str) -> Result<HttpClient> {
+        let c = HttpClient::from_url(uri)?.with_token(self.secret.clone());
+        Ok(match &self.autorite {
+            Some(pem) => c.with_ca_pem(pem),
+            None => c,
+        })
     }
-}
 
-/// Retablit la repartition voulue des buckets immuables sur les pairs.
-///
-/// Pour chaque bucket du master : envoie aux pairs designes par le placement
-/// ceux qui ne l'ont pas, complete avec d'autres pairs joignables si un pair
-/// designe est absent, puis supprime les copies en trop chez les pairs
-/// joignables.
-pub fn rebalance(store: &IndexStore, config: &ClusterConfig) -> Result<RebalanceReport> {
-    if !config.is_master() {
-        bail!("le noeud n'est pas un master de cluster");
+    fn json<T: serde::de::DeserializeOwned>(
+        &self,
+        uri: &str,
+        chemin: &str,
+        corps: &impl Serialize,
+    ) -> Result<T> {
+        let r = self
+            .client(uri)?
+            .post_json(chemin, &serde_json::to_string(corps)?)?;
+        if !(200..300).contains(&r.status) {
+            bail!("{uri}{chemin} repond {} : {}", r.status, r.body_text());
+        }
+        Ok(serde_json::from_slice(&r.body)?)
     }
-    let token = config.secret.as_deref();
-    let peers = unique_peers(config);
-    let target = (config.replication_factor as usize).min(peers.len());
-    let mut report = RebalanceReport::default();
-    let mut inventories: HashMap<String, HashSet<(String, String)>> = HashMap::new();
-    for peer in &peers {
-        match peer_buckets(peer, token) {
-            Ok(list) => {
-                inventories.insert(peer.clone(), list.into_iter().collect());
-            }
-            Err(e) => {
-                tracing::warn!("repartition : pair {peer} injoignable : {e:#}");
-                report.unavailable.push(peer.clone());
-            }
-        }
+
+    /// Annonce un pair au manager.
+    pub fn battre(&self, manager: &str, b: &Battement) -> Result<Consignes> {
+        self.json(manager, "/services/cluster/manager/peers", b)
     }
-    let buckets = store.immutable_buckets();
-    report.buckets = buckets.len();
-    for (index, bucket_id, path) in buckets {
-        let order = placement_order(config, &bucket_id);
-        let desired: Vec<String> = order.iter().take(target).cloned().collect();
-        let key = (index.clone(), bucket_id.clone());
-        let mut archive: Option<Vec<u8>> = None;
-        let mut kept: HashSet<String> = HashSet::new();
 
-        // 1. Pairs designes presents : verifier ou envoyer la copie.
-        for peer in &desired {
-            if !inventories.contains_key(peer) {
-                continue;
-            }
-            let has = inventories
-                .get(peer)
-                .map(|inv| inv.contains(&key))
-                .unwrap_or(false);
-            if has {
-                kept.insert(peer.clone());
-                continue;
-            }
-            if archive.is_none() {
-                archive = Some(pack_dir(&path)?);
-            }
-            match send_bucket(peer, &index, &bucket_id, archive.as_ref().unwrap(), token) {
-                Ok(()) => {
-                    if let Some(inv) = inventories.get_mut(peer) {
-                        inv.insert(key.clone());
-                    }
-                    kept.insert(peer.clone());
-                    report.sent += 1;
-                }
-                Err(e) => {
-                    tracing::warn!("repartition vers {peer} impossible : {e:#}");
-                    oublier_peer(&mut inventories, &mut report.unavailable, peer);
-                }
-            }
-        }
-
-        // 2. Completer le facteur de replication avec d'autres pairs.
-        if kept.len() < target {
-            for peer in &order {
-                if kept.len() >= target {
-                    break;
-                }
-                if desired.contains(peer) || kept.contains(peer) {
-                    continue;
-                }
-                let Some(inv) = inventories.get(peer) else {
-                    continue;
-                };
-                if inv.contains(&key) {
-                    kept.insert(peer.clone());
-                    continue;
-                }
-                if archive.is_none() {
-                    archive = Some(pack_dir(&path)?);
-                }
-                match send_bucket(peer, &index, &bucket_id, archive.as_ref().unwrap(), token) {
-                    Ok(()) => {
-                        if let Some(inv) = inventories.get_mut(peer) {
-                            inv.insert(key.clone());
-                        }
-                        kept.insert(peer.clone());
-                        report.sent += 1;
-                    }
-                    Err(e) => {
-                        tracing::warn!("repartition vers {peer} impossible : {e:#}");
-                        oublier_peer(&mut inventories, &mut report.unavailable, peer);
-                    }
-                }
-            }
-        }
-
-        // 3. Supprimer les copies hors du jeu conserve.
-        for peer in &peers {
-            let has = inventories
-                .get(peer)
-                .map(|inv| inv.contains(&key))
-                .unwrap_or(false);
-            if !has || kept.contains(peer) {
-                continue;
-            }
-            match delete_bucket_remote(peer, &index, &bucket_id, token) {
-                Ok(()) => {
-                    if let Some(inv) = inventories.get_mut(peer) {
-                        inv.remove(&key);
-                    }
-                    report.deleted += 1;
-                }
-                Err(e) => {
-                    tracing::warn!("suppression de {bucket_id} sur {peer} impossible : {e:#}")
-                }
-            }
-        }
-        report.copies += kept.len();
+    /// Adresses des pairs que le manager juge presents.
+    pub fn pairs(&self, manager: &str) -> Result<Vec<String>> {
+        self.json(manager, "/services/cluster/manager/generation", &())
     }
-    Ok(report)
+
+    /// Evenements d'un indexeur pour une recherche.
+    pub fn chercher(&self, uri: &str, r: &SearchRequest) -> Result<Vec<crate::event::Event>> {
+        self.json(uri, "/services/streams/search", r)
+    }
+
+    /// Copie un bucket vers un pair.
+    pub fn envoyer(&self, uri: &str, cle: &Cle, archive: &[u8]) -> Result<()> {
+        let chemin = format!("/services/cluster/peer/buckets/{}/{}", cle.0, cle.1);
+        let r = self
+            .client(uri)?
+            .post(&chemin, "application/octet-stream", archive)?;
+        if !(200..300).contains(&r.status) {
+            bail!("{uri} refuse le bucket ({}) : {}", r.status, r.body_text());
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -605,53 +469,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    #[test]
-    fn le_placement_repartit_les_copies_selon_le_facteur() {
-        let config = ClusterConfig {
-            mode: "master".into(),
-            peers: vec![
-                "http://p1:8089".into(),
-                "http://p2:8089".into(),
-                "http://p3:8089".into(),
-            ],
-            replication_factor: 1,
+    fn config(rf: usize) -> ClusterConfig {
+        ClusterConfig {
+            mode: Mode::Manager,
+            replication_factor: rf,
+            heartbeat_timeout: 60,
             ..Default::default()
-        };
-        let mut owners: HashMap<String, usize> = HashMap::new();
-        for i in 0..60 {
-            let id = format!("{}_{}_hot_v1_{i}", 1700000000 + i, 1700000100 + i);
-            let chosen = choose_peers(&config, &id);
-            assert_eq!(chosen.len(), 1, "RF=1 : une copie distante");
-            *owners.entry(chosen[0].clone()).or_default() += 1;
         }
-        assert_eq!(owners.len(), 3, "les trois pairs recoivent des buckets");
+    }
 
-        // Le placement est stable et independant de l'ordre de la liste.
-        let mut reversed = config.clone();
-        reversed.peers.reverse();
-        let id = "1700000000_1700000100_hot_v1_1";
-        assert_eq!(choose_peers(&config, id), choose_peers(&reversed, id));
+    fn battre(r: &Registre, rf: usize, guid: &str, buckets: &[&str], ms: i64) -> Consignes {
+        let b = Battement {
+            guid: guid.into(),
+            nom: guid.into(),
+            uri: format!("http://{guid}:8089"),
+            buckets: buckets
+                .iter()
+                .map(|b| ("main".into(), b.to_string()))
+                .collect(),
+        };
+        r.battre(&config(rf), b, ms)
+    }
 
-        // RF superieur au nombre de pairs : une seule copie par pair.
-        let mut rf2 = config.clone();
-        rf2.replication_factor = 2;
-        let chosen = choose_peers(&rf2, id);
-        assert_eq!(chosen.len(), 2);
-        assert_ne!(chosen[0], chosen[1]);
+    #[test]
+    fn le_manager_complete_les_copies_et_designe_la_primaire() {
+        let r = Registre::default();
+        for g in ["B", "C"] {
+            assert_eq!(battre(&r, 2, g, &[], 0), Consignes::default());
+        }
+        let c = battre(&r, 2, "A", &["9_1_0_A"], 0);
+        assert!(c.secondaires.is_empty());
+        assert_eq!((c.copies.len(), c.copies[0].vers.len()), (1, 1));
+        // Une copie en cours n'est pas redemandee.
+        assert!(battre(&r, 2, "A", &["9_1_0_A"], 1000).copies.is_empty());
+        let cible = if c.copies[0].vers[0].contains("//B") {
+            "B"
+        } else {
+            "C"
+        };
+        let s = battre(&r, 2, cible, &["9_1_0_A"], 2000);
+        assert_eq!(s.secondaires.len(), 1);
+        assert!(battre(&r, 2, "A", &["9_1_0_A"], 70_000)
+            .secondaires
+            .is_empty());
+        // Le pair d'origine disparait : la copie devient primaire, et une
+        // nouvelle copie part vers le troisieme pair.
+        let autre = if cible == "B" { "C" } else { "B" };
+        battre(&r, 2, autre, &[], 140_000);
+        let s = battre(&r, 2, cible, &["9_1_0_A"], 140_000);
+        assert!(s.secondaires.is_empty());
+        assert_eq!(s.copies[0].vers, [format!("http://{autre}:8089")]);
+        assert_eq!(r.actifs(&config(2), 140_000).len(), 2);
+        assert_eq!(r.tous().len(), 3);
+    }
 
-        let mut rf10 = rf2.clone();
-        rf10.replication_factor = 10;
-        assert_eq!(choose_peers(&rf10, id).len(), 3);
-
-        // RF nul : aucune copie distante.
-        let mut rf0 = config.clone();
-        rf0.replication_factor = 0;
-        assert!(choose_peers(&rf0, id).is_empty());
-
-        // Les doublons dans la liste des pairs sont ignores.
-        let mut doubles = config.clone();
-        doubles.peers.push("http://p1:8089".into());
-        doubles.replication_factor = 10;
-        assert_eq!(choose_peers(&doubles, id).len(), 3);
+    #[test]
+    fn le_mode_se_lit_avec_ses_anciens_noms() {
+        let lire = |t: &str| ClusterConfig::lire(&crate::config::parse_conf(t));
+        let c = lire("[general]\npass4SymmKey = g\n[clustering]\nmode = slave\nmaster_uri = https://m:8089\n").unwrap();
+        assert_eq!(
+            (c.mode, c.manager_uri.as_str()),
+            (Mode::Peer, "https://m:8089")
+        );
+        assert_eq!((c.replication_factor, c.secret.as_deref()), (3, Some("g")));
+        assert_eq!(lire("").unwrap().mode, Mode::Disabled);
+        for faux in [
+            "mode = peer\npass4SymmKey = x",
+            "mode = manager",
+            "mode = autre",
+            "mode = manager\npass4SymmKey = x\nreplication_factor = 1\nsearch_factor = 2",
+        ] {
+            assert!(lire(&format!("[clustering]\n{faux}\n")).is_err(), "{faux}");
+        }
     }
 }

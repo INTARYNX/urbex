@@ -11,7 +11,10 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SearchRequest {
+    /// Index demandes, jokers admis ; tous, sauf les internes, si vide.
     pub indexes: Vec<String>,
+    /// Index que le compte a le droit de lire ; sans restriction si vide.
+    pub permis: Vec<String>,
     /// Bornes en millisecondes, incluses.
     pub earliest: Option<i64>,
     pub latest: Option<i64>,
@@ -35,6 +38,12 @@ pub trait Backend {
     /// besoin echouent.
     fn context(&self) -> Option<Arc<SplContext>> {
         None
+    }
+
+    /// Index cherches quand la requete n'en nomme aucun
+    /// (`srchIndexesDefault`) ; tous si la liste est vide.
+    fn index_defaut(&self) -> Vec<String> {
+        Vec::new()
     }
 
     /// Ajoute des evenements a un index (commande `collect`).

@@ -227,7 +227,13 @@ mod tests {
     }
 
     fn jouer(q: &str) -> Resultat {
-        executer(&Un, q, Periode::lire("", ""), 10).unwrap()
+        executer(
+            &Un,
+            &urbex_core::splunk::completer(q),
+            Periode::lire("", ""),
+            10,
+        )
+        .unwrap()
     }
 
     // Les textes attendus sont ceux de Splunk.

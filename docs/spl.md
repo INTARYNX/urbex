@@ -69,13 +69,11 @@ Particularités :
   résultat, mais les champs intermédiaires `psrsvd_*` n'existent pas.
 - `tstats` et `metadata` lisent les événements au lieu de résumés.
 - `highlight`, `iconify` et `abstract` ne changent rien aux données.
-- `datamodel` et `tstats … from datamodel=` nomment les champs
-  `Modele.champ`, comme Splunk. Un modèle d'urbex a un seul objet, qui porte son
-  nom : `| datamodel Web Web search`. Ces formes ont été relevées sur Splunk avec
-  son modèle `internal_audit_logs`, mais ne sont pas dans le corpus. Il n'y a pas
-  d'accélération.
-- `tags` lit `tags.conf`, dont le format n'est pas celui de Splunk (voir
-  [configuration.md](configuration.md)).
+- `datamodel`, `from datamodel:` et `tstats … from datamodel=` lisent les modèles de
+  Splunk et nomment les champs `Racine.Fils.champ`. Leur comportement a été relevé
+  sur Splunk avec deux modèles d'essai, hors du corpus. Il n'y a pas d'accélération.
+- `tags` et les champs `tag`, `tag::<champ>` et `eventtype` suivent aussi des relevés
+  hors du corpus.
 
 Absentes, avec une erreur explicite : `cluster`, `anomalydetection`, `kmeans`,
 `predict`, `iplocation`, `geostats`, `erex`, `xpath`, `rest`, `loadjob`,
@@ -84,11 +82,14 @@ rares. Les macros autres que `comment(...)` sont refusées.
 
 ## À savoir
 
-- Sans `index=`, urbex cherche dans tous les index ; Splunk se limite aux
-  index par défaut du rôle.
+- Sans `index=`, la recherche se limite aux index par défaut du rôle
+  (`srchIndexesDefault`). `index=*` exclut les index internes.
+- L'API exige la commande : `search index=main`. La ligne de commande, les recherches
+  sauvegardées et le serveur MCP ajoutent `search` quand il manque.
+- L'extraction automatique respecte les blocs : `[a=1, b=2]` donne `b=2`, et
+  `k=[x y]` donne `k=[x y]`.
 - Les dates sont calculées en UTC.
 - Une recherche lit au plus 500 000 événements ; au-delà, le job porte un
   message `WARN` et son résultat est partiel.
-- En cluster avec un facteur de recherche supérieur à 1, le master demande aux
-  pairs leurs événements pour la période, l'index et les termes cherchés, puis
-  calcule. Deux événements de même date et de même texte y comptent pour un.
+- En recherche distribuée, le search head demande aux indexeurs leurs événements pour la
+  période, les index et les mots cherchés, puis calcule.

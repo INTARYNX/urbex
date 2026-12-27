@@ -3,9 +3,9 @@
 //! Le moteur SPL travaille sur un `Backend` qui sait chercher dans les
 //! index. Certaines commandes ont besoin de plus : une table de
 //! correspondance (KV store), un data model, des tags. Le contexte les
-//! reunionit et est transmis au moteur.
+//! reunit et est transmis au moteur.
 
-use crate::datamodel::{DataModelRegistry, TagStore};
+use crate::connaissances::Connaissances;
 use crate::kvstore::{KvStore, KvTable};
 use anyhow::Result;
 use std::sync::{Arc, Mutex};
@@ -13,10 +13,8 @@ use std::sync::{Arc, Mutex};
 /// Ressources annexes disponibles pendant l'execution d'un pipeline.
 #[derive(Debug)]
 pub struct SplContext {
-    /// Data models declares dans datamodels.conf.
-    pub models: DataModelRegistry,
-    /// Tags declares dans tags.conf.
-    pub tags: TagStore,
+    /// Extractions, eventtypes, tags et data models.
+    pub connaissances: Connaissances,
     /// Tables de correspondance.
     pub kvstore: Mutex<KvStore>,
 }
@@ -25,17 +23,15 @@ impl SplContext {
     /// Construit un contexte sans aucune ressource.
     pub fn empty() -> Arc<SplContext> {
         Arc::new(SplContext {
-            models: DataModelRegistry::default(),
-            tags: TagStore::default(),
+            connaissances: Connaissances::default(),
             kvstore: Mutex::new(KvStore::new()),
         })
     }
 
     /// Construit un contexte a partir de ses ressources.
-    pub fn new(models: DataModelRegistry, tags: TagStore, kvstore: KvStore) -> Arc<SplContext> {
+    pub fn new(connaissances: Connaissances, kvstore: KvStore) -> Arc<SplContext> {
         Arc::new(SplContext {
-            models,
-            tags,
+            connaissances,
             kvstore: Mutex::new(kvstore),
         })
     }
@@ -51,7 +47,7 @@ impl SplContext {
         let mut guard = self
             .kvstore
             .lock()
-            .map_err(|_| anyhow::anyhow!("magain de tables verrouille"))?;
+            .map_err(|_| anyhow::anyhow!("magasin de tables verrouille"))?;
         guard.put(table)
     }
 

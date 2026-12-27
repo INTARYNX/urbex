@@ -1,416 +1,536 @@
-//! urbex : serveur, outil d'ingestion et client de recherche.
+//! urbex : indexeur, search head ou manager de cluster, selon `server.conf`.
 //!
-//! Sous-commandes :
-//!   serve   demarre l'API REST et les points de collecte
-//!   ingest  ingere un fichier dans un index
-//!   query   execute une recherche SPL et affiche les resultats
-//!   roll    force le roulement des buckets d'un index
+//! La ligne de commande suit celle de Splunk : `start`, `search`,
+//! `add oneshot`, `list index`, `btool`, `hash-passwd`. Les options
+//! s'ecrivent avec un ou deux tirets.
 
+mod alertes;
 mod api;
+mod hec;
 mod jobs;
+mod noeud;
+mod objets;
 mod recherche;
 mod rendu;
-mod splunk;
+mod rest;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Context, Result};
+use axum::Router;
 use clap::{Parser, Subcommand};
-use std::collections::HashMap;
-use std::path::PathBuf;
+use noeud::{Grappe, Noeud};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
-use urbex_core::config::{IndexConfig, ServerSettings};
+use urbex_core::auth::{Comptes, Identity};
+use urbex_core::cluster::Mode;
+use urbex_core::config::{load_conf, ConfTree, ServerSettings};
+use urbex_core::context::SplContext;
 use urbex_core::index::{BucketConfig, IndexStore};
-use urbex_core::ingest::{EventMeta, EventSink, IngestConfig, IngestPipeline};
+use urbex_core::ingest::{EventMeta, EventSink, IngestConfig, IngestPipeline, RawLine};
+use urbex_core::kvstore::KvStore;
+use urbex_core::splunk::{self as moteur, Periode, Resultat, MAX_EVENEMENTS};
 
 #[derive(Parser)]
 #[command(
     name = "urbex",
     version,
-    about = "Urbex : moteur d'indexation et de recherche, clone Splunk en Rust"
+    about = "Urbex : indexation et recherche compatibles avec Splunk"
 )]
 struct Cli {
-    /// Repertoire de donnees (racine des index).
-    #[arg(long, default_value = "./data")]
-    data: PathBuf,
-    /// Repertoire de configuration ($SPLUNK_HOME/etc).
-    #[arg(long, default_value = "./etc")]
-    etc: PathBuf,
+    /// Repertoire des index ; par defaut $SPLUNK_DB, sinon ./data.
+    #[arg(long, global = true)]
+    data: Option<PathBuf>,
+    /// Repertoire de configuration ; par defaut $SPLUNK_HOME/etc, sinon ./etc.
+    #[arg(long, global = true)]
+    etc: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Demarre le serveur HTTP.
-    Serve {
-        /// Adresse d'ecoute ; par defaut, celle de server.conf.
-        #[arg(long)]
-        bind: Option<String>,
+    /// Demarre le serveur, au premier plan.
+    Start {
+        /// Acceptee pour les scripts de Splunk : urbex reste toujours au
+        /// premier plan.
+        #[arg(long, hide = true)]
+        nodaemon: bool,
+        #[arg(long, hide = true)]
+        accept_license: bool,
+        #[arg(long, hide = true)]
+        answer_yes: bool,
+        #[arg(long, hide = true)]
+        no_prompt: bool,
     },
-    /// Ingere un fichier ligne par ligne.
-    Ingest {
-        #[arg(long)]
-        file: PathBuf,
+    /// Execute une recherche SPL.
+    Search {
+        query: String,
+        /// Nombre de lignes rendues ; 0 pour toutes.
+        #[arg(long, default_value_t = 100)]
+        maxout: usize,
+        /// rawdata, table, csv, json ou auto.
+        #[arg(long, default_value = "auto")]
+        output: String,
+        #[arg(long = "earliest_time", default_value = "")]
+        earliest_time: String,
+        #[arg(long = "latest_time", default_value = "")]
+        latest_time: String,
+    },
+    /// Ajoute des donnees : `add oneshot <fichier>`.
+    Add {
+        #[command(subcommand)]
+        quoi: Ajout,
+    },
+    /// Liste des objets : `list index`.
+    List {
+        #[command(subcommand)]
+        quoi: Liste,
+    },
+    /// Affiche la configuration effective : `btool <fichier> list [stanza]`.
+    Btool {
+        conf: String,
+        #[arg(value_parser = ["list"])]
+        action: String,
+        stanza: Option<String>,
+    },
+    /// Hache un mot de passe pour etc/passwd ou user-seed.conf.
+    HashPasswd { password: String },
+}
+
+#[derive(Subcommand)]
+enum Ajout {
+    /// Indexe un fichier une seule fois.
+    Oneshot {
+        fichier: PathBuf,
         #[arg(long, default_value = "main")]
         index: String,
         #[arg(long)]
         sourcetype: Option<String>,
-        #[arg(long)]
+        #[arg(long, alias = "hostname")]
         host: Option<String>,
-    },
-    /// Execute une recherche SPL.
-    Query {
-        query: String,
-        #[arg(long, default_value_t = 100)]
-        max: usize,
-        /// Format de sortie : json (defaut) ou csv.
-        #[arg(long, default_value = "json")]
-        output: String,
-    },
-    /// Verifie une requete SPL sans l executer.
-    Spl { query: String },
-    /// Liste les ressources du serveur.
-    List {
-        /// Ce qu il faut lister : indexes, datamodels ou tags.
-        #[arg(default_value = "indexes")]
-        what: String,
-    },
-    /// Force le roulement du bucket hot d'un index.
-    Roll {
-        #[arg(long, default_value = "main")]
-        index: String,
-    },
-    /// Affiche la configuration effective.
-    Config,
-    /// Hache un mot de passe pour users.conf.
-    ///
-    /// La commande affiche l'empreinte a recopier dans le fichier
-    /// users.conf, stanza du compte concerne.
-    HashPassword {
-        /// Le mot de passe a hacher.
-        password: String,
+        #[arg(long = "rename-source")]
+        rename_source: Option<String>,
     },
 }
 
-/// Configuration d'ingestion derivee des .conf.
-fn ingest_config(settings: &ServerSettings) -> IngestConfig {
-    IngestConfig {
-        rules: settings.default_rules.clone(),
-        rules_by_sourcetype: settings.rules_by_sourcetype.clone(),
+#[derive(Subcommand)]
+enum Liste {
+    Index,
+}
+
+/// Splunk ecrit ses options avec un seul tiret : `-index main`.
+fn deux_tirets(arg: String) -> String {
+    let option = arg.strip_prefix('-').is_some_and(|a| {
+        a.len() > 1
+            && a.starts_with(|c: char| c.is_ascii_lowercase())
+            && a.chars()
+                .all(|c| c.is_ascii_lowercase() || matches!(c, '_' | '-'))
+    });
+    if option {
+        format!("-{arg}")
+    } else {
+        arg
+    }
+}
+
+/// Identifiant du noeud, tire au premier demarrage et garde dans
+/// `etc/instance.cfg`.
+fn guid(etc: &Path) -> Result<String> {
+    let fichier = etc.join("instance.cfg");
+    if fichier.is_file() {
+        if let Some(g) = load_conf(&fichier)?.get("general", "guid") {
+            return Ok(g.to_string());
+        }
+    }
+    let mut o = [0u8; 16];
+    getrandom::fill(&mut o).map_err(|e| anyhow!("aleatoire indisponible : {e}"))?;
+    o[6] = o[6] & 0x0f | 0x40;
+    o[8] = o[8] & 0x3f | 0x80;
+    let h: String = o.iter().map(|b| format!("{b:02X}")).collect();
+    let g = format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    );
+    std::fs::create_dir_all(etc)?;
+    std::fs::write(&fichier, format!("[general]\nguid = {g}\n"))
+        .with_context(|| format!("ecriture de {}", fichier.display()))?;
+    Ok(g)
+}
+
+struct Ouvert {
+    store: Arc<IndexStore>,
+    contexte: Arc<SplContext>,
+    noeud: Arc<Noeud>,
+}
+
+/// Ouvre les index et les connaissances du search head.
+fn ouvrir(settings: &ServerSettings, etc: &Path, data: &Path) -> Result<Ouvert> {
+    let tables = KvStore::des_applications(etc).unwrap_or_else(|e| {
+        tracing::warn!("tables de correspondance indisponibles : {e:#}");
+        KvStore::new()
+    });
+    let contexte = SplContext::new(settings.connaissances.clone(), tables);
+    let noeud = Arc::new(Noeud::new(settings, guid(etc)?)?);
+    let par_index = settings
+        .indexes
+        .iter()
+        .map(|c| (c.name.clone(), c.clone()))
+        .collect();
+    let mut store = IndexStore::open_with(data, BucketConfig::default(), par_index)?;
+    store.set_context(contexte.clone());
+    if settings.cluster.mode == Mode::Peer {
+        store.set_guid(noeud.guid.clone());
+    }
+    for c in &settings.indexes {
+        store.ensure_index(&c.name)?;
+    }
+    Ok(Ouvert {
+        store: Arc::new(store),
+        contexte,
+        noeud,
+    })
+}
+
+fn pipeline(settings: &ServerSettings, store: &Arc<IndexStore>) -> IngestPipeline {
+    IngestPipeline::start(
+        store.clone() as Arc<dyn EventSink>,
+        IngestConfig {
+            analyse: settings.analyse.clone(),
+            default_host: settings.nom.clone(),
+            ..Default::default()
+        },
+    )
+}
+
+/// Sert des routes sur une adresse, en TLS si un certificat est donne.
+async fn servir(adresse: String, routes: Router, tls: Option<PathBuf>, quoi: &str) -> Result<()> {
+    let service = routes.into_make_service_with_connect_info::<SocketAddr>();
+    let Some(pem) = tls else {
+        let ecoute = tokio::net::TcpListener::bind(&adresse)
+            .await
+            .with_context(|| format!("ecoute sur {adresse}"))?;
+        tracing::info!("{quoi} sur http://{adresse}");
+        return Ok(axum::serve(ecoute, service).await?);
+    };
+    // `serverCert` reunit le certificat, sa cle et ses intermediaires.
+    let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(&pem, &pem)
+        .await
+        .map_err(|e| anyhow!("serverCert illisible ({}) : {e}", pem.display()))?;
+    let addr = tokio::net::lookup_host(&adresse)
+        .await?
+        .next()
+        .ok_or_else(|| anyhow!("adresse d'ecoute invalide : {adresse}"))?;
+    tracing::info!("{quoi} sur https://{adresse}");
+    axum_server::bind_rustls(addr, config)
+        .serve(service)
+        .await
+        .with_context(|| format!("ecoute sur {adresse}"))
+}
+
+async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Result<()> {
+    urbex_core::tls::installer_fournisseur();
+    Comptes::amorcer(&etc)?;
+    let comptes = Comptes::charger(&etc)?;
+    if comptes.comptes.is_empty() {
+        tracing::warn!("aucun compte : creer etc/system/local/user-seed.conf puis relancer");
+    }
+    let Ouvert {
+        store,
+        contexte,
+        noeud,
+    } = ouvrir(&settings, &etc, &data)?;
+    store.ensure_index(urbex_core::audit::INDEX)?;
+    if settings.cluster.mode == Mode::Peer {
+        // Seul un bucket ferme se copie : comme Splunk, le pair ferme les
+        // siens a chaque demarrage.
+        for nom in store.index_names() {
+            if let Err(e) = store.roll(&nom) {
+                tracing::warn!("fermeture du bucket de {nom} : {e:#}");
+            }
+        }
+        let (store, noeud) = (store.clone(), noeud.clone());
+        std::thread::spawn(move || noeud::suivre_manager(store, noeud));
+    }
+    let (hote, _) = settings
+        .bind
+        .rsplit_once(':')
+        .ok_or_else(|| anyhow!("web.conf : mgmtHostPort invalide : {}", settings.bind))?;
+    let hote = hote.to_string();
+    let schema = if settings.tls.is_some() {
+        "https"
+    } else {
+        "http"
+    };
+    let app = api::AppState::new(
+        store.clone(),
+        contexte,
+        noeud,
+        comptes,
+        api::Options {
+            etc,
+            data,
+            adresse: format!("{schema}://{}", settings.bind),
+            collecte: settings.hec.is_some(),
+            session_secs: settings.session_timeout_secs,
+        },
+    );
+    tokio::spawn(api::entretien(app.clone()));
+    tokio::spawn(alertes::planificateur(app.clone()));
+
+    let collecte = settings.hec.clone().map(|h| {
+        let certificat = settings.tls.clone().filter(|_| h.tls);
+        if h.tls && certificat.is_none() {
+            tracing::warn!("inputs.conf [http] : enableSSL sans serverCert, collecte en clair");
+        }
+        let c = Arc::new(hec::Collecte {
+            store: store.clone(),
+            pipeline: Arc::new(pipeline(&settings, &store)),
+            jetons: h.jetons,
+        });
+        servir(
+            format!("{hote}:{}", h.port),
+            hec::router(c),
+            certificat,
+            "collecte HTTP",
+        )
+    });
+    let collecte = async {
+        match collecte {
+            Some(c) => c.await,
+            None => std::future::pending().await,
+        }
+    };
+    let gestion = servir(
+        settings.bind.clone(),
+        api::router(app),
+        settings.tls.clone(),
+        "gestion",
+    );
+    tokio::select! {
+        r = gestion => r?,
+        r = collecte => r?,
+        r = tokio::signal::ctrl_c() => {
+            r?;
+            tracing::info!("arret demande");
+        }
+    }
+    store.commit_et_liberer()
+}
+
+fn afficher(r: &Resultat, max: usize, forme: &str) -> Result<()> {
+    let max = if max == 0 { usize::MAX } else { max };
+    let rendu = rendu::Rendu::tranche(r, 0, max);
+    match forme {
+        "csv" => print!("{}", rendu.csv()),
+        "json" => {
+            for l in r.lignes.iter().take(max) {
+                println!("{}", r.objet(l));
+            }
+        }
+        "rawdata" => print!("{}", rendu.brut()),
+        "auto" if !r.transformante => print!("{}", rendu.brut()),
+        "table" | "auto" => print!("{}", table(r, max)),
+        autre => bail!("sortie inconnue : {autre} (rawdata, table, csv, json ou auto)"),
+    }
+    Ok(())
+}
+
+/// Colonnes alignees, sous un trait.
+fn table(r: &Resultat, max: usize) -> String {
+    let mut lignes: Vec<Vec<String>> = vec![r.champs.clone()];
+    lignes.extend(r.lignes.iter().take(max).map(|l| {
+        r.champs
+            .iter()
+            .map(|c| match r.json(l, c) {
+                serde_json::Value::Null => String::new(),
+                serde_json::Value::String(s) => s,
+                v => v.to_string(),
+            })
+            .collect()
+    }));
+    let largeurs: Vec<usize> = (0..r.champs.len())
+        .map(|i| {
+            lignes
+                .iter()
+                .map(|l| l[i].chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let mut out = String::new();
+    for (n, l) in lignes.iter().enumerate() {
+        let colonnes = l.iter().zip(&largeurs);
+        let texte: Vec<String> = colonnes.map(|(v, n)| format!("{v:<n$}")).collect();
+        out += texte.join(" ").trim_end();
+        out.push('\n');
+        if n == 0 {
+            let traits: Vec<String> = largeurs.iter().map(|n| "-".repeat(*n)).collect();
+            out += &traits.join(" ");
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Droits de la ligne de commande : ceux du role admin.
+fn administrateur(etc: &Path) -> Result<Option<Identity>> {
+    let c = Comptes::charger(etc)?;
+    Ok(c.roles.get("admin").map(|r| Identity {
+        username: "admin".into(),
+        index_permis: r.index_permis.clone(),
+        index_defaut: r.index_defaut.clone(),
         ..Default::default()
-    }
-}
-
-/// Lance les taches de fond du cluster une fois le serveur a l'ecoute.
-///
-/// Le master retablit la repartition ; un pair demande au master de
-/// rattraper les buckets manques pendant son arret (cas du rolling upgrade).
-/// Les taches doivent demarrer apres bind : sinon le master peut interroger
-/// un pair qui n'ecoute pas encore et le marquer indisponible.
-fn demarrer_taches_cluster(store: Arc<IndexStore>, cluster: &urbex_core::cluster::ClusterConfig) {
-    if cluster.is_master() {
-        let store_cluster = store;
-        let cluster = cluster.clone();
-        std::thread::spawn(move || {
-            match urbex_core::cluster::rebalance(&store_cluster, &cluster) {
-                Ok(rapport) => tracing::info!(
-                    "repartition du cluster : {} bucket(s), {} copie(s), {} envoi(s), {} suppression(s)",
-                    rapport.buckets,
-                    rapport.copies,
-                    rapport.sent,
-                    rapport.deleted
-                ),
-                Err(e) => tracing::warn!("repartition du cluster impossible : {e:#}"),
-            }
-        });
-    } else if cluster.is_peer() {
-        let cluster = cluster.clone();
-        std::thread::spawn(move || {
-            let Some(master) = cluster.master_uri.as_deref() else {
-                return;
-            };
-            // Le master peut encore demarrer : quelques essais.
-            for essai in 1..=5 {
-                match urbex_core::cluster::demander_rebalance(master, cluster.secret.as_deref()) {
-                    Ok(()) => {
-                        tracing::info!("le master {master} a ete invite a rebalancer le cluster");
-                        break;
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            "demande de rebalance au master {master} (essai {essai}) : {e:#}"
-                        );
-                        std::thread::sleep(std::time::Duration::from_secs(1));
-                    }
-                }
-            }
-        });
-    }
+    }))
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
-    let cli = Cli::parse();
-
-    // Configuration effective : les .conf de $SPLUNK_HOME/etc, avec la
-    // precedence de Splunk.
-    let settings = ServerSettings::load(&cli.etc, &cli.data)?;
-    let per_index: HashMap<String, IndexConfig> = settings
-        .indexes
-        .iter()
-        .map(|c| (c.name.clone(), c.clone()))
-        .collect();
-    // Le magasin d'index et les tables de correspondance ne sont ouverts que
-    // par les commandes qui en ont besoin : « hash-password » ou « spl » ne
-    // doivent ni creer de repertoire de donnees ni prendre le verrou des
-    // index.
-    let data_dir = cli.data.clone();
-    let ouvrir_magasin = || -> Result<(Arc<IndexStore>, Arc<urbex_core::context::SplContext>)> {
-        // Contexte SPL : tables de correspondance, data models et tags.
-        let kvstore = match urbex_core::kvstore::KvStore::open(data_dir.join("kvstore")) {
-            Ok(store) => store,
-            Err(e) => {
-                tracing::warn!("magasin de correspondances indisponible : {e:#}");
-                urbex_core::kvstore::KvStore::new()
-            }
-        };
-        let spl_context = urbex_core::context::SplContext::new(
-            settings.data_models.clone(),
-            settings.tags.clone(),
-            kvstore,
-        );
-        let mut store = IndexStore::open_clustered(
-            &data_dir,
-            BucketConfig::default(),
-            per_index.clone(),
-            Some(settings.cluster.clone()),
-        )?;
-        store.set_context(spl_context.clone());
-        let store = Arc::new(store);
-        // Les index declares doivent exister, meme vides.
-        for cfg in &settings.indexes {
-            store.ensure_index(&cfg.name)?;
-        }
-        Ok((store, spl_context))
+    let cli = Cli::parse_from(std::env::args().map(deux_tirets));
+    let variable = |nom: &str| {
+        std::env::var_os(nom)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
     };
+    let home = variable("SPLUNK_HOME");
+    let etc = cli
+        .etc
+        .or(home.as_ref().map(|h| h.join("etc")))
+        .unwrap_or_else(|| "./etc".into());
+    let data = cli
+        .data
+        .or(variable("SPLUNK_DB"))
+        .or(home.map(|h| h.join("var/lib/splunk")))
+        .unwrap_or_else(|| "./data".into());
 
     match cli.command {
-        Command::Serve { bind } => {
-            let (store, spl_context) = ouvrir_magasin()?;
-            let bind = bind.unwrap_or_else(|| settings.bind.clone());
-            let pipeline = Arc::new(IngestPipeline::start(
-                store.clone() as Arc<dyn EventSink>,
-                ingest_config(&settings),
-            ));
-            let jobs = jobs::JobManager::new();
-            // Recherches sauvegardees et alertes : un fichier JSON dans le
-            // repertoire de donnees.
-            let saved = match urbex_core::saved::SavedSearchStore::open(
-                cli.data.join("saved-searches.json"),
-            ) {
-                Ok(store) => store,
-                Err(e) => {
-                    tracing::warn!("recherches sauvegardees indisponibles : {e:#}");
-                    urbex_core::saved::SavedSearchStore::new()
-                }
-            };
-            // Comptes et roles : lus dans etc/users.conf et
-            // etc/authorization.conf. Sans compte declare, le serveur refuse
-            // toute connexion plutot que de s'ouvrir a tout le monde.
-            let auth = Arc::new(urbex_core::auth::AuthStore::load(&cli.etc)?);
-            if auth.is_open() {
-                tracing::warn!(
-                    "aucun compte declare dans users.conf : l'authentification sera refusee"
-                );
-            }
-            let audit = match urbex_core::audit::AuditLog::open(cli.data.join("audit.log")) {
-                Ok(log) => Some(Arc::new(log)),
-                Err(e) => {
-                    tracing::warn!("journal d'audit indisponible : {e:#}");
-                    None
-                }
-            };
-            let hec_token = settings.hec_token.clone();
-            let state = api::AppState::new(
-                store.clone(),
-                pipeline,
-                jobs,
-                Some(settings.cluster.clone()),
-                auth,
-                audit,
-                hec_token,
-                Some(spl_context.clone()),
-                Some(Arc::new(std::sync::Mutex::new(
-                    urbex_core::saved::Scheduler::new(saved),
-                ))),
-                settings.session_timeout_secs,
-            );
-            let bg = state.clone();
-            tokio::spawn(async move { api::maintenance(bg).await });
-            // Vues, recherches planifiees et recherche v2 des clients Splunk.
-            let compat = splunk::Compat::open(cli.data.join("splunk-compat.json"));
-            tokio::spawn(splunk::planificateur(state.clone(), compat.clone()));
-            let router = api::router(state.clone())
-                .merge(recherche::router(state.clone()))
-                .merge(splunk::router(state, compat));
-            if let (Some(cert), Some(key)) = (&settings.tls_cert, &settings.tls_key) {
-                let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key)
-                    .await
-                    .map_err(|e| {
-                        anyhow!(
-                            "certificat TLS illisible ({} / {}) : {e}",
-                            cert.display(),
-                            key.display()
-                        )
-                    })?;
-                let addr = tokio::net::lookup_host(&bind)
-                    .await?
-                    .next()
-                    .ok_or_else(|| anyhow!("adresse d'ecoute invalide : {bind}"))?;
-                tracing::info!("urbex a l'ecoute sur https://{bind}");
-                // TLS : le serveur se lie pendant serve() ; les taches du cluster
-                // demarrent apres un court delai pour eviter une course au demarrage.
-                let store_cluster = store.clone();
-                let cluster = settings.cluster.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                    demarrer_taches_cluster(store_cluster, &cluster);
-                });
-                axum_server::bind_rustls(addr, config)
-                    .serve(router.into_make_service())
-                    .await?;
-            } else {
-                let listener = tokio::net::TcpListener::bind(&bind).await?;
-                tracing::info!("urbex a l'ecoute sur {bind}");
-                demarrer_taches_cluster(store.clone(), &settings.cluster);
-                axum::serve(listener, router).await?;
-            }
+        // Ces commandes n'ouvrent pas les index.
+        Command::HashPasswd { password } => {
+            println!("{}", urbex_core::auth::hacher(&password)?);
+            return Ok(());
         }
-        Command::Ingest {
-            file,
-            index,
-            sourcetype,
-            host,
-        } => {
-            let (store, _) = ouvrir_magasin()?;
-            let pipeline = IngestPipeline::start(
-                store.clone() as Arc<dyn EventSink>,
-                ingest_config(&settings),
-            );
-            let content = std::fs::read_to_string(&file)?;
-            let meta = EventMeta {
-                index: index.clone(),
-                host: host.unwrap_or_else(|| "localhost".into()),
-                source: file
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default(),
-                sourcetype: sourcetype.unwrap_or_else(|| "unknown".into()),
-            };
-            for line in content.lines() {
-                if line.is_empty() {
+        Command::Btool { conf, stanza, .. } => {
+            let nom = format!("{}.conf", conf.trim_end_matches(".conf"));
+            let c = ConfTree::load_etc(&etc)?.merged(&nom);
+            for s in c.stanzas.keys() {
+                if stanza.as_ref().is_some_and(|x| x != s) {
                     continue;
                 }
-                pipeline
-                    .submit(urbex_core::ingest::RawLine {
-                        text: line.to_string(),
-                        meta: meta.clone(),
-                        fields: Default::default(),
-                    })
-                    .await?;
+                println!("[{s}]");
+                for (k, v) in c.cles(s) {
+                    println!("{k} = {}", v.replace('\n', "\\\n"));
+                }
             }
-            pipeline.drain().await;
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    let settings = ServerSettings::load(&etc, &data)?;
+    match cli.command {
+        Command::Start { .. } => demarrer(settings, etc, data).await?,
+        Command::Search {
+            query,
+            maxout,
+            output,
+            earliest_time,
+            latest_time,
+        } => {
+            let o = ouvrir(&settings, &etc, &data)?;
+            let grappe = Grappe::new(o.store, o.noeud, administrateur(&etc)?);
+            let requete = moteur::completer(&query);
+            let periode = Periode::lire(&earliest_time, &latest_time);
+            // Les indexeurs sont interroges par un client bloquant.
+            let (r, avis) = tokio::task::spawn_blocking(move || {
+                let r = moteur::executer(&grappe, &requete, periode, MAX_EVENEMENTS);
+                (r, grappe.avis.into_inner().unwrap())
+            })
+            .await?;
+            for a in avis {
+                eprintln!("WARN: {a}");
+            }
+            afficher(&r.map_err(|e| anyhow!("{e}"))?, maxout, &output)?;
+        }
+        Command::Add {
+            quoi:
+                Ajout::Oneshot {
+                    fichier,
+                    index,
+                    sourcetype,
+                    host,
+                    rename_source,
+                },
+        } => {
+            let store = ouvrir(&settings, &etc, &data)?.store;
+            if !store.index_names().contains(&index) {
+                bail!("l'index {index} n'existe pas");
+            }
+            let octets = std::fs::read(&fichier)
+                .with_context(|| format!("lecture de {}", fichier.display()))?;
+            let meta = EventMeta {
+                index: index.clone(),
+                host: host.unwrap_or_else(|| settings.nom.clone()),
+                source: rename_source.unwrap_or_else(|| fichier.to_string_lossy().into_owned()),
+                sourcetype: sourcetype.unwrap_or_else(|| "unknown".into()),
+            };
+            let p = pipeline(&settings, &store);
+            p.submit(RawLine::new(String::from_utf8_lossy(&octets), meta))
+                .await?;
+            p.drain().await;
             store.commit()?;
-            let buckets = store.bucket_summary(&index);
-            println!("index {index} : {} bucket(s)", buckets.len());
+            println!("Oneshot '{}' added", fichier.display());
         }
-        Command::Query { query, max, output } => {
-            let (store, _) = ouvrir_magasin()?;
-            let periode = urbex_core::splunk::Periode::lire("", "");
-            let limite = urbex_core::splunk::MAX_EVENEMENTS;
-            let r = urbex_core::splunk::executer(store.as_ref(), &query, periode, limite)?;
-            if output == "csv" {
-                print!("{}", rendu::Rendu::tranche(&r, 0, max).csv());
-            } else {
-                for l in r.lignes.iter().take(max) {
-                    println!("{}", r.objet(l));
+        Command::List { quoi: Liste::Index } => {
+            let store = ouvrir(&settings, &etc, &data)?.store;
+            for nom in store.index_names() {
+                let c = store.config_for(&nom);
+                println!("{nom}");
+                for dir in [c.home_path, c.cold_path, c.thawed_path] {
+                    println!("\t{}", dir.display());
                 }
             }
         }
-        Command::Spl { query } => {
-            urbex_core::splunk::verifier(&query)?;
-            println!("requete valide");
-        }
-        Command::List { what } => match what.as_str() {
-            "indexes" => {
-                let (store, _) = ouvrir_magasin()?;
-                for name in store.index_names() {
-                    let buckets = store.bucket_summary(&name);
-                    let documents: u64 = buckets.iter().map(|(_, _, _, _, d)| *d).sum();
-                    println!(
-                        "{name} : {} bucket(s), {documents} document(s)",
-                        buckets.len()
-                    );
-                }
-            }
-            "datamodels" => {
-                for name in settings.data_models.names() {
-                    println!("{name}");
-                }
-            }
-            "tags" => {
-                for (tag, champs) in &settings.tags.eventtype {
-                    println!("eventtype {tag} : {}", champs.join(","));
-                }
-                for (tag, types) in &settings.tags.sourcetype {
-                    println!("sourcetype {tag} : {}", types.join(","));
-                }
-            }
-            autre => {
-                eprintln!("liste inconnue : {autre} (indexes, datamodels, tags)");
-                std::process::exit(2);
-            }
-        },
-        Command::Roll { index } => {
-            let (store, _) = ouvrir_magasin()?;
-            store.roll(&index)?;
-            store.commit()?;
-            println!("bucket hot de l'index {index} roule");
-        }
-        Command::HashPassword { password } => {
-            let hash = urbex_core::auth::hash_password(&password)?;
-            println!("{hash}");
-        }
-        Command::Config => {
-            println!("adresse d'ecoute : {}", settings.bind);
-            println!("index :");
-            for cfg in &settings.indexes {
-                println!(
-                    "  {} : homePath={} coldPath={} maxBucketSize={}Mo maxAge={}j",
-                    cfg.name,
-                    cfg.home_path.display(),
-                    cfg.cold_path
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "-".to_string()),
-                    cfg.max_bucket_bytes / (1024 * 1024),
-                    cfg.max_age_secs / (24 * 3600)
-                );
-            }
-            println!("regles d'extraction :");
-            for (st, rules) in &settings.rules_by_sourcetype {
-                println!(
-                    "  {st} : kv={} extract={}",
-                    rules.kv_delims.is_some(),
-                    rules.extract.len()
-                );
-            }
-        }
+        Command::Btool { .. } | Command::HashPasswd { .. } => unreachable!(),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn les_options_de_splunk_sont_lues() {
+        let args = "urbex add oneshot f.log -index web -rename-source x --etc e";
+        let cli = Cli::try_parse_from(args.split(' ').map(|a| deux_tirets(a.into()))).unwrap();
+        let Command::Add {
+            quoi:
+                Ajout::Oneshot {
+                    index,
+                    rename_source,
+                    ..
+                },
+        } = cli.command
+        else {
+            panic!("commande mal lue");
+        };
+        assert_eq!(
+            (index.as_str(), rename_source.as_deref()),
+            ("web", Some("x"))
+        );
+        assert_eq!(cli.etc, Some("e".into()));
+        for garde in ["-1", "-24h", "-x", "a-b", "--etc"] {
+            assert_eq!(deux_tirets(garde.into()), garde);
+        }
+    }
 }

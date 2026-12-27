@@ -4,6 +4,9 @@
 //! préfixe (TIME_PREFIX) et un format (TIME_FORMAT) ; à défaut, l'heure de
 //! réception sert d'horodatage.
 
+use regex::Regex;
+use std::sync::OnceLock;
+
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 
 /// Numero de mois a partir du nom abrege (anglois), comme « Dec ».
@@ -107,34 +110,27 @@ pub fn extract_timestamp(line: &str) -> Option<i64> {
         }
     }
 
-    // Horodatage ISO au milieu de la ligne.
-    let bytes = line.as_bytes();
-    for i in 0..bytes.len() {
-        if i + 10 > bytes.len() {
-            break;
+    // Date ISO n'importe ou dans la ligne, ou epoque en tete.
+    static MOTIFS: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [iso, epoque] = MOTIFS.get_or_init(|| {
+        [
+            r"\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z| ?[+-]\d{2}:?\d{2})?",
+            r"^\s*(1\d{9}(?:\d{3}|\.\d+)?)(?:\D|$)",
+        ]
+        .map(|m| Regex::new(m).expect("motif valide"))
+    });
+    if let Some(m) = iso.find(line) {
+        let mut texte = m.as_str().replace('/', "-").replace(',', ".");
+        texte.replace_range(10..11, "T");
+        texte = texte.replace(' ', "");
+        // Le fuseau `+0200` s'ecrit `+02:00` en RFC 3339.
+        let n = texte.len();
+        if matches!(texte.as_bytes()[n - 5], b'+' | b'-') {
+            texte.insert(n - 2, ':');
         }
-        if bytes[i..i + 4].iter().all(|b| b.is_ascii_digit()) && bytes[i + 4] == b'-' {
-            let rest = &line[i..];
-            let end = rest
-                .find(|c: char| {
-                    !(c.is_ascii_digit()
-                        || c == '-'
-                        || c == ':'
-                        || c == '.'
-                        || c == 'T'
-                        || c == 'Z'
-                        || c == '+')
-                })
-                .unwrap_or(rest.len());
-            let candidate = &rest[..end];
-            if candidate.len() >= 10 {
-                if let Some(ts) = parse_timestamp(candidate) {
-                    return Some(ts);
-                }
-            }
-        }
+        return parse_timestamp(&texte);
     }
-    None
+    parse_timestamp(epoque.captures(line)?.get(1)?.as_str())
 }
 
 /// Heure de réception, en millisecondes.
@@ -151,6 +147,16 @@ mod tests {
         assert_eq!(parse_timestamp("1700000000.250"), Some(1_700_000_000_250));
         assert!(parse_timestamp("2026-12-27T07:41:33Z").is_some());
         assert_eq!(parse_timestamp("1767225600"), Some(1767225600000));
+        for t in [
+            "x 2026-12-27T07:41:33Z y",
+            "2026-12-27 07:41:33 y",
+            "a=2026/12/27 09:41:33,000 +0200",
+            "a=2026-12-27T09:41:33.000+0200 z",
+            "1798357293 z",
+        ] {
+            assert_eq!(extract_timestamp(t), Some(1_798_357_293_000), "{t}");
+        }
+        assert_eq!(extract_timestamp("un a=1700000000"), None);
     }
 
     #[test]

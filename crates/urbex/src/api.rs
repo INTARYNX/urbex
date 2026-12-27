@@ -1,309 +1,255 @@
-//! API REST compatible Splunk : prefixe /services, authentification par
-//! cle de session, jobs de recherche asynchrones, points de collecte HEC.
+//! Serveur de gestion : comptes, index, connaissances du search head, dans
+//! les routes et les formes de Splunk.
 
-use axum::extract::{Form, FromRequest, Path as AxPath, Query, Request, State};
+use crate::alertes::Alertes;
+use crate::jobs::JobManager;
+use crate::noeud::Noeud;
+use crate::objets::Objets;
+use crate::rest::{lire_espace, mode, Appel, Entree, Params, Reponse};
+use axum::extract::{Form, Path as AxPath, Query, State};
 use axum::http::{header::CONTENT_TYPE, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
-use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use chrono::{TimeZone, Utc};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
-use urbex_core::audit::{AuditEvent, AuditLog};
-use urbex_core::auth::{AuthStore, Identity};
-use urbex_core::backend::{Backend, SearchRequest};
-use urbex_core::cluster::ClusterConfig;
-use urbex_core::event::FieldValue;
+use urbex_core::audit::{self, AuditEvent};
+use urbex_core::auth::{hacher, index_permis, Compte, Comptes, Identity};
+use urbex_core::cluster::Mode;
+use urbex_core::config::ecrire_stanza;
+use urbex_core::context::SplContext;
 use urbex_core::index::IndexStore;
-use urbex_core::ingest::{EventMeta, IngestPipeline, RawLine};
-use urbex_core::kvstore::KvTable;
+use urbex_core::time::now_millis;
 
-use crate::jobs::JobManager;
-
-/// Session ouverte : le compte connecte et la date d expiration.
-#[derive(Debug, Clone)]
-pub struct Session {
-    pub username: String,
-    /// Instant d expiration, en millisecondes depuis l epoque Unix.
-    pub expires_at: i64,
+/// Session ouverte.
+struct Session {
+    compte: String,
+    /// Instant d'expiration, en millisecondes. Chaque appel le repousse.
+    expire: i64,
 }
 
-/// Jeton d API : un acces de longue duree pour un script.
-#[derive(Debug, Clone)]
-pub struct ApiToken {
-    pub username: String,
-    pub created_at: i64,
-    /// Instant d expiration ; None signifie « sans limite ».
-    pub expires_at: Option<i64>,
-}
-
-/// Etat partage par les handlers.
+/// Etat partage par les routes.
 pub struct AppState {
     pub store: Arc<IndexStore>,
-    pub pipeline: Arc<IngestPipeline>,
     pub jobs: Arc<JobManager>,
-    /// Cle de session -> session ouverte.
-    pub sessions: Arc<Mutex<HashMap<String, Session>>>,
-    /// Jeton d API -> jeton emis.
-    pub tokens: Arc<Mutex<HashMap<String, ApiToken>>>,
-    /// Duree de validite d une session, en secondes.
-    pub session_timeout_secs: i64,
-    /// Comptes, roles et capacites.
-    pub auth: Arc<AuthStore>,
-    /// Journal d'audit, si le fichier est accessible.
-    pub audit: Option<Arc<AuditLog>>,
-    /// Jeton exige par la collecte HEC, s'il est configure.
-    pub hec_token: Option<String>,
-    /// Contexte SPL : tables de correspondance, data models, tags.
-    pub spl_context: Option<Arc<urbex_core::context::SplContext>>,
-    /// Planificateur de recherches sauvegardees et d'alertes.
-    pub scheduler: Option<Arc<Mutex<urbex_core::saved::Scheduler>>>,
-    /// Alertes declenchees lors du dernier tour du planificateur.
-    pub alerts: Arc<Mutex<Vec<urbex_core::saved::AlertEvent>>>,
-    pub started: i64,
-    pub hec_counter: AtomicU64,
-    /// Configuration du cluster, si le noeud en fait partie.
-    pub cluster: Option<ClusterConfig>,
+    pub comptes: RwLock<Comptes>,
+    pub contexte: Arc<SplContext>,
+    pub noeud: Arc<Noeud>,
+    pub objets: Objets,
+    pub alertes: Alertes,
+    /// Adresse publique du serveur, pour les liens des webhooks.
+    pub adresse: String,
+    /// Vrai si le noeud recoit des evenements.
+    pub collecte: bool,
+    sessions: Mutex<HashMap<String, Session>>,
+    session_ms: i64,
+    demarre: i64,
+}
+
+pub struct Options {
+    pub etc: PathBuf,
+    pub data: PathBuf,
+    pub adresse: String,
+    pub collecte: bool,
+    pub session_secs: i64,
 }
 
 impl AppState {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         store: Arc<IndexStore>,
-        pipeline: Arc<IngestPipeline>,
-        jobs: Arc<JobManager>,
-        cluster: Option<ClusterConfig>,
-        auth: Arc<AuthStore>,
-        audit: Option<Arc<AuditLog>>,
-        hec_token: Option<String>,
-        spl_context: Option<Arc<urbex_core::context::SplContext>>,
-        scheduler: Option<Arc<Mutex<urbex_core::saved::Scheduler>>>,
-        session_timeout_secs: i64,
+        contexte: Arc<SplContext>,
+        noeud: Arc<Noeud>,
+        comptes: Comptes,
+        o: Options,
     ) -> Arc<AppState> {
         Arc::new(AppState {
             store,
-            pipeline,
-            jobs,
-            sessions: Arc::new(Mutex::new(HashMap::new())),
-            tokens: Arc::new(Mutex::new(HashMap::new())),
-            session_timeout_secs,
-            auth,
-            audit,
-            hec_token,
-            spl_context,
-            scheduler,
-            alerts: Arc::new(Mutex::new(Vec::new())),
-            started: chrono::Utc::now().timestamp_millis(),
-            hec_counter: AtomicU64::new(0),
-            cluster,
+            jobs: JobManager::new(),
+            comptes: RwLock::new(comptes),
+            contexte,
+            noeud,
+            objets: Objets::new(o.etc),
+            alertes: Alertes::ouvrir(o.data.join("fired_alerts.json")),
+            adresse: o.adresse,
+            collecte: o.collecte,
+            sessions: Mutex::default(),
+            session_ms: o.session_secs * 1000,
+            demarre: now_millis(),
         })
     }
 
-    /// Enregistre une entree dans le journal d'audit, si celui-ci est actif.
-    pub fn audit(&self, event: AuditEvent) {
-        if let Some(log) = &self.audit {
-            log.record(&event);
+    /// Ecrit un evenement dans l'index `_audit`.
+    pub fn audit(&self, e: AuditEvent) {
+        let e = e.evenement(&self.noeud.nom, now_millis());
+        if let Err(e) = self.store.write_event(audit::INDEX, &e) {
+            tracing::warn!("audit non enregistre : {e:#}");
         }
+    }
+
+    /// Compte d'un appel, par cle de session ou par `Basic`.
+    pub fn identite(&self, h: &HeaderMap) -> Option<Identity> {
+        if let Some((nom, secret)) = basic(h) {
+            return self.comptes.read().unwrap().authentifier(&nom, &secret);
+        }
+        let cle = h.get("authorization")?.to_str().ok()?;
+        let cle = cle
+            .strip_prefix("Splunk ")
+            .or_else(|| cle.strip_prefix("Bearer "))?
+            .trim();
+        let ms = now_millis();
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.retain(|_, s| s.expire > ms);
+        let s = sessions.get_mut(cle)?;
+        s.expire = ms + self.session_ms;
+        self.comptes.read().unwrap().identite_de(&s.compte)
+    }
+
+    fn roles_du_noeud(&self) -> Vec<&'static str> {
+        let mut r = Vec::new();
+        match self.noeud.cluster.mode {
+            Mode::Manager => r.push("cluster_manager"),
+            Mode::Peer => r.extend(["cluster_slave", "indexer"]),
+            Mode::SearchHead => r.extend(["cluster_search_head", "search_head"]),
+            Mode::Disabled if self.collecte => r.push("indexer"),
+            Mode::Disabled => {}
+        }
+        r
     }
 }
 
-/// Router de l'API.
-pub fn router(state: Arc<AppState>) -> Router {
-    Router::new()
+/// Routes du port de gestion, sous `/services` et `/servicesNS`.
+pub fn router(app: Arc<AppState>) -> Router {
+    let routes = Router::new()
         .route("/services/auth/login", post(login))
-        .route("/services/auth/logout", post(logout))
-        .route("/services/auth/tokens", get(list_tokens).post(create_token))
-        .route("/services/auth/tokens/{token}", delete(delete_token))
-        .route("/services/auth/users", get(list_users))
-        .route("/services/auth/roles", get(list_roles))
-        .route("/services/audit/events", get(list_audit_events))
-        .route("/services/datamodels", get(list_datamodels))
-        .route("/services/datamodels/{name}", get(get_datamodel))
-        .route("/services/kvstore/tables", get(list_kv_tables))
         .route(
-            "/services/kvstore/tables/{name}",
-            get(get_kv_table).post(put_kv_rows).delete(delete_kv_table),
+            "/services/authentication/httpauth-tokens/{cle}",
+            delete(fermer_session),
+        )
+        .route("/services/authentication/current-context", get(contexte))
+        .route(
+            "/services/authentication/users",
+            get(comptes).post(creer_compte),
         )
         .route(
-            "/services/saved/searches",
-            get(list_saved_searches).post(create_saved_search),
+            "/services/authentication/users/{nom}",
+            get(compte).post(modifier_compte).delete(supprimer_compte),
+        )
+        .route("/services/authorization/roles", get(roles))
+        .route("/services/authorization/roles/{nom}", get(role))
+        .route("/services/server/info", get(info))
+        .route("/services/server/info/server-info", get(info))
+        .route("/services/data/indexes", get(index).post(creer_index))
+        .route(
+            "/services/data/indexes/{nom}",
+            get(un_index).delete(supprimer_index),
         )
         .route(
-            "/services/saved/searches/{name}",
-            get(get_saved_search).delete(delete_saved_search),
+            "/services/data/indexes/{nom}/roll-hot-buckets",
+            post(rouler),
         )
-        .route("/services/alerts", get(list_alerts))
-        .route("/services/server/info", get(server_info))
-        .route("/services/server/status", get(server_status))
+        .route("/services/datamodel/model", get(modeles))
+        .route("/services/datamodel/model/{nom}", get(modele))
+        .route("/services/search/tags", get(tags))
+        .route("/services/search/tags/{tag}", get(un_tag))
+        .route("/services/search/fields/{champ}/tags", get(tags_du_champ))
+        .route("/services/saved/eventtypes", get(eventtypes))
+        .route("/services/saved/eventtypes/{nom}", get(eventtype))
+        .route("/services/data/lookup-table-files", get(tables))
         .route(
-            "/services/data/indexes",
-            get(list_indexes).post(create_index),
+            "/services/data/lookup-table-files/{nom}",
+            get(table).delete(supprimer_table),
         )
-        .route("/services/data/indexes/{name}", delete(delete_index))
-        .route("/services/data/indexes/{name}/fields", get(index_fields))
-        .route("/services/data/indexes/{name}/buckets", get(index_buckets))
-        .route("/services/collector/event", post(hec_event))
-        .route("/services/collector/batch", post(hec_batch))
-        .route("/services/collector/raw", post(hec_raw))
-        .route("/services/collector/health", get(hec_health))
-        .route("/services/collector/ack", post(hec_ack))
-        .route("/services/tags", get(list_tags))
-        .route("/services/server/metrics", get(server_metrics))
-        .route("/metrics", get(prometheus_metrics))
-        .route(
-            "/services/cluster/replicate/{index}/{bucket}",
-            post(cluster_replicate).delete(cluster_delete),
-        )
-        .route("/services/cluster/search", post(cluster_search))
-        .route("/services/cluster/peers", get(cluster_peers))
-        .route("/services/cluster/buckets", get(cluster_buckets))
-        .route("/services/cluster/rebalance", post(cluster_rebalance))
-        .with_state(state)
+        // Tout champ de la collecte est interrogeable sans etre declare :
+        // `fields.conf` est accepte sans effet.
+        .route("/services/configs/conf-fields", post(declarer_champ))
+        .merge(crate::objets::router())
+        .merge(crate::alertes::router())
+        .merge(crate::recherche::router())
+        .merge(crate::noeud::router())
+        .fallback(introuvable)
+        .with_state(app);
+    // L'espace est retire avant que les routes ne soient comparees.
+    Router::new()
+        .fallback_service(routes)
+        .layer(axum::middleware::map_request(lire_espace))
 }
 
-/// Corps accepte en formulaire, comme chez Splunk, ou en JSON.
-struct FormOrJson<T>(T);
+type App = State<Arc<AppState>>;
 
-impl<T, S> FromRequest<S> for FormOrJson<T>
-where
-    T: serde::de::DeserializeOwned,
-    S: Send + Sync,
-{
-    type Rejection = Response;
+async fn introuvable(a: Appel) -> Response {
+    a.erreur(StatusCode::NOT_FOUND, "Not Found")
+}
 
-    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
-        let formulaire = request
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"));
-        if formulaire {
-            Form::<T>::from_request(request, state)
-                .await
-                .map(|Form(v)| FormOrJson(v))
-                .map_err(IntoResponse::into_response)
-        } else {
-            Json::<T>::from_request(request, state)
-                .await
-                .map(|Json(v)| FormOrJson(v))
-                .map_err(IntoResponse::into_response)
+// ------------------------------------------------------------- sessions
+
+async fn login(
+    State(app): App,
+    Query(mut form): Query<Params>,
+    Form(corps): Form<Params>,
+) -> Response {
+    form.extend(corps);
+    let lire = |nom: &str| form.get(nom).cloned().unwrap_or_default();
+    let nom = lire("username");
+    // L'empreinte est lente a calculer : hors du fil asynchrone.
+    let verifie = {
+        let (app, nom, secret) = (app.clone(), nom.clone(), lire("password"));
+        tokio::task::spawn_blocking(move || app.comptes.read().unwrap().authentifier(&nom, &secret))
+            .await
+    };
+    let json = mode(&form) == "json";
+    if !matches!(verifie, Ok(Some(_))) {
+        app.audit(AuditEvent::new(&nom, "login attempt", "failed"));
+        if json {
+            let m = json!({ "messages": [{
+                "type": "WARN",
+                "code": "incorrect_username_or_password",
+                "text": "Login failed",
+            }] });
+            return (StatusCode::UNAUTHORIZED, Json(m)).into_response();
         }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct LoginForm {
-    #[serde(default)]
-    username: String,
-    #[serde(default)]
-    password: String,
-}
-
-async fn login(State(state): State<Arc<AppState>>, Form(form): Form<LoginForm>) -> Response {
-    // Mode ouvert : aucun compte n'est declare, l'authentification est
-    // impossible et le serveur refuse toute connexion.
-    if state.auth.is_open() {
-        state.audit(
-            AuditEvent::new(&form.username, "login", "denied")
-                .with_detail("aucun compte declare dans users.conf"),
-        );
+        let corps = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<response>\n  <messages>\n    \
+                     <msg type=\"WARN\" code=\"incorrect_username_or_password\">Login failed</msg>\n  \
+                     </messages>\n</response>\n";
         return (
             StatusCode::UNAUTHORIZED,
-            Json(json!({ "messages": ["aucun compte declare"] })),
+            [(CONTENT_TYPE, "text/xml; charset=UTF-8")],
+            corps,
         )
             .into_response();
     }
-
-    match state.auth.authenticate(&form.username, &form.password) {
-        Ok(id) => {
-            let key = cle_aleatoire();
-            let expires_at =
-                chrono::Utc::now().timestamp_millis() + state.session_timeout_secs * 1000;
-            state.sessions.lock().unwrap().insert(
-                key.clone(),
-                Session {
-                    username: form.username.clone(),
-                    expires_at,
-                },
-            );
-            state.audit(
-                AuditEvent::new(&form.username, "login", "success")
-                    .with_detail(format!("session {key}")),
-            );
-            Json(json!({
-                "sessionKey": key,
-                "username": id.username,
-                "capabilities": id.capabilities,
-                "expiresAt": expires_at,
-            }))
-            .into_response()
-        }
-        Err(e) => {
-            state.audit(
-                AuditEvent::new(&form.username, "login", "failure").with_detail(e.to_string()),
-            );
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({ "messages": [e.to_string()] })),
-            )
-                .into_response()
-        }
+    let cle = cle_aleatoire();
+    app.sessions.lock().unwrap().insert(
+        cle.clone(),
+        Session {
+            compte: nom.clone(),
+            expire: now_millis() + app.session_ms,
+        },
+    );
+    app.audit(AuditEvent::new(&nom, "login attempt", "succeeded"));
+    if json {
+        return Json(json!({ "sessionKey": cle, "message": "", "code": "" })).into_response();
     }
+    let corps = format!(
+        "<response>\n  <sessionKey>{cle}</sessionKey>\n  <messages>\n    <msg code=\"\"></msg>\n  </messages>\n</response>\n"
+    );
+    ([(CONTENT_TYPE, "text/xml; charset=UTF-8")], corps).into_response()
 }
 
-async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Some(key) = session_key(&headers) {
-        let removed = state.sessions.lock().unwrap().remove(&key);
-        if let Some(session) = removed {
-            state.audit(AuditEvent::new(&session.username, "logout", "success"));
-        }
-    }
-    Json(json!({ "messages": [], "success": true })).into_response()
-}
-
-/// Genere une cle aleatoire de 32 octets, en hexadecimal.
-///
-/// Les cles de session et les jetons d API doivent etre imprenables : un
-/// compteur ou un horodatage ne suffisent pas.
+/// Cle de 32 octets aleatoires, en hexadecimal.
 fn cle_aleatoire() -> String {
     let mut octets = [0u8; 32];
-    getrandom::fill(&mut octets).expect("source d aleatoire disponible");
+    getrandom::fill(&mut octets).expect("source d'aleatoire disponible");
     octets.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Extrait la cle de session de l'en-tete Authorization.
-/// Le prefixe « Splunk » reste accepte pour la compatibilite, « Urbex » est
-/// le prefixe natif.
-fn session_key(headers: &HeaderMap) -> Option<String> {
-    let raw = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())?
-        .trim();
-    let key = raw
-        .strip_prefix("Urbex ")
-        .or_else(|| raw.strip_prefix("Splunk "))
-        .unwrap_or(raw)
-        .trim();
-    if key.is_empty() {
-        None
-    } else {
-        Some(key.to_string())
-    }
-}
-
-/// Verifie la presence d'une cle de session valide et renvoie l'identite
-/// correspondante (compte et capacites).
-/// Nom et mot de passe d'un en-tete « Basic », accepte comme chez Splunk.
-fn identifiants_basic(headers: &HeaderMap) -> Option<(String, String)> {
-    let code = headers
-        .get("authorization")?
-        .to_str()
-        .ok()?
-        .trim()
-        .strip_prefix("Basic ")?;
+/// Nom et mot de passe d'un en-tete `Basic`.
+pub fn basic(h: &HeaderMap) -> Option<(String, String)> {
+    let code = h.get("authorization")?.to_str().ok()?.trim();
+    let code = code.strip_prefix("Basic ")?;
     let mut octets = Vec::new();
     let (mut tampon, mut bits) = (0u32, 0u32);
     for c in code.trim().trim_end_matches('=').bytes() {
@@ -327,1504 +273,580 @@ fn identifiants_basic(headers: &HeaderMap) -> Option<(String, String)> {
     Some((nom.to_string(), secret.to_string()))
 }
 
-fn identity(state: &AppState, headers: &HeaderMap) -> Option<Identity> {
-    if let Some((nom, secret)) = identifiants_basic(headers) {
-        return state.auth.authenticate(&nom, &secret).ok();
+async fn fermer_session(State(app): App, AxPath(cle): AxPath<String>, a: Appel) -> Reponse {
+    let mut sessions = app.sessions.lock().unwrap();
+    let mienne = sessions
+        .get(&cle)
+        .is_some_and(|s| s.compte == a.id.username);
+    if !mienne && !a.id.can("edit_user") {
+        return Err(a.inconnu(&cle));
     }
-    let key = session_key(headers)?;
-    let maintenant = chrono::Utc::now().timestamp_millis();
-
-    // Une session expiree est supprimee et refusee.
-    let session = {
-        let mut sessions = state.sessions.lock().unwrap();
-        let expiree = match sessions.get(&key) {
-            Some(session) => session.expires_at <= maintenant,
-            None => true,
-        };
-        if expiree {
-            sessions.remove(&key);
-            None
-        } else {
-            sessions.get(&key).cloned()
-        }
-    };
-    if let Some(session) = session {
-        return Some(state.auth.effective_identity(&session.username));
-    }
-
-    // Un jeton d API donne un acces de longue duree, sans session.
-    let token = {
-        let mut tokens = state.tokens.lock().unwrap();
-        let expire = match tokens.get(&key) {
-            Some(token) => token.expires_at.is_some_and(|limite| limite <= maintenant),
-            None => true,
-        };
-        if expire {
-            tokens.remove(&key);
-            None
-        } else {
-            tokens.get(&key).cloned()
-        }
-    };
-    token.map(|t| state.auth.effective_identity(&t.username))
+    sessions.remove(&cle);
+    drop(sessions);
+    app.audit(AuditEvent::new(&a.id.username, "logout", "succeeded"));
+    Ok(a.liste("/services/authentication/httpauth-tokens", Vec::new()))
 }
 
-/// Exige une capacite precise. Renvoie 401 si la session est absente ou
-/// invalide, 403 si la session est valide mais le compte n'a pas le droit.
-pub(crate) fn require(
-    state: &AppState,
-    headers: &HeaderMap,
-    capability: &str,
-) -> Result<Identity, Response> {
-    let Some(id) = identity(state, headers) else {
-        return Err(unauthorized());
-    };
-    if !id.can(capability) {
-        state.audit(
-            AuditEvent::new(&id.username, "authorization", "denied")
-                .with_target(capability)
-                .with_detail("capacite insuffisante"),
-        );
-        return Err(forbidden(capability));
-    }
-    Ok(id)
-}
+// -------------------------------------------------------------- comptes
 
-/// Comme `require`, mais accepte aussi le secret partage du cluster
-/// (pass4SymmKey) presente comme cle Authorization par les autres noeuds.
-fn require_cluster(
-    state: &AppState,
-    headers: &HeaderMap,
-    capability: &str,
-) -> Result<(), Response> {
-    if let Some(secret) = state.cluster.as_ref().and_then(|c| c.secret.as_deref()) {
-        if !secret.is_empty() {
-            if let Some(key) = session_key(headers) {
-                if key == secret {
-                    return Ok(());
-                }
-            }
-        }
-    }
-    require(state, headers, capability).map(|_| ())
-}
+const COMPTES: &str = "/services/authentication/users";
 
-/// Reponse 401 homogeneous pour les routes protegees.
-fn unauthorized() -> Response {
-    (
-        StatusCode::UNAUTHORIZED,
-        Json(json!({ "messages": ["unauthorized"] })),
-    )
-        .into_response()
-}
-
-/// Reponse 403 : le compte est identifie mais n'a pas la capacite demandee.
-fn forbidden(capability: &str) -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        Json(json!({
-            "messages": [format!("capacite requise : {capability}")],
-            "capability": capability,
-        })),
-    )
-        .into_response()
-}
-
-async fn server_info(State(state): State<Arc<AppState>>) -> Response {
-    Json(json!({
-        "entry": [{
-            "name": "urbex",
-            "version": urbex_core::VERSION,
-            "guid": state.hec_counter.load(Ordering::SeqCst).to_string(),
-            "os": std::env::consts::OS,
-        }]
-    }))
-    .into_response()
-}
-
-async fn server_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require(&state, &headers, "list_server_info") {
-        return response;
-    }
-    let uptime = chrono::Utc::now().timestamp_millis() - state.started;
-    Json(json!({
-        "entry": [{
-            "active_searches": 0,
-            "uptime": uptime,
-            "indexes": state.store.index_names(),
-        }]
-    }))
-    .into_response()
-}
-
-/// Liste les tags declares dans tags.conf.
-async fn list_tags(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require(&state, &headers, "list_indexes") {
-        return response;
-    }
-    let Some(context) = &state.spl_context else {
-        return Json(json!({ "entry": [] })).into_response();
-    };
-    let mut entries: Vec<Value> = Vec::new();
-    for (tag, champs) in &context.tags.eventtype {
-        entries.push(json!({ "tag": tag, "type": "eventtype", "fields": champs }));
-    }
-    for (tag, types) in &context.tags.sourcetype {
-        entries.push(json!({ "tag": tag, "type": "sourcetype", "fields": types }));
-    }
-    Json(json!({ "entry": entries })).into_response()
-}
-
-/// Metriques du serveur : index, buckets, documents, sessions actives.
-async fn server_metrics(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require(&state, &headers, "list_server_info") {
-        return response;
-    }
-    let mut indexes: Vec<Value> = Vec::new();
-    let mut total_buckets = 0u64;
-    let mut total_documents = 0u64;
-    for name in state.store.index_names() {
-        let buckets = state.store.bucket_summary(&name);
-        let documents: u64 = buckets.iter().map(|(_, _, _, _, d)| *d).sum();
-        total_buckets += buckets.len() as u64;
-        total_documents += documents;
-        indexes.push(json!({
-            "name": name,
-            "buckets": buckets.len(),
-            "documents": documents,
-        }));
-    }
-    let sessions = state.sessions.lock().unwrap().len();
-    let jobs = state.jobs.list().len();
-    Json(json!({
-        "entry": [{
-            "uptime_ms": chrono::Utc::now().timestamp_millis() - state.started,
-            "sessions": sessions,
-            "jobs": jobs,
-            "buckets": total_buckets,
-            "documents": total_documents,
-            "indexes": indexes,
-        }]
-    }))
-    .into_response()
-}
-
-async fn list_indexes(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require(&state, &headers, "list_indexes") {
-        return response;
-    }
-    let entries: Vec<Value> = state
-        .store
-        .index_names()
-        .into_iter()
-        .map(|name| {
-            let buckets = state.store.bucket_summary(&name);
-            json!({
-                "name": name,
-                "bucket_count": buckets.len(),
-                "buckets": buckets.iter().map(|(id, kind, start, end, docs)| json!({
-                    "id": id, "state": kind, "start": start, "end": end, "docs": docs
-                })).collect::<Vec<Value>>(),
-            })
-        })
-        .collect();
-    Json(json!({ "entry": entries })).into_response()
-}
-
-/// Corps de la creation d'un index.
-#[derive(Debug, Deserialize)]
-struct IndexForm {
-    #[serde(default)]
-    name: String,
-}
-
-/// Noms d'index reserves : ils ne peuvent pas etre crees ni supprimes.
-const INDEX_RESERVES: &[&str] = &[
-    "main",
-    "history",
-    "journal",
-    "_internal",
-    "_cluster",
-    "_telemetry",
-];
-
-/// Verifie qu'un nom d'index est utilisable.
-fn nom_index_valide(name: &str) -> bool {
-    if name.is_empty() || name.len() > 100 {
-        return false;
-    }
-    if name.starts_with('_') || name.starts_with('-') {
-        return false;
-    }
-    if !name
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        return false;
-    }
-    !INDEX_RESERVES.contains(&name)
-}
-
-/// Cree un index vide.
-async fn create_index(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    FormOrJson(form): FormOrJson<IndexForm>,
-) -> Response {
-    let identity = match require(&state, &headers, "edit_index_config") {
-        Ok(id) => id,
-        Err(response) => return response,
-    };
-    let name = form.name.trim();
-    if !nom_index_valide(name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "messages": ["nom d index invalide ou reserve"] })),
-        )
-            .into_response();
-    }
-    match state.store.ensure_index(name) {
-        Ok(()) => {
-            state.audit(
-                AuditEvent::new(&identity.username, "index_create", "success").with_detail(name),
-            );
-            Json(json!({ "entry": [{ "name": name }], "messages": [] })).into_response()
-        }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "messages": [e.to_string()] })),
-        )
-            .into_response(),
-    }
-}
-
-/// Supprime un index et tous ses buckets.
-async fn delete_index(
-    State(state): State<Arc<AppState>>,
-    AxPath(name): AxPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    let identity = match require(&state, &headers, "edit_index_config") {
-        Ok(id) => id,
-        Err(response) => return response,
-    };
-    match state.store.delete_index(&name) {
-        Ok(true) => {
-            state.audit(
-                AuditEvent::new(&identity.username, "index_delete", "success").with_detail(&name),
-            );
-            Json(json!({ "messages": [], "success": true })).into_response()
-        }
-        Ok(false) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "messages": [format!("index « {name} » inconnu")] })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "messages": [e.to_string()] })),
-        )
-            .into_response(),
-    }
-}
-
-async fn index_fields(
-    State(state): State<Arc<AppState>>,
-    AxPath(name): AxPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(response) = require(&state, &headers, "list_indexes") {
-        return response;
-    }
-    let req = SearchRequest {
-        indexes: vec![name.clone()],
-        limit: 500,
-        ..Default::default()
-    };
-    let events = state.store.search(&req).unwrap_or_default();
-    let mut names: Vec<String> = vec![
-        "_time".into(),
-        "_raw".into(),
-        "host".into(),
-        "source".into(),
-        "sourcetype".into(),
-    ];
-    for e in &events {
-        for k in e.fields.keys() {
-            if !names.contains(k) {
-                names.push(k.clone());
-            }
-        }
-    }
-    Json(json!({
-        "entry": names.into_iter().map(|n| json!({ "name": n })).collect::<Vec<Value>>()
-    }))
-    .into_response()
-}
-
-async fn index_buckets(
-    State(state): State<Arc<AppState>>,
-    AxPath(name): AxPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(response) = require(&state, &headers, "list_indexes") {
-        return response;
-    }
-    let buckets = state.store.bucket_summary(&name);
-    Json(json!({
-        "entry": buckets.iter().map(|(id, kind, start, end, docs)| json!({
-            "id": id, "state": kind, "start": start, "end": end, "docs": docs
-        })).collect::<Vec<Value>>()
-    }))
-    .into_response()
-}
-
-/// Metriques du serveur au format Prometheus.
-async fn prometheus_metrics(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require(&state, &headers, "list_server_info") {
-        return response;
-    }
-    let mut out = String::new();
-    let uptime = (chrono::Utc::now().timestamp_millis() - state.started) as f64 / 1000.0;
-    out.push_str("# HELP urbex_uptime_seconds Temps de fonctionnement du serveur.\n");
-    out.push_str("# TYPE urbex_uptime_seconds gauge\n");
-    out.push_str(&format!("urbex_uptime_seconds {uptime}\n"));
-
-    let sessions = state.sessions.lock().unwrap().len();
-    out.push_str("# HELP urbex_sessions Sessions ouvertes.\n");
-    out.push_str("# TYPE urbex_sessions gauge\n");
-    out.push_str(&format!("urbex_sessions {sessions}\n"));
-
-    let jobs = state.jobs.list().len();
-    out.push_str("# HELP urbex_jobs Jobs de recherche conserves en memoire.\n");
-    out.push_str("# TYPE urbex_jobs gauge\n");
-    out.push_str(&format!("urbex_jobs {jobs}\n"));
-
-    out.push_str("# HELP urbex_index_buckets Buckets par index.\n");
-    out.push_str("# TYPE urbex_index_buckets gauge\n");
-    out.push_str("# HELP urbex_index_documents Documents par index.\n");
-    out.push_str("# TYPE urbex_index_documents gauge\n");
-    for name in state.store.index_names() {
-        let buckets = state.store.bucket_summary(&name);
-        let documents: u64 = buckets.iter().map(|(_, _, _, _, d)| *d).sum();
-        out.push_str(&format!(
-            "urbex_index_buckets{{index=\"{name}\"}} {}\n",
-            buckets.len()
-        ));
-        out.push_str(&format!(
-            "urbex_index_documents{{index=\"{name}\"}} {documents}\n"
-        ));
-    }
-    (
-        [(
-            axum::http::header::CONTENT_TYPE,
-            "text/plain; version=0.0.4",
-        )],
-        out,
-    )
-        .into_response()
-}
-
-#[derive(Debug, Deserialize)]
-struct HecEvent {
-    #[serde(default)]
-    time: Option<f64>,
-    #[serde(default)]
-    host: Option<String>,
-    #[serde(default)]
-    source: Option<String>,
-    #[serde(default)]
-    sourcetype: Option<String>,
-    #[serde(default)]
-    index: Option<String>,
-    #[serde(default)]
-    /// Texte ou objet : le JSON d'un objet est conserve tel quel.
-    event: Option<Box<serde_json::value::RawValue>>,
-    #[serde(default)]
-    fields: Option<HashMap<String, Value>>,
-}
-
-/// Convertit un evenement HEC en ligne a indexer.
-///
-/// Les champs fournis par l'expediteur sont indexes tels quels : ils ne
-/// passent pas par les regles d'extraction, qui ne connaitraient pas leurs
-/// noms. Le texte de l'evenement reste le texte brut.
-fn hec_to_line(body: &HecEvent) -> RawLine {
-    let raw = body
-        .event
-        .as_ref()
-        .map(|e| serde_json::from_str::<String>(e.get()).unwrap_or_else(|_| e.get().to_string()))
-        .unwrap_or_default();
-    let meta = EventMeta {
-        index: body.index.clone().unwrap_or_else(|| "main".into()),
-        host: body.host.clone().unwrap_or_default(),
-        source: body.source.clone().unwrap_or_default(),
-        sourcetype: body.sourcetype.clone().unwrap_or_default(),
-    };
-    let mut fields: BTreeMap<String, FieldValue> = BTreeMap::new();
-    for (name, value) in body.fields.clone().unwrap_or_default() {
-        fields.insert(name, FieldValue::from_json(&value));
-    }
-    if let Some(t) = body.time {
-        // Le temps est en secondes chez Splunk.
-        let millis = if t.abs() > 1_000_000_000_000.0 {
-            t as i64
-        } else {
-            (t * 1000.0) as i64
-        };
-        fields.insert("_time".into(), FieldValue::Num(millis as f64));
-    }
-    RawLine {
-        text: raw,
-        meta,
-        fields,
-    }
-}
-
-/// Verifie le jeton de collecte HEC. Quand aucun jeton n'est configure,
-/// la collecte est ouverte (comme un indexeur Splunk sans jeton).
-fn hec_authorized(state: &AppState, headers: &HeaderMap) -> bool {
-    let Some(expected) = &state.hec_token else {
-        return true;
-    };
-    session_key(headers)
-        .map(|k| &k == expected)
-        .unwrap_or(false)
-}
-
-/// La collecte est elle acceptee ?
-fn hec_guard(state: &AppState, headers: &HeaderMap) -> Option<Response> {
-    if hec_authorized(state, headers) {
-        return None;
-    }
-    state.audit(
-        AuditEvent::new("anonymous", "ingest", "denied")
-            .with_target("hec")
-            .with_detail("jeton HEC invalide"),
-    );
-    Some(
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "text": "invalid token", "code": 1 })),
-        )
-            .into_response(),
+fn entree_compte(app: &AppState, c: &Compte) -> Entree {
+    let id = app.comptes.read().unwrap().identite(c);
+    Entree::systeme(
+        c.nom.clone(),
+        json!({
+            "realname": c.nom_complet,
+            "email": c.email,
+            "roles": c.roles,
+            "capabilities": id.capabilities,
+            "defaultApp": "search",
+            "type": "Splunk",
+            "tz": "",
+        }),
     )
 }
 
-async fn hec_event(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    body: String,
-) -> Response {
-    if let Some(response) = hec_guard(&state, &headers) {
-        return response;
+async fn contexte(State(app): App, a: Appel) -> Reponse {
+    let compte = app
+        .comptes
+        .read()
+        .unwrap()
+        .comptes
+        .get(&a.id.username)
+        .cloned()
+        .ok_or_else(|| a.inconnu(&a.id.username))?;
+    let mut e = entree_compte(&app, &compte);
+    e.nom = "context".into();
+    if let Some(c) = &mut e.contenu {
+        c["username"] = compte.nom.into();
     }
-    // Comme Splunk, le corps peut porter plusieurs objets a la suite. Tout
-    // est analyse avant d'ingerer : un corps invalide n'est pas a moitie pris.
-    let events: Result<Vec<HecEvent>, _> = serde_json::Deserializer::from_str(&body)
-        .into_iter::<HecEvent>()
-        .collect();
-    let events = match events {
-        Ok(events) if !events.is_empty() => events,
-        _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "text": "Invalid data format", "code": 6 })),
-            )
-                .into_response()
-        }
-    };
-    for event in &events {
-        if state.pipeline.submit(hec_to_line(event)).await.is_err() {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "text": "pipeline unavailable", "code": 1 })),
-            )
-                .into_response();
-        }
-    }
-    Json(json!({ "text": "Success", "code": 0 })).into_response()
+    Ok(a.objet(
+        StatusCode::OK,
+        "/services/authentication/current-context",
+        e,
+    ))
 }
 
-/// Reception d'un lot d'evenements : utilise par les forwarders.
-async fn hec_batch(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(body): Json<Vec<HecEvent>>,
-) -> Response {
-    if let Some(response) = hec_guard(&state, &headers) {
-        return response;
-    }
-    let mut accepted = 0usize;
-    for event in &body {
-        if state.pipeline.submit(hec_to_line(event)).await.is_ok() {
-            accepted += 1;
-        }
-    }
-    if accepted != body.len() {
-        // Un lot partiellement accepte ne doit pas etre acquitte : le
-        // forwarder garde le lot dans son spool et le rejoue.
-        state.audit(
-            AuditEvent::new("anonymous", "ingest", "failure")
-                .with_target("hec/batch")
-                .with_detail(format!("{accepted}/{} evenement(s)", body.len())),
-        );
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "text": "pipeline unavailable",
-                "code": 1,
-                "accepted": accepted
-            })),
-        )
-            .into_response();
-    }
-    state.audit(
-        AuditEvent::new("anonymous", "ingest", "success")
-            .with_target("hec/batch")
-            .with_detail(format!("{accepted} evenement(s)")),
-    );
-    Json(json!({ "text": "Success", "code": 0, "accepted": accepted })).into_response()
-}
-
-async fn hec_raw(State(state): State<Arc<AppState>>, headers: HeaderMap, body: String) -> Response {
-    if let Some(response) = hec_guard(&state, &headers) {
-        return response;
-    }
-    let meta = EventMeta::default();
-    let mut count = 0usize;
-    for line in body.lines() {
-        if line.is_empty() {
-            continue;
-        }
-        if state
-            .pipeline
-            .submit(RawLine {
-                text: line.to_string(),
-                meta: meta.clone(),
-                fields: BTreeMap::new(),
-            })
-            .await
-            .is_err()
-        {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "text": "pipeline unavailable", "code": 1 })),
-            )
-                .into_response();
-        }
-        count += 1;
-    }
-    state.audit(
-        AuditEvent::new("anonymous", "ingest", "success")
-            .with_target("hec/raw")
-            .with_detail(format!("{count} ligne(s)")),
-    );
-    Json(json!({ "text": "Success", "code": 0 })).into_response()
-}
-
-async fn hec_health() -> Response {
-    Json(json!({ "text": "Success", "code": 0 })).into_response()
-}
-
-async fn hec_ack(Json(body): Json<Value>) -> Response {
-    let acks = body
-        .get("acks")
-        .and_then(|v| v.as_array())
-        .map(|a| a.len())
-        .unwrap_or(0);
-    Json(json!({ "acks": { "status": "done", "count": acks } })).into_response()
-}
-
-/// Reception d'un bucket replique par un master.
-async fn cluster_replicate(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    AxPath((index, bucket)): AxPath<(String, String)>,
-    body: axum::body::Bytes,
-) -> Response {
-    if let Err(response) = require_cluster(&state, &headers, "edit_server_config") {
-        return response;
-    }
-    match state.store.receive_bucket(&index, &bucket, &body) {
-        Ok(dir) => Json(json!({
-            "text": "Success",
-            "code": 0,
-            "bucket": bucket,
-            "path": dir.display().to_string(),
-        }))
-        .into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "text": format!("{e:#}"), "code": 1 })),
-        )
-            .into_response(),
-    }
-}
-
-/// Recherche executee par un pair pour le compte du master : il rend ses
-/// evenements, que le master filtre et agrege.
-async fn cluster_search(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(req): Json<SearchRequest>,
-) -> Response {
-    if let Err(response) = require_cluster(&state, &headers, "search") {
-        return response;
-    }
-    match state.store.search(&req) {
-        Ok(events) => Json(events).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "text": e.to_string(), "code": 1 })),
-        )
-            .into_response(),
-    }
-}
-
-/// Pairs connus du cluster.
-async fn cluster_peers(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require_cluster(&state, &headers, "list_server_info") {
-        return response;
-    }
-    let cluster = state.cluster.clone().unwrap_or_default();
-    Json(json!({
-        "mode": cluster.mode,
-        "site": cluster.site,
-        "replication_factor": cluster.replication_factor,
-        "search_factor": cluster.search_factor,
-        "peers": cluster.peers,
-    }))
-    .into_response()
-}
-
-/// Inventaire des buckets immuables d'un noeud (pour la repartition).
-async fn cluster_buckets(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require_cluster(&state, &headers, "list_server_info") {
-        return response;
-    }
-    let buckets: Vec<Value> = state
-        .store
-        .bucket_ids()
-        .into_iter()
-        .map(|(index, bucket)| json!({ "index": index, "bucket": bucket }))
-        .collect();
-    Json(json!({ "buckets": buckets })).into_response()
-}
-
-/// Suppression d'une copie de bucket sur un pair (repartition).
-async fn cluster_delete(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    AxPath((index, bucket)): AxPath<(String, String)>,
-) -> Response {
-    if let Err(response) = require_cluster(&state, &headers, "edit_server_config") {
-        return response;
-    }
-    match state.store.remove_bucket(&index, &bucket) {
-        Ok(deleted) => Json(json!({
-            "text": "Success",
-            "code": 0,
-            "bucket": bucket,
-            "deleted": deleted,
-        }))
-        .into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "text": format!("{e:#}"), "code": 1 })),
-        )
-            .into_response(),
-    }
-}
-
-/// Rebalancement de la repartition des buckets sur les pairs.
-async fn cluster_rebalance(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require_cluster(&state, &headers, "edit_server_config") {
-        return response;
-    }
-    let Some(cluster) = state.cluster.clone().filter(|c| c.is_master()) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "text": "le noeud n'est pas un master de cluster",
-                "code": 1,
-            })),
-        )
-            .into_response();
-    };
-    let store = state.store.clone();
-    let resultat =
-        tokio::task::spawn_blocking(move || urbex_core::cluster::rebalance(&store, &cluster)).await;
-    match resultat {
-        Ok(Ok(rapport)) => Json(json!({
-            "buckets": rapport.buckets,
-            "copies": rapport.copies,
-            "sent": rapport.sent,
-            "deleted": rapport.deleted,
-            "unavailable": rapport.unavailable,
-        }))
-        .into_response(),
-        Ok(Err(e)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "text": format!("{e:#}"), "code": 1 })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "text": format!("tache interrompue : {e}"), "code": 1 })),
-        )
-            .into_response(),
-    }
-}
-
-/// Corps de la creation d un jeton d API.
-#[derive(Debug, Deserialize)]
-struct TokenForm {
-    /// Duree de validite, en heures. Absente ou nulle : sans limite.
-    #[serde(default)]
-    expires_in_hours: Option<i64>,
-}
-
-/// Ne montre que le debut d un jeton : la valeur n est jamais renvoyee.
-fn jeton_masque(token: &str) -> String {
-    if token.len() <= 8 {
-        "\u{2026}".to_string()
-    } else {
-        format!("{}\u{2026}", &token[..8])
-    }
-}
-
-/// Emet un jeton d API pour le compte connecte.
-///
-/// Le jeton porte les memes droits que la session : il donne a un script un
-/// acces de longue duree, sans session a expiration rapide.
-async fn create_token(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(form): Json<TokenForm>,
-) -> Response {
-    let identity = match require(&state, &headers, "search") {
-        Ok(id) => id,
-        Err(response) => return response,
-    };
-    let token = cle_aleatoire();
-    let maintenant = chrono::Utc::now().timestamp_millis();
-    let expires_at = form
-        .expires_in_hours
-        .filter(|h| *h > 0)
-        .map(|h| maintenant + h * 3_600_000);
-    state.tokens.lock().unwrap().insert(
-        token.clone(),
-        ApiToken {
-            username: identity.username.clone(),
-            created_at: maintenant,
-            expires_at,
-        },
-    );
-    state.audit(
-        AuditEvent::new(&identity.username, "token", "created").with_detail(jeton_masque(&token)),
-    );
-    (
-        StatusCode::CREATED,
-        Json(json!({
-            "token": token,
-            "username": identity.username,
-            "expiresAt": expires_at,
-        })),
-    )
-        .into_response()
-}
-
-/// Liste les jetons d API du compte connecte.
-async fn list_tokens(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let identity = match require(&state, &headers, "search") {
-        Ok(id) => id,
-        Err(response) => return response,
-    };
-    let tokens = state.tokens.lock().unwrap();
-    let entries: Vec<Value> = tokens
-        .iter()
-        .filter(|(_, t)| t.username == identity.username)
-        .map(|(valeur, t)| {
-            json!({
-                "token": jeton_masque(valeur),
-                "createdAt": t.created_at,
-                "expiresAt": t.expires_at,
-            })
-        })
-        .collect();
-    Json(json!({ "entry": entries })).into_response()
-}
-
-/// Revoque un jeton d API.
-async fn delete_token(
-    State(state): State<Arc<AppState>>,
-    AxPath(token): AxPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    let identity = match require(&state, &headers, "search") {
-        Ok(id) => id,
-        Err(response) => return response,
-    };
-    let mut tokens = state.tokens.lock().unwrap();
-    match tokens.get(&token).map(|t| t.username.clone()) {
-        Some(proprietaire) if proprietaire == identity.username => {
-            tokens.remove(&token);
-            state.audit(
-                AuditEvent::new(&identity.username, "token", "revoked")
-                    .with_detail(jeton_masque(&token)),
-            );
-            Json(json!({ "messages": [], "success": true })).into_response()
-        }
-        Some(_) => (
-            StatusCode::FORBIDDEN,
-            Json(json!({ "messages": ["ce jeton appartient a un autre compte"] })),
-        )
-            .into_response(),
-        None => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "messages": ["jeton inconnu"] })),
-        )
-            .into_response(),
-    }
-}
-
-/// Liste des comptes declares dans users.conf.
-async fn list_users(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require(&state, &headers, "list_users") {
-        return response;
-    }
-    let entries: Vec<Value> = state
-        .auth
-        .users
+/// Comptes visibles : le sien, ou tous avec `edit_user`.
+fn comptes_visibles(app: &AppState, a: &Appel) -> Vec<Compte> {
+    let tous = a.id.can("edit_user");
+    let c = app.comptes.read().unwrap();
+    c.comptes
         .values()
-        .map(|u| {
-            let id = state.auth.identity_for(u);
-            json!({
-                "name": u.name,
-                "roles": u.roles,
-                "email": u.email,
-                "disabled": u.disabled,
-                "capabilities": id.capabilities,
-            })
-        })
-        .collect();
-    Json(json!({ "entry": entries })).into_response()
+        .filter(|c| tous || c.nom == a.id.username)
+        .cloned()
+        .collect()
 }
 
-/// Liste des roles et de leurs capacites.
-async fn list_roles(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require(&state, &headers, "list_roles") {
-        return response;
+async fn comptes(State(app): App, a: Appel) -> Reponse {
+    let l = comptes_visibles(&app, &a);
+    let entrees = l.iter().map(|c| entree_compte(&app, c)).collect();
+    Ok(a.liste(COMPTES, entrees))
+}
+
+async fn compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    let l = comptes_visibles(&app, &a);
+    let c = l
+        .iter()
+        .find(|c| c.nom == nom)
+        .ok_or_else(|| a.inconnu(&nom))?;
+    Ok(a.objet(StatusCode::OK, COMPTES, entree_compte(&app, c)))
+}
+
+/// Reporte les parametres d'un formulaire dans un compte.
+fn remplir(app: &AppState, a: &Appel, c: &mut Compte) -> Result<(), Response> {
+    let refus = |t: &str| a.erreur(StatusCode::BAD_REQUEST, t);
+    // `:` separe les champs de `etc/passwd`.
+    if a.params.values().any(|v| v.contains(['\n', '\r'])) {
+        return Err(refus("Line breaks are not allowed."));
     }
-    let entries: Vec<Value> = state
-        .auth
-        .roles
+    if let Some(secret) = a.params.get("password") {
+        if secret.chars().count() < 8 {
+            return Err(refus(
+                "Password did not meet complexity requirements. Password must contain at least: 8 total printable ASCII character(s).",
+            ));
+        }
+        c.empreinte = hacher(secret).map_err(|e| refus(&e.to_string()))?;
+    }
+    if let Some(r) = a.params.get("roles") {
+        c.roles = r
+            .split([';', ','])
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
+            .collect();
+        let connus = app.comptes.read().unwrap();
+        if let Some(r) = c.roles.iter().find(|r| !connus.roles.contains_key(*r)) {
+            return Err(refus(&format!("Role={r} is not grantable")));
+        }
+    }
+    for (cle, champ) in [("realname", &mut c.nom_complet), ("email", &mut c.email)] {
+        if let Some(v) = a.params.get(cle) {
+            if v.contains(':') {
+                return Err(refus(&format!("Invalid value for '{cle}'.")));
+            }
+            *champ = v.clone();
+        }
+    }
+    Ok(())
+}
+
+fn enregistrer(app: &AppState, a: &Appel, action: &str, nom: &str) -> Result<(), Response> {
+    let c = app.comptes.read().unwrap();
+    c.enregistrer(app.objets.etc())
+        .map_err(|e| a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")))?;
+    drop(c);
+    app.audit(AuditEvent::new(&a.id.username, action, "succeeded").avec("object", nom));
+    Ok(())
+}
+
+async fn creer_compte(State(app): App, a: Appel) -> Reponse {
+    a.exiger(&app, "edit_user")?;
+    let nom = a.param("name").to_string();
+    let valide = !nom.is_empty()
+        && nom.len() <= 100
+        && nom != crate::objets::PERSONNE
+        && !nom.contains([':', '/', '\\', ' ', '\n', '\r'])
+        && !nom.starts_with(['-', '.', '#']);
+    if !valide {
+        return Err(a.erreur(StatusCode::BAD_REQUEST, "Invalid username."));
+    }
+    for requis in ["password", "roles"] {
+        if a.param(requis).is_empty() {
+            let t = format!("The following required arguments are missing: {requis}.");
+            return Err(a.erreur(StatusCode::BAD_REQUEST, &t));
+        }
+    }
+    if app.comptes.read().unwrap().comptes.contains_key(&nom) {
+        let t = format!("User with name={nom} already exists");
+        return Err(a.erreur(StatusCode::BAD_REQUEST, &t));
+    }
+    let mut c = Compte {
+        nom: nom.clone(),
+        empreinte: String::new(),
+        nom_complet: String::new(),
+        roles: Vec::new(),
+        email: String::new(),
+    };
+    remplir(&app, &a, &mut c)?;
+    app.comptes
+        .write()
+        .unwrap()
+        .comptes
+        .insert(nom.clone(), c.clone());
+    enregistrer(&app, &a, "create_user", &nom)?;
+    Ok(a.objet(StatusCode::CREATED, COMPTES, entree_compte(&app, &c)))
+}
+
+async fn modifier_compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    let admin = a.id.can("edit_user");
+    // Chacun change son mot de passe, en donnant l'ancien.
+    if !admin {
+        if nom != a.id.username || a.params.contains_key("roles") {
+            a.exiger(&app, "edit_user")?;
+        }
+        let ancien = a.params.get("oldpassword").cloned().unwrap_or_default();
+        let connu = app.comptes.read().unwrap().authentifier(&nom, &ancien);
+        if connu.is_none() {
+            return Err(a.erreur(StatusCode::BAD_REQUEST, "Missing or invalid old password."));
+        }
+    }
+    let actuel = app.comptes.read().unwrap().comptes.get(&nom).cloned();
+    let mut c = actuel.ok_or_else(|| a.inconnu(&nom))?;
+    remplir(&app, &a, &mut c)?;
+    if a.params.contains_key("password") {
+        // Les autres sessions du compte ne survivent pas a son mot de passe.
+        app.sessions.lock().unwrap().retain(|_, s| s.compte != nom);
+    }
+    app.comptes
+        .write()
+        .unwrap()
+        .comptes
+        .insert(nom.clone(), c.clone());
+    enregistrer(&app, &a, "edit_user", &nom)?;
+    Ok(a.objet(StatusCode::OK, COMPTES, entree_compte(&app, &c)))
+}
+
+async fn supprimer_compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    a.exiger(&app, "edit_user")?;
+    if nom == a.id.username {
+        return Err(a.erreur(StatusCode::BAD_REQUEST, "You cannot delete yourself."));
+    }
+    let retire = app.comptes.write().unwrap().comptes.remove(&nom);
+    if retire.is_none() {
+        return Err(a.inconnu(&nom));
+    }
+    app.sessions.lock().unwrap().retain(|_, s| s.compte != nom);
+    enregistrer(&app, &a, "delete_user", &nom)?;
+    Ok(a.liste(COMPTES, Vec::new()))
+}
+
+fn entrees_roles(app: &AppState) -> Vec<Entree> {
+    let c = app.comptes.read().unwrap();
+    c.roles
         .values()
         .map(|r| {
-            json!({
-                "name": r.name,
-                "capabilities": r.capabilities,
-            })
+            Entree::systeme(
+                r.nom.clone(),
+                json!({
+                    "capabilities": r.capacites,
+                    "imported_capabilities": r.capacites_heritees,
+                    "imported_roles": r.herites,
+                    "srchIndexesAllowed": r.index_permis,
+                    "srchIndexesDefault": r.index_defaut,
+                }),
+            )
         })
-        .collect();
-    Json(json!({ "entry": entries })).into_response()
+        .collect()
 }
 
-/// Dernieres entrees du journal d'audit.
-async fn list_audit_events(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Query(params): Query<AuditQuery>,
-) -> Response {
-    if let Err(response) = require(&state, &headers, "list_audit") {
-        return response;
-    }
-    let Some(log) = &state.audit else {
-        return Json(json!({ "entry": [] })).into_response();
-    };
-    match urbex_core::audit::read_recent(log.path(), params.count.unwrap_or(100)) {
-        Ok(events) => {
-            let entries: Vec<Value> = events
-                .iter()
-                .map(|e| {
-                    json!({
-                        "ts": e.ts,
-                        "user": e.user,
-                        "action": e.action,
-                        "target": e.target,
-                        "result": e.result,
-                        "source": e.source,
-                        "detail": e.detail,
-                    })
-                })
-                .collect();
-            Json(json!({ "entry": entries })).into_response()
-        }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "messages": [e.to_string()] })),
-        )
-            .into_response(),
-    }
+async fn roles(State(app): App, a: Appel) -> Reponse {
+    Ok(a.liste("/services/authorization/roles", entrees_roles(&app)))
 }
 
-/// Parametres de lecture du journal d'audit.
-#[derive(Debug, Deserialize)]
-struct AuditQuery {
-    #[serde(default)]
-    count: Option<usize>,
+async fn role(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    un(
+        &a,
+        "/services/authorization/roles",
+        entrees_roles(&app),
+        &nom,
+    )
 }
 
-/// Liste des data models declares.
-async fn list_datamodels(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require(&state, &headers, "list_server_info") {
-        return response;
-    }
-    let Some(context) = &state.spl_context else {
-        return Json(json!({ "entry": [] })).into_response();
-    };
-    let entries: Vec<Value> = context
-        .models
-        .names()
+/// Un objet parmi d'autres, ou 404.
+fn un(a: &Appel, chemin: &str, entrees: Vec<Entree>, nom: &str) -> Reponse {
+    let e = entrees
         .into_iter()
-        .filter_map(|name| context.models.get(&name))
+        .find(|e| e.nom == nom)
+        .ok_or_else(|| a.inconnu(nom))?;
+    Ok(a.objet(StatusCode::OK, chemin, e))
+}
+
+// -------------------------------------------------------------- serveur
+
+async fn info(State(app): App, a: Appel) -> Reponse {
+    let n = &app.noeud;
+    let e = Entree::systeme(
+        "server-info",
+        json!({
+            "serverName": n.nom,
+            "host": n.nom,
+            "guid": n.guid,
+            "version": urbex_core::VERSION,
+            "build": "urbex",
+            "mode": "normal",
+            "product_type": "urbex",
+            "os_name": std::env::consts::OS,
+            "cpu_arch": std::env::consts::ARCH,
+            "numberOfCores": std::thread::available_parallelism().map_or(1, |x| x.get()),
+            "server_roles": app.roles_du_noeud(),
+            "startup_time": app.demarre / 1000,
+        }),
+    );
+    Ok(a.objet(StatusCode::OK, "/services/server/info", e))
+}
+
+async fn declarer_champ(State(app): App, a: Appel) -> Reponse {
+    a.exiger(&app, "search")?;
+    let e = Entree::systeme(a.param("name"), json!({ "INDEXED": a.param("INDEXED") }));
+    Ok(a.objet(StatusCode::CREATED, "/services/configs/conf-fields", e))
+}
+
+// ---------------------------------------------------------------- index
+
+const INDEX: &str = "/services/data/indexes";
+
+fn iso(ms: i64) -> String {
+    let d = Utc.timestamp_millis_opt(ms).single();
+    d.map_or_else(String::new, |d| {
+        d.format("%Y-%m-%dT%H:%M:%S+0000").to_string()
+    })
+}
+
+fn entree_index(app: &AppState, nom: &str) -> Entree {
+    let c = app.store.config_for(nom);
+    let buckets = app.store.bucket_summary(nom);
+    let pleins = || buckets.iter().filter(|b| b.4 > 0);
+    let date = |ms: Option<i64>| ms.map(iso).unwrap_or_default();
+    let mo = 1024 * 1024;
+    Entree::systeme(
+        nom,
+        json!({
+            "datatype": "event",
+            "disabled": false,
+            "isInternal": nom.starts_with('_'),
+            "isReady": true,
+            "totalEventCount": buckets.iter().map(|b| b.4).sum::<u64>(),
+            "currentDBSizeMB": app.store.taille(nom).div_ceil(mo).to_string(),
+            "minTime": date(pleins().map(|b| b.2).min()),
+            "maxTime": date(pleins().map(|b| b.3).max()),
+            "homePath": c.home_path,
+            "homePath_expanded": c.home_path,
+            "coldPath": c.cold_path,
+            "coldPath_expanded": c.cold_path,
+            "thawedPath": c.thawed_path,
+            "thawedPath_expanded": c.thawed_path,
+            "coldToFrozenDir": c.frozen_dir.unwrap_or_default(),
+            "maxDataSize": (c.max_data_bytes / mo).to_string(),
+            "maxHotSpanSecs": c.max_hot_span_secs,
+            "maxWarmDBCount": c.max_warm,
+            "maxTotalDataSizeMB": c.max_total_bytes / mo,
+            "frozenTimePeriodInSecs": c.frozen_secs,
+        }),
+    )
+}
+
+/// Index que le compte a le droit de lire.
+fn index_visibles(app: &AppState, a: &Appel) -> Vec<Entree> {
+    let mut noms = app.store.index_names();
+    noms.retain(|n| index_permis(&a.id.index_permis, n));
+    noms.iter().map(|n| entree_index(app, n)).collect()
+}
+
+async fn index(State(app): App, a: Appel) -> Reponse {
+    Ok(a.liste(INDEX, index_visibles(&app, &a)))
+}
+
+async fn un_index(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    un(&a, INDEX, index_visibles(&app, &a), &nom)
+}
+
+/// `indexes.conf` que l'API complete, comme chez Splunk.
+fn conf_index(app: &AppState) -> PathBuf {
+    app.objets.etc().join("apps/search/local/indexes.conf")
+}
+
+async fn creer_index(State(app): App, a: Appel) -> Reponse {
+    a.exiger(&app, "indexes_edit")?;
+    let nom = a.param("name").to_string();
+    let refus = |t: String| a.erreur(StatusCode::BAD_REQUEST, &t);
+    if nom.is_empty() || nom.starts_with(['_', '-']) {
+        return Err(refus(format!(
+            "invalid name: '{nom}'. name parameter must be non-empty and cannot start with '_' or '-'"
+        )));
+    }
+    let permis = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-');
+    if nom.len() > 100 || !nom.chars().all(permis) || nom == "default" {
+        return Err(refus(
+            "Invalid name: only lower case alphanumeric characters, '-' and '_' are allowed."
+                .into(),
+        ));
+    }
+    if app.store.index_names().contains(&nom) {
+        return Err(a.erreur(
+            StatusCode::CONFLICT,
+            &format!("An index with name={nom} already exists"),
+        ));
+    }
+    let panne = |e: anyhow::Error| a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"));
+    let cles = BTreeMap::from(
+        [
+            ("homePath", "db"),
+            ("coldPath", "colddb"),
+            ("thawedPath", "thaweddb"),
+        ]
+        .map(|(k, dir)| (k.to_string(), format!("$SPLUNK_DB/{nom}/{dir}"))),
+    );
+    ecrire_stanza(&conf_index(&app), &nom, Some(&cles)).map_err(panne)?;
+    app.store.ensure_index(&nom).map_err(panne)?;
+    app.audit(AuditEvent::new(&a.id.username, "indexes_edit", "granted").avec("object", &nom));
+    Ok(a.objet(StatusCode::CREATED, INDEX, entree_index(&app, &nom)))
+}
+
+async fn supprimer_index(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    a.exiger(&app, "indexes_edit")?;
+    if nom.starts_with('_') || nom == "main" {
+        return Err(a.erreur(
+            StatusCode::NOT_FOUND,
+            &format!("cannot remove idx={nom}, is internal"),
+        ));
+    }
+    let panne = |e: anyhow::Error| a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"));
+    let (store, cible) = (app.store.clone(), nom.clone());
+    let existait = tokio::task::spawn_blocking(move || store.delete_index(&cible))
+        .await
+        .map_err(|e| panne(e.into()))?
+        .map_err(panne)?;
+    if !existait {
+        return Err(a.inconnu(&nom));
+    }
+    let conf = conf_index(&app);
+    if conf.is_file() {
+        ecrire_stanza(&conf, &nom, None).map_err(panne)?;
+    }
+    app.audit(AuditEvent::new(&a.id.username, "indexes_edit", "removed").avec("object", &nom));
+    Ok(a.liste(INDEX, index_visibles(&app, &a)))
+}
+
+async fn rouler(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    a.exiger(&app, "indexes_edit")?;
+    if !app.store.index_names().contains(&nom) {
+        return Err(a.inconnu(&nom));
+    }
+    let store = app.store.clone();
+    let issue = tokio::task::spawn_blocking({
+        let nom = nom.clone();
+        move || store.roll(&nom)
+    })
+    .await;
+    match issue {
+        Ok(Ok(())) => Ok(a.objet(StatusCode::OK, INDEX, entree_index(&app, &nom))),
+        Ok(Err(e)) => Err(a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"))),
+        Err(e) => Err(a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string())),
+    }
+}
+
+// -------------------------------------------------------- connaissances
+
+fn entrees_modeles(app: &AppState) -> Vec<Entree> {
+    let m = &app.contexte.connaissances.modeles;
+    m.0.values()
         .map(|m| {
-            json!({
-                "name": m.name,
-                "description": m.description,
-                "search": m.search,
-                "tags": m.tags,
-                "fields": m.fields.iter().map(|f| json!({
-                    "name": f.name,
-                    "source": f.source,
-                    "type": f.field_type.as_str(),
-                    "tags": f.tags,
-                })).collect::<Vec<Value>>(),
-            })
+            let acceleration = json!({ "enabled": m.acceleration }).to_string();
+            Entree {
+                proprietaire: crate::objets::PERSONNE.into(),
+                app: "search".into(),
+                ..Entree::systeme(
+                    m.nom.clone(),
+                    json!({
+                        "description": m.json.to_string(),
+                        "acceleration": acceleration,
+                        "disabled": false,
+                    }),
+                )
+            }
         })
+        .collect()
+}
+
+async fn modeles(State(app): App, a: Appel) -> Reponse {
+    Ok(a.liste("/services/datamodel/model", entrees_modeles(&app)))
+}
+
+async fn modele(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    un(&a, "/services/datamodel/model", entrees_modeles(&app), &nom)
+}
+
+async fn tags(State(app): App, a: Appel) -> Reponse {
+    let t = &app.contexte.connaissances.tags.0;
+    let noms: BTreeSet<&String> = t.values().flat_map(|v| v.values()).flatten().collect();
+    let entrees = noms.into_iter().map(Entree::nue).collect();
+    Ok(a.liste("/services/search/tags", entrees))
+}
+
+async fn un_tag(State(app): App, AxPath(tag): AxPath<String>, a: Appel) -> Reponse {
+    let mut entrees = Vec::new();
+    for (champ, valeurs) in &app.contexte.connaissances.tags.0 {
+        for (valeur, _) in valeurs.iter().filter(|(_, t)| t.contains(&tag)) {
+            entrees.push(Entree::nue(format!("{champ}::{valeur}")));
+        }
+    }
+    if entrees.is_empty() {
+        return Err(a.inconnu(&tag));
+    }
+    Ok(a.liste(&format!("/services/search/tags/{tag}"), entrees))
+}
+
+async fn tags_du_champ(State(app): App, AxPath(champ): AxPath<String>, a: Appel) -> Reponse {
+    let t = &app.contexte.connaissances.tags.0;
+    let entrees = t
+        .get(&champ)
+        .into_iter()
+        .flatten()
+        .flat_map(|(v, tags)| tags.iter().map(move |t| Entree::nue(format!("{v}::{t}"))))
         .collect();
-    Json(json!({ "entry": entries })).into_response()
+    Ok(a.liste(&format!("/services/search/fields/{champ}/tags"), entrees))
 }
 
-/// Detail d'un data model.
-async fn get_datamodel(
-    State(state): State<Arc<AppState>>,
-    AxPath(name): AxPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(response) = require(&state, &headers, "list_server_info") {
-        return response;
-    }
-    let Some(context) = &state.spl_context else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "messages": ["aucun data model"] })),
-        )
-            .into_response();
-    };
-    match context.models.get(&name) {
-        Some(m) => Json(json!({
-            "entry": [{
-                "name": m.name,
-                "description": m.description,
-                "search": m.search,
-                "tags": m.tags,
-                "fields": m.fields.iter().map(|f| json!({
-                    "name": f.name,
-                    "source": f.source,
-                    "type": f.field_type.as_str(),
-                    "tags": f.tags,
-                })).collect::<Vec<Value>>(),
-            }]
-        }))
-        .into_response(),
-        None => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "messages": [format!("data model « {name} » inconnu")] })),
-        )
-            .into_response(),
-    }
+fn entrees_eventtypes(app: &AppState) -> Vec<Entree> {
+    let c = &app.contexte.connaissances;
+    c.eventtypes
+        .iter()
+        .map(|e| Entree {
+            proprietaire: crate::objets::PERSONNE.into(),
+            app: "search".into(),
+            ..Entree::systeme(
+                e.nom.clone(),
+                json!({
+                    "search": e.recherche,
+                    "description": e.description,
+                    "priority": e.priorite,
+                    "color": if e.couleur.is_empty() { "none" } else { &e.couleur },
+                    "disabled": false,
+                    "tags": c.tags.de("eventtype", &e.nom).collect::<Vec<_>>(),
+                }),
+            )
+        })
+        .collect()
 }
 
-/// Liste des tables de correspondance.
-async fn list_kv_tables(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require(&state, &headers, "list_indexes") {
-        return response;
-    }
-    let Some(context) = &state.spl_context else {
-        return Json(json!({ "entry": [] })).into_response();
-    };
-    let entries: Vec<Value> = context
+async fn eventtypes(State(app): App, a: Appel) -> Reponse {
+    Ok(a.liste("/services/saved/eventtypes", entrees_eventtypes(&app)))
+}
+
+async fn eventtype(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    un(
+        &a,
+        "/services/saved/eventtypes",
+        entrees_eventtypes(&app),
+        &nom,
+    )
+}
+
+const TABLES: &str = "/services/data/lookup-table-files";
+
+fn entrees_tables(app: &AppState) -> Vec<Entree> {
+    app.contexte
         .table_names()
         .into_iter()
-        .map(|name| {
-            let lignes = context.table(&name).map(|t| t.len()).unwrap_or(0);
-            json!({ "name": name, "rows": lignes })
-        })
-        .collect();
-    Json(json!({ "entry": entries })).into_response()
-}
-
-/// Contenu d'une table de correspondance.
-async fn get_kv_table(
-    State(state): State<Arc<AppState>>,
-    AxPath(name): AxPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(response) = require(&state, &headers, "list_indexes") {
-        return response;
-    }
-    let Some(context) = &state.spl_context else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "messages": ["aucune table"] })),
-        )
-            .into_response();
-    };
-    match context.table(&name) {
-        Some(table) => Json(json!({
-            "entry": [{
-                "name": table.name,
-                "columns": table.columns,
-                "rows": table.rows,
-            }]
-        }))
-        .into_response(),
-        None => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "messages": [format!("table « {name} » inconnue")] })),
-        )
-            .into_response(),
-    }
-}
-
-/// Corps de l'ecriture dans une table de correspondance.
-#[derive(Debug, Deserialize)]
-struct KvRowsForm {
-    /// Colonnes de la table ; obligatoire pour une table qui n'existe pas.
-    #[serde(default)]
-    columns: Vec<String>,
-    /// Lignes a ajouter.
-    #[serde(default)]
-    rows: Vec<Vec<String>>,
-}
-
-/// Ajoute des lignes a une table de correspondance.
-async fn put_kv_rows(
-    State(state): State<Arc<AppState>>,
-    AxPath(name): AxPath<String>,
-    headers: HeaderMap,
-    Json(form): Json<KvRowsForm>,
-) -> Response {
-    let identity = match require(&state, &headers, "can_write") {
-        Ok(id) => id,
-        Err(response) => return response,
-    };
-    let Some(context) = &state.spl_context else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "messages": ["magasin de tables indisponible"] })),
-        )
-            .into_response();
-    };
-    let mut table = match context.table(&name) {
-        Some(t) => t,
-        None => {
-            if form.columns.is_empty() {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({ "messages": ["table inconnue : donnez les colonnes"] })),
+        .filter_map(|nom| {
+            let t = app.contexte.table(&nom)?;
+            Some(Entree {
+                proprietaire: crate::objets::PERSONNE.into(),
+                app: "search".into(),
+                ..Entree::systeme(
+                    format!("{nom}.csv"),
+                    json!({ "fields_array": t.columns, "disabled": false }),
                 )
-                    .into_response();
-            }
-            let mut t = KvTable::new(&name);
-            for colonne in &form.columns {
-                t.add_column(colonne);
-            }
-            t
-        }
-    };
-    for ligne in &form.rows {
-        if let Err(e) = table.add_row(ligne.clone()) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "messages": [format!("ligne refusee : {e}")] })),
-            )
-                .into_response();
-        }
-    }
-    let lignes = table.len();
-    let colonnes = table.columns.clone();
-    if let Err(e) = context.write_table(table) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "messages": [e.to_string()] })),
-        )
-            .into_response();
-    }
-    state.audit(
-        AuditEvent::new(&identity.username, "kvstore_write", "success")
-            .with_detail(format!("{name} : {lignes} ligne(s)")),
-    );
-    Json(json!({
-        "entry": [{ "name": name, "columns": colonnes, "rows": lignes }],
-        "messages": [],
-    }))
-    .into_response()
-}
-
-/// Supprime une table de correspondance.
-async fn delete_kv_table(
-    State(state): State<Arc<AppState>>,
-    AxPath(name): AxPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    let identity = match require(&state, &headers, "can_write") {
-        Ok(id) => id,
-        Err(response) => return response,
-    };
-    let Some(context) = &state.spl_context else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "messages": ["magasin de tables indisponible"] })),
-        )
-            .into_response();
-    };
-    match context.remove_table(&name) {
-        Ok(true) => {
-            state.audit(
-                AuditEvent::new(&identity.username, "kvstore_delete", "success").with_detail(&name),
-            );
-            Json(json!({ "messages": [], "success": true })).into_response()
-        }
-        Ok(false) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "messages": [format!("table « {name} » inconnue")] })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "messages": [e.to_string()] })),
-        )
-            .into_response(),
-    }
-}
-
-/// Corps de creation d'une recherche sauvegardee.
-#[derive(Debug, Deserialize)]
-struct SavedSearchForm {
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    search: String,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
-    cron: Option<String>,
-    #[serde(default)]
-    enabled: Option<bool>,
-    #[serde(default)]
-    alert: Option<AlertForm>,
-}
-
-/// Description d'une alerte attachee a une recherche sauvegardee.
-#[derive(Debug, Deserialize)]
-struct AlertForm {
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    condition: Option<String>,
-    #[serde(default)]
-    severity: Option<String>,
-    #[serde(default)]
-    threshold: Option<usize>,
-    #[serde(default)]
-    actions: Vec<String>,
-}
-
-/// Liste des recherches sauvegardees.
-async fn list_saved_searches(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require(&state, &headers, "list_jobs") {
-        return response;
-    }
-    let Some(scheduler) = &state.scheduler else {
-        return Json(json!({ "entry": [] })).into_response();
-    };
-    let guard = scheduler.lock().unwrap();
-    let entries: Vec<Value> = guard
-        .store()
-        .list()
-        .iter()
-        .map(|s| {
-            json!({
-                "name": s.name,
-                "search": s.search,
-                "description": s.description,
-                "cron": s.cron,
-                "enabled": s.enabled,
-                "last_run": s.last_run,
-                "last_result_count": s.last_result_count,
-                "alert": s.alert.as_ref().map(|a| json!({
-                    "name": a.name,
-                    "condition": a.condition,
-                    "severity": a.severity.as_str(),
-                    "threshold": a.threshold,
-                    "actions": a.actions,
-                })),
             })
         })
-        .collect();
-    Json(json!({ "entry": entries })).into_response()
+        .collect()
 }
 
-/// Cree ou remplace une recherche sauvegardee.
-async fn create_saved_search(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(form): Json<SavedSearchForm>,
-) -> Response {
-    let identity = match require(&state, &headers, "edit_server_config") {
-        Ok(id) => id,
-        Err(response) => return response,
-    };
-    if form.name.trim().is_empty() || form.search.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "messages": ["nom et recherche obligatoires"] })),
-        )
-            .into_response();
-    }
-    let Some(scheduler) = &state.scheduler else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "messages": ["planificateur indisponible"] })),
-        )
-            .into_response();
-    };
-    let mut saved = urbex_core::saved::SavedSearch::new(form.name.clone(), form.search.clone());
-    if let Some(description) = form.description {
-        saved = saved.with_description(description);
-    }
-    if let Some(cron) = form.cron {
-        // Un cron invalide est refuse : la recherche ne tournerait jamais.
-        if let Err(e) = urbex_core::saved::parse_cron(&cron) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "messages": [format!("cron invalide : {e}")] })),
-            )
-                .into_response();
-        }
-        saved = saved.with_cron(cron);
-    }
-    if let Some(enabled) = form.enabled {
-        saved.enabled = enabled;
-    }
-    if let Some(alert) = form.alert {
-        let name = alert.name.unwrap_or_else(|| form.name.clone());
-        let mut spec = urbex_core::saved::AlertSpec::new(
-            name,
-            alert.condition.unwrap_or_else(|| form.search.clone()),
-        );
-        if let Some(severity) = alert.severity {
-            spec = spec.with_severity(
-                severity
-                    .parse()
-                    .unwrap_or(urbex_core::saved::Severity::Warning),
-            );
-        }
-        if let Some(threshold) = alert.threshold {
-            spec = spec.with_threshold(threshold);
-        }
-        if !alert.actions.is_empty() {
-            spec = spec.with_actions(alert.actions);
-        }
-        saved = saved.with_alert(spec);
-    }
-    let result = {
-        let mut guard = scheduler.lock().unwrap();
-        guard.store_mut().put(saved)
-    };
-    match result {
-        Ok(()) => {
-            state.audit(
-                AuditEvent::new(&identity.username, "saved_search", "success")
-                    .with_target(form.name),
-            );
-            (
-                StatusCode::CREATED,
-                Json(json!({ "messages": [], "success": true })),
-            )
-                .into_response()
-        }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "messages": [e.to_string()] })),
-        )
-            .into_response(),
+async fn tables(State(app): App, a: Appel) -> Reponse {
+    Ok(a.liste(TABLES, entrees_tables(&app)))
+}
+
+async fn table(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    un(&a, TABLES, entrees_tables(&app), &nom)
+}
+
+async fn supprimer_table(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    a.exiger(&app, "upload_lookup_files")?;
+    let table = nom.strip_suffix(".csv").unwrap_or(&nom);
+    match app.contexte.remove_table(table) {
+        Ok(true) => Ok(a.liste(TABLES, entrees_tables(&app))),
+        Ok(false) => Err(a.inconnu(&nom)),
+        Err(e) => Err(a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"))),
     }
 }
 
-/// Detail d'une recherche sauvegardee.
-async fn get_saved_search(
-    State(state): State<Arc<AppState>>,
-    AxPath(name): AxPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(response) = require(&state, &headers, "list_jobs") {
-        return response;
-    }
-    let Some(scheduler) = &state.scheduler else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "messages": ["planificateur indisponible"] })),
-        )
-            .into_response();
-    };
-    let guard = scheduler.lock().unwrap();
-    match guard.store().get(&name) {
-        Some(s) => Json(json!({
-            "entry": [{
-                "name": s.name,
-                "search": s.search,
-                "description": s.description,
-                "cron": s.cron,
-                "enabled": s.enabled,
-                "last_run": s.last_run,
-                "last_result_count": s.last_result_count,
-            }]
-        }))
-        .into_response(),
-        None => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "messages": [format!("recherche « {name} » inconnue")] })),
-        )
-            .into_response(),
-    }
-}
-
-/// Supprime une recherche sauvegardee.
-async fn delete_saved_search(
-    State(state): State<Arc<AppState>>,
-    AxPath(name): AxPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    let identity = match require(&state, &headers, "edit_server_config") {
-        Ok(id) => id,
-        Err(response) => return response,
-    };
-    let Some(scheduler) = &state.scheduler else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "messages": ["planificateur indisponible"] })),
-        )
-            .into_response();
-    };
-    let removed = {
-        let mut guard = scheduler.lock().unwrap();
-        guard.store_mut().remove(&name)
-    };
-    match removed {
-        Ok(true) => {
-            state.audit(
-                AuditEvent::new(&identity.username, "saved_search", "deleted").with_target(name),
-            );
-            Json(json!({ "messages": [], "success": true })).into_response()
-        }
-        Ok(false) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "messages": [format!("recherche « {name} » inconnue")] })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "messages": [e.to_string()] })),
-        )
-            .into_response(),
-    }
-}
-
-/// Alertes declenchees lors du dernier tour du planificateur.
-async fn list_alerts(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require(&state, &headers, "list_audit") {
-        return response;
-    }
-    let entries: Vec<Value> = state
-        .alerts
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|a| {
-            json!({
-                "name": a.name,
-                "search": a.search,
-                "severity": a.severity.as_str(),
-                "count": a.count,
-                "message": a.message,
-                "ts": a.ts,
-            })
-        })
-        .collect();
-    Json(json!({ "entry": entries })).into_response()
-}
-
-/// Taches de maintenance : roulement des buckets, rotation de la retention
-/// et execution des recherches sauvegardees dues.
-pub async fn maintenance(state: Arc<AppState>) {
-    let mut ticker = tokio::time::interval(Duration::from_secs(60));
+/// Entretien : retention des buckets et enregistrement periodique.
+pub async fn entretien(app: Arc<AppState>) {
+    let mut horloge = tokio::time::interval(Duration::from_secs(60));
     loop {
-        ticker.tick().await;
-        for name in state.store.index_names() {
-            let _ = state.store.age_buckets(&name);
-        }
-        if let Err(e) = state.store.commit_et_liberer() {
-            tracing::warn!("commit periodique en echec : {e:#}");
-        }
-
-        // Recherches sauvegardees : seules celles dont l'echeance est
-        // echue sont executees.
-        if let Some(scheduler) = &state.scheduler {
-            let now = chrono::Utc::now().timestamp_millis();
-            let outcome = {
-                let mut guard = scheduler.lock().unwrap();
-                match guard.tick(state.store.as_ref(), now) {
-                    Ok(events) => {
-                        // Les specifications d'alerte sont relevees avant de
-                        // rendre le verrou : les actions sont executees
-                        // ensuite, hors du planificateur.
-                        let actions: Vec<(
-                            urbex_core::saved::AlertSpec,
-                            urbex_core::saved::AlertEvent,
-                        )> = events
-                            .iter()
-                            .filter_map(|e| {
-                                guard.spec_alerte(&e.search).map(|spec| (spec, e.clone()))
-                            })
-                            .collect();
-                        Some((events, actions))
-                    }
-                    Err(e) => {
-                        tracing::warn!("planificateur en erreur : {e:#}");
-                        None
-                    }
-                }
-            };
-            if let Some((events, actions)) = outcome {
-                // Les actions declarees par la recherche sont executees :
-                // journal, courriel, webhook ou script.
-                for (spec, event) in &actions {
-                    for ligne in urbex_core::saved::executer_actions(spec, event).await {
-                        tracing::info!("action d'alerte : {ligne}");
-                    }
-                }
-                if !events.is_empty() {
-                    let mut alerts = state.alerts.lock().unwrap();
-                    alerts.extend(events);
-                    // Le journal ne garde que les hundred dernieres alertes.
-                    let excess = alerts.len().saturating_sub(100);
-                    alerts.drain(0..excess);
+        horloge.tick().await;
+        let store = app.store.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            for nom in store.index_names() {
+                if let Err(e) = store.age_buckets(&nom) {
+                    tracing::warn!("retention de l'index {nom} : {e:#}");
                 }
             }
-        }
+            if let Err(e) = store.commit_et_liberer() {
+                tracing::warn!("enregistrement periodique en echec : {e:#}");
+            }
+        })
+        .await;
     }
 }

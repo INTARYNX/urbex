@@ -155,6 +155,8 @@ impl KvTable {
 pub struct KvStore {
     tables: BTreeMap<String, KvTable>,
     path: Option<PathBuf>,
+    /// Repertoire des tables lues dans une application.
+    fichiers: BTreeMap<String, PathBuf>,
 }
 
 impl KvStore {
@@ -163,6 +165,7 @@ impl KvStore {
         KvStore {
             tables: BTreeMap::new(),
             path: None,
+            fichiers: BTreeMap::new(),
         }
     }
 
@@ -181,6 +184,7 @@ impl KvStore {
         let mut store = KvStore {
             tables: BTreeMap::new(),
             path: Some(path.clone()),
+            fichiers: BTreeMap::new(),
         };
         let entrees = fs::read_dir(&path).with_context(|| {
             format!(
@@ -214,6 +218,39 @@ impl KvStore {
         Ok(store)
     }
 
+    /// Ouvre les fichiers de correspondance des applications :
+    /// `etc/apps/<app>/lookups/*.csv`. Les tables creees par une recherche
+    /// vont dans l'application `search`.
+    pub fn des_applications(etc: &Path) -> Result<KvStore> {
+        let apps = etc.join("apps");
+        let mut dossiers: Vec<PathBuf> = match fs::read_dir(&apps) {
+            Ok(l) => l
+                .filter_map(|e| Some(e.ok()?.path().join("lookups")))
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        dossiers.push(etc.join("system/lookups"));
+        dossiers.retain(|d| d.is_dir());
+        dossiers.sort();
+        let mut out = KvStore::new();
+        for d in &dossiers {
+            for (nom, table) in KvStore::open(d)?.tables {
+                out.fichiers.insert(nom.clone(), d.clone());
+                out.tables.insert(nom, table);
+            }
+        }
+        out.path = Some(apps.join("search").join("lookups"));
+        Ok(out)
+    }
+
+    /// Repertoire du fichier d'une table.
+    fn dossier(&self, nom: &str) -> Option<PathBuf> {
+        self.fichiers
+            .get(nom)
+            .cloned()
+            .or_else(|| self.path.clone())
+    }
+
     /// Ajoute ou remplace une table.
     ///
     /// La table est écrite sur disque si le magasin a un chemin.
@@ -223,7 +260,8 @@ impl KvStore {
         }
         let nom = table.name.clone();
         self.tables.insert(nom.clone(), table);
-        if let Some(dir) = self.path.clone() {
+        if let Some(dir) = self.dossier(&nom) {
+            fs::create_dir_all(&dir)?;
             let table = self
                 .tables
                 .get(&nom)
@@ -270,7 +308,7 @@ impl KvStore {
         if self.tables.remove(name).is_none() {
             return Ok(false);
         }
-        if let Some(dir) = &self.path {
+        if let Some(dir) = self.dossier(name) {
             let fichier = dir.join(nom_fichier(name));
             match fs::remove_file(&fichier) {
                 Ok(()) => {}

@@ -12,72 +12,52 @@ l'original.
 
 ## Etat du projet
 
-Le socle fonctionnel est en place et teste (172 tests) :
+Urbex reprend les fichiers, les routes et le SPL de Splunk Enterprise 10. Les
+comportements sont releves sur un vrai Splunk, puis testes (156 tests).
 
 | Domaine | Etat |
 |---|---|
-| Ingestion pipelinee, contre-pression, segmentation | fait |
-| Index Tantivy par bucket, cycle hot / warm / cold | fait |
-| Moteur SPL (recherche, filtres, transformations, aggregations), cale sur Splunk | fait |
-| API REST /services/... , jobs de recherche, collecte HEC | fait |
-| RBAC (utilisateurs, roles, capacites), journal d'audit | fait |
-| Cluster d'indexeurs (repartition RF, reprise apres redemarrage, recherche distribuee) | fait |
-| Transport TLS (serveur, forwarder, webhook, client interne) | fait |
-| Data models, tags, tstats, KV Store, lookups | fait |
-| Recherches sauvegardees, cron, alertes, actions (log, webhook, script) | fait |
-| Forwarder leger avec spool sur disque | fait |
-| Serveur MCP | fait |
-| Interface web | hors perimetre |
+| SPL | 950 recherches identiques a Splunk sur 961 |
+| Fichiers `.conf`, tags, eventtypes, data models | formats de Splunk |
+| API REST, jobs, alertes, collecte HEC | routes et reponses de Splunk, sous-ensemble |
+| Comptes et roles, index par role, audit dans `_audit` | fait |
+| Forwarder | lit des fichiers, envoie en HEC vers urbex ou Splunk |
+| Recherche distribuee, cluster manager / pairs / search head | fait, protocole propre a urbex |
+| Serveur MCP | en plus de Splunk |
+| Interface web | autre depot |
 
 ## Architecture
 
+Les roles sont ceux de Splunk :
+
+| Role | Travail |
+|---|---|
+| forwarder | lit des fichiers et envoie le texte brut |
+| indexeur | decoupe, horodate, stocke, replique |
+| search head | extrait les champs, applique tags et modeles, calcule, alerte |
+| manager | coordonne les pairs, sans detenir de donnees |
+
 ```
-crates/urbex-core/           bibliotheque, sans etat
-  src/event.rs               modele d'evenement (metadonnees + champs extraits)
-  src/segment.rs             segmentation a la Splunk (breakers mineurs/majeurs)
-  src/time.rs                reconnaissance d'horodatage
+crates/urbex-core/           bibliotheque
+  src/ingest.rs              indexation : decoupage, horodatage, routage
+  src/index.rs               buckets Tantivy, cycle hot/warm/cold/frozen
+  src/cluster.rs             battements, placement et copie des buckets
+  src/connaissances.rs       props, transforms, eventtypes, tags, modeles
+  src/datamodel.rs           data models de Splunk
   src/config.rs              lecture des .conf et precedence
-  src/ingest.rs              pipeline d'ingestion a files bornees
-  src/index.rs               index Tantivy par bucket, cycle hot/warm/cold
-  src/http.rs                client HTTP minimal (HTTP/HTTPS)
-  src/tls.rs                 utilitaires TLS partages (ring, racines webpki)
-  src/cluster.rs             replication, repartition RF, rebalancement, archive UPAK1
-  src/auth.rs                utilisateurs, roles, capacites, PBKDF2
-  src/audit.rs               journal d'audit JSON
-  src/datamodel.rs           data models, tags
-  src/kvstore.rs             tables de correspondance sur disque
-  src/saved.rs               recherches sauvegardees, cron, alertes
-  src/context.rs             ressources annexes du moteur SPL
-  src/backend.rs             ce que le moteur attend d'un magasin d'evenements
-  src/splunk/                moteur SPL, cale sur les reponses de Splunk
+  src/auth.rs, audit.rs      comptes, roles, journal
+  src/splunk/                moteur SPL
 
-crates/urbex/                binaire : serveur et CLI
-  src/main.rs                sous-commandes serve / ingest / query / spl / list / roll / config / hash-password
-  src/api.rs                 API REST /services/... + points de collecte HEC
-  src/recherche.rs           API de recherche : jobs, resultats, export
-  src/rendu.rs               resultats en CSV, XML et JSON
-  src/splunk.rs              espace /servicesNS : vues, recherches planifiees
-  src/jobs.rs                jobs de recherche asynchrones
+crates/urbex/                indexeur, search head ou manager
+  src/main.rs                ligne de commande
+  src/rest.rs, api.rs        forme des reponses, routes d'administration
+  src/recherche.rs, jobs.rs  recherches et resultats
+  src/objets.rs, alertes.rs  recherches sauvegardees, vues, planificateur
+  src/hec.rs                 collecte HTTP
+  src/noeud.rs               recherche distribuee et cluster
 
-crates/urbex-forwarder/      forwarder leger
-  src/spool.rs               file d'attente sur disque (source de verite)
-  src/sender.rs              envoi par lots et tentatives
-  src/inputs.rs              surveillance de fichiers et collecte HTTP
-
+crates/urbex-forwarder/      forwarder
 crates/urbex-mcp/            serveur MCP (JSON-RPC 2.0 sur stdio)
-```
-
-### Chaine de traitement
-
-Comme dans Splunk, l'ingestion est une serie de pipelines relies par des
-files bornees ; le pipeline le plus lent impose son rythme (contre-pression).
-
-```
-source ──▶ [Input]   ─ parsingQueue ─▶ [Parsing]  ─ aggQueue ─▶ [Merging]
-                                                              │
-                                                          typingQueue
-                                                              ▼
-                                                        [Typing] ─▶ [Indexing]
 ```
 
 ### Modele d'index
@@ -91,7 +71,7 @@ compresser ou le deplacer independamment.
 | hot | `db/hot_v1_N` | oui (ecriture active) |
 | warm | `db/<debut>_<fin>_<guid>` | oui |
 | cold | `colddb/…` | oui |
-| frozen | supprime (pas d'archive) | non |
+| frozen | `coldToFrozenDir`, sinon supprime | non |
 
 Schema tantivy :
 
@@ -101,7 +81,7 @@ Schema tantivy :
 | `host`, `source`, `sourcetype` | texte, tokenizer "raw" | metadonnees indexees exactement |
 | `_all` | texte | tokens pretokenises par nos soins (segmentation Splunk) |
 | `_raw` | texte stored | evenement brut, relecture au post-filtrage |
-| `_fields` | texte stored (JSON) | champs extraits |
+| `_fields` | texte stored (JSON) | champs indexes (HEC, `WRITE_META`) |
 
 La recherche construit un predicat « lispy » : AND des tokens de la requete,
 puis relecture des evenements et filtrage fin sur l'evenement brut.
@@ -112,156 +92,76 @@ Urbex parle le SPL de Splunk. Sur un corpus de 961 recherches jouees sur un vrai
 Splunk 10.9, 950 reponses sont identiques. Les commandes prises en charge, les
 ecarts connus et la methode de mesure sont dans [docs/spl.md](docs/spl.md).
 
-## API REST
+## Demarrer
 
-| Endpoint | Role |
-|---|---|
-| `POST /services/auth/login` | renvoie une `sessionKey` |
-| `POST /services/auth/logout` | invalide la session |
-| `GET /services/auth/users` | comptes declares |
-| `GET /services/auth/roles` | roles et capacites |
-| `GET /services/server/info` | version et identifiants |
-| `GET /services/server/status` | etat du serveur |
-| `GET /services/data/indexes` | index et buckets |
-| `POST /services/data/indexes` | cree un index |
-| `DELETE /services/data/indexes/{nom}` | supprime un index |
-| `GET /services/data/indexes/{nom}/fields` | champs observes |
-| `GET /services/data/indexes/{nom}/buckets` | etat des buckets |
-| `POST /services/search/jobs` | soumet une recherche, renvoie un sid |
-| `GET /services/search/jobs` | liste des jobs |
-| `GET /services/search/jobs/{sid}` | etat d'un job |
-| `GET /services/search/jobs/{sid}/results` | resultats (json, csv ou xml) |
-| `GET /services/search/jobs/{sid}/events` | evenements pagines |
-| `POST /services/search/jobs/export` | export direct des resultats, sans job |
-| `POST /services/collector/event` | HEC JSON |
-| `POST /services/collector/batch` | HEC lot |
-| `POST /services/collector/raw` | HEC brut |
-| `GET /services/collector/health` | sonde de sante |
-| `GET /services/audit/events` | journal d'audit |
-| `GET /services/datamodels` | data models declares |
-| `GET /services/kvstore/tables` | tables de correspondance |
-| `POST /services/kvstore/tables/{nom}` | ecrit dans une table |
-| `DELETE /services/kvstore/tables/{nom}` | supprime une table |
-| `GET /services/tags` | tags declares |
-| `GET /services/server/metrics` | metriques du serveur |
-| `GET /services/saved/searches` | recherches sauvegardees |
-| `GET /services/alerts` | alertes declenchees |
-
-Les routes `/services/…` sont volontairement compatibles avec Splunk, pour
-qu'un client existant pilote Urbex sans adaptation.
-
-Authentification : en-tete `Authorization: Urbex <sessionKey>`.
-Le prefixe historique `Splunk` reste accepte. Une session sans la capacite
-requise donne 403 ; une session absente ou invalide donne 401.
-
-Le detail est dans [docs/api.md](docs/api.md).
-
-## Configuration .conf
-
-Le lecteur de .conf applique la precedence de Splunk :
-`system/local` > `apps/*/local` > `apps/*/default` > `system/default`.
-
-| Fichier | Contenu |
-|---|---|
-| `server.conf` | `[splunkd] listen`, `[clustering]`, `[hec] token`, `[ssl] cert/key` |
-| `indexes.conf` | `homePath`, `coldPath`, `maxBucketSize`, `maxBuckets`, `maxAge` |
-| `props.conf` | `DELIMITERS`, `EXTRACT-<n>`, `TIMESTAMP` |
-| `users.conf` | comptes, roles, empreintes PBKDF2 |
-| `authorization.conf` | roles et capacites |
-| `datamodels.conf` | data models |
-| `tags.conf` | tags d'evenement et de sourcetype |
-| `forwarder.conf`, `inputs.conf` | configuration du forwarder |
-
-Un mot de passe se prepare avec `urbex hash-password <mot de passe>`.
-Le guide complet est dans [docs/configuration.md](docs/configuration.md).
-
-## Commandes
+Aucun compte n'est livre : `user-seed.conf` cree le premier.
 
 ```bash
-export CARGO_HOME=/workspace/.cargo RUSTUP_HOME=/workspace/.rustup PATH=/workspace/.cargo/bin:$PATH
-cargo build
+cargo build --release
+export SPLUNK_HOME=$PWD/essai SPLUNK_DB=$PWD/essai/var/lib/splunk
+mkdir -p essai/etc/system/local && cp -r etc essai/
+printf '[user_info]\nUSERNAME = admin\nPASSWORD = motdepasse\n' \
+  > essai/etc/system/local/user-seed.conf
 
-# serveur
-./target/debug/urbex --data ./data --etc ./etc serve --bind 127.0.0.1:8089
-
-# ingestion
-./target/debug/urbex --data ./data --etc ./etc ingest --file tests/data/access.log --index main --host web01 --sourcetype access_combined
-
-# recherche
-./target/debug/urbex --data ./data --etc ./etc query "search index=main | stats count by status"
-
-# meme recherche, en CSV
-./target/debug/urbex --data ./data --etc ./etc query "search index=main" --output csv
-
-# verifier une requete sans l'executer
-./target/debug/urbex --data ./data --etc ./etc spl "search index=main | stats count by status"
-# -> requete valide
-
-# lister les index, les data models ou les tags
-./target/debug/urbex --data ./data --etc ./etc list indexes
-./target/debug/urbex --data ./data --etc ./etc list datamodels
-./target/debug/urbex --data ./data --etc ./etc list tags
-
-# roulement force
-./target/debug/urbex --data ./data --etc ./etc roll --index main
-
-# configuration effective
-./target/debug/urbex --data ./data --etc ./etc config
+./target/release/urbex add oneshot tests/data/access.log -sourcetype access_combined
+./target/release/urbex search 'index=main | stats count by status'
+./target/release/urbex start
 ```
+
+L'API ecoute sur `127.0.0.1:8089` :
+
+```bash
+curl -u admin:motdepasse http://127.0.0.1:8089/services/search/jobs/export \
+  -d output_mode=json --data-urlencode 'search=search index=main | stats count'
+```
+
+La collecte HTTP (port 8088) s'ouvre dans `inputs.conf`.
 
 ## Forwarder
 
-Le forwarder est separe et leger : il surveille des fichiers ou recoit de la
-collecte HTTP, ecrit dans un spool sur disque, puis envoie par lots vers
-l'indexeur.
+`inputs.conf` dit quoi lire, `outputs.conf` ou envoyer :
 
-```bash
-./target/debug/urbex-forwarder --etc ./etc --indexer http://127.0.0.1:8089 \
-  --listen 127.0.0.1:8088 --spool ./spool --monitor ./monitored/app.log
+```
+[monitor:///var/log/nginx/*.log]
+sourcetype = access_combined
+
+[httpout]
+httpEventCollectorToken = <jeton>
+uri = https://indexeur:8088
 ```
 
-Le spool est la source de verite : l'evenement est ecrit avant l'envoi et
-retire seulement apres confirmation de l'indexeur. Un indexeur indisponible
-ne perd donc rien.
+`urbex-forwarder start` n'avance dans un fichier qu'apres l'accord de l'indexeur.
 
 ## Serveur MCP
 
-Le serveur MCP expose la recherche a un client MCP ou a un assistant :
-
 ```bash
-./target/debug/urbex-mcp --data ./data --etc ./etc --transport stdio
+./target/release/urbex-mcp --data ./essai/var/lib/splunk --etc ./essai/etc
 ```
 
-Outils : `urbex_search`, `urbex_list_indexes`, `urbex_server_info`,
-`urbex_fields`, `urbex_datamodels`, `urbex_tags`, `urbex_saved_searches`. Le
-detail est dans
+Il donne a un assistant la recherche, les index, les champs, les tags, les data models
+et les recherches sauvegardees, en lecture. Detail :
 [crates/urbex-mcp/README.md](crates/urbex-mcp/README.md).
 
-## Divergences assumees
+## Divergences
 
-- Le tokenizer par defaut de tantivy met en minuscules : la recherche de
-  mots-cles est insensible a la casse, alors que Splunk distingue la casse.
+- Les echanges entre noeuds sont propres a urbex : pas de cluster mixte avec Splunk,
+  et pas de protocole S2S (`[tcpout]`).
+- Un bucket hot n'est copie aux autres pairs qu'une fois ferme.
+- Sans `serverCert`, l'API et la collecte sont en clair.
 - Les data models ne sont pas acceleres : `tstats` relit les evenements.
-- Le cluster repartit les buckets par placement stable (FNV-1a, RF copies
-  sur les pairs) et rattrape les pairs apres un redemarrage par
-  rebalancement ; il n'y a pas de manager dedie ni de consensus, et un pair
-  absent est remplace par un repli jusqu'a son retour.
-- TLS : le serveur ne demande pas de certificat client et les clients
-  verifient les certificats avec les racines webpki embarquees ; aucun
-  magasin de CA systeme n'est configurable par fichier.
-- Les routes `/services/cluster/*` s'authentifient par capacite ou par le
-  secret partage `pass4SymmKey` ; la collecte HEC n'est authentifiee que si
-  `[hec] token` est configure : sur un reseau non sur, proteger le port HEC.
+- `srchFilter` et `srchIndexesDisallowed` sont refuses au demarrage.
+
+La liste complete est dans [docs/etat-du-projet.md](docs/etat-du-projet.md).
 
 ## Documentation
 
-- [docs/architecture.md](docs/architecture.md) — architecture, index, cluster
+- [docs/configuration.md](docs/configuration.md) — les fichiers et les cles appliquees
+- [docs/api.md](docs/api.md) — l'API REST et la collecte HTTP
+- [docs/operations.md](docs/operations.md) — roles, cluster, forwarder, audit
 - [docs/spl.md](docs/spl.md) — le SPL : commandes, mesure contre Splunk, ecarts
-- [docs/api.md](docs/api.md) — reference de l'API REST
-- [docs/configuration.md](docs/configuration.md) — guide de configuration
-- [docs/operations.md](docs/operations.md) — exploitation, deploiement, alertes
-- [docs/dossier-splunk.md](docs/dossier-splunk.md) — dossier de reference sur Splunk, source des choix de conception
-- [docs/etat-du-projet.md](docs/etat-du-projet.md) — etat du projet, reprise en local, pieges connus, feuille de route
+- [docs/architecture.md](docs/architecture.md) — index, indexation, recherche, cluster
+- [docs/etat-du-projet.md](docs/etat-du-projet.md) — ce qui manque, reprise en local
+- [docs/dossier-splunk.md](docs/dossier-splunk.md) — dossier de reference sur Splunk
 
 ## Licences et propriete intellectuelle
 
