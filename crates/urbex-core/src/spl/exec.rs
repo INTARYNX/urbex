@@ -1844,6 +1844,8 @@ pub fn truthy(v: &Option<FieldValue>) -> bool {
         Some(FieldValue::Bool(b)) => *b,
         Some(FieldValue::Num(n)) => *n != 0.0,
         Some(FieldValue::Str(s)) => !s.is_empty() && s != "false" && s != "0",
+        // Une liste est vraie des qu'une de ses valeurs l'est.
+        Some(FieldValue::Multi(valeurs)) => valeurs.iter().any(|v| truthy(&Some(v.clone()))),
     }
 }
 

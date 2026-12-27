@@ -8,6 +8,8 @@ pub enum FieldValue {
     Str(String),
     Num(f64),
     Bool(bool),
+    /// Champ multi-valeur : liste ordonnée de valeurs.
+    Multi(Vec<FieldValue>),
     /// Valeur absente (champ non renseigné, expression sans résultat).
     Null,
 }
@@ -25,11 +27,31 @@ impl FieldValue {
             FieldValue::Num(n) => Some(*n),
             FieldValue::Str(s) => s.parse::<f64>().ok(),
             FieldValue::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
-            FieldValue::Null => None,
+            FieldValue::Multi(_) | FieldValue::Null => None,
         }
     }
 
+    /// Valeurs d'un champ multi-valeur.
+    ///
+    /// Une valeur simple est vue comme une liste d'un élément, Null comme
+    /// une liste vide.
+    pub fn as_list(&self) -> Vec<FieldValue> {
+        match self {
+            FieldValue::Multi(valeurs) => valeurs.clone(),
+            FieldValue::Null => Vec::new(),
+            autre => vec![autre.clone()],
+        }
+    }
+
+    /// Vrai si le champ porte plusieurs valeurs.
+    pub fn is_multi(&self) -> bool {
+        matches!(self, FieldValue::Multi(_))
+    }
+
     /// Rendu textuel canonique, utilisé pour les comparaisons et l'affichage.
+    ///
+    /// Un champ multi-valeur est rendu avec un séparateur de ligne, comme
+    /// l'affichage Splunk.
     pub fn to_text(&self) -> String {
         match self {
             FieldValue::Str(s) => s.clone(),
@@ -41,7 +63,42 @@ impl FieldValue {
                 }
             }
             FieldValue::Bool(b) => b.to_string(),
+            FieldValue::Multi(valeurs) => valeurs
+                .iter()
+                .map(|v| v.to_text())
+                .collect::<Vec<_>>()
+                .join("\n"),
             FieldValue::Null => String::new(),
+        }
+    }
+
+    /// Convertit une valeur JSON en valeur de champ (tableaux -> Multi).
+    pub fn from_json(value: &serde_json::Value) -> FieldValue {
+        use serde_json::Value;
+        match value {
+            Value::String(s) => FieldValue::Str(s.clone()),
+            Value::Number(n) => FieldValue::Num(n.as_f64().unwrap_or(0.0)),
+            Value::Bool(b) => FieldValue::Bool(*b),
+            Value::Array(items) => {
+                FieldValue::Multi(items.iter().map(FieldValue::from_json).collect())
+            }
+            Value::Null | Value::Object(_) => FieldValue::Null,
+        }
+    }
+
+    /// Convertit la valeur en JSON (une liste devient un tableau).
+    pub fn to_json(&self) -> serde_json::Value {
+        use serde_json::Value;
+        match self {
+            FieldValue::Str(s) => Value::String(s.clone()),
+            FieldValue::Num(n) => serde_json::Number::from_f64(*n)
+                .map(Value::Number)
+                .unwrap_or(Value::Null),
+            FieldValue::Bool(b) => Value::Bool(*b),
+            FieldValue::Multi(valeurs) => {
+                Value::Array(valeurs.iter().map(FieldValue::to_json).collect())
+            }
+            FieldValue::Null => Value::Null,
         }
     }
 }
@@ -120,6 +177,46 @@ mod tests {
         assert_eq!(
             e.field("_time").map(|v| v.to_text()),
             Some("42".to_string())
+        );
+    }
+
+    #[test]
+    fn une_liste_fait_un_aller_retour_serde() {
+        let v = FieldValue::Multi(vec![
+            FieldValue::Str("a".to_string()),
+            FieldValue::Str("b".to_string()),
+        ]);
+        let json = serde_json::to_string(&v).unwrap();
+        assert_eq!(json, r#"["a","b"]"#);
+        let relu: FieldValue = serde_json::from_str(&json).unwrap();
+        assert_eq!(relu, v);
+        // Une chaine simple ne devient pas une liste.
+        let simple: FieldValue = serde_json::from_str(r#""a""#).unwrap();
+        assert_eq!(simple, FieldValue::Str("a".to_string()));
+    }
+
+    #[test]
+    fn le_texte_d_une_liste_est_separe_par_des_lignes() {
+        let v = FieldValue::Multi(vec![FieldValue::Str("a".into()), FieldValue::Num(2.0)]);
+        assert_eq!(v.to_text(), "a\n2");
+        assert!(v.is_multi());
+        assert_eq!(v.as_f64(), None);
+        assert_eq!(v.as_list().len(), 2);
+        assert_eq!(FieldValue::Null.as_list().len(), 0);
+        assert_eq!(FieldValue::Str("seul".into()).as_list().len(), 1);
+    }
+
+    #[test]
+    fn from_json_convertit_les_tableaux() {
+        let v: serde_json::Value = serde_json::from_str(r#"["x", 2, ["y"]]"#).unwrap();
+        let fv = FieldValue::from_json(&v);
+        assert_eq!(
+            fv,
+            FieldValue::Multi(vec![
+                FieldValue::Str("x".into()),
+                FieldValue::Num(2.0),
+                FieldValue::Multi(vec![FieldValue::Str("y".into())]),
+            ])
         );
     }
 }

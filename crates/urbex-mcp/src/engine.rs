@@ -277,26 +277,31 @@ fn evenement_json(event: &Event) -> Value {
     Value::Object(objet)
 }
 
+/// Rend une valeur de champ en JSON.
+fn valeur_json(valeur: &FieldValue) -> Value {
+    match valeur {
+        FieldValue::Str(s) => Value::String(s.clone()),
+        // Un nombre entier reste entier dans le JSON : 200, pas 200.0.
+        FieldValue::Num(n) => {
+            if n.fract() == 0.0 && n.is_finite() {
+                Value::Number(serde_json::Number::from(*n as i64))
+            } else {
+                serde_json::Number::from_f64(*n)
+                    .map(Value::Number)
+                    .unwrap_or(Value::Null)
+            }
+        }
+        FieldValue::Bool(b) => Value::Bool(*b),
+        FieldValue::Multi(valeurs) => Value::Array(valeurs.iter().map(valeur_json).collect()),
+        FieldValue::Null => Value::Null,
+    }
+}
+
 /// Rend les champs extraits d'un evenement.
 fn champs_json(champs: &BTreeMap<String, FieldValue>) -> Value {
     let mut objet = Map::new();
     for (nom, valeur) in champs {
-        let v = match valeur {
-            FieldValue::Str(s) => Value::String(s.clone()),
-            // Un nombre entier reste entier dans le JSON : 200, pas 200.0.
-            FieldValue::Num(n) => {
-                if n.fract() == 0.0 && n.is_finite() {
-                    Value::Number(serde_json::Number::from(*n as i64))
-                } else {
-                    serde_json::Number::from_f64(*n)
-                        .map(Value::Number)
-                        .unwrap_or(Value::Null)
-                }
-            }
-            FieldValue::Bool(b) => Value::Bool(*b),
-            FieldValue::Null => Value::Null,
-        };
-        objet.insert(nom.clone(), v);
+        objet.insert(nom.clone(), valeur_json(valeur));
     }
     Value::Object(objet)
 }

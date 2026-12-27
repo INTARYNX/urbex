@@ -799,13 +799,7 @@ fn event_from_json(value: &Value) -> Option<Event> {
         ) {
             continue;
         }
-        let fv = match val {
-            Value::String(s) => FieldValue::Str(s.clone()),
-            Value::Number(n) => FieldValue::Num(n.as_f64().unwrap_or(0.0)),
-            Value::Bool(b) => FieldValue::Bool(*b),
-            _ => FieldValue::Null,
-        };
-        fields.insert(key.clone(), fv);
+        fields.insert(key.clone(), FieldValue::from_json(val));
     }
     let text = |name: &str| {
         obj.get(name)
@@ -1005,13 +999,7 @@ fn evenement_vers_json(e: &Event) -> Value {
     fields.insert("index".into(), json!(e.index));
     fields.insert("_raw".into(), json!(e.raw));
     for (k, v) in &e.fields {
-        let value = match v {
-            FieldValue::Str(s) => json!(s),
-            FieldValue::Num(n) => json!(n),
-            FieldValue::Bool(b) => json!(b),
-            FieldValue::Null => Value::Null,
-        };
-        fields.insert(k.clone(), value);
+        fields.insert(k.clone(), v.to_json());
     }
     Value::Object(fields)
 }
@@ -1234,13 +1222,7 @@ fn hec_to_line(body: &HecEvent) -> RawLine {
     };
     let mut fields: BTreeMap<String, FieldValue> = BTreeMap::new();
     for (name, value) in body.fields.clone().unwrap_or_default() {
-        let converted = match value {
-            Value::String(s) => FieldValue::Str(s),
-            Value::Number(n) => FieldValue::Num(n.as_f64().unwrap_or(0.0)),
-            Value::Bool(b) => FieldValue::Bool(b),
-            _ => FieldValue::Null,
-        };
-        fields.insert(name, converted);
+        fields.insert(name, FieldValue::from_json(&value));
     }
     if let Some(t) = body.time {
         // Le temps est en secondes chez Splunk.
@@ -2277,6 +2259,13 @@ mod tests {
         let mut champs = BTreeMap::new();
         champs.insert("status".to_string(), FieldValue::Num(200.0));
         champs.insert("uri".to_string(), FieldValue::Str("/index.html".into()));
+        champs.insert(
+            "tags".to_string(),
+            FieldValue::Multi(vec![
+                FieldValue::Str("a".into()),
+                FieldValue::Str("b".into()),
+            ]),
+        );
         let e = Event {
             time: 1_700_000_000_000,
             index: "main".into(),
@@ -2294,5 +2283,7 @@ mod tests {
         assert_eq!(relu.raw, e.raw);
         assert_eq!(relu.field_num("status"), Some(200.0));
         assert_eq!(relu.field_text("uri").as_deref(), Some("/index.html"));
+        // Un champ multi-valeur traverse le JSON plat sans etre aplatit.
+        assert_eq!(relu.field("tags"), e.fields.get("tags").cloned());
     }
 }

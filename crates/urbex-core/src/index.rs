@@ -769,15 +769,7 @@ fn build_document(schema: &Schema, event: &Event) -> Result<TantivyDocument> {
 
     let mut map = Map::new();
     for (k, v) in &event.fields {
-        let value = match v {
-            FieldValue::Str(s) => Value::String(s.clone()),
-            FieldValue::Num(n) => serde_json::Number::from_f64(*n)
-                .map(Value::Number)
-                .unwrap_or(Value::Null),
-            FieldValue::Bool(b) => Value::Bool(*b),
-            FieldValue::Null => Value::Null,
-        };
-        map.insert(k.clone(), value);
+        map.insert(k.clone(), v.to_json());
     }
 
     let mut d = TantivyDocument::default();
@@ -812,13 +804,7 @@ fn event_from_document(schema: &Schema, doc: &TantivyDocument) -> Event {
     let mut fields = BTreeMap::new();
     if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&get_text(F_FIELDS)) {
         for (k, v) in map {
-            let fv = match v {
-                Value::String(s) => FieldValue::Str(s),
-                Value::Number(n) => FieldValue::Num(n.as_f64().unwrap_or(0.0)),
-                Value::Bool(b) => FieldValue::Bool(b),
-                _ => FieldValue::Null,
-            };
-            fields.insert(k, fv);
+            fields.insert(k, FieldValue::from_json(&v));
         }
     }
 
@@ -1227,6 +1213,35 @@ mod tests {
         assert!(store.receive_bucket("../evade", "b", b"x").is_err());
         assert!(!store.delete_index("..").unwrap());
         assert!(dir.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn un_champ_multi_valeur_survit_a_l_index() {
+        let dir = test_dir("multi");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        let mut e = sample_event();
+        e.fields.insert(
+            "tags".to_string(),
+            FieldValue::Multi(vec![
+                FieldValue::Str("alpha".into()),
+                FieldValue::Str("beta".into()),
+            ]),
+        );
+        store.write_event("main", &e).unwrap();
+        store.commit().unwrap();
+
+        let req = SearchRequest {
+            indexes: vec!["main".into()],
+            terms: vec![(0, "index".to_string())],
+            limit: 10,
+            ..Default::default()
+        };
+        let out = store.search(&req).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].field("tags"), Some(e.fields["tags"].clone()));
+        assert_eq!(out[0].field_text("tags").as_deref(), Some("alpha\nbeta"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

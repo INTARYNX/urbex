@@ -269,13 +269,7 @@ async fn main() -> Result<()> {
                     line.insert("sourcetype".into(), serde_json::json!(e.sourcetype));
                     line.insert("_raw".into(), serde_json::json!(e.raw));
                     for (k, v) in &e.fields {
-                        let value = match v {
-                            urbex_core::event::FieldValue::Str(s) => serde_json::json!(s),
-                            urbex_core::event::FieldValue::Num(n) => serde_json::json!(n),
-                            urbex_core::event::FieldValue::Bool(b) => serde_json::json!(b),
-                            urbex_core::event::FieldValue::Null => serde_json::Value::Null,
-                        };
-                        line.insert(k.clone(), value);
+                        line.insert(k.clone(), v.to_json());
                     }
                     println!("{}", serde_json::Value::Object(line));
                 }
