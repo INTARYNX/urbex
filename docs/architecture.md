@@ -383,7 +383,21 @@ Client HTTP (curl, script, client Splunk)
 ## 8. Ce qui n'est pas implémenté
 
 Voir [spl.md](spl.md) et [operations.md](operations.md) pour le détail. En
-résumé : pas de `join`, `transaction`, `chart` ni de fenêtre glissante ;
-pas d'accélération des data models (`tstats` recalcule à chaque exécution) ;
-pas de manager de cluster dédié ni de consensus dans le cluster ; pas
-d'archivage des buckets (la rétention cold supprime les données).
+résumé :
+
+- **SPL** : `join` n'accepte que la jointure interne (`type=inner`, alias
+  ignoré), sans jointure externe ; `transaction` se limite à des conditions
+  `champ=valeur` et à `maxspan=` ; `chart` et `timechart` produisent des
+  lignes (comme `stats`) sans rendu graphique ; `streamstats` gère la
+  fenêtre glissante (`window=`, `time_window=`) mais ni `current=` ni
+  `reset_on_change=`, et `stats` n'agrège pas sur une fenêtre temporelle.
+  Les définitions `let`, `import`, `function` et les jointures de SPL2
+  restent hors périmètre.
+- **Data models** : pas de processus d'accélération ; `tstats` recalcule à
+  chaque exécution, avec un résumé mémorisé dont la durée de vie est
+  `summaryTTL` (`server.conf`, 300 s par défaut).
+- **Cluster** : pas de manager dédié ni de consensus ; le placement est
+  calculé par le master et le rebalancement est déclenché au démarrage ou
+  par API, sans boucle de fond ni file de réplication persistante.
+- **Rétention** : pas d'archivage des buckets ; une fois la rétention cold
+  dépassée, le répertoire est supprimé (voir section 2.1).
