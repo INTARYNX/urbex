@@ -72,8 +72,17 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
             while i < chars.len() {
                 let ch = chars[i];
                 if ch == '\\' && i + 1 < chars.len() {
-                    s.push(chars[i + 1]);
-                    i += 2;
+                    // Seuls le delimiteur de chaine et l'antislash sont
+                    // descapes : un antislash de type regulier (« \w »,
+                    // « \d ») doit rester intact.
+                    let suivant = chars[i + 1];
+                    if suivant == quote || suivant == '\\' {
+                        s.push(suivant);
+                        i += 2;
+                        continue;
+                    }
+                    s.push(ch);
+                    i += 1;
                     continue;
                 }
                 if ch == quote {
@@ -186,6 +195,19 @@ mod tests {
         assert!(toks
             .iter()
             .any(|t| matches!(&t.tok, Tok::Str(s) if s == "a b")));
+    }
+
+    #[test]
+    fn conserve_les_antislashs_des_expressions_regulieres() {
+        let toks = lex("| rex _raw \"(?<u>\\w+)@\"").unwrap();
+        assert!(toks
+            .iter()
+            .any(|t| matches!(&t.tok, Tok::Str(s) if s == "(?<u>\\w+)@")));
+        // Le delimiteur et l'antislash restent, eux, decapes.
+        let toks = lex("| eval x=\"a\\\"b\"").unwrap();
+        assert!(toks
+            .iter()
+            .any(|t| matches!(&t.tok, Tok::Str(s) if s == "a\"b")));
     }
 
     #[test]
