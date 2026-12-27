@@ -74,10 +74,19 @@ impl F {
                 let (exact, p) = if let Some(p) = n.strip_prefix("exactperc") {
                     (true, p)
                 } else {
-                    (false, n.strip_prefix("upperperc").or(n.strip_prefix("perc")).or(n.strip_prefix('p'))?)
+                    (
+                        false,
+                        n.strip_prefix("upperperc")
+                            .or(n.strip_prefix("perc"))
+                            .or(n.strip_prefix('p'))?,
+                    )
                 };
                 let p: f64 = p.parse().ok().filter(|p| (0.0..100.0).contains(p))?;
-                if exact { F::ExactPerc(p) } else { F::Perc(p) }
+                if exact {
+                    F::ExactPerc(p)
+                } else {
+                    F::Perc(p)
+                }
             }
         })
     }
@@ -88,7 +97,10 @@ impl F {
     }
 
     fn garde_valeurs(&self) -> bool {
-        matches!(self, F::Dc | F::Mode | F::Median | F::Perc(_) | F::ExactPerc(_) | F::Values | F::List)
+        matches!(
+            self,
+            F::Dc | F::Mode | F::Median | F::Perc(_) | F::ExactPerc(_) | F::Values | F::List
+        )
     }
 }
 
@@ -134,7 +146,12 @@ impl Agregat {
         } else {
             Arg::Champ(nu(arg.trim_matches('\'')))
         };
-        Ok(Agregat { f, arg, nom: mot.to_string(), par_defaut: true })
+        Ok(Agregat {
+            f,
+            arg,
+            nom: mot.to_string(),
+            par_defaut: true,
+        })
     }
 
     /// Lit une suite d'agregats et de leurs `as`.
@@ -162,7 +179,9 @@ impl Agregat {
             match &a.arg {
                 Arg::Champ(motif) if motif.contains('*') => {
                     for c in champs.iter().filter(|c| !c.starts_with('_')) {
-                        let Some(caps) = super::valeur::captures_joker(motif, c) else { continue };
+                        let Some(caps) = super::valeur::captures_joker(motif, c) else {
+                            continue;
+                        };
                         let mut nom = a.nom.clone();
                         if a.par_defaut {
                             nom = nom.replace(motif.as_str(), c);
@@ -171,7 +190,11 @@ impl Agregat {
                                 nom = nom.replacen('*', &x, 1);
                             }
                         }
-                        out.push(Agregat { arg: Arg::Champ(c.clone()), nom, ..a.clone() });
+                        out.push(Agregat {
+                            arg: Arg::Champ(c.clone()),
+                            nom,
+                            ..a.clone()
+                        });
                     }
                 }
                 _ => out.push(a),
@@ -181,7 +204,10 @@ impl Agregat {
     }
 
     pub fn accu(&self) -> Accu {
-        Accu { f: Some(self.f), ..Default::default() }
+        Accu {
+            f: Some(self.f),
+            ..Default::default()
+        }
     }
 
     /// Ajoute une ligne a un accumulateur.
@@ -296,16 +322,31 @@ impl Accu {
     }
 
     fn avec_dec(&self, v: f64) -> Val {
-        Val::Num(if self.exact || self.dec == 0 { Nb::exact(v) } else { Nb::avec(v, self.dec) })
+        Val::Num(if self.exact || self.dec == 0 {
+            Nb::exact(v)
+        } else {
+            Nb::avec(v, self.dec)
+        })
     }
 
     pub fn resultat(&self) -> Val {
         let texte = |v: &Option<String>| v.as_ref().map_or(Val::Nul, Val::txt);
         let n = self.nombres as f64;
-        let nombres = |v: f64| if self.nombres == 0 { Val::Nul } else { Val::nb(v) };
+        let nombres = |v: f64| {
+            if self.nombres == 0 {
+                Val::Nul
+            } else {
+                Val::nb(v)
+            }
+        };
         let variance = |d: f64| if d > 0.0 { self.ecarts / d } else { 0.0 };
         let tries = || {
-            let mut l: Vec<f64> = self.valeurs.iter().filter_map(|s| Nb::lire(s)).map(|n| n.v).collect();
+            let mut l: Vec<f64> = self
+                .valeurs
+                .iter()
+                .filter_map(|s| Nb::lire(s))
+                .map(|n| n.v)
+                .collect();
             l.sort_by(f64::total_cmp);
             l
         };
@@ -351,18 +392,27 @@ impl Accu {
             F::Sumsq => nombres(self.carres),
             F::Mode => {
                 let mut m: BTreeMap<&str, usize> = BTreeMap::new();
-                self.valeurs.iter().for_each(|v| *m.entry(v).or_default() += 1);
+                self.valeurs
+                    .iter()
+                    .for_each(|v| *m.entry(v).or_default() += 1);
                 let max = m.values().max().copied().unwrap_or(0);
-                m.iter().find(|(_, n)| **n == max).map_or(Val::Nul, |(v, _)| Val::txt(*v))
+                m.iter()
+                    .find(|(_, n)| **n == max)
+                    .map_or(Val::Nul, |(v, _)| Val::txt(*v))
             }
             F::Median => interpole(50.0).map_or(Val::Nul, |v| {
-                if self.exact { Val::nb(v) } else { Val::Num(Nb::avec(arrondir(v, self.dec), self.dec)) }
+                if self.exact {
+                    Val::nb(v)
+                } else {
+                    Val::Num(Nb::avec(arrondir(v, self.dec), self.dec))
+                }
             }),
             F::Perc(p) => interpole(p).map_or(Val::Nul, |v| self.avec_dec(v)),
             F::ExactPerc(p) => {
                 let l = tries();
                 let i = (p / 100.0 * l.len() as f64).floor() as usize;
-                l.get(i.min(l.len().max(1) - 1)).map_or(Val::Nul, |v| Val::nb(*v))
+                l.get(i.min(l.len().max(1) - 1))
+                    .map_or(Val::Nul, |v| Val::nb(*v))
             }
             F::Values => {
                 let mut l = self.valeurs.clone();
@@ -375,8 +425,14 @@ impl Accu {
             F::Last => texte(&self.dernier),
             F::Earliest => self.tot.as_ref().map_or(Val::Nul, |x| Val::txt(&x.1)),
             F::Latest => self.tard.as_ref().map_or(Val::Nul, |x| Val::txt(&x.1)),
-            F::EarliestTime => self.tot.as_ref().map_or(Val::Nul, |x| Val::Txt(fixe(x.0, 6))),
-            F::LatestTime => self.tard.as_ref().map_or(Val::Nul, |x| Val::Txt(fixe(x.0, 6))),
+            F::EarliestTime => self
+                .tot
+                .as_ref()
+                .map_or(Val::Nul, |x| Val::Txt(fixe(x.0, 6))),
+            F::LatestTime => self
+                .tard
+                .as_ref()
+                .map_or(Val::Nul, |x| Val::Txt(fixe(x.0, 6))),
             F::Rate => match (&self.tot, &self.tard) {
                 (Some(a), Some(b)) if b.0 > a.0 => match (Nb::lire(&a.1), Nb::lire(&b.1)) {
                     (Some(x), Some(y)) => Val::nb((y.v - x.v) / (b.0 - a.0)),
@@ -424,7 +480,9 @@ pub fn stats(lignes: &[Ligne], aggs: &[Agregat], by: &[String]) -> Vec<(Vec<Stri
     for l in lignes {
         for k in cles(l, by) {
             let g = groupes.entry(k).or_insert_with(neuf);
-            aggs.iter().zip(g.iter_mut()).for_each(|(a, x)| a.pousser(x, l));
+            aggs.iter()
+                .zip(g.iter_mut())
+                .for_each(|(a, x)| a.pousser(x, l));
         }
     }
     groupes.into_iter().collect()

@@ -7,6 +7,7 @@
 
 pub mod audit;
 pub mod auth;
+pub mod backend;
 pub mod cluster;
 pub mod config;
 pub mod context;
@@ -19,9 +20,7 @@ pub mod joker;
 pub mod kvstore;
 pub mod saved;
 pub mod segment;
-pub mod spl;
 pub mod splunk;
-pub mod summary;
 pub mod time;
 pub mod tls;
 

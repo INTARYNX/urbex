@@ -14,15 +14,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use urbex_core::audit::{AuditEvent, AuditLog};
 use urbex_core::auth::{AuthStore, Identity};
+use urbex_core::backend::{Backend, SearchRequest};
 use urbex_core::cluster::ClusterConfig;
-use urbex_core::event::{Event, FieldValue};
+use urbex_core::event::FieldValue;
 use urbex_core::index::IndexStore;
 use urbex_core::ingest::{EventMeta, IngestPipeline, RawLine};
 use urbex_core::kvstore::KvTable;
-use urbex_core::spl::ast::TermOp;
-use urbex_core::spl::{Backend, Command, SearchRequest, SearchTerm};
 
-use crate::jobs::{JobManager, JobState};
+use crate::jobs::JobManager;
 
 /// Session ouverte : le compte connecte et la date d expiration.
 #[derive(Debug, Clone)]
@@ -146,15 +145,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/services/data/indexes/{name}", delete(delete_index))
         .route("/services/data/indexes/{name}/fields", get(index_fields))
         .route("/services/data/indexes/{name}/buckets", get(index_buckets))
-        .route("/services/search/jobs", get(list_jobs).post(submit_job))
-        .route(
-            "/services/search/jobs/export",
-            get(export_search_get).post(export_search_post),
-        )
-        .route("/services/search/jobs/{sid}", get(job_status))
-        .route("/services/search/jobs/{sid}/control", post(job_control))
-        .route("/services/search/jobs/{sid}/results", get(job_results))
-        .route("/services/search/jobs/{sid}/events", get(job_events))
         .route("/services/collector/event", post(hec_event))
         .route("/services/collector/batch", post(hec_batch))
         .route("/services/collector/raw", post(hec_raw))
@@ -381,7 +371,11 @@ fn identity(state: &AppState, headers: &HeaderMap) -> Option<Identity> {
 
 /// Exige une capacite precise. Renvoie 401 si la session est absente ou
 /// invalide, 403 si la session est valide mais le compte n'a pas le droit.
-pub(crate) fn require(state: &AppState, headers: &HeaderMap, capability: &str) -> Result<Identity, Response> {
+pub(crate) fn require(
+    state: &AppState,
+    headers: &HeaderMap,
+    capability: &str,
+) -> Result<Identity, Response> {
     let Some(id) = identity(state, headers) else {
         return Err(unauthorized());
     };
@@ -685,552 +679,6 @@ async fn index_buckets(
     .into_response()
 }
 
-async fn list_jobs(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require(&state, &headers, "list_jobs") {
-        return response;
-    }
-    let jobs = state.jobs.list();
-    Json(json!({
-        "entry": jobs.iter().map(|j| json!({
-            "sid": j.sid,
-            "search": j.query,
-            "status": match j.state {
-                JobState::Done => "FINISHED",
-                JobState::Failed => "FAILED",
-                JobState::Running => "RUNNING",
-                JobState::Cancelled => "CANCELLED",
-            },
-            "elapsed": j.elapsed_ms(),
-        })).collect::<Vec<Value>>()
-    }))
-    .into_response()
-}
-
-#[derive(Debug, Deserialize)]
-struct SubmitJob {
-    #[serde(default)]
-    search: String,
-    #[serde(default, alias = "earliest_time")]
-    earliest: Option<String>,
-    #[serde(default, alias = "latest_time")]
-    latest: Option<String>,
-    #[serde(default)]
-    max_count: Option<usize>,
-}
-
-async fn submit_job(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    FormOrJson(form): FormOrJson<SubmitJob>,
-) -> Response {
-    let identity = match require(&state, &headers, "search") {
-        Ok(id) => id,
-        Err(response) => return response,
-    };
-    let job = state.jobs.create(&form.search);
-    let sid = job.sid.clone();
-    let sid_response = sid.clone();
-    // Copie conservee pour enregistrer la tache annulable.
-    let sid_tache = sid.clone();
-    // L etat est copie : la tache de fond le consomme.
-    let state_tache = state.clone();
-    let store = state.store.clone();
-    let jobs = state.jobs.clone();
-    let search = form.search.clone();
-    let earliest = form.earliest.clone();
-    let latest = form.latest.clone();
-    let max_count = form.max_count.unwrap_or(10_000);
-
-    state.audit(
-        AuditEvent::new(&identity.username, "search", "submitted")
-            .with_target(sid.clone())
-            .with_detail(search.clone()),
-    );
-
-    let tache = tokio::spawn(async move {
-        let outcome = run_search(
-            &store,
-            state_tache.cluster.as_ref(),
-            &search,
-            earliest,
-            latest,
-            max_count,
-        )
-        .await;
-        match outcome {
-            Ok(events) => {
-                state_tache.audit(
-                    AuditEvent::new(&identity.username, "search", "success")
-                        .with_target(sid.clone())
-                        .with_detail(format!("{} evenement(s)", events.len())),
-                );
-                jobs.finish(&sid, events, None)
-            }
-            Err(e) => {
-                state_tache.audit(
-                    AuditEvent::new(&identity.username, "search", "failure")
-                        .with_target(sid.clone())
-                        .with_detail(e.to_string()),
-                );
-                jobs.finish(&sid, Vec::new(), Some(e.to_string()))
-            }
-        }
-    });
-    // La tache est enregistree pour qu elle puisse etre interrompue.
-    state.jobs.attach(&sid_tache, tache.abort_handle());
-    // Une annulation peut avoir ete demandee avant cet enregistrement : dans
-    // ce cas le job est deja marque annule et la tache doit etre interrompue.
-    if state.jobs.get(&sid_tache).map(|j| j.state) != Some(JobState::Running) {
-        tache.abort();
-    }
-
-    (StatusCode::CREATED, Json(json!({ "sid": sid_response }))).into_response()
-}
-
-/// Execute une recherche SPL : parsing, puis execution sur l'index.
-async fn run_search(
-    store: &IndexStore,
-    cluster: Option<&ClusterConfig>,
-    query: &str,
-    earliest: Option<String>,
-    latest: Option<String>,
-    max_count: usize,
-) -> anyhow::Result<Vec<Event>> {
-    let pipeline = urbex_core::spl::parse(query).map_err(|e| anyhow::anyhow!("{e}"))?;
-    run_pipeline(store, cluster, query, pipeline, earliest, latest, max_count).await
-}
-
-/// Execute un pipeline deja analyse. `query` est le texte transmis aux pairs
-/// du cluster.
-pub(crate) async fn run_pipeline(
-    store: &IndexStore,
-    cluster: Option<&ClusterConfig>,
-    query: &str,
-    mut pipeline: urbex_core::spl::Pipeline,
-    earliest: Option<String>,
-    latest: Option<String>,
-    max_count: usize,
-) -> anyhow::Result<Vec<Event>> {
-    appliquer_bornes(&mut pipeline, earliest.as_deref(), latest.as_deref());
-    let mut events = urbex_core::spl::execute(store, &pipeline, max_count)?;
-
-    // Recherche distribuee : le master interroge aussi ses pairs, selon le
-    // facteur de recherche (SF). Les copies sont identiques, on deduplique.
-    if let Some(cluster) = cluster {
-        if cluster.is_master() && cluster.search_factor > 1 {
-            let body = json!({
-                "search": query,
-                "max_count": max_count,
-                "earliest": earliest,
-                "latest": latest
-            })
-            .to_string();
-            let wanted = cluster.search_factor.saturating_sub(1) as usize;
-            let mut interroges = 0usize;
-            // Un pair indisponible (arret pour mise a jour) est saute : on
-            // poursuit avec les suivants jusqu'a obtenir SF - 1 reponses.
-            for peer in &cluster.peers {
-                if interroges >= wanted {
-                    break;
-                }
-                match urbex_core::cluster::search_peer(peer, &body, cluster.secret.clone()) {
-                    Ok(text) => {
-                        interroges += 1;
-                        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) {
-                            if let Some(Value::Array(rows)) = map.get("results") {
-                                for row in rows {
-                                    if let Some(event) = event_from_json(row) {
-                                        events.push(event);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => tracing::warn!("recherche sur le pair {peer} impossible : {e:#}"),
-                }
-            }
-            // Tri et dedoublonnage sur (temps, brut) : les copies d'un meme
-            // evenement sont identiques.
-            events.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.raw.cmp(&b.raw)));
-            events.dedup_by(|a, b| a.time == b.time && a.raw == b.raw);
-        }
-    }
-    Ok(events)
-}
-
-/// Evenements qu'un pair du cluster rend a une recherche.
-pub(crate) fn evenements_du_pair(cluster: &ClusterConfig, pair: &str, corps: &Value) -> anyhow::Result<Vec<Event>> {
-    let texte = urbex_core::cluster::search_peer(pair, &corps.to_string(), cluster.secret.clone())?;
-    let v: Value = serde_json::from_str(&texte)?;
-    let lignes = v["results"].as_array().ok_or_else(|| anyhow::anyhow!("reponse illisible"))?;
-    Ok(lignes.iter().filter_map(event_from_json).collect())
-}
-
-/// Ajoute les bornes temporelles (earliest / latest) a la recherche de
-/// tete du pipeline.
-///
-/// Le moteur SPL lit les bornes comme des termes de la commande `search`
-/// (`earliest=<epoch>`), appliques sur le champ `_time` par l'index. Un
-/// pipeline qui ne commence pas par `search` (par exemple `| inputlookup`)
-/// n'est pas temporel et reste inchange.
-fn appliquer_bornes(
-    pipeline: &mut urbex_core::spl::Pipeline,
-    earliest: Option<&str>,
-    latest: Option<&str>,
-) {
-    let mut termes: Vec<SearchTerm> = Vec::new();
-    if let Some(ts) = earliest.and_then(urbex_core::time::parse_borne) {
-        termes.push(SearchTerm {
-            field: Some("earliest".into()),
-            op: TermOp::Eq,
-            value: ts.to_string(),
-            group: 0,
-        });
-    }
-    if let Some(ts) = latest.and_then(urbex_core::time::parse_borne) {
-        termes.push(SearchTerm {
-            field: Some("latest".into()),
-            op: TermOp::Eq,
-            value: ts.to_string(),
-            group: 0,
-        });
-    }
-    if termes.is_empty() {
-        return;
-    }
-    if let Some(Command::Search { terms }) = pipeline.commands.first_mut() {
-        terms.extend(termes);
-    }
-}
-
-/// Reconstruit un evenement a partir de sa forme JSON plate (celle que
-/// produit l'export JSON : `_time`, `_raw`, metadonnees puis champs).
-fn event_from_json(value: &Value) -> Option<Event> {
-    let obj = value.as_object()?;
-    let mut fields = std::collections::BTreeMap::new();
-    for (key, val) in obj {
-        if matches!(
-            key.as_str(),
-            "_time" | "host" | "source" | "sourcetype" | "index" | "_raw"
-        ) {
-            continue;
-        }
-        fields.insert(key.clone(), FieldValue::from_json(val));
-    }
-    let text = |name: &str| {
-        obj.get(name)
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string()
-    };
-    Some(Event {
-        time: obj.get("_time").and_then(|v| v.as_i64()).unwrap_or(0),
-        index: text("index"),
-        host: text("host"),
-        source: text("source"),
-        sourcetype: text("sourcetype"),
-        raw: text("_raw"),
-        fields,
-    })
-}
-
-/// Corps de la requete de controle d'un job.
-#[derive(Debug, Deserialize)]
-struct JobControl {
-    #[serde(default)]
-    action: String,
-}
-
-/// Controle un job de recherche : annulation ou suppression.
-async fn job_control(
-    State(state): State<Arc<AppState>>,
-    AxPath(sid): AxPath<String>,
-    headers: HeaderMap,
-    FormOrJson(form): FormOrJson<JobControl>,
-) -> Response {
-    let identity = match require(&state, &headers, "list_jobs") {
-        Ok(id) => id,
-        Err(response) => return response,
-    };
-    match form.action.as_str() {
-        "cancel" | "stop" | "terminate" => {
-            if state.jobs.cancel(&sid) {
-                state.audit(
-                    AuditEvent::new(&identity.username, "search", "cancelled").with_target(sid),
-                );
-                Json(json!({ "messages": [], "success": true })).into_response()
-            } else {
-                (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({ "messages": ["job not found or already finished"] })),
-                )
-                    .into_response()
-            }
-        }
-        "delete" => {
-            if state.jobs.delete(&sid) {
-                state.audit(
-                    AuditEvent::new(&identity.username, "search", "deleted").with_target(sid),
-                );
-                Json(json!({ "messages": [], "success": true })).into_response()
-            } else {
-                (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({ "messages": ["job not found"] })),
-                )
-                    .into_response()
-            }
-        }
-        autre => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "messages": [format!("action inconnue « {autre} »")] })),
-        )
-            .into_response(),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct OutputMode {
-    #[serde(default)]
-    output_mode: Option<String>,
-    #[serde(default)]
-    offset: Option<usize>,
-    #[serde(default)]
-    count: Option<usize>,
-}
-
-async fn job_status(
-    State(state): State<Arc<AppState>>,
-    AxPath(sid): AxPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(response) = require(&state, &headers, "list_jobs") {
-        return response;
-    }
-    match state.jobs.get(&sid) {
-        Some(job) => Json(json!({
-            "entry": [{
-                "sid": job.sid,
-                "search": job.query,
-                "status": match job.state {
-                    JobState::Done => "FINISHED",
-                    JobState::Failed => "FAILED",
-                    JobState::Running => "RUNNING",
-                    JobState::Cancelled => "CANCELLED",
-                },
-                "elapsed": job.elapsed_ms(),
-                "result_count": job.events.len(),
-                "error": job.error,
-            }]
-        }))
-        .into_response(),
-        None => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "messages": ["job not found"] })),
-        )
-            .into_response(),
-    }
-}
-
-async fn job_results(
-    State(state): State<Arc<AppState>>,
-    AxPath(sid): AxPath<String>,
-    Query(params): Query<OutputMode>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(response) = require(&state, &headers, "search") {
-        return response;
-    }
-    let Some(job) = state.jobs.get(&sid) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "messages": ["job not found"] })),
-        )
-            .into_response();
-    };
-    let offset = params.offset.unwrap_or(0);
-    let count = params.count.unwrap_or(30);
-    let slice: Vec<&Event> = job.events.iter().skip(offset).take(count).collect();
-
-    render_events(&slice, params.output_mode.as_deref())
-}
-
-/// Rend un jeu de resultats dans le format demande.
-///
-/// Le rendu est partage par les resultats de job et par l'export direct.
-fn render_events(events: &[&Event], output_mode: Option<&str>) -> Response {
-    match output_mode {
-        Some("csv") => {
-            // Le meme rendu que le CLI : en-tete puis une ligne par
-            // resultat, avec tous les champs.
-            let out = crate::csv::evenements_csv(events);
-            ([(axum::http::header::CONTENT_TYPE, "text/csv")], out).into_response()
-        }
-        Some("xml") => {
-            let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<results>\n");
-            for e in events {
-                out.push_str("  <event>\n");
-                out.push_str(&format!("    <_time>{}</_time>\n", e.time));
-                out.push_str(&format!("    <host>{}</host>\n", xml_echappe(&e.host)));
-                out.push_str(&format!(
-                    "    <source>{}</source>\n",
-                    xml_echappe(&e.source)
-                ));
-                out.push_str(&format!(
-                    "    <sourcetype>{}</sourcetype>\n",
-                    xml_echappe(&e.sourcetype)
-                ));
-                out.push_str(&format!("    <index>{}</index>\n", xml_echappe(&e.index)));
-                out.push_str(&format!("    <_raw>{}</_raw>\n", xml_echappe(&e.raw)));
-                for (nom, valeur) in &e.fields {
-                    let nom = xml_nom(nom);
-                    out.push_str(&format!(
-                        "    <{nom}>{}</{nom}>\n",
-                        xml_echappe(&valeur.to_text())
-                    ));
-                }
-                out.push_str("  </event>\n");
-            }
-            out.push_str("</results>\n");
-            ([(axum::http::header::CONTENT_TYPE, "text/xml")], out).into_response()
-        }
-        _ => {
-            let rows: Vec<Value> = events.iter().map(|e| evenement_vers_json(e)).collect();
-            Json(json!({ "results": rows })).into_response()
-        }
-    }
-}
-
-/// Rend un evenement en objet JSON plat : les metadonnees (`_time`, `host`,
-/// `source`, `sourcetype`, `index`, `_raw`) puis les champs extraits.
-///
-/// C'est la forme lue par `event_from_json` : la recherche distribuee et
-/// l'export JSON partagent ainsi exactement le meme contrat.
-fn evenement_vers_json(e: &Event) -> Value {
-    let mut fields = serde_json::Map::new();
-    fields.insert("_time".into(), json!(e.time));
-    fields.insert("host".into(), json!(e.host));
-    fields.insert("source".into(), json!(e.source));
-    fields.insert("sourcetype".into(), json!(e.sourcetype));
-    fields.insert("index".into(), json!(e.index));
-    fields.insert("_raw".into(), json!(e.raw));
-    for (k, v) in &e.fields {
-        fields.insert(k.clone(), v.to_json());
-    }
-    Value::Object(fields)
-}
-
-/// Parametres d'une requete d'export.
-#[derive(Debug, Default, Deserialize)]
-struct ExportParams {
-    /// Requete SPL a executer.
-    #[serde(default)]
-    search: String,
-    #[serde(default)]
-    earliest: Option<String>,
-    #[serde(default)]
-    latest: Option<String>,
-    #[serde(default)]
-    max_count: Option<usize>,
-    /// Format de sortie : `csv` (defaut), `xml` ou `json`.
-    #[serde(default)]
-    output_mode: Option<String>,
-}
-
-/// Export d'une recherche : les resultats sont renvoyes directement.
-///
-/// Splunk fait couler la reponse au fur et a mesure que la recherche
-/// avance ; ici la recherche est terminee avant que la reponse ne parte,
-/// le contenu est donc complet d'un bloc.
-async fn export_search(state: Arc<AppState>, params: ExportParams, headers: HeaderMap) -> Response {
-    let identity = match require(&state, &headers, "search") {
-        Ok(id) => id,
-        Err(response) => return response,
-    };
-    if params.search.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "messages": ["missing search parameter"] })),
-        )
-            .into_response();
-    }
-    let max_count = params.max_count.unwrap_or(10_000);
-    state.audit(
-        AuditEvent::new(&identity.username, "search", "export").with_detail(params.search.clone()),
-    );
-    match run_search(
-        &state.store,
-        state.cluster.as_ref(),
-        &params.search,
-        params.earliest,
-        params.latest,
-        max_count,
-    )
-    .await
-    {
-        Ok(events) => {
-            let refs: Vec<&Event> = events.iter().collect();
-            // L'export renvoie du CSV par defaut, comme chez Splunk.
-            let mode = params.output_mode.as_deref().unwrap_or("csv");
-            render_events(&refs, Some(mode))
-        }
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "messages": [e.to_string()] })),
-        )
-            .into_response(),
-    }
-}
-
-/// Export par `GET`, comme le fait la ligne de commande Splunk.
-async fn export_search_get(
-    State(state): State<Arc<AppState>>,
-    Query(params): Query<ExportParams>,
-    headers: HeaderMap,
-) -> Response {
-    export_search(state, params, headers).await
-}
-
-/// Export par `POST`, avec le corps de la requete en JSON.
-///
-/// Le corps JSON est le dernier extracteur : il consomme la requete.
-async fn export_search_post(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(params): Json<ExportParams>,
-) -> Response {
-    export_search(state, params, headers).await
-}
-
-/// Echappe les caracteres reserves du XML.
-fn xml_echappe(texte: &str) -> String {
-    texte
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
-
-/// Transforme un nom de champ en nom XML valide.
-fn xml_nom(nom: &str) -> String {
-    let valide: String = nom
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if valide.is_empty() || valide.starts_with(|c: char| c.is_ascii_digit()) {
-        format!("_{valide}")
-    } else {
-        valide
-    }
-}
-
 /// Metriques du serveur au format Prometheus.
 async fn prometheus_metrics(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(response) = require(&state, &headers, "list_server_info") {
@@ -1277,34 +725,6 @@ async fn prometheus_metrics(State(state): State<Arc<AppState>>, headers: HeaderM
         .into_response()
 }
 
-async fn job_events(
-    State(state): State<Arc<AppState>>,
-    AxPath(sid): AxPath<String>,
-    Query(params): Query<OutputMode>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(response) = require(&state, &headers, "search") {
-        return response;
-    }
-    let Some(job) = state.jobs.get(&sid) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "messages": ["job not found"] })),
-        )
-            .into_response();
-    };
-    let offset = params.offset.unwrap_or(0);
-    let count = params.count.unwrap_or(30);
-    let rows: Vec<Value> = job
-        .events
-        .iter()
-        .skip(offset)
-        .take(count)
-        .map(|e| json!({ "_time": e.time, "_raw": e.raw, "host": e.host }))
-        .collect();
-    Json(json!({ "results": rows })).into_response()
-}
-
 #[derive(Debug, Deserialize)]
 struct HecEvent {
     #[serde(default)]
@@ -1333,9 +753,7 @@ fn hec_to_line(body: &HecEvent) -> RawLine {
     let raw = body
         .event
         .as_ref()
-        .map(|e| {
-            serde_json::from_str::<String>(e.get()).unwrap_or_else(|_| e.get().to_string())
-        })
+        .map(|e| serde_json::from_str::<String>(e.get()).unwrap_or_else(|_| e.get().to_string()))
         .unwrap_or_default();
     let meta = EventMeta {
         index: body.index.clone().unwrap_or_else(|| "main".into()),
@@ -1544,41 +962,18 @@ async fn cluster_replicate(
     }
 }
 
-/// Recherche executee par un pair pour le compte du master.
+/// Recherche executee par un pair pour le compte du master : il rend ses
+/// evenements, que le master filtre et agrege.
 async fn cluster_search(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<ClusterSearch>,
+    Json(req): Json<SearchRequest>,
 ) -> Response {
     if let Err(response) = require_cluster(&state, &headers, "search") {
         return response;
     }
-    let mut pipeline = match urbex_core::spl::parse(&body.search) {
-        Ok(p) => p,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "text": e.to_string(), "code": 1 })),
-            )
-                .into_response()
-        }
-    };
-    appliquer_bornes(
-        &mut pipeline,
-        body.earliest.as_deref(),
-        body.latest.as_deref(),
-    );
-    match urbex_core::spl::execute(
-        state.store.as_ref(),
-        &pipeline,
-        body.max_count.unwrap_or(10_000),
-    ) {
-        // Meme forme plate que l'export JSON : le master sait relire ces
-        // lignes avec event_from_json.
-        Ok(events) => {
-            let rows: Vec<Value> = events.iter().map(evenement_vers_json).collect();
-            Json(json!({ "results": rows })).into_response()
-        }
+    match state.store.search(&req) {
+        Ok(events) => Json(events).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "text": e.to_string(), "code": 1 })),
@@ -1680,20 +1075,6 @@ async fn cluster_rebalance(State(state): State<Arc<AppState>>, headers: HeaderMa
         )
             .into_response(),
     }
-}
-
-/// Requete de recherche interne (pair vers master).
-#[derive(Debug, Deserialize)]
-struct ClusterSearch {
-    #[serde(default)]
-    search: String,
-    #[serde(default)]
-    max_count: Option<usize>,
-    /// Bornes temporelles transmises par le master.
-    #[serde(default)]
-    earliest: Option<String>,
-    #[serde(default)]
-    latest: Option<String>,
 }
 
 /// Corps de la creation d un jeton d API.
@@ -2445,66 +1826,5 @@ pub async fn maintenance(state: Arc<AppState>) {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeMap;
-
-    #[test]
-    fn les_bornes_temporelles_entrent_dans_la_recherche_de_tete() {
-        let mut p = urbex_core::spl::parse("search index=main | head 5").unwrap();
-        appliquer_bornes(&mut p, Some("1700000000"), Some("now"));
-        match &p.commands[0] {
-            Command::Search { terms } => {
-                assert!(terms
-                    .iter()
-                    .any(|t| t.field.as_deref() == Some("earliest") && t.value == "1700000000000"));
-                assert!(terms.iter().any(|t| t.field.as_deref() == Some("latest")));
-            }
-            autre => panic!("commande de tete inattendue : {autre:?}"),
-        }
-        // Un pipeline qui ne commence pas par une recherche n'est pas
-        // temporel : il reste inchange.
-        let mut p = urbex_core::spl::parse("| stats count").unwrap();
-        let avant = p.commands.len();
-        appliquer_bornes(&mut p, Some("1700000000"), None);
-        assert_eq!(p.commands.len(), avant);
-        assert!(matches!(p.commands[0], Command::Stats { .. }));
-    }
-
-    #[test]
-    fn un_evenement_fait_un_aller_retour_json_plat() {
-        let mut champs = BTreeMap::new();
-        champs.insert("status".to_string(), FieldValue::Num(200.0));
-        champs.insert("uri".to_string(), FieldValue::Str("/index.html".into()));
-        champs.insert(
-            "tags".to_string(),
-            FieldValue::Multi(vec![
-                FieldValue::Str("a".into()),
-                FieldValue::Str("b".into()),
-            ]),
-        );
-        let e = Event {
-            time: 1_700_000_000_000,
-            index: "main".into(),
-            host: "web01".into(),
-            source: "access.log".into(),
-            sourcetype: "access".into(),
-            raw: "GET /index.html 200".into(),
-            fields: champs,
-        };
-        let v = evenement_vers_json(&e);
-        let relu = event_from_json(&v).expect("relecture");
-        assert_eq!(relu.time, e.time);
-        assert_eq!(relu.index, "main");
-        assert_eq!(relu.host, "web01");
-        assert_eq!(relu.raw, e.raw);
-        assert_eq!(relu.field_num("status"), Some(200.0));
-        assert_eq!(relu.field_text("uri").as_deref(), Some("/index.html"));
-        // Un champ multi-valeur traverse le JSON plat sans etre aplatit.
-        assert_eq!(relu.field("tags"), e.fields.get("tags").cloned());
     }
 }

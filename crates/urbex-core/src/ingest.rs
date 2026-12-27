@@ -526,7 +526,11 @@ mod tests {
             if events[0].raw == "invalide" {
                 anyhow::bail!("evenement refuse");
             }
-            if self.essais.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+            if self
+                .essais
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                < 2
+            {
                 return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
             }
             self.recus.lock().unwrap().push(events[0].raw.clone());
@@ -715,8 +719,8 @@ mod tests {
 
     #[tokio::test]
     async fn pipeline_ecrit_dans_un_index_reel() {
+        use crate::backend::Backend;
         use crate::index::{BucketConfig, IndexStore};
-        use crate::spl::Backend;
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-index")
             .join("pipeline-index");
@@ -737,7 +741,7 @@ mod tests {
             1,
             "le bucket doit exister"
         );
-        let req = crate::spl::SearchRequest {
+        let req = crate::backend::SearchRequest {
             indexes: vec!["main".into()],
             limit: 10,
             ..Default::default()

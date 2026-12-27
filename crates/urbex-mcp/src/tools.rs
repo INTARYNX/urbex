@@ -28,7 +28,7 @@ pub fn catalogue() -> Vec<Value> {
     vec![
         json!({
             "name": OUTIL_RECHERCHE,
-            "description": "Execute une recherche SPL sur les index locaux et renvoie les evenements trouves au format JSON.",
+            "description": "Execute une recherche SPL sur les index locaux et renvoie les lignes trouvees au format JSON.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -40,7 +40,7 @@ pub fn catalogue() -> Vec<Value> {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": MAX_ABSOLU,
-                        "description": "Nombre maximum d'evenements renvoyes (100 par defaut)."
+                        "description": "Nombre maximum de lignes renvoyees (100 par defaut)."
                     }
                 },
                 "required": ["query"],
@@ -116,11 +116,11 @@ pub fn executer(engine: &Engine, nom: &str, arguments: &Value) -> Result<Value, 
             let requete = argument_texte(arguments, "query")?;
             let max = argument_entier(arguments, "max_count")?.unwrap_or(MAX_PAR_DEFAUT);
             match engine.rechercher(&requete, max) {
-                Ok(evenements) => {
-                    let nombre = evenements.len();
+                Ok(resultats) => {
+                    let nombre = resultats.len();
                     let texte = json_texte(&json!({
                         "nombre": nombre,
-                        "evenements": evenements
+                        "resultats": resultats
                     }));
                     Ok(contenu(&texte, false))
                 }

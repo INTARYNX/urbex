@@ -20,8 +20,23 @@ use urbex_core::splunk::{executer, verifier, Periode, Resultat};
 
 /// Champs internes de Splunk, sans equivalent.
 const INTERNES: &[&str] = &[
-    "_bkt", "_cd", "_indextime", "_kv", "_serial", "_si", "_sourcetype", "_subsecond", "_tc", "_mkv_child",
-    "_timediff", "_spandays", "_eventtype_color", "linecount", "punct", "splunk_server", "splunk_server_group",
+    "_bkt",
+    "_cd",
+    "_indextime",
+    "_kv",
+    "_serial",
+    "_si",
+    "_sourcetype",
+    "_subsecond",
+    "_tc",
+    "_mkv_child",
+    "_timediff",
+    "_spandays",
+    "_eventtype_color",
+    "linecount",
+    "punct",
+    "splunk_server",
+    "splunk_server_group",
 ];
 
 fn dossier() -> PathBuf {
@@ -60,7 +75,9 @@ fn egaux(a: &str, b: &str) -> bool {
     // Les moyennes different au dernier chiffre selon l'ordre des sommes.
     let chiffres = |s: &str| s.chars().filter(char::is_ascii_digit).count();
     match (a.parse::<f64>(), b.parse::<f64>()) {
-        (Ok(x), Ok(y)) if chiffres(a).max(chiffres(b)) >= 12 => (x - y).abs() <= 1e-9 * x.abs().max(y.abs()),
+        (Ok(x), Ok(y)) if chiffres(a).max(chiffres(b)) >= 12 => {
+            (x - y).abs() <= 1e-9 * x.abs().max(y.abs())
+        }
         _ => false,
     }
 }
@@ -68,7 +85,10 @@ fn egaux(a: &str, b: &str) -> bool {
 fn valeurs(v: &Value) -> Vec<String> {
     match v {
         Value::Null => Vec::new(),
-        Value::Array(l) => l.iter().map(|x| x.as_str().unwrap_or_default().to_string()).collect(),
+        Value::Array(l) => l
+            .iter()
+            .map(|x| x.as_str().unwrap_or_default().to_string())
+            .collect(),
         v => vec![v.as_str().map_or_else(|| v.to_string(), String::from)],
     }
 }
@@ -97,7 +117,10 @@ fn difference(q: &str, attendu: &Value, r: &Resultat) -> Option<String> {
     let lignes = attendu["lignes"].as_array().unwrap();
     for (i, (l, n)) in lignes.iter().zip(&r.lignes).enumerate() {
         for c in &cols {
-            if *c == "_time" && q.contains("makeresults") && !l[*c].as_str().unwrap_or("").starts_with("2026-12-20") {
+            if *c == "_time"
+                && q.contains("makeresults")
+                && !l[*c].as_str().unwrap_or("").starts_with("2026-12-20")
+            {
                 continue;
             }
             let (x, y) = (valeurs(&l[*c]), valeurs(&r.json(n, c)));
@@ -106,7 +129,8 @@ fn difference(q: &str, attendu: &Value, r: &Resultat) -> Option<String> {
             }
         }
     }
-    (lignes.len() != r.lignes.len()).then(|| format!("{} lignes / {}", lignes.len(), r.lignes.len()))
+    (lignes.len() != r.lignes.len())
+        .then(|| format!("{} lignes / {}", lignes.len(), r.lignes.len()))
 }
 
 #[test]
@@ -130,7 +154,10 @@ fn les_reponses_sont_celles_de_splunk() {
     }
     store.commit().unwrap();
 
-    let periode = Periode { earliest: Some(1_797_724_800.0), latest: Some(1_797_811_200.0) };
+    let periode = Periode {
+        earliest: Some(1_797_724_800.0),
+        latest: Some(1_797_811_200.0),
+    };
     let mut rapport = String::new();
     let (mut bons, mut imprevus, mut repares) = (0, Vec::new(), Vec::new());
     for (q, attendu) in &reference {
@@ -169,6 +196,15 @@ fn les_reponses_sont_celles_de_splunk() {
     if let Ok(f) = std::env::var("COMPAT_RAPPORT") {
         std::fs::write(f, format!("{bons}/{}\n{rapport}", reference.len())).unwrap();
     }
-    assert!(imprevus.is_empty(), "{} ecarts imprevus :\n{}", imprevus.len(), imprevus.join("\n"));
-    assert!(repares.is_empty(), "a retirer de compat/ecarts.txt :\n{}", repares.join("\n"));
+    assert!(
+        imprevus.is_empty(),
+        "{} ecarts imprevus :\n{}",
+        imprevus.len(),
+        imprevus.join("\n")
+    );
+    assert!(
+        repares.is_empty(),
+        "a retirer de compat/ecarts.txt :\n{}",
+        repares.join("\n")
+    );
 }

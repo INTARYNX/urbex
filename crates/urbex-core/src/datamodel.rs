@@ -275,80 +275,6 @@ fn split_list(value: Option<&String>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Une duree, comme `span=1h` : une taille de seau de temps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TimeSpan {
-    /// Duree en millisecondes.
-    pub millis: i64,
-}
-
-impl TimeSpan {
-    /// Analyse une duree : `30s`, `5m`, `1h`, `2d`.
-    pub fn parse(text: &str) -> Option<TimeSpan> {
-        let text = text.trim();
-        let (number, unit) = split_number_unit(text)?;
-        let factor = match unit {
-            "s" | "sec" | "secs" | "second" | "seconds" => 1_000,
-            "m" | "min" | "mins" | "minute" | "minutes" => 60_000,
-            "h" | "hour" | "hours" => 3_600_000,
-            "d" | "day" | "days" => 86_400_000,
-            "w" | "week" | "weeks" => 604_800_000,
-            _ => return None,
-        };
-        if number <= 0 {
-            return None;
-        }
-        Some(TimeSpan {
-            millis: number * factor,
-        })
-    }
-
-    /// Debut du seau de temps qui contient un instant.
-    pub fn bucket(&self, time_ms: i64) -> i64 {
-        if self.millis <= 0 {
-            return time_ms;
-        }
-        time_ms.div_euclid(self.millis) * self.millis
-    }
-}
-
-/// Pas « rond » pour decouper une etendue en `bins` seaux au plus, comme le
-/// fait Splunk quand `timechart` ne recoit pas de `span`.
-pub fn pas_automatique(etendue_ms: i64, bins: usize) -> String {
-    const PAS: [(&str, i64); 14] = [
-        ("1s", 1_000),
-        ("5s", 5_000),
-        ("10s", 10_000),
-        ("30s", 30_000),
-        ("1m", 60_000),
-        ("5m", 300_000),
-        ("10m", 600_000),
-        ("30m", 1_800_000),
-        ("1h", 3_600_000),
-        ("2h", 7_200_000),
-        ("1d", 86_400_000),
-        ("2d", 172_800_000),
-        ("1w", 604_800_000),
-        ("4w", 2_419_200_000),
-    ];
-    let bins = bins.max(1) as i64;
-    PAS.iter()
-        .find(|(_, millis)| etendue_ms / millis < bins)
-        .map_or("52w", |(texte, _)| *texte)
-        .to_string()
-}
-
-/// Separe un nombre et son unite : `1h` donne (1, "h").
-fn split_number_unit(text: &str) -> Option<(i64, &str)> {
-    let digits: String = text.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        return None;
-    }
-    let unit = &text[digits.len()..];
-    let number = digits.parse::<i64>().ok()?;
-    Some((number, unit))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,24 +341,5 @@ mod tests {
         let store = TagStore::from_conf(&c);
         let e = event("autre", &[("status", "200")]);
         assert!(store.tags_for(&e).is_empty());
-    }
-
-    #[test]
-    fn analyse_les_durees() {
-        assert_eq!(TimeSpan::parse("1h").unwrap().millis, 3_600_000);
-        assert_eq!(TimeSpan::parse("5m").unwrap().millis, 300_000);
-        assert_eq!(TimeSpan::parse("30s").unwrap().millis, 30_000);
-        assert_eq!(TimeSpan::parse("2d").unwrap().millis, 172_800_000);
-        assert!(TimeSpan::parse("abc").is_none());
-        assert!(TimeSpan::parse("0h").is_none());
-        assert!(TimeSpan::parse("10x").is_none());
-    }
-
-    #[test]
-    fn range_les_evenements_par_seau() {
-        let span = TimeSpan::parse("1h").unwrap();
-        assert_eq!(span.bucket(0), 0);
-        assert_eq!(span.bucket(3_599_999), 0);
-        assert_eq!(span.bucket(3_600_000), 3_600_000);
     }
 }

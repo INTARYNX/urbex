@@ -46,16 +46,6 @@ pub fn suit_joker(valeur: &str, motif: &str) -> bool {
     compare(&motif, &valeur)
 }
 
-/// Vrai si la valeur correspond au motif a jokers, sans tenir compte de la
-/// casse.
-///
-/// C'est la regle de la recherche plein texte : l'index est en minuscules.
-pub fn suit_joker_sans_casse(valeur: &str, motif: &str) -> bool {
-    let motif: Vec<char> = motif.to_lowercase().chars().collect();
-    let valeur: Vec<char> = valeur.to_lowercase().chars().collect();
-    compare(&motif, &valeur)
-}
-
 /// Compare une valeur a un motif a jokers.
 ///
 /// Le `*` absorbe un nombre quelconque de caracteres, le `?` exactement
@@ -117,11 +107,5 @@ mod tests {
         assert!(suit_joker("", "*"));
         assert!(suit_joker("abc", "a*c"));
         assert!(!suit_joker("abc", "a*d"));
-    }
-
-    #[test]
-    fn compare_sans_tenir_compte_de_la_casse() {
-        assert!(suit_joker_sans_casse("Erreur", "err*"));
-        assert!(!suit_joker("Erreur", "err*"));
     }
 }

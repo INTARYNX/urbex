@@ -14,7 +14,7 @@ chaîne d'ingestion, la chaîne de recherche et la réplication de cluster.
 | `urbex-mcp` | binaire | Serveur MCP (JSON-RPC 2.0 sur stdio) exposant les index à un client MCP |
 
 `urbex-core` ne dépend d'aucun autre crate : c'est lui qui définit le trait
-`urbex_core::spl::Backend`, implémenté par `IndexStore` et utilisé par le
+`urbex_core::backend::Backend`, implémenté par `IndexStore` et utilisé par le
 serveur, la CLI et le serveur MCP.
 
 ```
@@ -237,7 +237,7 @@ fast fields.
 
 ### 5.1 De la requête SPL à la requête Tantivy
 
-`build_request()` (dans `spl/exec.rs`) répartit les termes de tête de
+`Moteur::lire()` (dans `splunk/mod.rs`) répartit les termes de tête de
 pipeline en deux catégories :
 
 - **contraintes indexables** : `index=` (sélection des index à interroger),
@@ -259,7 +259,7 @@ Un `TopDocs` limite le nombre de documents retournés, puis
 
 ### 5.2 Le post-filtrage
 
-Après l'interrogation de l'index, `execute()` applique les prédicats
+Après l'interrogation de l'index, `Moteur::lire()` applique les prédicats
 résiduels sur l'événement brut : `eval_term()` compare la valeur du champ
 (`event.field()`, métadonnées résolues en premier) à la valeur cherchée, et
 pour un terme plein texte compare les tokens du texte brut.
@@ -333,22 +333,18 @@ upgrade) sans perte de copie.
 Client HTTP (curl, script, client Splunk)
         │
         │  POST /services/search/jobs
-        │  {"search": "search index=main | stats count by status"}
+        │  search=search index=main | stats count by status
         ▼
   ┌──────────────────────────────────────┐
-  │ api.rs :: submit_job                 │  capacité « search »
-  │   jobs.create(query) -> sid          │
+  │ recherche.rs :: soumettre            │  capacité « search »
+  │   splunk::verifier(requete)          │  erreur ⇒ 400
+  │   jobs.create(requete) -> sid        │
   └──────────────────────────────────────┘
                      │  tokio::spawn
                      ▼
   ┌──────────────────────────────────────┐
-  │ spl::parse(query)                    │  lexer → parser → AST
-  │   erreur ⇒ job « FAILED »            │
-  └──────────────────────────────────────┘
-                     ▼
-  ┌──────────────────────────────────────┐
-  │ spl::execute(backend, pipeline)      │
-  │   build_request()                    │  termes → contraintes
+  │ splunk::executer(magasin, requete)   │
+  │   Moteur::lire()                     │  termes → contraintes
   └──────────────────────────────────────┘
                      ▼
   ┌──────────────────────────────────────┐
@@ -365,7 +361,7 @@ Client HTTP (curl, script, client Splunk)
   └──────────────────────────────────────┘
                      ▼
   ┌──────────────────────────────────────┐
-  │ post-filtre                          │  eval_term sur l'événement brut
+  │ post-filtre                          │  Recherche::accepte sur les champs
   │   (where implicite de la recherche)  │
   └──────────────────────────────────────┘
                      ▼
@@ -374,7 +370,7 @@ Client HTTP (curl, script, client Splunk)
   └──────────────────────────────────────┘
                      ▼
   ┌──────────────────────────────────────┐
-  │ jobs.finish(sid, events)             │  état FINISHED
+  │ jobs.finish(sid, resultat)           │  état DONE
   │   GET /services/search/jobs/{sid}    │
   │  GET …/{sid}/results?output_mode=csv │
   └──────────────────────────────────────┘
@@ -385,18 +381,9 @@ Client HTTP (curl, script, client Splunk)
 Voir [spl.md](spl.md) et [operations.md](operations.md) pour le détail. En
 résumé :
 
-- **SPL** : `join` n'effectue qu'une jointure interne (`type=` est accepté
-  puis ignoré, comme l'alias), sans jointure externe ; `transaction` se
-  limite à des conditions `champ=valeur` et à `maxspan=` ; `chart`,
-  `timechart` produisent des
-  lignes (comme `stats`) sans rendu graphique ; `streamstats` gère la
-  fenêtre glissante (`window=`, `time_window=`) mais ni `current=` ni
-  `reset_on_change=`, et `stats` n'agrège pas sur une fenêtre temporelle.
-  Les définitions `let`, `import`, `function` et les jointures de SPL2
-  restent hors périmètre.
-- **Data models** : pas de processus d'accélération ; `tstats` calcule à la
-  volée, avec un résumé mémorisé dont la durée de vie est `summaryTTL`
-  (`server.conf`, 300 s par défaut).
+- **SPL** : les commandes absentes et les écarts connus sont dans
+  [spl.md](spl.md).
+- **Data models** : pas d'accélération ; `tstats` calcule à la volée.
 - **Cluster** : pas de manager dédié ni de consensus ; le placement est
   calculé par le master et le rebalancement est déclenché au démarrage ou
   par API, sans boucle de fond ni file de réplication persistante.

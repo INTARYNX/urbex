@@ -11,16 +11,12 @@
 //! « AlertEvent », que l'appelant transforme ensuite en notifications avec
 //! « render_actions » ou « executer_actions ».
 
-use crate::spl::Backend;
+use crate::backend::Backend;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{Datelike, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-
-/// Nombre de résultats récupérés par défaut à l'exécution d'une recherche
-/// sauvegardée.
-pub const DEFAULT_RESULT_LIMIT: usize = 1000;
 
 /// Gravité d'une alerte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -591,21 +587,20 @@ impl Scheduler {
             let Some(search) = self.store.get(&name).cloned() else {
                 continue;
             };
-            let pipeline = match crate::spl::parse(&search.search) {
-                Ok(pipeline) => pipeline,
-                Err(e) => {
-                    tracing::warn!("recherche « {name} » : requête SPL invalide ({e})");
-                    continue;
-                }
-            };
-            let events = match crate::spl::execute(backend, &pipeline, DEFAULT_RESULT_LIMIT) {
-                Ok(events) => events,
+            let periode = crate::splunk::Periode::lire("", "");
+            let resultat = crate::splunk::executer(
+                backend,
+                &search.search,
+                periode,
+                crate::splunk::MAX_EVENEMENTS,
+            );
+            let count = match resultat {
+                Ok(r) => r.lignes.len(),
                 Err(e) => {
                     tracing::warn!("recherche « {name} » : exécution impossible ({e:#})");
                     continue;
                 }
             };
-            let count = events.len();
             self.store.record_run(&name, now_ms, count);
             self.store.save()?;
             if let Some(spec) = &search.alert {
@@ -950,8 +945,8 @@ fn substitute(template: &str, event: &AlertEvent) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::SearchRequest;
     use crate::event::Event;
-    use crate::spl::SearchRequest;
     use chrono::Local;
 
     /// Backend de test : renvoie toujours la même liste d'événements.

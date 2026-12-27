@@ -174,12 +174,12 @@ Les droits effectifs d'un compte sont l'union des capacités de ses rôles. Voir
 | GET | `/services/data/indexes/{name}/buckets` | `list_indexes` | Buckets d'un index : état, bornes, nombre de documents |
 | GET | `/services/search/jobs` | `list_jobs` | Jobs de recherche, les plus récents d'abord |
 | POST | `/services/search/jobs` | `search` | Soumet une recherche ; renvoie un `sid` |
-| GET | `/services/search/jobs/{sid}` | `list_jobs` | État d'un job (`RUNNING`, `FINISHED`, `FAILED`) |
-| POST | `/services/search/jobs/{sid}/control` | `list_jobs` | Annule (`cancel`) ou supprime (`delete`) un job |
-| GET | `/services/search/jobs/{sid}/results` | `search` | Résultats, en JSON ou en CSV |
-| GET | `/services/search/jobs/{sid}/events` | `search` | Événements paginés (`_time`, `_raw`, `host`) |
-| GET | `/services/search/jobs/export` | `search` | Export direct des résultats, sans job |
-| POST | `/services/search/jobs/export` | `search` | Export direct des résultats, corps JSON |
+| POST | `/services/search/jobs/export` | `search` | Résultats directs, sans job |
+| GET, DELETE | `/services/search/jobs/{sid}` | `search` | État d'un job, suppression |
+| POST | `/services/search/jobs/{sid}/control` | `search` | `cancel`, `finalize` ou `touch` |
+| GET | `/services/search/jobs/{sid}/results` | `search` | Résultats |
+| GET | `/services/search/jobs/{sid}/events` | `search` | Événements ; vide pour une recherche statistique |
+| GET | `/services/search/jobs/{sid}/summary` | `search` | Résumé des champs |
 | POST | `/services/collector/event` | jeton HEC | Collecte HEC, un événement JSON |
 | POST | `/services/collector/batch` | jeton HEC | Collecte HEC, un lot d'événements JSON |
 | POST | `/services/collector/raw` | jeton HEC | Collecte HEC, du texte brut (une ligne = un événement) |
@@ -187,106 +187,69 @@ Les droits effectifs d'un compte sont l'union des capacités de ses rôles. Voir
 | POST | `/services/collector/ack` | — | Accusé de réception d'un lot |
 | POST | `/services/cluster/replicate/{index}/{bucket}` | `edit_server_config` | Réception d'un bucket répliqué (archive UPAK1) |
 | DELETE | `/services/cluster/replicate/{index}/{bucket}` | `edit_server_config` | Suppression d'une copie de bucket (rebalancement) |
-| POST | `/services/cluster/search` | `search` | Recherche exécutée par un pair pour le master |
+| POST | `/services/cluster/search` | `search` | Événements d'un pair pour le master (échange interne) |
 | GET | `/services/cluster/peers` | `list_server_info` | Mode, site, facteurs RF/SF et liste des pairs |
 | GET | `/services/cluster/buckets` | `list_server_info` | Inventaire des buckets immuables du nœud |
 | POST | `/services/cluster/rebalance` | `edit_server_config` | Rebalancement de la répartition des buckets sur les pairs |
 
 ## 4. Les routes de recherche
 
+Ce sont celles de Splunk. `/services/search/jobs` et `/services/search/v2/jobs`
+sont servies par les mêmes fonctions. Les paramètres d'un `POST` sont un
+formulaire (`application/x-www-form-urlencoded`), pas du JSON.
+
+`output_mode` vaut `json`, `csv`, `xml` ou `raw`. **Sans lui, la réponse est en
+XML**, comme chez Splunk. L'état d'un job et la liste des jobs sont toujours en
+JSON.
+
 ### 4.1 Soumettre une recherche
 
-`POST /services/search/jobs`, corps JSON :
+`POST /services/search/jobs` :
 
-```json
-{
-  "search": "search index=main | stats count by status",
-  "earliest": "1466784665000",
-  "latest": "2016-06-24T16:11:07Z",
-  "max_count": 10000
-}
-```
+| Paramètre | Rôle |
+|---|---|
+| `search` | la recherche, obligatoire |
+| `earliest_time`, `latest_time` | période : `-24h`, `@d`, `now`, secondes depuis 1970 |
+| `exec_mode` | `normal` (défaut), `blocking` (répond à la fin) ou `oneshot` (rend les résultats) |
 
-Seul `search` est obligatoire. `earliest` et `latest` acceptent les formats
-absolus (epoch en secondes ou en millisecondes, RFC 3339, ISO 8601,
-horodatage Apache) **et** les temps relatifs de Splunk : `now`, `-24h`,
-`+30m`, `now-1h@h`, `@d`, `@d+1h`. Une valeur illisible est ignorée et la
-recherche n'est pas bornée. `max_count` vaut 10 000 par défaut et plafonne
-le nombre d'événements renvoyés.
+Réponse `201` : `{"sid":"0000000000000001"}`. Une commande inconnue ou une
+expression mal formée est refusée en `400`, avec
+`{"messages":[{"type":"FATAL","text":…}]}`.
 
-Réponse `201` :
+### 4.2 Suivre un job et lire ses résultats
 
-```json
-{ "sid": "0000000000000001" }
-```
+`GET …/{sid}` rend `entry[0].content` : `dispatchState` (`RUNNING`, `DONE`,
+`FAILED`), `isDone`, `isFailed`, `eventCount`, `resultCount`, `messages`.
 
-La recherche s'exécute en tâche de fond : l'état se consulte ensuite sur
-`/services/search/jobs/{sid}` (`RUNNING`, puis `FINISHED` ou `FAILED`).
-En cas d'erreur SPL, le job passe à `FAILED` et le champ `error` contient le
-message du parseur.
+`GET …/{sid}/results?output_mode=json&offset=0&count=100` : `count` vaut 100 par
+défaut, 0 signifie « tout ». La réponse est `204` tant que la recherche tourne et
+`400` si elle a échoué. Les valeurs sont des textes, les champs à plusieurs
+valeurs des tableaux, et `_time` est au format ISO 8601.
 
-### 4.2 Lire les résultats
-
-`GET /services/search/jobs/{sid}/results?offset=0&count=30&output_mode=json`.
-
-- `offset` (0) et `count` (30) pilotent la pagination.
-- `output_mode=csv` renvoie du texte `text/csv` : une ligne d'en-tête puis une
-  ligne par résultat. Les colonnes sont l'union des champs portés par les
-  résultats, après les métadonnées (`_time`, `host`, `sourcetype`,
-  `source`, `index`, `_raw`) ; les valeurs contenant une virgule sont
-  encadrées par des guillemets. C'est le même format que celui du CLI
-  (`urbex query --output csv`).
-- `output_mode=xml` renvoie du texte `text/xml` : un élément `<event>` par
-  résultat, avec un élément par champ.
-- `output_mode=json` (défaut) renvoie `{"results": [ … ]}`. Chaque objet
-  contient `_time`, `host`, `source`, `sourcetype`, `index`, `_raw`
-  et les champs extraits.
-
-Les valeurs numériques sont rendues en flottants : un compteur de `stats`
-apparaît `2.0`, et non `2`.
-
-`GET /services/search/jobs/{sid}/events?offset=0&count=30` renvoie la forme
-allégée `{"results": [{"_time":…, "_raw":…, "host":…}]}`.
+Un job expire dix minutes après son dernier usage.
 
 ### 4.3 Exporter sans job
 
-`GET /services/search/jobs/export?search=<requête>` — ou la même route en
-`POST` avec le corps JSON `{"search": …, "output_mode": …}` — exécute la
-recherche et renvoie les résultats **directement**, sans créer de job.
+`POST /services/search/jobs/export` rend les résultats directement. En JSON, il y
+a un objet par ligne. En CSV, une recherche d'événements ne rend que
+`_serial`, `_time`, `source`, `sourcetype`, `host`, `index`, `splunk_server` et
+`_raw`. `_time` s'écrit `2026-12-27 16:00:29.000 GMT`.
 
-```bash
-curl -s -G -H "Authorization: Urbex $SESSION" \
-  --data-urlencode 'search=search index=main | stats count by host' \
-  http://127.0.0.1:8089/services/search/jobs/export
-```
-
-→ le même CSV que `/services/search/jobs/{sid}/results?output_mode=csv` :
-l'export rend du **CSV par défaut**, `output_mode=xml` et
-`output_mode=json` restant disponibles.
-
-Les paramètres `earliest`, `latest` et `max_count` sont acceptés comme
-sur la soumission d'un job. Une recherche absente ou invalide répond
-`400 {"messages": [ … ]}` ; sans session, la réponse est `401`.
-
-**Divergence assumée :** Splunk fait couler la réponse au fur et à mesure
-que la recherche avance. Urbex termine la recherche avant d'envoyer quoi
-que ce soit : le contenu arrive en un bloc, jamais par morceaux.
+Deux différences avec Splunk : la réponse part en un bloc, une fois la recherche
+finie, et une erreur d'exécution répond `400` là où Splunk peut répondre `200`
+avec un corps vide.
 
 ### 4.4 Contrôler un job
 
-`POST /services/search/jobs/{sid}/control`, corps JSON :
-
-```json
-{ "action": "cancel" }
-```
+`POST …/{sid}/control` avec `action` :
 
 | Action | Effet |
 |---|---|
-| `cancel` (ou `stop`, `terminate`) | Interrompt la recherche en cours ; le job passe à l'état `CANCELLED` |
-| `delete` | Interrompt puis supprime le job |
+| `cancel` | arrête la recherche et supprime le job |
+| `finalize` | arrête la recherche ; le job reste, sans résultat (Splunk garde les résultats partiels) |
+| `touch` | prolonge la vie du job |
 
-Une action inconnue est refusée en `400`. Le job doit exister et être encore
-en cours pour être annulé ; sinon la réponse est `404`.
+Les autres actions de Splunk (`pause`, `setttl`…) sont refusées en `400`.
 
 ### 4.5 Les métriques Prometheus
 
@@ -313,21 +276,17 @@ SESSION=$(curl -s -X POST http://127.0.0.1:8089/services/auth/login \
   -d 'username=admin&password=admin' | jq -r .sessionKey)
 
 # 2. soumission
-SID=$(curl -s -X POST http://127.0.0.1:8089/services/search/jobs \
-  -H "Authorization: Urbex $SESSION" -H 'Content-Type: application/json' \
-  -d '{"search":"search index=main | stats count by status"}' | jq -r .sid)
+SID=$(curl -s http://127.0.0.1:8089/services/search/jobs \
+  -H "Authorization: Splunk $SESSION" -d output_mode=json \
+  --data-urlencode 'search=search index=main | stats count by status' | jq -r .sid)
 
 # 3. état
-curl -s -H "Authorization: Urbex $SESSION" \
-  http://127.0.0.1:8089/services/search/jobs/$SID | jq .
+curl -s -H "Authorization: Splunk $SESSION" \
+  http://127.0.0.1:8089/services/search/jobs/$SID | jq '.entry[0].content'
 
 # 4. résultats
-curl -s -H "Authorization: Urbex $SESSION" \
-  "http://127.0.0.1:8089/services/search/jobs/$SID/results?count=10" | jq .
-
-# 5. export CSV
-curl -s -H "Authorization: Urbex $SESSION" \
-  "http://127.0.0.1:8089/services/search/jobs/$SID/results?output_mode=csv"
+curl -s -H "Authorization: Splunk $SESSION" \
+  "http://127.0.0.1:8089/services/search/jobs/$SID/results?output_mode=json&count=10" | jq .
 ```
 
 ## 5. La collecte HEC
@@ -428,7 +387,7 @@ Ces routes sont un **usage réseau interne** entre nœuds du cluster.
 |---|---|---|
 | `POST /services/cluster/replicate/{index}/{bucket}` | Réception d'un bucket répliqué. Le corps est l'archive binaire UPAK1 ; la route décompresse le bucket et l'intègre à l'index. Un nouvel envoi du même identifiant remplace la copie. | pair |
 | `DELETE /services/cluster/replicate/{index}/{bucket}` | Suppression d'une copie de bucket sur un pair (rebalancement). Réponse `{"text":"Success","code":0,"bucket":…,"deleted":true}`. Refuse un bucket chaud. | pair |
-| `POST /services/cluster/search` | Recherche exécutée par le master sur un pair. Corps `{"search":…,"max_count":…,"earliest":…,"latest":…}`, réponse `{"results":[…]}`. | pair |
+| `POST /services/cluster/search` | Événements d'un pair pour le master. Corps : index, bornes en millisecondes, termes et limite (échange interne, qui peut changer) |
 | `GET /services/cluster/peers` | État du cluster : mode, site, `replication_factor`, `search_factor`, liste des pairs. | tous |
 | `GET /services/cluster/buckets` | Inventaire des buckets immuables : `{"buckets":[{"index":…,"bucket":…}]}`. | pair |
 | `POST /services/cluster/rebalance` | Rebalancement du master : compare l'inventaire des pairs au placement RF, envoie les copies manquantes, complète avec un repli si un pair est injoignable et supprime les copies en trop. Réponse `{"buckets":…,"copies":…,"sent":…,"deleted":…,"unavailable":[…]} | master |
@@ -581,32 +540,16 @@ index le nombre de buckets et de documents.
 
 ## 10. Les clients web de Splunk
 
-Un front écrit pour l'API de Splunk peut viser Urbex. Ces routes rendent les
-formes de Splunk (`output_mode=json`) et s'ajoutent aux précédentes, qui ne
-changent pas. Elles reçoivent des formulaires
-(`application/x-www-form-urlencoded`).
-
-Les recherches y sont exécutées par le moteur compatible, voir
-[spl-splunk.md](spl-splunk.md).
+Un front écrit pour l'API de Splunk peut viser Urbex : aux routes de recherche de
+la section 4 s'ajoutent celles-ci, en formulaires et en JSON.
 
 | Route | Rôle |
 |---|---|
 | `GET /services/authentication/current-context` | compte connecté |
-| `POST /services/search/v2/jobs` | soumettre (`search`, `earliest_time`, `latest_time`) → `{"sid":…}` |
-| `GET`, `DELETE /services/search/v2/jobs/{sid}` | état, suppression |
-| `GET …/{sid}/events`, `…/results`, `…/summary` | événements, résultats, résumé des champs |
 | `GET`, `POST`, `DELETE /servicesNS/{compte}/{app}/data/ui/views` | tableaux de bord (XML conservé tel quel) |
 | `GET`, `POST`, `DELETE /servicesNS/{compte}/{app}/saved/searches` | recherches planifiées |
 | `GET /servicesNS/{compte}/{app}/alerts/fired_alerts/{nom}` | déclenchements (404 tant qu'il n'y en a pas) |
 | `POST /servicesNS/{compte}/{app}/configs/conf-fields` | accepté sans effet |
-
-Différences avec les routes `/services/search/jobs` :
-
-- les valeurs sont des textes et `_time` est au format ISO 8601 ;
-- un `timechart … by champ` final est rendu en colonnes, une par série ;
-- `stats avg(x)` nomme la colonne `avg(x)` ;
-- une recherche lit jusqu'à 500 000 événements, et son job expire après dix
-  minutes.
 
 Les tableaux de bord et les recherches planifiées sont propres à chaque
 compte et conservés dans `splunk-compat.json`, dans le répertoire de données.
