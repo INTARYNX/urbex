@@ -102,6 +102,53 @@ fn ingest_config(settings: &ServerSettings) -> IngestConfig {
     }
 }
 
+/// Lance les taches de fond du cluster une fois le serveur a l'ecoute.
+///
+/// Le master retablit la repartition ; un pair demande au master de
+/// rattraper les buckets manques pendant son arret (cas du rolling upgrade).
+/// Les taches doivent demarrer apres bind : sinon le master peut interroger
+/// un pair qui n'ecoute pas encore et le marquer indisponible.
+fn demarrer_taches_cluster(store: Arc<IndexStore>, cluster: &urbex_core::cluster::ClusterConfig) {
+    if cluster.is_master() {
+        let store_cluster = store;
+        let cluster = cluster.clone();
+        std::thread::spawn(move || {
+            match urbex_core::cluster::rebalance(&store_cluster, &cluster) {
+                Ok(rapport) => tracing::info!(
+                    "repartition du cluster : {} bucket(s), {} copie(s), {} envoi(s), {} suppression(s)",
+                    rapport.buckets,
+                    rapport.copies,
+                    rapport.sent,
+                    rapport.deleted
+                ),
+                Err(e) => tracing::warn!("repartition du cluster impossible : {e:#}"),
+            }
+        });
+    } else if cluster.is_peer() {
+        let cluster = cluster.clone();
+        std::thread::spawn(move || {
+            let Some(master) = cluster.master_uri.as_deref() else {
+                return;
+            };
+            // Le master peut encore demarrer : quelques essais.
+            for essai in 1..=5 {
+                match urbex_core::cluster::demander_rebalance(master, cluster.secret.as_deref()) {
+                    Ok(()) => {
+                        tracing::info!("le master {master} a ete invite a rebalancer le cluster");
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "demande de rebalance au master {master} (essai {essai}) : {e:#}"
+                        );
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+                }
+            }
+        });
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -211,52 +258,6 @@ async fn main() -> Result<()> {
             let bg = state.clone();
             tokio::spawn(async move { api::maintenance(bg).await });
             let router = api::router(state);
-            // Cluster : au demarrage, le master retablit la repartition et un
-            // pair demande au master de rattraper les buckets manques pendant
-            // son arret (cas du rolling upgrade).
-            if settings.cluster.is_master() {
-                let store_cluster = store.clone();
-                let cluster = settings.cluster.clone();
-                std::thread::spawn(move || {
-                    match urbex_core::cluster::rebalance(&store_cluster, &cluster) {
-                        Ok(rapport) => tracing::info!(
-                            "repartition du cluster : {} bucket(s), {} copie(s), {} envoi(s), {} suppression(s)",
-                            rapport.buckets,
-                            rapport.copies,
-                            rapport.sent,
-                            rapport.deleted
-                        ),
-                        Err(e) => tracing::warn!("repartition du cluster impossible : {e:#}"),
-                    }
-                });
-            } else if settings.cluster.is_peer() {
-                let cluster = settings.cluster.clone();
-                std::thread::spawn(move || {
-                    let Some(master) = cluster.master_uri.as_deref() else {
-                        return;
-                    };
-                    // Le master peut encore demarrer : quelques essais.
-                    for essai in 1..=5 {
-                        match urbex_core::cluster::demander_rebalance(
-                            master,
-                            cluster.secret.as_deref(),
-                        ) {
-                            Ok(()) => {
-                                tracing::info!(
-                                    "le master {master} a ete invite a rebalancer le cluster"
-                                );
-                                break;
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    "demande de rebalance au master {master} (essai {essai}) : {e:#}"
-                                );
-                                std::thread::sleep(std::time::Duration::from_secs(1));
-                            }
-                        }
-                    }
-                });
-            }
             if let (Some(cert), Some(key)) = (&settings.tls_cert, &settings.tls_key) {
                 let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key)
                     .await
@@ -272,12 +273,21 @@ async fn main() -> Result<()> {
                     .next()
                     .ok_or_else(|| anyhow!("adresse d'ecoute invalide : {bind}"))?;
                 tracing::info!("urbex a l'ecoute sur https://{bind}");
+                // TLS : le serveur se lie pendant serve() ; les taches du cluster
+                // demarrent apres un court delai pour eviter une course au demarrage.
+                let store_cluster = store.clone();
+                let cluster = settings.cluster.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    demarrer_taches_cluster(store_cluster, &cluster);
+                });
                 axum_server::bind_rustls(addr, config)
                     .serve(router.into_make_service())
                     .await?;
             } else {
                 let listener = tokio::net::TcpListener::bind(&bind).await?;
                 tracing::info!("urbex a l'ecoute sur {bind}");
+                demarrer_taches_cluster(store.clone(), &settings.cluster);
                 axum::serve(listener, router).await?;
             }
         }
