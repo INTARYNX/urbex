@@ -97,7 +97,7 @@ impl JobManager {
     pub fn list(&self) -> Vec<Arc<Job>> {
         let jobs = self.jobs.lock().unwrap();
         let mut v: Vec<Arc<Job>> = jobs.values().cloned().collect();
-        v.sort_by(|a, b| b.started.cmp(&a.started));
+        v.sort_by_key(|a| std::cmp::Reverse(a.started));
         v
     }
 }

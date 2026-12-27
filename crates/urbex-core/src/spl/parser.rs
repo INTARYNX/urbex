@@ -1,4 +1,9 @@
 //! Analyse syntaxique descendante récursive de SPL.
+//!
+//! Les boucles de lecture de listes associent un `match` a un `break` ; le
+//! corps de la boucle fait d'autres choses entre les deux, ce pour quoi la
+//! reecriture en `while let` n'est pas possible.
+#![allow(clippy::while_let_loop)]
 
 use super::ast::*;
 use super::lexer::{lex, Tok, Token};

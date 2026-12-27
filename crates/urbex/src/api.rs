@@ -48,6 +48,7 @@ pub struct AppState {
 }
 
 impl AppState {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         store: Arc<IndexStore>,
         pipeline: Arc<IngestPipeline>,
@@ -499,7 +500,7 @@ async fn run_search(
                     Err(e) => tracing::warn!("recherche sur le pair {peer} impossible : {e:#}"),
                 }
             }
-            events.sort_by(|a, b| b.time.cmp(&a.time));
+            events.sort_by_key(|a| std::cmp::Reverse(a.time));
             events.dedup_by(|a, b| a.time == b.time && a.raw == b.raw);
         }
     }
