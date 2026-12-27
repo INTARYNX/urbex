@@ -99,6 +99,9 @@ La réponse est `201` :
 Les jetons sont conservés **en mémoire** : ils disparaissent au redémarrage
 du serveur, comme les sessions.
 
+L'authentification HTTP « Basic » (`curl -u nom:mot-de-passe`) est aussi
+acceptée, comme chez Splunk.
+
 ## 2. Les capacités
 
 Chaque route protégée exige une capacité. Une capacité absente donne
@@ -334,7 +337,7 @@ elles sont ouvertes, sauf si un jeton est configuré.
 
 | Route | Corps | Réponse |
 |---|---|---|
-| `POST /services/collector/event` | un objet JSON | `{"text":"Success","code":0}` |
+| `POST /services/collector/event` | un objet JSON, ou plusieurs à la suite | `{"text":"Success","code":0}` |
 | `POST /services/collector/batch` | un tableau JSON d'objets | `{"text":"Success","code":0,"accepted":N}` |
 | `POST /services/collector/raw` | texte brut, une ligne par événement | `{"text":"Success","code":0}` |
 | `GET /services/collector/health` | — | `{"text":"Success","code":0}` |
@@ -362,6 +365,9 @@ celui extrait du texte) et n'est pas conservé comme champ extrait.
   "fields": { "client_ip": "127.0.0.1", "status": 200 }
 }
 ```
+
+`event` peut être un texte ou un objet JSON ; les champs d'un objet sont
+extraits à l'ingestion.
 
 Tous les membres sont facultatifs. `time` est en **secondes** chez Splunk : une
 valeur supérieure à 10^12 est prise pour des millisecondes. Le champ `index`
@@ -572,3 +578,37 @@ index le nombre de buckets et de documents.
   }]
 }
 ```
+
+## 10. Les clients web de Splunk
+
+Un front écrit pour l'API de Splunk peut viser Urbex. Ces routes rendent les
+formes de Splunk (`output_mode=json`) et s'ajoutent aux précédentes, qui ne
+changent pas. Elles reçoivent des formulaires
+(`application/x-www-form-urlencoded`).
+
+| Route | Rôle |
+|---|---|
+| `GET /services/authentication/current-context` | compte connecté |
+| `POST /services/search/v2/jobs` | soumettre (`search`, `earliest_time`, `latest_time`) → `{"sid":…}` |
+| `GET`, `DELETE /services/search/v2/jobs/{sid}` | état, suppression |
+| `GET …/{sid}/events`, `…/results`, `…/summary` | événements, résultats, résumé des champs |
+| `GET`, `POST`, `DELETE /servicesNS/{compte}/{app}/data/ui/views` | tableaux de bord (XML conservé tel quel) |
+| `GET`, `POST`, `DELETE /servicesNS/{compte}/{app}/saved/searches` | recherches planifiées |
+| `GET /servicesNS/{compte}/{app}/alerts/fired_alerts/{nom}` | déclenchements (404 tant qu'il n'y en a pas) |
+| `POST /servicesNS/{compte}/{app}/configs/conf-fields` | accepté sans effet |
+
+Différences avec les routes `/services/search/jobs` :
+
+- les valeurs sont des textes et `_time` est au format ISO 8601 ;
+- un `timechart … by champ` final est rendu en colonnes, une par série ;
+- `stats avg(x)` nomme la colonne `avg(x)` ;
+- une recherche lit jusqu'à 500 000 événements, et son job expire après dix
+  minutes.
+
+Les tableaux de bord et les recherches planifiées sont propres à chaque
+compte et conservés dans `splunk-compat.json`, dans le répertoire de données.
+Le planificateur de ces recherches est distinct de celui de la section 8 :
+il applique la période `dispatch.earliest_time` / `dispatch.latest_time`, et
+la comparaison est celle de `alert_comparator` (par défaut « strictement plus
+que » `alert_threshold`). Il n'exécute pas d'action (courriel, script) : les
+déclenchements sont consignés et conservés sept jours.

@@ -312,6 +312,32 @@ impl TimeSpan {
     }
 }
 
+/// Pas « rond » pour decouper une etendue en `bins` seaux au plus, comme le
+/// fait Splunk quand `timechart` ne recoit pas de `span`.
+pub fn pas_automatique(etendue_ms: i64, bins: usize) -> String {
+    const PAS: [(&str, i64); 14] = [
+        ("1s", 1_000),
+        ("5s", 5_000),
+        ("10s", 10_000),
+        ("30s", 30_000),
+        ("1m", 60_000),
+        ("5m", 300_000),
+        ("10m", 600_000),
+        ("30m", 1_800_000),
+        ("1h", 3_600_000),
+        ("2h", 7_200_000),
+        ("1d", 86_400_000),
+        ("2d", 172_800_000),
+        ("1w", 604_800_000),
+        ("4w", 2_419_200_000),
+    ];
+    let bins = bins.max(1) as i64;
+    PAS.iter()
+        .find(|(_, millis)| etendue_ms / millis < bins)
+        .map_or("52w", |(texte, _)| *texte)
+        .to_string()
+}
+
 /// Separe un nombre et son unite : `1h` donne (1, "h").
 fn split_number_unit(text: &str) -> Option<(i64, &str)> {
     let digits: String = text.chars().take_while(|c| c.is_ascii_digit()).collect();

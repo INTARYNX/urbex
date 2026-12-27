@@ -1,8 +1,8 @@
 //! API REST compatible Splunk : prefixe /services, authentification par
 //! cle de session, jobs de recherche asynchrones, points de collecte HEC.
 
-use axum::extract::{Form, Path as AxPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{Form, FromRequest, Path as AxPath, Query, Request, State};
+use axum::http::{header::CONTENT_TYPE, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -174,6 +174,36 @@ pub fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
+/// Corps accepte en formulaire, comme chez Splunk, ou en JSON.
+struct FormOrJson<T>(T);
+
+impl<T, S> FromRequest<S> for FormOrJson<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let formulaire = request
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"));
+        if formulaire {
+            Form::<T>::from_request(request, state)
+                .await
+                .map(|Form(v)| FormOrJson(v))
+                .map_err(IntoResponse::into_response)
+        } else {
+            Json::<T>::from_request(request, state)
+                .await
+                .map(|Json(v)| FormOrJson(v))
+                .map_err(IntoResponse::into_response)
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct LoginForm {
     #[serde(default)]
@@ -276,7 +306,41 @@ fn session_key(headers: &HeaderMap) -> Option<String> {
 
 /// Verifie la presence d'une cle de session valide et renvoie l'identite
 /// correspondante (compte et capacites).
+/// Nom et mot de passe d'un en-tete « Basic », accepte comme chez Splunk.
+fn identifiants_basic(headers: &HeaderMap) -> Option<(String, String)> {
+    let code = headers
+        .get("authorization")?
+        .to_str()
+        .ok()?
+        .trim()
+        .strip_prefix("Basic ")?;
+    let mut octets = Vec::new();
+    let (mut tampon, mut bits) = (0u32, 0u32);
+    for c in code.trim().trim_end_matches('=').bytes() {
+        let valeur = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        tampon = (tampon << 6) | u32::from(valeur);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            octets.push((tampon >> bits) as u8);
+        }
+    }
+    let texte = String::from_utf8(octets).ok()?;
+    let (nom, secret) = texte.split_once(':')?;
+    Some((nom.to_string(), secret.to_string()))
+}
+
 fn identity(state: &AppState, headers: &HeaderMap) -> Option<Identity> {
+    if let Some((nom, secret)) = identifiants_basic(headers) {
+        return state.auth.authenticate(&nom, &secret).ok();
+    }
     let key = session_key(headers)?;
     let maintenant = chrono::Utc::now().timestamp_millis();
 
@@ -317,7 +381,7 @@ fn identity(state: &AppState, headers: &HeaderMap) -> Option<Identity> {
 
 /// Exige une capacite precise. Renvoie 401 si la session est absente ou
 /// invalide, 403 si la session est valide mais le compte n'a pas le droit.
-fn require(state: &AppState, headers: &HeaderMap, capability: &str) -> Result<Identity, Response> {
+pub(crate) fn require(state: &AppState, headers: &HeaderMap, capability: &str) -> Result<Identity, Response> {
     let Some(id) = identity(state, headers) else {
         return Err(unauthorized());
     };
@@ -511,7 +575,7 @@ fn nom_index_valide(name: &str) -> bool {
 async fn create_index(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(form): Json<IndexForm>,
+    FormOrJson(form): FormOrJson<IndexForm>,
 ) -> Response {
     let identity = match require(&state, &headers, "edit_index_config") {
         Ok(id) => id,
@@ -646,9 +710,9 @@ async fn list_jobs(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
 struct SubmitJob {
     #[serde(default)]
     search: String,
-    #[serde(default)]
+    #[serde(default, alias = "earliest_time")]
     earliest: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "latest_time")]
     latest: Option<String>,
     #[serde(default)]
     max_count: Option<usize>,
@@ -657,7 +721,7 @@ struct SubmitJob {
 async fn submit_job(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(form): Json<SubmitJob>,
+    FormOrJson(form): FormOrJson<SubmitJob>,
 ) -> Response {
     let identity = match require(&state, &headers, "search") {
         Ok(id) => id,
@@ -732,7 +796,21 @@ async fn run_search(
     latest: Option<String>,
     max_count: usize,
 ) -> anyhow::Result<Vec<Event>> {
-    let mut pipeline = urbex_core::spl::parse(query).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let pipeline = urbex_core::spl::parse(query).map_err(|e| anyhow::anyhow!("{e}"))?;
+    run_pipeline(store, cluster, query, pipeline, earliest, latest, max_count).await
+}
+
+/// Execute un pipeline deja analyse. `query` est le texte transmis aux pairs
+/// du cluster.
+pub(crate) async fn run_pipeline(
+    store: &IndexStore,
+    cluster: Option<&ClusterConfig>,
+    query: &str,
+    mut pipeline: urbex_core::spl::Pipeline,
+    earliest: Option<String>,
+    latest: Option<String>,
+    max_count: usize,
+) -> anyhow::Result<Vec<Event>> {
     appliquer_bornes(&mut pipeline, earliest.as_deref(), latest.as_deref());
     let mut events = urbex_core::spl::execute(store, &pipeline, max_count)?;
 
@@ -860,7 +938,7 @@ async fn job_control(
     State(state): State<Arc<AppState>>,
     AxPath(sid): AxPath<String>,
     headers: HeaderMap,
-    Json(form): Json<JobControl>,
+    FormOrJson(form): FormOrJson<JobControl>,
 ) -> Response {
     let identity = match require(&state, &headers, "list_jobs") {
         Ok(id) => id,
@@ -1232,7 +1310,8 @@ struct HecEvent {
     #[serde(default)]
     index: Option<String>,
     #[serde(default)]
-    event: Option<String>,
+    /// Texte ou objet : le JSON d'un objet est conserve tel quel.
+    event: Option<Box<serde_json::value::RawValue>>,
     #[serde(default)]
     fields: Option<HashMap<String, Value>>,
 }
@@ -1243,7 +1322,13 @@ struct HecEvent {
 /// passent pas par les regles d'extraction, qui ne connaitraient pas leurs
 /// noms. Le texte de l'evenement reste le texte brut.
 fn hec_to_line(body: &HecEvent) -> RawLine {
-    let raw = body.event.clone().unwrap_or_default();
+    let raw = body
+        .event
+        .as_ref()
+        .map(|e| {
+            serde_json::from_str::<String>(e.get()).unwrap_or_else(|_| e.get().to_string())
+        })
+        .unwrap_or_default();
     let meta = EventMeta {
         index: body.index.clone().unwrap_or_else(|| "main".into()),
         host: body.host.clone().unwrap_or_default(),
@@ -1303,17 +1388,34 @@ fn hec_guard(state: &AppState, headers: &HeaderMap) -> Option<Response> {
 async fn hec_event(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<HecEvent>,
+    body: String,
 ) -> Response {
     if let Some(response) = hec_guard(&state, &headers) {
         return response;
     }
-    if state.pipeline.submit(hec_to_line(&body)).await.is_err() {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "text": "pipeline unavailable", "code": 1 })),
-        )
-            .into_response();
+    // Comme Splunk, le corps peut porter plusieurs objets a la suite. Tout
+    // est analyse avant d'ingerer : un corps invalide n'est pas a moitie pris.
+    let events: Result<Vec<HecEvent>, _> = serde_json::Deserializer::from_str(&body)
+        .into_iter::<HecEvent>()
+        .collect();
+    let events = match events {
+        Ok(events) if !events.is_empty() => events,
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "text": "Invalid data format", "code": 6 })),
+            )
+                .into_response()
+        }
+    };
+    for event in &events {
+        if state.pipeline.submit(hec_to_line(event)).await.is_err() {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "text": "pipeline unavailable", "code": 1 })),
+            )
+                .into_response();
+        }
     }
     Json(json!({ "text": "Success", "code": 0 })).into_response()
 }

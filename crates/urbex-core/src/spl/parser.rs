@@ -703,10 +703,19 @@ impl Parser {
             }
             "rex" => {
                 self.idx += 1;
-                let field = self.field_name().ok_or_else(|| ParseError {
-                    message: "champ attendu".into(),
-                    pos: self.pos(),
-                })?;
+                // « rex "..." » porte sur _raw ; « rex field=x "..." » et la
+                // forme courte « rex x "..." » designent un champ.
+                let field = if matches!(self.peek(), Tok::Str(_)) {
+                    "_raw".to_string()
+                } else {
+                    if self.est_ident_a(0, "field") && self.est_egal(self.idx + 1) {
+                        self.idx += 2;
+                    }
+                    self.field_name().ok_or_else(|| ParseError {
+                        message: "champ attendu".into(),
+                        pos: self.pos(),
+                    })?
+                };
                 let pattern = self.parse_string()?;
                 Ok(Command::Rex { field, pattern })
             }
@@ -726,7 +735,67 @@ impl Parser {
                 self.idx += 1;
                 Ok(Command::Tags)
             }
+            "metadata" => {
+                self.idx += 1;
+                self.parse_metadata()
+            }
             _ => self.err(&format!("commande inconnue « {name} »")),
+        }
+    }
+
+    /// Analyse `metadata type=hosts|sources|sourcetypes [index=...]`.
+    fn parse_metadata(&mut self) -> Result<Command, ParseError> {
+        let mut field = None;
+        let mut indexes = Vec::new();
+        while matches!(self.peek(), Tok::Ident(_)) {
+            let (cle, _, valeur) = self.parse_term()?;
+            match cle.as_deref() {
+                Some("type") => {
+                    field = match valeur.as_str() {
+                        "hosts" => Some("host".to_string()),
+                        "sources" => Some("source".to_string()),
+                        "sourcetypes" => Some("sourcetype".to_string()),
+                        _ => return self.err("type attendu : hosts, sources ou sourcetypes"),
+                    }
+                }
+                // « index=* » designe tous les index : aucune restriction.
+                Some("index") if valeur != "*" => indexes.push(valeur),
+                Some("index") => {}
+                _ => return self.err("argument de metadata inconnu"),
+            }
+        }
+        let field = field.ok_or_else(|| ParseError {
+            message: "« type=... » attendu après metadata".into(),
+            pos: self.pos(),
+        })?;
+        Ok(Command::Metadata { field, indexes })
+    }
+
+    /// Analyse une liste d'index entre parentheses : `(index=a OR index=b)`.
+    /// C'est la seule forme parenthesee prise en charge dans une recherche.
+    fn parse_index_list(&mut self, group: usize) -> Result<Vec<SearchTerm>, ParseError> {
+        const REFUS: &str =
+            "parenthèses : seule une liste « index=a OR index=b » est prise en charge";
+        self.idx += 1; // « ( »
+        let mut terms = Vec::new();
+        loop {
+            let (field, op, value) = self.parse_term()?;
+            if field.as_deref() != Some("index") || op != TermOp::Eq {
+                return self.err(REFUS);
+            }
+            terms.push(SearchTerm {
+                field,
+                op,
+                value,
+                group,
+            });
+            if matches!(self.peek(), Tok::RParen) {
+                self.idx += 1;
+                return Ok(terms);
+            }
+            if !self.eat_ident("or") {
+                return self.err(REFUS);
+            }
         }
     }
 
@@ -804,7 +873,8 @@ impl Parser {
     fn parse_timechart(&mut self) -> Result<Command, ParseError> {
         let mut span: Option<String> = None;
         let mut limit: Option<usize> = None;
-        self.parse_timechart_options(&mut span, &mut limit)?;
+        let mut bins: Option<usize> = None;
+        self.parse_timechart_options(&mut span, &mut limit, &mut bins)?;
 
         // L agregation est facultative : `timechart span=1h by host` compte
         // les evenements.
@@ -818,17 +888,14 @@ impl Parser {
         if self.eat_ident("by") {
             by = self.parse_champs();
         }
-        self.parse_timechart_options(&mut span, &mut limit)?;
+        self.parse_timechart_options(&mut span, &mut limit, &mut bins)?;
 
-        let span = span.ok_or_else(|| ParseError {
-            message: "« span=... » attendu après timechart".into(),
-            pos: self.pos(),
-        })?;
         Ok(Command::TimeChart {
             aggs,
             by,
-            span,
+            span: span.unwrap_or_default(),
             limit,
+            bins,
         })
     }
 
@@ -878,8 +945,17 @@ impl Parser {
         &mut self,
         span: &mut Option<String>,
         limit: &mut Option<usize>,
+        bins: &mut Option<usize>,
     ) -> Result<(), ParseError> {
         loop {
+            if self.eat_ident("bins") {
+                if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
+                    return self.err("« = » attendu après bins");
+                }
+                self.idx += 1;
+                *bins = Some(self.parse_usize()?);
+                continue;
+            }
             if self.eat_ident("span") {
                 if !matches!(self.peek(), Tok::Op(ref o) if o == "=") {
                     return self.err("« = » attendu après span");
@@ -1618,16 +1694,23 @@ impl Parser {
                     break;
                 }
             }
-            let (field, op, value) = self.parse_term()?;
-            terms.push(SearchTerm {
-                field,
-                op,
-                value,
-                group,
-            });
+            if matches!(self.peek(), Tok::LParen) {
+                terms.extend(self.parse_index_list(group)?);
+            } else {
+                let (field, op, value) = self.parse_term()?;
+                terms.push(SearchTerm {
+                    field,
+                    op,
+                    value,
+                    group,
+                });
+            }
             // Un terme suivant (eventuellement precede d'un connective) marque
             // la suite de la recherche ; seul un autre type de jeton l'arrete.
-            let is_next_term = matches!(self.peek(), Tok::Ident(_) | Tok::Num(_, _) | Tok::Str(_));
+            let is_next_term = matches!(
+                self.peek(),
+                Tok::Ident(_) | Tok::Num(_, _) | Tok::Str(_) | Tok::LParen
+            );
             if !is_next_term {
                 break;
             }
@@ -2455,6 +2538,7 @@ mod tests {
                 by,
                 span,
                 limit,
+                ..
             } => {
                 assert_eq!(aggs[0].0, "count");
                 assert_eq!(by, &["host".to_string()]);
@@ -2478,8 +2562,25 @@ mod tests {
             }
             other => panic!("commande inattendue : {other:?}"),
         }
-        // Sans span, la commande est incomplete.
-        assert!(parse("search index=main | timechart count by host").is_err());
+        // Sans span, le pas est choisi d apres la periode, comme Splunk.
+        let p = parse("search index=main | timechart bins=100 count by host").unwrap();
+        match &p.commands[1] {
+            Command::TimeChart { span, bins, .. } => {
+                assert!(span.is_empty());
+                assert_eq!(*bins, Some(100));
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_les_formes_splunk_des_clients_web() {
+        parse("search (index=demo OR index=podman) | stats count by host").unwrap();
+        parse("search x | rex \"for (?<user>\\S+) from\" | top limit=10 user").unwrap();
+        let p = parse("| metadata type=hosts index=* | fields host").unwrap();
+        assert!(matches!(p.commands[0], Command::Metadata { .. }));
+        // Seule une liste d index se met entre parentheses.
+        assert!(parse("search (host=a OR host=b)").is_err());
     }
 
     #[test]
