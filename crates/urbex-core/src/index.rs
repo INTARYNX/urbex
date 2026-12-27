@@ -423,6 +423,32 @@ impl IndexStore {
         Ok(())
     }
 
+    /// Supprime un index et tous ses buckets.
+    ///
+    /// Renvoie true si l'index existait. L'index est d'abord retire de
+    /// l'etat en memoire : une ecriture concurrente echouera plutot que
+    /// d'ecrire dans un repertoire efface.
+    pub fn delete_index(&self, name: &str) -> Result<bool> {
+        let existed = {
+            let mut state = self.state.lock().unwrap();
+            state.remove(name).is_some()
+        };
+        if !existed {
+            return Ok(false);
+        }
+        let index_dir = self.index_dir(name);
+        if index_dir.exists() {
+            std::fs::remove_dir_all(&index_dir)
+                .with_context(|| format!("suppression de {}", index_dir.display()))?;
+        }
+        let cold_dir = self.cold_dir(name);
+        if cold_dir.exists() {
+            std::fs::remove_dir_all(&cold_dir)
+                .with_context(|| format!("suppression de {}", cold_dir.display()))?;
+        }
+        Ok(true)
+    }
+
     /// Ecrit un evenement dans le bucket hot de l'index ; fait rouler le
     /// bucket si les seuils sont atteints.
     pub fn write_event(&self, name: &str, event: &Event) -> Result<()> {
