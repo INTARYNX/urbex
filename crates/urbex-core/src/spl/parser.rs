@@ -1800,8 +1800,8 @@ impl Parser {
 
     fn parse_cmp(&mut self) -> Result<Expr, ParseError> {
         let mut left = self.parse_add()?;
-        // Operateurs SPL2 `LIKE` et `NOT LIKE` : traduits vers la fonction
-        // `like(chaine, motif)` deja geree par l'evaluateur.
+        // Predicats SPL2 : LIKE, IN, BETWEEN et IS NULL, traduits vers les
+        // operateurs et fonctions de l'evaluateur existant.
         loop {
             if self.eat_ident("like") {
                 let right = self.parse_add()?;
@@ -1812,6 +1812,37 @@ impl Parser {
                 self.idx += 2;
                 let right = self.parse_add()?;
                 left = Expr::Not(Box::new(Expr::Call("like".to_string(), vec![left, right])));
+                continue;
+            }
+            if self.eat_ident("in") {
+                left = self.parse_in_list(left, false)?;
+                continue;
+            }
+            if self.est_ident_a(0, "not") && self.est_ident_a(1, "in") {
+                self.idx += 2;
+                left = self.parse_in_list(left, true)?;
+                continue;
+            }
+            if self.eat_ident("between") {
+                left = self.parse_between(left, false)?;
+                continue;
+            }
+            if self.est_ident_a(0, "not") && self.est_ident_a(1, "between") {
+                self.idx += 2;
+                left = self.parse_between(left, true)?;
+                continue;
+            }
+            if self.eat_ident("is") {
+                let negue = self.eat_ident("not");
+                if !self.eat_ident("null") {
+                    return self.err("NULL attendu apres IS");
+                }
+                let appel = Expr::Call("isnull".to_string(), vec![left]);
+                left = if negue {
+                    Expr::Not(Box::new(appel))
+                } else {
+                    appel
+                };
                 continue;
             }
             break;
@@ -1835,6 +1866,63 @@ impl Parser {
                 Ok(Expr::Bin(op, Box::new(left), Box::new(right)))
             }
             None => Ok(left),
+        }
+    }
+
+    /// Liste de valeurs d'un predicat IN : `x IN (a, b)` devient
+    /// `x = a OR x = b` ; NOT IN enveloppe le resultat dans NOT.
+    fn parse_in_list(&mut self, left: Expr, negue: bool) -> Result<Expr, ParseError> {
+        if !matches!(self.peek(), Tok::LParen) {
+            return self.err("« ( » attendu apres IN");
+        }
+        self.idx += 1;
+        if self.est_ident_a(0, "select") {
+            return self.err("sous-requete IN non prise en charge");
+        }
+        let mut combine: Option<Expr> = None;
+        if !matches!(self.peek(), Tok::RParen) {
+            loop {
+                let item = self.parse_add()?;
+                let comparaison = Expr::Bin(BinOp::Eq, Box::new(left.clone()), Box::new(item));
+                combine = Some(match combine {
+                    Some(prev) => Expr::Bin(BinOp::Or, Box::new(prev), Box::new(comparaison)),
+                    None => comparaison,
+                });
+                if matches!(self.peek(), Tok::Comma) {
+                    self.idx += 1;
+                    continue;
+                }
+                break;
+            }
+        }
+        if !matches!(self.peek(), Tok::RParen) {
+            return self.err("« ) » attendu apres IN");
+        }
+        self.idx += 1;
+        let Some(expr) = combine else {
+            return self.err("liste IN vide");
+        };
+        if negue {
+            Ok(Expr::Not(Box::new(expr)))
+        } else {
+            Ok(expr)
+        }
+    }
+
+    /// Predicat `x BETWEEN a AND b` : `x >= a AND x <= b`.
+    fn parse_between(&mut self, left: Expr, negue: bool) -> Result<Expr, ParseError> {
+        let bas = self.parse_add()?;
+        if !self.eat_ident("and") {
+            return self.err("AND attendu dans BETWEEN");
+        }
+        let haut = self.parse_add()?;
+        let borne_basse = Expr::Bin(BinOp::Ge, Box::new(left.clone()), Box::new(bas));
+        let borne_haute = Expr::Bin(BinOp::Le, Box::new(left), Box::new(haut));
+        let entre = Expr::Bin(BinOp::And, Box::new(borne_basse), Box::new(borne_haute));
+        if negue {
+            Ok(Expr::Not(Box::new(entre)))
+        } else {
+            Ok(entre)
         }
     }
 
@@ -1913,12 +2001,29 @@ impl Parser {
                     self.idx += 1;
                     return Ok(Expr::Null);
                 }
-                // appel de fonction si "(" suit
-                if matches!(
+                let next_is_lparen = matches!(
                     self.toks.get(self.idx + 1).map(|t| t.tok.clone()),
                     Some(Tok::LParen)
-                ) {
+                );
+                // CASE SQL : CASE [base] WHEN cond THEN val ... [ELSE val] END.
+                // La fonction SPL case(...) reste reconnue quand « ( » suit.
+                if low == "case" && !next_is_lparen {
+                    return self.parse_case_sql();
+                }
+                // appel de fonction si "(" suit
+                if next_is_lparen {
                     self.idx += 2;
+                    // count(*) : agregation sans champ (utile dans HAVING).
+                    if low == "count"
+                        && matches!(self.peek(), Tok::Op(o) if o == "*")
+                        && matches!(
+                            self.toks.get(self.idx + 1).map(|t| &t.tok),
+                            Some(Tok::RParen)
+                        )
+                    {
+                        self.idx += 2;
+                        return Ok(Expr::Call(low, Vec::new()));
+                    }
                     let mut args = Vec::new();
                     if !matches!(self.peek(), Tok::RParen) {
                         loop {
@@ -1944,6 +2049,47 @@ impl Parser {
                 pos: self.pos(),
             }),
         }
+    }
+
+    /// Forme SQL de CASE : recherchee (`CASE WHEN c THEN v ...`) ou simple
+    /// (`CASE expr WHEN v THEN r ...`), traduite en appels `if` imbriques.
+    fn parse_case_sql(&mut self) -> Result<Expr, ParseError> {
+        // Le jeton courant est le mot-cle CASE.
+        self.idx += 1;
+        let base = if self.est_ident_a(0, "when") {
+            None
+        } else {
+            Some(self.parse_expr()?)
+        };
+        let mut branches: Vec<(Expr, Expr)> = Vec::new();
+        while self.eat_ident("when") {
+            let condition = self.parse_expr()?;
+            if !self.eat_ident("then") {
+                return self.err("THEN attendu dans CASE");
+            }
+            let valeur = self.parse_expr()?;
+            let condition = match &base {
+                Some(base) => Expr::Bin(BinOp::Eq, Box::new(base.clone()), Box::new(condition)),
+                None => condition,
+            };
+            branches.push((condition, valeur));
+        }
+        if branches.is_empty() {
+            return self.err("WHEN attendu dans CASE");
+        }
+        let defaut = if self.eat_ident("else") {
+            self.parse_expr()?
+        } else {
+            Expr::Null
+        };
+        if !self.eat_ident("end") {
+            return self.err("END attendu dans CASE");
+        }
+        let mut expr = defaut;
+        for (condition, valeur) in branches.into_iter().rev() {
+            expr = Expr::Call("if".to_string(), vec![condition, valeur, expr]);
+        }
+        Ok(expr)
     }
 }
 
@@ -2469,5 +2615,96 @@ mod tests {
             "message : {}",
             err.message
         );
+    }
+
+    #[test]
+    fn predicats_in_between_is_null_case_et_having_sql2() {
+        let p = parse(
+            "SELECT host FROM main WHERE status IN ('404', '500') AND taille BETWEEN 10 AND 100",
+        )
+        .unwrap();
+        match &p.commands[1] {
+            Command::Where(Expr::Bin(BinOp::And, gauche, droite)) => {
+                assert!(matches!(gauche.as_ref(), Expr::Bin(BinOp::Or, _, _)));
+                assert!(matches!(droite.as_ref(), Expr::Bin(BinOp::And, _, _)));
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+
+        let p =
+            parse("SELECT host FROM main WHERE status NOT IN ('200') AND uri IS NOT NULL").unwrap();
+        match &p.commands[1] {
+            Command::Where(Expr::Bin(BinOp::And, gauche, droite)) => {
+                assert!(matches!(gauche.as_ref(), Expr::Not(_)));
+                assert!(matches!(droite.as_ref(), Expr::Not(_)));
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+
+        // CASE est traduit en appels if imbriques ; la fonction case(...)
+        // reste reconnue.
+        let p = parse("SELECT CASE WHEN status = '200' THEN 'ok' ELSE 'erreur' END AS c FROM main")
+            .unwrap();
+        assert!(p.commands.iter().any(|c| matches!(
+            c,
+            Command::Eval { assignments }
+                if matches!(assignments[0].1, Expr::Call(ref n, _) if n == "if")
+        )));
+        assert!(parse("search index=main | eval c = case(status='200', 'ok', 'autre')").is_ok());
+
+        // HAVING sur une agregation et ORDER BY numerique.
+        let p = parse(
+            "SELECT host, count(*) AS n FROM main GROUP BY host HAVING count(*) > 1 ORDER BY 2 DESC",
+        )
+        .unwrap();
+        assert!(p.commands.iter().any(|c| matches!(c, Command::Where(_))));
+        let sort = p
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                Command::Sort { fields, .. } => Some(fields),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(sort, &vec![("n".to_string(), SortDir::Desc)]);
+
+        // Une agregation HAVING absente de SELECT devient une colonne cachee.
+        let p = parse("SELECT host FROM main GROUP BY host HAVING count(*) > 1").unwrap();
+        match &p.commands[1] {
+            Command::Stats { aggs, .. } => {
+                assert_eq!(aggs.len(), 1);
+                assert!(aggs[0].0.starts_with("_agg_"));
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+
+        // Expression d'agregation dans SELECT : alias obligatoire, colonnes
+        // cachees ajoutees a stats puis eval.
+        let p = parse("SELECT host, sum(taille) / count(*) AS moyenne FROM main GROUP BY host")
+            .unwrap();
+        match &p.commands[1] {
+            Command::Stats { aggs, by, .. } => {
+                assert_eq!(by, &vec!["host".to_string()]);
+                assert_eq!(aggs.len(), 2);
+                assert!(aggs.iter().all(|a| a.0.starts_with("_agg_")));
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        assert!(p.commands.iter().any(|c| matches!(
+            c,
+            Command::Eval { assignments }
+                if assignments.iter().any(|(nom, _)| nom == "moyenne")
+        )));
+        assert!(parse("SELECT host, sum(taille) / count(*) FROM main GROUP BY host").is_err());
+        assert!(parse("SELECT host, sum(taille * 2) AS s FROM main GROUP BY host").is_err());
+        assert!(parse("SELECT uri, count(*) AS n FROM main GROUP BY host").is_err());
+
+        assert!(parse("SELECT host FROM main WHERE status IN ()").is_err());
+        assert!(parse("SELECT host FROM main WHERE status IN (SELECT host FROM main)").is_err());
+        assert!(parse("SELECT host FROM main WHERE taille BETWEEN 10").is_err());
+        assert!(parse("SELECT CASE WHEN status = '200' THEN 'ok' FROM main").is_err());
+        assert!(parse("SELECT host FROM main HAVING count(*) > 1").is_err());
+        assert!(parse("SELECT host, count(*) FROM main GROUP BY host ORDER BY 3").is_err());
+        assert!(parse("SELECT host FROM main ORDER BY 0").is_err());
     }
 }

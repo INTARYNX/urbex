@@ -5,12 +5,14 @@
 //! (recherche, where, stats, sort, head, fields, eval...).
 //!
 //! Clauses reconnues : SELECT [DISTINCT] ... FROM ... [WHERE ...]
-//! [GROUP BY ... | GROUPBY ... | BY ...] [ORDER BY ... | ORDERBY ...]
-//! [LIMIT n] [OFFSET m]. Un tube SPL peut suivre les clauses SQL.
+//! [GROUP BY ... | GROUPBY ... | BY ...] [HAVING ...]
+//! [ORDER BY ... | ORDERBY ...] [LIMIT n] [OFFSET m]. Un tube SPL peut
+//! suivre les clauses SQL.
 //!
 //! Limites connues : une seule source apres FROM, alias explicite (AS)
 //! obligatoire pour une expression calculee, GROUP BY sur des champs ou
-//! SPAN, ORDER BY sur des noms de champs, agregations sur un champ simple.
+//! SPAN, ORDER BY sur des noms de champs, des alias ou des positions (1..n),
+//! agregations sur un champ simple.
 
 use super::ast::*;
 use super::lexer::{Tok, Token};
@@ -60,12 +62,17 @@ pub(super) fn parse_select(toks: Vec<Token>) -> Result<Pipeline, ParseError> {
         groups = parse_group_items(&mut p)?;
     }
 
+    let mut having_expr = None;
+    if p.eat_ident("having") {
+        having_expr = Some(p.parse_expr()?);
+    }
+
     let mut order: Vec<(String, SortDir)> = Vec::new();
     if p.eat_ident("order") {
         p.expect_ident("by")?;
-        order = parse_order_items(&mut p)?;
+        order = parse_order_items(&mut p, &items)?;
     } else if p.eat_ident("orderby") {
-        order = parse_order_items(&mut p)?;
+        order = parse_order_items(&mut p, &items)?;
     }
 
     let mut limit: Option<usize> = None;
@@ -102,8 +109,11 @@ pub(super) fn parse_select(toks: Vec<Token>) -> Result<Pipeline, ParseError> {
     }
 
     let has_agg = items.iter().any(|i| i.agg.is_some());
+    if having_expr.is_some() && !(!groups.is_empty() || has_agg) {
+        return p.err("HAVING necessite une agregation ou un GROUP BY");
+    }
     if !groups.is_empty() || has_agg {
-        let (etapes, sortie) = construire_agregation(&p, &items, &groups, &order)?;
+        let (etapes, sortie) = construire_agregation(&p, &items, &groups, &order, having_expr)?;
         commands.extend(etapes);
         if let Some(sortie) = sortie {
             commands.push(sortie);
@@ -240,6 +250,35 @@ fn parse_select_core(p: &mut Parser) -> Result<Coeur, ParseError> {
     Ok(Coeur::Expression(p.parse_expr()?))
 }
 
+/// Operation d'agregation SQL correspondant a un nom de fonction.
+fn operation_agregat(nom: &str) -> Option<AggOp> {
+    match nom {
+        "count" => Some(AggOp::Count),
+        "sum" => Some(AggOp::Sum),
+        "avg" => Some(AggOp::Avg),
+        "min" => Some(AggOp::Min),
+        "max" => Some(AggOp::Max),
+        "values" => Some(AggOp::Values),
+        "distinct" => Some(AggOp::Distinct),
+        "dc" | "distinct_count" => Some(AggOp::Dc),
+        _ => None,
+    }
+}
+
+/// Nom de sortie par defaut d'une agregation sans alias.
+fn nom_defaut_agregat(op: AggOp) -> &'static str {
+    match op {
+        AggOp::Count => "count",
+        AggOp::Sum => "sum",
+        AggOp::Avg => "avg",
+        AggOp::Min => "min",
+        AggOp::Max => "max",
+        AggOp::Values => "values",
+        AggOp::Distinct => "distinct",
+        AggOp::Dc => "dc",
+    }
+}
+
 /// Reconnait un appel d'agregation SQL dans une expression de SELECT.
 fn agregation_depuis_expr(
     expr: &Expr,
@@ -248,16 +287,8 @@ fn agregation_depuis_expr(
     let Expr::Call(nom, args) = expr else {
         return Ok(None);
     };
-    let op = match nom.as_str() {
-        "count" => AggOp::Count,
-        "sum" => AggOp::Sum,
-        "avg" => AggOp::Avg,
-        "min" => AggOp::Min,
-        "max" => AggOp::Max,
-        "values" => AggOp::Values,
-        "distinct" => AggOp::Distinct,
-        "dc" | "distinct_count" => AggOp::Dc,
-        _ => return Ok(None),
+    let Some(op) = operation_agregat(nom) else {
+        return Ok(None);
     };
     let champ = match args.as_slice() {
         [] if op == AggOp::Count => None,
@@ -348,10 +379,30 @@ fn lire_span(p: &mut Parser) -> Result<String, ParseError> {
     }
 }
 
-fn parse_order_items(p: &mut Parser) -> Result<Vec<(String, SortDir)>, ParseError> {
+fn parse_order_items(
+    p: &mut Parser,
+    items: &[SelectItem],
+) -> Result<Vec<(String, SortDir)>, ParseError> {
     let mut out = Vec::new();
     loop {
-        let champ = field_attendu(p)?;
+        // Position 1..n dans la liste SELECT, ou nom de champ / alias.
+        let champ = match p.peek().clone() {
+            Tok::Num(n, _) => {
+                if n.fract() != 0.0 || n < 1.0 {
+                    return p.err("position ORDER BY invalide");
+                }
+                p.idx += 1;
+                let position = n as usize;
+                let Some(item) = items.get(position - 1) else {
+                    return p.err(&format!("position ORDER BY hors limites : {position}"));
+                };
+                if item.star {
+                    return p.err("ORDER BY numerique incompatible avec SELECT *");
+                }
+                nom_sortie(item, p)?
+            }
+            _ => field_attendu(p)?,
+        };
         let dir = if p.eat_ident("desc") {
             SortDir::Desc
         } else {
@@ -377,17 +428,7 @@ fn nom_sortie(item: &SelectItem, p: &Parser) -> Result<String, ParseError> {
         return Ok(alias.clone());
     }
     if let Some((op, _)) = &item.agg {
-        return Ok(match op {
-            AggOp::Count => "count",
-            AggOp::Sum => "sum",
-            AggOp::Avg => "avg",
-            AggOp::Min => "min",
-            AggOp::Max => "max",
-            AggOp::Values => "values",
-            AggOp::Distinct => "distinct",
-            AggOp::Dc => "dc",
-        }
-        .to_string());
+        return Ok(nom_defaut_agregat(*op).to_string());
     }
     match &item.expr {
         Some(Expr::Field(f)) => Ok(f.clone()),
@@ -400,6 +441,7 @@ fn construire_agregation(
     items: &[SelectItem],
     groups: &[GroupItem],
     order: &[(String, SortDir)],
+    having: Option<Expr>,
 ) -> Result<(Vec<Command>, Option<Command>), ParseError> {
     if items.iter().any(|i| i.star) {
         return p.err("SELECT * est incompatible avec GROUP BY ou une agregation");
@@ -408,34 +450,49 @@ fn construire_agregation(
     let mut aggs: Vec<(String, AggOp, Option<String>)> = Vec::new();
     let mut outputs: Vec<String> = Vec::new();
     let mut aliasages: Vec<(String, Expr)> = Vec::new();
+    // 1. Noms de sortie et agregations directes.
     for item in items {
         let out = nom_sortie(item, p)?;
         outputs.push(out.clone());
         if let Some((op, champ)) = &item.agg {
             aggs.push((out, *op, champ.clone()));
-        } else {
-            match &item.expr {
-                Some(Expr::Field(f)) => {
-                    if !group_fields.iter().any(|g| g == f) {
-                        return p.err(&format!(
-                            "le champ « {f} » n'est pas dans la clause GROUP BY"
-                        ));
-                    }
-                    if out != *f {
-                        aliasages.push((out.clone(), Expr::Field(f.clone())));
-                    }
-                }
-                _ => {
-                    return p.err(
-                        "seules les agregations et les champs de GROUP BY sont acceptes dans SELECT",
-                    );
-                }
-            }
         }
     }
-    if aggs.is_empty() {
+    // 2. Champs groupes (avec alias eventuel) et expressions calculees.
+    for item in items {
+        if item.agg.is_some() {
+            continue;
+        }
+        let out = nom_sortie(item, p)?;
+        match &item.expr {
+            Some(Expr::Field(f)) => {
+                if !group_fields.iter().any(|g| g == f) {
+                    return p.err(&format!(
+                        "le champ « {f} » n'est pas dans la clause GROUP BY"
+                    ));
+                }
+                if out != *f {
+                    aliasages.push((out, Expr::Field(f.clone())));
+                }
+            }
+            Some(expr) => {
+                verifier_champs_groupe(expr, &group_fields, p)?;
+                let remplacee = reecrire_agregat_expr(expr.clone(), items, &outputs, &mut aggs, p)?;
+                aliasages.push((out, remplacee));
+            }
+            None => return p.err("element SELECT invalide"),
+        }
+    }
+    if aggs.is_empty() && having.is_none() {
         return p.err("agregation attendue dans SELECT");
     }
+    // HAVING : les appels d'agregation sont remplaces par les colonnes de
+    // sortie (alias ou nom par defaut) ; une agregation absente de SELECT
+    // est ajoutee comme colonne cachee, retiree par Fields ensuite.
+    let having_filtre = match having {
+        Some(expr) => Some(reecrire_agregat_expr(expr, items, &outputs, &mut aggs, p)?),
+        None => None,
+    };
     let mut commands = Vec::new();
     commands.push(Command::Stats {
         aggs,
@@ -446,6 +503,9 @@ fn construire_agregation(
         commands.push(Command::Eval {
             assignments: aliasages,
         });
+    }
+    if let Some(expr) = having_filtre {
+        commands.push(Command::Where(expr));
     }
     if !order.is_empty() {
         commands.push(Command::Sort {
@@ -458,6 +518,108 @@ fn construire_agregation(
         remove: Vec::new(),
     });
     Ok((commands, sortie))
+}
+
+/// Verifie que les champs libres d'une expression d'agregation
+/// appartiennent au GROUP BY ; les arguments des agregations sont exclus.
+fn verifier_champs_groupe(
+    expr: &Expr,
+    group_fields: &[String],
+    p: &Parser,
+) -> Result<(), ParseError> {
+    match expr {
+        Expr::Field(f) => {
+            if !group_fields.iter().any(|g| g == f) {
+                return p.err(&format!(
+                    "le champ « {f} » n'est pas dans la clause GROUP BY"
+                ));
+            }
+            Ok(())
+        }
+        Expr::Call(nom, args) => {
+            if operation_agregat(nom).is_some() {
+                return Ok(());
+            }
+            for a in args {
+                verifier_champs_groupe(a, group_fields, p)?;
+            }
+            Ok(())
+        }
+        Expr::Bin(_, gauche, droite) => {
+            verifier_champs_groupe(gauche, group_fields, p)?;
+            verifier_champs_groupe(droite, group_fields, p)
+        }
+        Expr::Not(inner) | Expr::Neg(inner) => verifier_champs_groupe(inner, group_fields, p),
+        _ => Ok(()),
+    }
+}
+
+/// Remplace les appels d'agregation d'une expression (SELECT calcule ou
+/// HAVING) par les noms de sortie du SELECT ; ajoute une colonne cachee
+/// `_agg_N` si l'agregation n'est pas selectionnee directement.
+fn reecrire_agregat_expr(
+    expr: Expr,
+    items: &[SelectItem],
+    outputs: &[String],
+    aggs: &mut Vec<(String, AggOp, Option<String>)>,
+    p: &Parser,
+) -> Result<Expr, ParseError> {
+    match expr {
+        Expr::Call(nom, args) => {
+            if let Some(op) = operation_agregat(&nom) {
+                let champ = match args.as_slice() {
+                    [] if op == AggOp::Count => None,
+                    [Expr::Field(f)] => Some(f.clone()),
+                    _ => return p.err(&format!("agregation {nom} : un champ simple est attendu")),
+                };
+                for item in items {
+                    if let Some((op_item, champ_item)) = &item.agg {
+                        if *op_item == op && *champ_item == champ {
+                            let sortie = match &item.alias {
+                                Some(alias) => alias.clone(),
+                                None => nom_defaut_agregat(*op_item).to_string(),
+                            };
+                            return Ok(Expr::Field(sortie));
+                        }
+                    }
+                }
+                for (nom_cache, op_cache, champ_cache) in aggs.iter() {
+                    if *op_cache == op && *champ_cache == champ && nom_cache.starts_with("_agg_") {
+                        return Ok(Expr::Field(nom_cache.clone()));
+                    }
+                }
+                let mut i = 0usize;
+                let nom_cache = loop {
+                    let candidat = format!("_agg_{i}");
+                    if !outputs.contains(&candidat) && !aggs.iter().any(|(n, _, _)| *n == candidat)
+                    {
+                        break candidat;
+                    }
+                    i += 1;
+                };
+                aggs.push((nom_cache.clone(), op, champ));
+                Ok(Expr::Field(nom_cache))
+            } else {
+                let args = args
+                    .into_iter()
+                    .map(|a| reecrire_agregat_expr(a, items, outputs, aggs, p))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Expr::Call(nom, args))
+            }
+        }
+        Expr::Bin(op, gauche, droite) => Ok(Expr::Bin(
+            op,
+            Box::new(reecrire_agregat_expr(*gauche, items, outputs, aggs, p)?),
+            Box::new(reecrire_agregat_expr(*droite, items, outputs, aggs, p)?),
+        )),
+        Expr::Not(inner) => Ok(Expr::Not(Box::new(reecrire_agregat_expr(
+            *inner, items, outputs, aggs, p,
+        )?))),
+        Expr::Neg(inner) => Ok(Expr::Neg(Box::new(reecrire_agregat_expr(
+            *inner, items, outputs, aggs, p,
+        )?))),
+        autre => Ok(autre),
+    }
 }
 
 fn construire_distinct(

@@ -4219,5 +4219,65 @@ mod tests {
             .map(|e| (e.field_num("taille").unwrap(), e.field_num("n").unwrap()))
             .collect();
         assert_eq!(bins, vec![(0.0, 3.0), (200.0, 1.0), (300.0, 1.0)]);
+
+        // IN / NOT IN et BETWEEN / NOT BETWEEN.
+        let out = executer("SELECT count(*) AS n FROM main WHERE status IN ('404', '500')");
+        assert_eq!(out[0].field_num("n"), Some(3.0));
+        let out = executer("SELECT count(*) AS n FROM main WHERE status NOT IN ('404', '500')");
+        assert_eq!(out[0].field_num("n"), Some(2.0));
+        let out = executer("SELECT count(*) AS n FROM main WHERE taille BETWEEN 12 AND 250");
+        assert_eq!(out[0].field_num("n"), Some(3.0));
+        let out = executer("SELECT count(*) AS n FROM main WHERE taille NOT BETWEEN 12 AND 250");
+        assert_eq!(out[0].field_num("n"), Some(2.0));
+
+        // IS NULL / IS NOT NULL.
+        let out = executer("SELECT count(*) AS n FROM main WHERE absent IS NULL");
+        assert_eq!(out[0].field_num("n"), Some(5.0));
+        let out = executer("SELECT count(*) AS n FROM main WHERE taille IS NOT NULL");
+        assert_eq!(out[0].field_num("n"), Some(5.0));
+        let out = executer("SELECT count(*) AS n FROM main WHERE absent IS NOT NULL");
+        assert!(out.is_empty(), "aucun evenement ne porte le champ absent");
+
+        // CASE WHEN et CASE simple.
+        let out = executer(
+            "SELECT host, status, CASE WHEN status = '200' THEN 'ok' WHEN status = '404' THEN 'absent' ELSE 'erreur' END AS categorie FROM main WHERE host = 'h1' ORDER BY status",
+        );
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].field_text("categorie").as_deref(), Some("ok"));
+        assert_eq!(out[1].field_text("categorie").as_deref(), Some("absent"));
+        let out = executer(
+            "SELECT CASE status WHEN '200' THEN 'ok' ELSE 'autre' END AS c FROM main WHERE host = 'h1' | stats count by c",
+        );
+        assert_eq!(out.len(), 2);
+
+        // HAVING sur alias, sur agregation hors SELECT, et ORDER BY numerique.
+        let out = executer("SELECT host, count(*) AS n FROM main GROUP BY host HAVING n >= 3");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].host, "h2");
+        let out = executer("SELECT host FROM main GROUP BY host HAVING count(*) >= 3");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].host, "h2");
+        assert!(
+            !out[0].fields.contains_key("_agg_0"),
+            "la colonne cachee ne doit pas sortir"
+        );
+        let out =
+            executer("SELECT host, count(*) AS n FROM main GROUP BY host ORDER BY 2 DESC LIMIT 1");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].host, "h2");
+
+        // Expression d'agregation dans SELECT.
+        let out = executer(
+            "SELECT host, sum(taille) / count(*) AS moyenne FROM main GROUP BY host ORDER BY host",
+        );
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].field_num("moyenne"), Some(15.0));
+        let moyenne_h2 = out[1].field_num("moyenne").unwrap();
+        assert!((moyenne_h2 - (562.0 / 3.0)).abs() < 1e-6);
+        let out = executer(
+            "SELECT host, max(taille) + 1 AS max_plus FROM main GROUP BY host ORDER BY host",
+        );
+        assert_eq!(out[0].field_num("max_plus"), Some(21.0));
+        assert_eq!(out[1].field_num("max_plus"), Some(301.0));
     }
 }
