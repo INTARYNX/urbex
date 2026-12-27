@@ -1088,6 +1088,14 @@ impl Parser {
 
     fn parse_stats(&mut self) -> Result<Command, ParseError> {
         let aggs = self.parse_agg_list()?;
+        if aggs.is_empty() {
+            return self.err("stats sans agrégation");
+        }
+        // La clause WHERE peut se placer avant ou apres le regroupement.
+        let mut where_terms = None;
+        if self.eat_ident("where") {
+            where_terms = Some(self.parse_search_terms()?);
+        }
         let mut by = Vec::new();
         if self.eat_ident("by") {
             loop {
@@ -1102,10 +1110,14 @@ impl Parser {
                 }
             }
         }
-        if aggs.is_empty() {
-            return self.err("stats sans agrégation");
+        if where_terms.is_none() && self.eat_ident("where") {
+            where_terms = Some(self.parse_search_terms()?);
         }
-        Ok(Command::Stats { aggs, by })
+        Ok(Command::Stats {
+            aggs,
+            by,
+            where_terms,
+        })
     }
 
     fn parse_sort(&mut self) -> Result<Command, ParseError> {
@@ -1593,6 +1605,49 @@ mod tests {
         let p = parse("search index=main | streamstats count").unwrap();
         match &p.commands[1] {
             Command::StreamStats { window, .. } => assert!(window.is_none()),
+            other => panic!("commande inattendue : {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_stats_avec_where() {
+        // La clause WHERE peut se placer avant le regroupement.
+        let p = parse("search x | stats count WHERE status=200").unwrap();
+        match &p.commands[1] {
+            Command::Stats {
+                aggs,
+                by,
+                where_terms,
+            } => {
+                assert_eq!(aggs.len(), 1);
+                assert!(by.is_empty());
+                let termes = where_terms.as_ref().expect("clause where");
+                assert_eq!(termes.len(), 1);
+                assert_eq!(termes[0].field.as_deref(), Some("status"));
+                assert_eq!(termes[0].value, "200");
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // Ou apres.
+        let p = parse("search x | stats count by host WHERE status=200").unwrap();
+        match &p.commands[1] {
+            Command::Stats {
+                by, where_terms, ..
+            } => {
+                assert_eq!(by, &["host".to_string()]);
+                assert!(where_terms.is_some());
+            }
+            other => panic!("commande inattendue : {other:?}"),
+        }
+        // Sans clause, le regroupement reste intact.
+        let p = parse("search x | stats count by host").unwrap();
+        match &p.commands[1] {
+            Command::Stats {
+                by, where_terms, ..
+            } => {
+                assert_eq!(by, &["host".to_string()]);
+                assert!(where_terms.is_none());
+            }
             other => panic!("commande inattendue : {other:?}"),
         }
     }

@@ -230,6 +230,15 @@ urbex query 'search index=main | stats count by status'
 → `200 → 2.0`, `403 → 1.0`, `401 → 1.0` (les nombres sont des flottants).
 Variante : `stats sum bytes AS total, dc uri AS pages by status`.
 
+Une clause **`WHERE`** restreint les événements qui alimentent
+l'agrégation ; elle peut se placer avant ou après le regroupement.
+
+```bash
+urbex query 'search index=main | stats count WHERE status>=400'
+```
+
+→ `2.0` (les deux événements en erreur).
+
 ### `top` / `rare` — classer les valeurs les plus frequentes
 
 `top <champ> [by <champ2>] [limit N]` compte les occurrences d'un champ et
@@ -533,8 +542,8 @@ fait pas**.
   (sauf ceux fournis par l'expéditeur via HEC). `rex` extrait des groupes
   nommés d'une expression régulière, `spath` découpe un chemin, mais aucun
   changement ne modifie l'index.
-- **Pas de `stats` avec `WHERE`**, pas de `stats` sur une fenêtre
-  temporelle ; seul `tstats` sait découper le temps.
+- **Pas de `stats` sur une fenêtre temporelle** ; seul `tstats` sait
+  découper le temps.
 - **Pas de `inputlookup` depuis un fichier** : seules les tables du KV store
   sont accessibles. Il n'y a pas de lookup « inline » dans une requête.
 - **Les agrégations ignorent les valeurs non numériques** : `sum` et `avg`

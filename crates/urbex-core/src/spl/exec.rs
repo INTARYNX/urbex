@@ -527,8 +527,15 @@ fn apply_command<B: Backend>(
             }
             Ok(events)
         }
-        Command::Stats { aggs, by } => {
-            let groups = compute_stats(&events, &aggs, &by)?;
+        Command::Stats {
+            aggs,
+            by,
+            where_terms,
+        } => {
+            // La clause WHERE filtre les evenements qui alimentent
+            // l agregation.
+            let evenements = filtre_termes(events, where_terms.as_deref().unwrap_or(&[]));
+            let groups = compute_stats(&evenements, &aggs, &by)?;
             Ok(groups)
         }
         Command::Top {
@@ -653,7 +660,7 @@ fn apply_command<B: Backend>(
                     return Ok(lignes);
                 }
             }
-            let mut events = match &from {
+            let events = match &from {
                 Some(name) => {
                     // Le data model porte sa propre recherche : on l'execute
                     // comme une tete de pipeline.
@@ -667,9 +674,7 @@ fn apply_command<B: Backend>(
                 }
                 None => events,
             };
-            for pred in &where_terms {
-                events.retain(|e| eval_term(e, pred));
-            }
+            let events = filtre_termes(events, &where_terms);
             let span = match &span {
                 Some(text) => Some(
                     TimeSpan::parse(text)
@@ -1531,6 +1536,27 @@ fn eval_term(e: &Event, t: &SearchTerm) -> bool {
     }
 }
 
+/// Ne garde que les événements qui satisfont les termes.
+///
+/// Les termes d'un même groupe sont cumulés (ET) ; un groupe suffit (OU).
+fn filtre_termes(events: Vec<Event>, termes: &[SearchTerm]) -> Vec<Event> {
+    if termes.is_empty() {
+        return events;
+    }
+    let mut groupes: BTreeMap<usize, Vec<&SearchTerm>> = BTreeMap::new();
+    for terme in termes {
+        groupes.entry(terme.group).or_default().push(terme);
+    }
+    events
+        .into_iter()
+        .filter(|e| {
+            groupes
+                .values()
+                .any(|groupe| groupe.iter().all(|t| eval_term(e, t)))
+        })
+        .collect()
+}
+
 /// Évalue une expression sur un événement.
 pub fn eval_expr(e: &Event, expr: &Expr) -> Option<FieldValue> {
     match expr {
@@ -2225,6 +2251,29 @@ mod tests {
     }
 
     #[test]
+    fn stats_avec_where_ne_compte_que_les_evenements_retenus() {
+        let events = vec![
+            ev("a", "h1", &[("status", "200")]),
+            ev("b", "h1", &[("status", "500")]),
+            ev("c", "h2", &[("status", "200")]),
+        ];
+        let termes = vec![SearchTerm {
+            field: Some("status".into()),
+            op: TermOp::Eq,
+            value: "200".into(),
+            group: 0,
+        }];
+        let aggs = vec![("count".to_string(), AggOp::Count, None)];
+        let out = filtre_termes(events.clone(), &termes);
+        assert_eq!(out.len(), 2);
+        let groupes = compute_stats(&out, &aggs, &["host".to_string()]).unwrap();
+        assert_eq!(groupes.len(), 2);
+        // Sans clause, tous les evenements comptent.
+        let tous = filtre_termes(events, &[]);
+        assert_eq!(tous.len(), 3);
+    }
+
+    #[test]
     fn les_jokers_sont_verifies_sur_l_evenement() {
         let e = ev("web01", "web01", &[("uri", "/admin/list")]);
         // Un joker sur un champ extrait.
@@ -2542,7 +2591,7 @@ mod tests {
     fn parse_les_agregations_avec_parentheses() {
         let p = crate::spl::parse("search x | stats sum(bytes) AS total by status").unwrap();
         match &p.commands[1] {
-            Command::Stats { aggs, by } => {
+            Command::Stats { aggs, by, .. } => {
                 assert_eq!(aggs.len(), 1);
                 assert_eq!(aggs[0].0, "total");
                 assert_eq!(aggs[0].1, AggOp::Sum);

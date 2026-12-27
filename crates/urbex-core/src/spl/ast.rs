@@ -107,6 +107,9 @@ pub enum Command {
     Stats {
         aggs: Vec<(String, AggOp, Option<String>)>,
         by: Vec<String>,
+        /// Contraintes supplementaires (`WHERE ...`) : seuls les evenements
+        /// qui les satisfont sont agreges.
+        where_terms: Option<Vec<SearchTerm>>,
     },
     Sort {
         fields: Vec<(String, SortDir)>,
