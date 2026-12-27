@@ -264,12 +264,15 @@ fn apply_command<B: Backend>(
         Command::Eval { assignments } => Ok(events
             .into_iter()
             .map(|e| {
-                let mut fields = e.fields.clone();
+                // Les affectations d'un meme eval sont chainees : une
+                // expression voit les champs poses par les affectations
+                // precedentes (eval a=1, b=a+1 donne b=2).
+                let mut courant = e;
                 for (name, expr) in &assignments {
-                    let value = eval_expr(&e, expr).unwrap_or(FieldValue::Null);
-                    fields.insert(name.clone(), value);
+                    let value = eval_expr(&courant, expr).unwrap_or(FieldValue::Null);
+                    courant.fields.insert(name.clone(), value);
                 }
-                e.with_fields(fields)
+                courant
             })
             .collect()),
         Command::Regex { field, pattern } => {
@@ -2332,6 +2335,15 @@ mod tests {
             ],
         );
         assert_eq!(eval_expr(&e, &expr), Some(FieldValue::Str("a-3".into())));
+    }
+
+    #[test]
+    fn eval_enchaine_ses_affectations() {
+        let pipeline = crate::spl::parse("search x | eval a=1, b=a+1").unwrap();
+        let out = execute(&UnEvenement, &pipeline, 10).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].field_num("a"), Some(1.0));
+        assert_eq!(out[0].field_num("b"), Some(2.0));
     }
 
     #[test]
