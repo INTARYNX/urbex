@@ -858,6 +858,14 @@ pub(crate) async fn run_pipeline(
     Ok(events)
 }
 
+/// Evenements qu'un pair du cluster rend a une recherche.
+pub(crate) fn evenements_du_pair(cluster: &ClusterConfig, pair: &str, corps: &Value) -> anyhow::Result<Vec<Event>> {
+    let texte = urbex_core::cluster::search_peer(pair, &corps.to_string(), cluster.secret.clone())?;
+    let v: Value = serde_json::from_str(&texte)?;
+    let lignes = v["results"].as_array().ok_or_else(|| anyhow::anyhow!("reponse illisible"))?;
+    Ok(lignes.iter().filter_map(event_from_json).collect())
+}
+
 /// Ajoute les bornes temporelles (earliest / latest) a la recherche de
 /// tete du pipeline.
 ///
@@ -2388,7 +2396,9 @@ pub async fn maintenance(state: Arc<AppState>) {
         for name in state.store.index_names() {
             let _ = state.store.age_buckets(&name);
         }
-        let _ = state.store.commit();
+        if let Err(e) = state.store.commit_et_liberer() {
+            tracing::warn!("commit periodique en echec : {e:#}");
+        }
 
         // Recherches sauvegardees : seules celles dont l'echeance est
         // echue sont executees.

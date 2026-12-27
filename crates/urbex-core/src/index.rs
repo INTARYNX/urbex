@@ -108,6 +108,12 @@ pub struct Bucket {
     pub bytes: u64,
     index: Index,
     writer: Option<IndexWriter>,
+    /// Documents confies au writer mais pas encore commites.
+    en_attente: Vec<TantivyDocument>,
+    /// Vrai si le writer est tombe avec des documents en attente.
+    a_rejouer: bool,
+    /// Jeton du dernier commit tente.
+    jeton: Option<String>,
 }
 
 impl Bucket {
@@ -141,27 +147,138 @@ impl Bucket {
             bytes: 0,
             index,
             writer: None,
+            en_attente: Vec::new(),
+            a_rejouer: false,
+            jeton: None,
         })
     }
 
+    /// Writer pret a ecrire. Apres un echec, les evenements qui n'etaient
+    /// pas encore commites sont d'abord rejoues.
     fn writer_mut(&mut self, mem_budget: u64) -> Result<&mut IndexWriter> {
         if self.writer.is_none() {
-            self.writer = Some(
-                self.index
-                    .writer_with_num_threads(1, mem_budget as usize)
-                    .with_context(|| format!("ouverture du writer de {}", self.path.display()))?,
-            );
+            let writer: IndexWriter = self
+                .index
+                .writer_with_num_threads(1, mem_budget as usize)
+                .with_context(|| format!("ouverture du writer de {}", self.path.display()))?;
+            if self.a_rejouer {
+                // Un commit peut echouer apres avoir ete enregistre : son
+                // jeton, relu sur disque, evite alors un doublon.
+                let enregistre = self.index.load_metas()?.payload;
+                if self.jeton.is_some() && enregistre == self.jeton {
+                    self.en_attente.clear();
+                }
+                self.jeton = None;
+                for doc in &self.en_attente {
+                    writer.add_document(doc.clone())?;
+                }
+                self.a_rejouer = false;
+            }
+            self.writer = Some(writer);
         }
         Ok(self.writer.as_mut().unwrap())
     }
 
-    /// Commit du writer puis liberation du verrou sur le repertoire.
-    fn close_writer(&mut self) -> Result<()> {
-        if let Some(mut w) = self.writer.take() {
-            w.commit()?;
+    /// Abandonne un writer en echec ; le suivant rejouera l'attente.
+    fn abandonner_writer(&mut self) {
+        self.writer = None;
+        self.a_rejouer = true;
+    }
+
+    /// Ajoute un document, avec reprise si le writer est tombe.
+    fn ajouter(&mut self, doc: TantivyDocument, mem_budget: u64) -> Result<()> {
+        reessayer(|| {
+            let ajout = self
+                .writer_mut(mem_budget)
+                .and_then(|w| Ok(w.add_document(doc.clone())?));
+            if ajout.is_err() {
+                self.abandonner_writer();
+            }
+            ajout.map(|_| ())
+        })?;
+        self.en_attente.push(doc);
+        if self.en_attente.len() >= MAX_EN_ATTENTE {
+            // L'evenement est deja pris en charge : un echec ici sera
+            // rattrape au prochain commit, sans le soumettre deux fois.
+            if let Err(e) = self.commit(mem_budget) {
+                tracing::warn!("commit differe : {e:#}");
+            }
         }
         Ok(())
     }
+
+    /// Commit des evenements en attente. Le writer reste ouvert : le fermer
+    /// laisserait ses fusions tourner sans lui, et le nettoyage du writer
+    /// suivant effacerait leurs fichiers en cours d'ecriture.
+    fn commit(&mut self, mem_budget: u64) -> Result<()> {
+        if self.en_attente.is_empty() {
+            return Ok(());
+        }
+        reessayer(|| {
+            let jeton = format!("{:x}", rand_jeton());
+            let issue = self.writer_mut(mem_budget).map(|_| ()).and_then(|_| {
+                self.jeton = Some(jeton.clone());
+                let mut commit = self.writer_mut(mem_budget)?.prepare_commit()?;
+                commit.set_payload(&jeton);
+                commit.commit()?;
+                Ok(())
+            });
+            if issue.is_err() {
+                self.abandonner_writer();
+            }
+            issue
+        })?;
+        // Le jeton ne vaut que pour les evenements qui viennent de partir.
+        self.jeton = None;
+        self.en_attente.clear();
+        Ok(())
+    }
+
+    /// Commit, puis liberation du verrou sur le repertoire une fois les
+    /// fusions terminees.
+    fn close_writer(&mut self, mem_budget: u64) -> Result<()> {
+        self.commit(mem_budget)?;
+        self.fermer_sans_commit();
+        Ok(())
+    }
+
+    fn fermer_sans_commit(&mut self) {
+        if let Some(w) = self.writer.take() {
+            // Une fusion manquee n'est qu'une optimisation perdue.
+            if let Err(e) = w.wait_merging_threads() {
+                tracing::warn!("fusion abandonnee : {e}");
+            }
+        }
+    }
+}
+
+/// Nombre d'evenements non commites conserves en memoire par bucket.
+const MAX_EN_ATTENTE: usize = 10_000;
+
+/// Jeton unique d'un commit, dans ce processus et d'une execution a l'autre.
+fn rand_jeton() -> u128 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SUIVANT: AtomicU64 = AtomicU64::new(0);
+    let horloge = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    (horloge << 20) | u128::from(SUIVANT.fetch_add(1, Ordering::Relaxed) & 0xf_ffff)
+}
+
+/// Repete une operation sur fichiers : sous Windows, un antivirus ou un
+/// indexeur peut tenir un fichier pendant quelques instants.
+fn reessayer<T>(mut action: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut attente = std::time::Duration::from_millis(20);
+    for _ in 0..6 {
+        match action() {
+            Ok(v) => return Ok(v),
+            Err(e) => tracing::debug!("nouvel essai dans {attente:?} : {e:#}"),
+        }
+        std::thread::sleep(attente);
+        attente *= 2;
+    }
+    action()
 }
 
 /// Regles de gestion des buckets.
@@ -438,8 +555,11 @@ impl IndexStore {
             return Ok(false);
         }
         let existed = {
-            let mut state = self.state.lock().unwrap();
-            state.remove(name).is_some()
+            let retire = self.state.lock().unwrap().remove(name);
+            // Les fusions en cours tiennent des fichiers du repertoire.
+            retire
+                .map(|mut buckets| buckets.iter_mut().for_each(Bucket::fermer_sans_commit))
+                .is_some()
         };
         if !existed {
             return Ok(false);
@@ -460,6 +580,10 @@ impl IndexStore {
     /// Ecrit un evenement dans le bucket hot de l'index ; fait rouler le
     /// bucket si les seuils sont atteints.
     pub fn write_event(&self, name: &str, event: &Event) -> Result<()> {
+        // Le nom vient de la collecte : il ne doit pas sortir de la racine.
+        if !nom_sur(name) {
+            anyhow::bail!("nom d'index invalide : {name}");
+        }
         self.ensure_hot(name)?;
         let should_roll = {
             let mut state = self.state.lock().unwrap();
@@ -475,11 +599,8 @@ impl IndexStore {
             let archived = buckets.iter().filter(|b| b.kind != BucketKind::Hot).count() as u64;
             let cfg = self.config_for(name);
             let bucket = &mut buckets[idx];
-            {
-                let writer = bucket.writer_mut(self.config.mem_budget_bytes)?;
-                let doc = build_document(&self.schema, event)?;
-                writer.add_document(doc)?;
-            }
+            let doc = build_document(&self.schema, event)?;
+            bucket.ajouter(doc, self.config.mem_budget_bytes)?;
             bucket.docs += 1;
             bucket.bytes += event.raw.len() as u64 + 64;
             bucket.docs >= cfg.max_bucket_docs
@@ -487,7 +608,10 @@ impl IndexStore {
                 || cfg.max_buckets.map(|m| archived >= m).unwrap_or(false)
         };
         if should_roll {
-            self.roll(name)?;
+            // L'evenement est ecrit : rendre une erreur le ferait resoumettre.
+            if let Err(e) = self.roll(name) {
+                tracing::warn!("roulement de {name} remis a plus tard : {e:#}");
+            }
         }
         Ok(())
     }
@@ -505,9 +629,9 @@ impl IndexStore {
                 .iter()
                 .position(|b| b.kind == BucketKind::Hot)
                 .ok_or_else(|| anyhow::anyhow!("bucket hot absent"))?;
-            let mut bucket = buckets.remove(pos);
-            bucket.close_writer()?;
-            bucket
+            // Fermer avant de retirer : un echec ne doit pas perdre le bucket.
+            buckets[pos].close_writer(self.config.mem_budget_bytes)?;
+            buckets.remove(pos)
         };
 
         // 2. Renommage a la Splunk : <debut>_<fin>_<guid>. Le nom porte des
@@ -521,7 +645,11 @@ impl IndexStore {
             old.id
         );
         let target = old.path.with_file_name(&new_name);
-        std::fs::rename(&old.path, &target)?;
+        if let Err(e) = reessayer(|| Ok(std::fs::rename(&old.path, &target)?)) {
+            let mut state = self.state.lock().unwrap();
+            state.entry(name.to_string()).or_default().push(old);
+            return Err(e);
+        }
 
         // 3. Reouverture de l'index au nouvel emplacement.
         let mut warm = Bucket::open(
@@ -714,7 +842,19 @@ impl IndexStore {
         let mut state = self.state.lock().unwrap();
         for buckets in state.values_mut() {
             for b in buckets.iter_mut() {
-                b.close_writer()?;
+                b.commit(self.config.mem_budget_bytes)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Commit, puis liberation des verrous : un autre processus (commande
+    /// `urbex ingest`) peut alors ecrire dans les memes index.
+    pub fn commit_et_liberer(&self) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        for buckets in state.values_mut() {
+            for b in buckets.iter_mut() {
+                b.close_writer(self.config.mem_budget_bytes)?;
             }
         }
         Ok(())
@@ -886,6 +1026,23 @@ fn event_from_document(schema: &Schema, doc: &TantivyDocument) -> Event {
 }
 
 /// Construit la requete tantivy pour un ensemble de contraintes.
+/// Expression reguliere qui accepte `v` dans toutes les casses ; `*` y vaut
+/// n'importe quelle suite.
+fn motif_sans_casse(v: &str) -> String {
+    let mut out = String::new();
+    for c in v.chars() {
+        let (bas, haut) = (c.to_lowercase().to_string(), c.to_uppercase().to_string());
+        if c == '*' {
+            out += ".*";
+        } else if bas == haut {
+            out += &regex::escape(&bas);
+        } else {
+            out += &format!("({bas}|{haut})");
+        }
+    }
+    format!("({out})")
+}
+
 fn build_query(schema: &Schema, req: &SearchRequest) -> Box<dyn Query> {
     let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
 
@@ -906,6 +1063,17 @@ fn build_query(schema: &Schema, req: &SearchRequest) -> Box<dyn Query> {
             Box::new(TermQuery::new(term, IndexRecordOption::Basic))
         };
         clauses.push((if *negate { Occur::MustNot } else { Occur::Must }, q));
+    }
+
+    for (field, valeurs) in &req.metadata_any {
+        let Ok(f) = schema.get_field(field) else {
+            continue;
+        };
+        let motifs: Vec<String> = valeurs.iter().map(|v| motif_sans_casse(v)).collect();
+        // Un motif refuse ne restreint rien : l'appelant refiltre.
+        if let Ok(q) = RegexQuery::from_pattern(&motifs.join("|"), f) {
+            clauses.push((Occur::Must, Box::new(q)));
+        }
     }
 
     // Bornes temporelles : appliquees par l'index, sur le fast field _time.
@@ -1103,6 +1271,77 @@ mod tests {
             raw: "127.0.0.1 - mm GET /index.html 200".into(),
             fields: BTreeMap::new(),
         }
+    }
+
+    fn compter(store: &IndexStore) -> usize {
+        let req = SearchRequest {
+            indexes: vec!["main".into()],
+            limit: 100_000,
+            ..Default::default()
+        };
+        store.search(&req).unwrap().len()
+    }
+
+    #[test]
+    fn un_writer_tombe_ne_perd_aucun_evenement() {
+        let dir = test_dir("writer-tombe");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        for _ in 0..5 {
+            store.write_event("main", &sample_event()).unwrap();
+        }
+        // Le writer disparait avec ses cinq evenements non commites.
+        store.state.lock().unwrap().get_mut("main").unwrap()[0].abandonner_writer();
+        store.write_event("main", &sample_event()).unwrap();
+        assert_eq!(compter(&store), 6);
+        // Tombe juste apres un commit : rien n'est ecrit deux fois.
+        store.state.lock().unwrap().get_mut("main").unwrap()[0].abandonner_writer();
+        store.write_event("main", &sample_event()).unwrap();
+        assert_eq!(compter(&store), 7);
+        // Tombe avec un evenement recu apres le dernier commit reussi.
+        store.write_event("main", &sample_event()).unwrap();
+        store.state.lock().unwrap().get_mut("main").unwrap()[0].abandonner_writer();
+        assert_eq!(compter(&store), 8);
+    }
+
+    #[test]
+    fn un_commit_enregistre_malgre_l_erreur_n_est_pas_rejoue() {
+        let dir = test_dir("commit-ambigu");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        store.write_event("main", &sample_event()).unwrap();
+        {
+            let mut state = store.state.lock().unwrap();
+            let bucket = &mut state.get_mut("main").unwrap()[0];
+            let attente = bucket.en_attente.clone();
+            bucket.commit(50 * 1024 * 1024).unwrap();
+            // Comme si l'erreur etait survenue apres l'ecriture du commit.
+            bucket.en_attente = attente;
+            bucket.jeton = bucket.index.load_metas().unwrap().payload;
+            bucket.abandonner_writer();
+        }
+        assert_eq!(compter(&store), 1);
+    }
+
+    #[test]
+    fn des_commits_rapproches_ne_tuent_pas_le_writer() {
+        let dir = test_dir("commits-rapproches");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        for i in 0..2_000 {
+            store.write_event("main", &sample_event()).unwrap();
+            if i % 50 == 0 {
+                store.commit().unwrap();
+            }
+        }
+        assert_eq!(compter(&store), 2_000);
+    }
+
+    #[test]
+    fn un_nom_d_index_ne_sort_pas_de_la_racine() {
+        let dir = test_dir("nom-invalide");
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        assert!(store.write_event("../ailleurs", &sample_event()).is_err());
     }
 
     #[test]
