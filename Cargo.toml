@@ -8,7 +8,12 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
+aes-gcm = "0.10"
 anyhow = "1.0"
+hmac = "0.12"
+postgres = "0.19"
+base64 = "0.22"
+tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "form"] }
 axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
 getrandom = "0.3"

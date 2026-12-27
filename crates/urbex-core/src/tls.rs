@@ -141,7 +141,7 @@ pub fn nom_serveur(hote: &str) -> Result<ServerName<'static>> {
 }
 
 /// Ecrit un fichier que seul son proprietaire peut lire.
-fn ecrire_prive(fichier: &Path, texte: &str) -> Result<()> {
+pub(crate) fn ecrire_prive(fichier: &Path, texte: &str) -> Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);

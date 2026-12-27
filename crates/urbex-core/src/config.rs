@@ -4,6 +4,7 @@
 //! [default] au plus par fichier. La précédence (system/local > apps/*/local >
 //! apps/*/default > system/default) est appliquée par le chargeur.
 
+use crate::bases::Bases;
 use crate::cluster::ClusterConfig;
 use crate::connaissances::Connaissances;
 use crate::ingest::Analyse;
@@ -450,6 +451,8 @@ pub struct ServerSettings {
     pub session_timeout_secs: i64,
     /// Extractions, eventtypes, tags et data models du search head.
     pub connaissances: Connaissances,
+    /// Bases externes (db_connections.conf, identities.conf).
+    pub bases: Bases,
     /// Index declares dans indexes.conf.
     pub indexes: Vec<IndexConfig>,
     /// Decoupage et horodatage de l'indexeur (props.conf, transforms.conf).
@@ -470,6 +473,7 @@ impl Default for ServerSettings {
             verifier: true,
             session_timeout_secs: 3600,
             connaissances: Connaissances::default(),
+            bases: Bases::default(),
             indexes: Vec::new(),
             analyse: Analyse::default(),
         }
@@ -588,6 +592,8 @@ impl ServerSettings {
 
         settings.hec = HecConfig::lire(&tree.merged("inputs.conf"));
         settings.connaissances = Connaissances::lire(&tree);
+        settings.bases = Bases::charger(etc, &tree)?;
+        settings.bases.autorite = settings.autorite.clone();
         settings.analyse = Analyse::new(tree.merged("props.conf"), tree.merged("transforms.conf"));
 
         let indexes = tree.merged("indexes.conf");

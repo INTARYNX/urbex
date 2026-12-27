@@ -8,6 +8,7 @@
 pub mod audit;
 pub mod auth;
 pub mod backend;
+pub mod bases;
 pub mod cluster;
 pub mod config;
 pub mod connaissances;
@@ -22,6 +23,7 @@ pub mod joker;
 pub mod kvstore;
 pub mod langage;
 mod parallele;
+pub mod secrets;
 pub mod segment;
 pub mod time;
 pub mod tls;

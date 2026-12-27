@@ -56,6 +56,8 @@ impl Engine {
         store.set_context(urbex_core::context::Contexte::new(
             settings.connaissances.clone(),
             tables,
+            // Sans compte, aucun droit a controler : pas de base externe.
+            Default::default(),
         ));
         // Les index declares doivent exister, meme vides.
         for cfg in &settings.indexes {

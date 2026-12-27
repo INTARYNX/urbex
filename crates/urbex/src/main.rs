@@ -174,7 +174,11 @@ fn ouvrir(settings: &ServerSettings, etc: &Path, data: &Path) -> Result<Ouvert> 
         tracing::warn!("tables de correspondance indisponibles : {e:#}");
         KvStore::new()
     });
-    let contexte = Contexte::new(settings.connaissances.clone(), tables);
+    let contexte = Contexte::new(
+        settings.connaissances.clone(),
+        tables,
+        settings.bases.clone(),
+    );
     let noeud = Arc::new(Noeud::new(settings, guid(etc)?)?);
     let par_index = settings
         .indexes

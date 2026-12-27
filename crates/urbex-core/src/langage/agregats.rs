@@ -294,6 +294,8 @@ pub struct Accu {
     /// Valeurs de `list`, dans l'ordre.
     liste: Vec<String>,
     comptes: HashMap<String, u64>,
+    /// Nombre de valeurs distinctes, compte ailleurs.
+    distinctes: Option<u64>,
     centiles: Vec<f64>,
     premier: Option<String>,
     dernier: Option<String>,
@@ -302,7 +304,50 @@ pub struct Accu {
     temps: Vec<f64>,
 }
 
+/// Agregat calcule ailleurs, par une base de donnees.
+#[derive(Default)]
+pub struct Resume {
+    pub n: u64,
+    pub nombres: u64,
+    pub somme: f64,
+    pub carres: f64,
+    /// De la population entiere.
+    pub variance: f64,
+    pub decimales: i32,
+    pub min: Option<String>,
+    pub max: Option<String>,
+    pub distinctes: Option<u64>,
+}
+
 impl Accu {
+    pub fn resume(f: F, r: Resume) -> Accu {
+        let nb = |t: &Option<String>| t.as_deref().and_then(Nb::lire);
+        let numerique = r.nombres > 0;
+        Accu {
+            f: Some(f),
+            n: r.n,
+            nombres: r.nombres,
+            somme: Somme {
+                total: r.somme,
+                reste: 0.0,
+            },
+            carres: r.carres,
+            moy: if numerique {
+                r.somme / r.nombres as f64
+            } else {
+                0.0
+            },
+            ecarts: r.variance * r.nombres as f64,
+            dec: r.decimales,
+            min: nb(&r.min),
+            max: nb(&r.max),
+            min_t: r.min.filter(|_| !numerique),
+            max_t: r.max.filter(|_| !numerique),
+            distinctes: r.distinctes,
+            ..Default::default()
+        }
+    }
+
     fn pousser(&mut self, v: &Val, t: f64) {
         match v {
             Val::Nul => {}
@@ -477,7 +522,7 @@ impl Accu {
         };
         match self.f.unwrap_or(F::Count) {
             F::Count => Val::nb(self.n as f64),
-            F::Dc => Val::nb(self.comptes.len() as f64),
+            F::Dc => Val::nb(self.distinctes.unwrap_or(self.comptes.len() as u64) as f64),
             F::Sum | F::Par(_) if self.nombres == 0 => Val::Nul,
             F::Sum => self.avec_dec(self.somme.valeur()),
             // Divise par la largeur du seau dans `timechart`.

@@ -5,6 +5,7 @@
 //! correspondance (KV store), un data model, des tags. Le contexte les
 //! reunit et est transmis au moteur.
 
+use crate::bases::Bases;
 use crate::connaissances::Connaissances;
 use crate::kvstore::{KvStore, KvTable};
 use anyhow::Result;
@@ -17,6 +18,8 @@ pub struct Contexte {
     pub connaissances: Connaissances,
     /// Tables de correspondance.
     pub kvstore: Mutex<KvStore>,
+    /// Bases de donnees externes.
+    pub bases: Bases,
 }
 
 impl Contexte {
@@ -25,14 +28,16 @@ impl Contexte {
         Arc::new(Contexte {
             connaissances: Connaissances::default(),
             kvstore: Mutex::new(KvStore::new()),
+            bases: Bases::default(),
         })
     }
 
     /// Construit un contexte a partir de ses ressources.
-    pub fn new(connaissances: Connaissances, kvstore: KvStore) -> Arc<Contexte> {
+    pub fn new(connaissances: Connaissances, kvstore: KvStore, bases: Bases) -> Arc<Contexte> {
         Arc::new(Contexte {
             connaissances,
             kvstore: Mutex::new(kvstore),
+            bases,
         })
     }
 

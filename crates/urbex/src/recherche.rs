@@ -100,6 +100,7 @@ async fn executer(
         r.avis = std::mem::take(&mut *grappe.avis.lock().unwrap());
         r.avis.sort();
         r.avis.dedup();
+        r.infos = std::mem::take(&mut *grappe.infos.lock().unwrap());
         Ok(r)
     })
     .await
@@ -275,6 +276,9 @@ fn entree(job: &Job) -> Entree {
     }
     if job.state == JobState::Finalized {
         avertir("Recherche arretee avant la fin : aucun resultat n'est conserve.".into());
+    }
+    for info in job.resultat.iter().flat_map(|r| &r.infos) {
+        messages.push(json!({ "type": "INFO", "text": info }));
     }
     let termine = job.state != JobState::Running;
     Entree {
