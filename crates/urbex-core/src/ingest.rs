@@ -160,7 +160,14 @@ impl IngestPipeline {
             while let Some(raw) = rx_parse.recv().await {
                 let mut text = raw.text;
                 if text.len() > cfg3.max_line_bytes {
-                    text.truncate(cfg3.max_line_bytes);
+                    // String::truncate panique si l'indice tombe au milieu
+                    // d'un caractere multioctet : on recule jusqu'a la
+                    // derniere frontiere de caractere valide.
+                    let mut fin = cfg3.max_line_bytes;
+                    while fin > 0 && !text.is_char_boundary(fin) {
+                        fin -= 1;
+                    }
+                    text.truncate(fin);
                 }
                 if tx_merge
                     .send(RawLine {
@@ -316,12 +323,21 @@ fn build_event(raw: &RawLine, cfg: &IngestConfig) -> Event {
         }
     }
 
-    let time = cfg
-        .rules
-        .time_field
-        .as_ref()
-        .and_then(|f| fields.get(f).and_then(|v| v.as_f64()))
-        .map(|v| v as i64)
+    // Horodatage : un champ _time explicite (collecte HEC) prime, puis le
+    // champ designe par les regles du sourcetype, puis l'extraction depuis
+    // le texte. _time est une metadonnee : il ne reste pas dans les champs.
+    let mut explicite = fields
+        .remove("_time")
+        .and_then(|v| v.as_f64())
+        .map(|v| v as i64);
+    if explicite.is_none() {
+        explicite = rules
+            .time_field
+            .as_deref()
+            .and_then(|f| fields.get(f).and_then(|v| v.as_f64()))
+            .map(|v| v as i64);
+    }
+    let time = explicite
         .or_else(|| time::extract_timestamp(&raw.text))
         .unwrap_or_else(time::now_millis);
 
@@ -453,6 +469,46 @@ mod tests {
         let ev = build_event(&raw, &cfg);
         assert_eq!(ev.field_text("uri").as_deref(), Some("/index.html"));
         assert_eq!(ev.field_num("status"), Some(200.0));
+    }
+
+    #[test]
+    fn le_champ_time_fourni_devient_l_horodatage() {
+        let cfg = IngestConfig::default();
+        let mut champs = BTreeMap::new();
+        champs.insert("_time".to_string(), FieldValue::Num(1_700_000_000_000.0));
+        let raw = RawLine {
+            text: "ligne sans date".to_string(),
+            meta: EventMeta::default(),
+            fields: champs,
+        };
+        let ev = build_event(&raw, &cfg);
+        assert_eq!(ev.time, 1_700_000_000_000);
+        assert!(
+            !ev.fields.contains_key("_time"),
+            "_time est une metadonnee, pas un champ extrait"
+        );
+    }
+
+    #[tokio::test]
+    async fn une_ligne_multioctet_trop_longue_est_tronquee_sans_panique() {
+        let sink = Arc::new(MemorySink::default());
+        let cfg = IngestConfig {
+            max_line_bytes: 5,
+            ..Default::default()
+        };
+        let pipe = IngestPipeline::start(sink.clone(), cfg);
+        // 4 x « e accent aigu » = 8 octets ; l'indice 5 coupe un caractere.
+        pipe.submit(RawLine {
+            text: "éééé".to_string(),
+            meta: meta(),
+            fields: BTreeMap::new(),
+        })
+        .await
+        .unwrap();
+        pipe.drain().await;
+        let events = sink.events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].raw, "éé");
     }
 
     #[test]
