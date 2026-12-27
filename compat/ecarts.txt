@@ -3,7 +3,6 @@
 # de celles-ci devient identique. Une recherche par ligne.
 
 # Commandes absentes d'urbex.
-index=splcompat sourcetype=compat:kv | cluster t=0.5 showcount=t | table cluster_count | sort 0 cluster_count
 index=splcompat sourcetype=compat:kv | anomalydetection duration | stats count
 # `stats` sans agregat : Splunk calcule toutes les fonctions sur tous les champs.
 index=splcompat | stats

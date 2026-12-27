@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// Valeur d'une option, lue par `f`, ou le refus de Splunk.
-fn option<T>(
+pub(super) fn option<T>(
     o: &Options,
     nom: &str,
     attendu: &str,
@@ -25,7 +25,7 @@ fn option<T>(
     }
 }
 
-fn booleen(o: &Options, nom: &str, defaut: bool) -> Result<bool> {
+pub(super) fn booleen(o: &Options, nom: &str, defaut: bool) -> Result<bool> {
     let lu = option(o, nom, "boolean", |v| match v.to_lowercase().as_str() {
         "t" | "true" | "1" | "yes" => Some(true),
         "f" | "false" | "0" | "no" => Some(false),

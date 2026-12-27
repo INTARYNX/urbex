@@ -15,7 +15,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 const CONNUES: &str = " abstract accum addcoltotals addinfo addtotals append appendcols appendpipe autoregress bin \
-bucket chart collect contingency convert correlate datamodel dbxlookup dbxquery dedup delta discretize eval eventcount \
+bucket chart cluster collect contingency convert correlate datamodel dbxlookup dbxquery dedup delta discretize eval eventcount \
 eventstats extract fieldformat fields fieldsummary filldown fillnull foreach format from gentimes geostats head highlight iconify \
 inputlookup iplocation join kv loadjob lookup makecontinuous makemv makeresults map metadata multikv multisearch mvcombine mvexpand \
 nomv outlier outputlookup rangemap rare regex rename replace rest return reverse rex savedsearch search selfjoin set sichart sirare sistats sitimechart sitop sort spath \
@@ -24,7 +24,7 @@ untable where xmlkv xpath xyseries ";
 
 /// Commandes de Splunk qu'urbex n'offre pas.
 const ABSENTES: &str = " dbxoutput analyzefields anomalies anomalousvalue anomalydetection arules associate audit \
-bucketdir cluster cofilter dbinspect diff dump erex findtypes folderize gauge geom geomfilter \
+bucketdir cofilter dbinspect diff dump erex findtypes folderize gauge geom geomfilter \
 history input kmeans localize localop mcatalog mcollect meventcollect mpreview msearch mstats \
 nearestneighbor outputcsv inputcsv outputtext overlap pivot predict rawstats redistribute relevancy reltime require \
 run script scrub searchtxn sendalert sendemail setfields \
@@ -1833,6 +1833,7 @@ impl Moteur<'_> {
             "rex" => rex(args, &mut tab)?,
             "spath" => spath(args, &mut tab)?,
             "xpath" => return super::xpath::commande(args, tab),
+            "cluster" => return super::cluster::commande(args, tab),
             "extract" | "kv" => {
                 let o = Options::lire(
                     args,

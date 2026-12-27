@@ -3,6 +3,7 @@
 
 mod agregats;
 mod bases;
+mod cluster;
 mod commandes;
 mod enrichir;
 mod expr;

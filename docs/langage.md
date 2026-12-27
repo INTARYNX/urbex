@@ -51,7 +51,7 @@ Les différences suivantes ne sont pas comptées comme des écarts :
 
 Prises en charge : `abstract` `accum` `addcoltotals` `addinfo` `addtotals`
 `append` `appendcols` `appendpipe` `autoregress` `bin` (`bucket`,
-`discretize`) `chart` `collect` `contingency` `convert` `correlate` `datamodel` `dbxlookup` `dbxquery` `dedup`
+`discretize`) `chart` `cluster` `collect` `contingency` `convert` `correlate` `datamodel` `dbxlookup` `dbxquery` `dedup`
 `delta` `eval` `eventcount` `eventstats` `extract` (`kv`) `fieldformat`
 `fields` `fieldsummary` `filldown` `fillnull` `foreach` `format` `gentimes` `geostats`
 `head` `highlight` `iconify` `inputlookup` `iplocation` `join` `loadjob` `lookup` `makecontinuous`
@@ -89,7 +89,7 @@ Particularités :
   alias qui n'est pas un nom de fonction peut être refusé (`count as total by x`). Les clés
   `[geostats]` de `limits.conf` ne sont pas lues.
 
-Absentes, avec une erreur explicite : `cluster`, `anomalydetection`, `kmeans`,
+Absentes, avec une erreur explicite : `anomalydetection`, `kmeans`,
 `predict`, `erex`, `sendemail`, `dbinspect`,
 `mstats`, et les autres commandes rares.
 

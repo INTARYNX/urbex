@@ -1457,3 +1457,123 @@ index=splcompat sourcetype=compat:kv | xpath
 | makeresults | eval x="  <a/>  ", m=split("a|b","|"), s="  t  ", v="" | xpath field=x outfield=z "//a" | eval l=len(s), nx=mvcount(m), w=if(isnull(v),"nul","vide"), t=len(x)
 | makeresults | eval x="  <a/>  ", m=split("a|b","|"), s="  t  " | xpath field=y outfield=z "//a" | eval l=len(s), nx=mvcount(m), t=len(x)
 | makeresults | eval x="<a><b> </b></a>" | xpath field=x outfield=z "//b" | eval l=len(z)
+
+# --- cluster
+| makeresults count=3 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b x y",n=3,"z z x y") | cluster labelonly=t showcount=t t=0.5 | table n _raw cluster_label cluster_count
+| makeresults count=3 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"x y z t",n=3,"a b z t") | cluster labelonly=t showcount=t t=0.5 | table n _raw cluster_label cluster_count
+| makeresults count=3 | streamstats count as n | eval _raw=case(n=1,"x y z t",n=2,"a b c d",n=3,"a b z t") | cluster labelonly=t showcount=t t=0.5 | table n _raw cluster_label cluster_count
+| makeresults count=7 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"x y z t",n=3,"k l m n",n=4,"a b z t",n=5,"k b m t",n=6,"a l c n",n=7,"x l z n") | cluster labelonly=t showcount=t t=0.5 | table n _raw cluster_label cluster_count
+| makeresults count=3 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"x y z t",n=3,"a b z t") | cluster labelonly=t showcount=t t=0.5 match=termset | table n _raw cluster_label cluster_count
+| makeresults count=5 | streamstats count as n | eval _raw=case(n=1,"1",n=2,"a b",n=3,"2 3",n=4,"a c",n=5,"") | cluster labelonly=t showcount=t t=0.5 | table n _raw cluster_label cluster_count
+| makeresults count=5 | streamstats count as n | eval _raw=case(n=1,"1",n=2,"a b",n=3,"2 3",n=4,"a c",n=5,"") | cluster t=0.5 | table n _raw cluster_label cluster_count
+| makeresults count=5 | streamstats count as n | eval _raw=case(n=1,"ab",n=2,"abcd",n=3,"abc",n=4,"c",n=5,"xabc") | cluster labelonly=t showcount=t t=0.5 match=ngramset | table n _raw cluster_label cluster_count
+| makeresults count=4 | streamstats count as n | eval _raw=case(n=1,"a b c d e",n=2,"a b x y z",n=3,"a b c y z",n=4,"a b x y e") | cluster labelonly=t showcount=t t=0.6 | table n _raw cluster_label cluster_count
+| makeresults count=4 | streamstats count as n | eval _raw=case(n=1,"a b c d e",n=2,"a b x y z",n=3,"a b c d z",n=4,"a b x d z") | cluster labelonly=t showcount=t t=0.6 | table n _raw cluster_label cluster_count
+| makeresults count=4 | streamstats count as n | eval _raw=case(n=1,"a b c d e",n=2,"x y z t u",n=3,"a b z t u",n=4,"a b c t u") | cluster labelonly=t showcount=t t=0.4 | table n _raw cluster_label cluster_count
+| makeresults count=4 | streamstats count as n | eval _raw=case(n=1,"a b c d e",n=2,"a b x y z",n=3,"z y b a c",n=4,"b a x y e") | cluster labelonly=t showcount=t t=0.6 match=termset | table n _raw cluster_label cluster_count
+| makeresults count=4 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c",n=3,"A B C D",n=4,"a b c d x") | cluster labelonly=t showcount=t t=0.86 | table n _raw cluster_label cluster_count
+| makeresults count=3 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c",n=3,"a b c d x") | cluster labelonly=t showcount=t t=0.87 | table n _raw cluster_label cluster_count
+| makeresults count=7 | streamstats count as n | eval _raw=case(n=1,"a 1x c",n=2,"a b c",n=3,"a 0x1f c",n=4,"a x1 c",n=5,"a 1_5 c",n=6,"a _1 c",n=7,"a 1.5 c") | cluster labelonly=t showcount=t t=0.5 | table n _raw cluster_label cluster_count
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b é",n=2,"a b è",n=3,"a b éa",n=4,"a b c_d",n=5,"a b c-d",n=6,"a,b,c;d") | cluster labelonly=t showcount=t t=0.99 | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.35 match=termlist | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.5 match=termlist | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.7 match=termlist | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.8 match=termlist | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.35 match=termset | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.5 match=termset | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.7 match=termset | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.8 match=termset | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.35 match=ngramset | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.5 match=ngramset | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.7 match=ngramset | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.8 match=ngramset | table n _raw cluster_label cluster_count
+| makeresults count=3 | streamstats count as n | eval _raw=case(n=1,"a c b d",n=2,"a cbde",n=3,"a c b 1") | cluster labelonly=t showcount=t t=0.5 delims="b" | table n _raw cluster_label cluster_count
+| makeresults count=3 | streamstats count as n | eval _raw=case(n=1,"atbnc",n=2,"a t b n c",n=3,"a\\b\\c") | cluster labelonly=t showcount=t t=0.5 delims="tn\\" | table n _raw cluster_label cluster_count
+| makeresults count=2 | streamstats count as n | eval _raw=case(n=1,"atbtc",n=2,"atbtd") | cluster labelonly=t showcount=t t=0.6 delims="\t" | table n _raw cluster_label cluster_count
+| makeresults count=2 | streamstats count as n | eval _raw=case(n=1,"a b c",n=2,"a b d") | cluster labelonly=t showcount=t t=0.6 delims="" | table n _raw cluster_label cluster_count
+| makeresults count=3 | streamstats count as n | eval _raw=case(n=1,"a.b c -1",n=2,"a.b c -2",n=3,"a.b c 2") | cluster labelonly=t showcount=t t=0.6 delims=" " | table n _raw cluster_label cluster_count
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.75
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.75 showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.75 showcount=t labelonly=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.5 countfield=k labelfield=m showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.5 countfield=k labelfield=m labelonly=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=1
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=-1
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=abc
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster match=zz
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster zz=1
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster zz
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster "t=0.5"
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster showcount=zz
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster labelonly=zz
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster field=n t=0.5 showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster field=rien t=0.5 labelonly=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | eval g=if(n%2=0,_raw,null()) | cluster field=g t=0.5 showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | eval g=if(n%2=0,_raw,null()) | cluster field=g t=0.5 labelonly=t showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.5 labelfield=n showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.76 showcount=t | sort - cluster_count
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | table n _raw | cluster t=0.76 showcount=t | eval b=1
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | where n>10 | cluster t=0.76 showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | eval m=split("a b|c d","|") | cluster field=m t=0.76 showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.76 showcount=t labelfield=x countfield=x
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster T="0.76" match="TERMSET" SHOWCOUNT=1
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.76 labelfield=_l countfield=_c showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | eval cluster_label="k", cluster_count=7 | cluster t=0.5
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | eval _raw=if(n<4,"1",_raw), cluster_label="k" | cluster t=0.5 labelonly=t
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.5 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.7 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.9 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.5 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.7 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.9 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.5 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.7 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.9 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.5 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.7 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.9 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.5 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.7 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.9 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.5 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.7 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.9 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.5 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.7 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.9 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.5 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.7 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.9 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.5 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.7 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.9 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.5 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.7 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.9 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.5 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.7 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.9 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.5 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.7 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.9 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.6 field=msg labelonly=t showcount=t | table _time msg cluster_label cluster_count
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.3 field=path delims="/" showcount=t | table _time path cluster_label cluster_count
+index=splcompat | sort 0 _time | cluster t=0.6 field=user labelonly=t | stats count by cluster_label
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.7 | table cluster_label _raw | sort - cluster_label
+| cluster
+| makeresults count=2 | eval _raw="1 2" | cluster labelonly=t
