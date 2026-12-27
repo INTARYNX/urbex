@@ -431,6 +431,12 @@ impl IndexStore {
     /// l'etat en memoire : une ecriture concurrente echouera plutot que
     /// d'ecrire dans un repertoire efface.
     pub fn delete_index(&self, name: &str) -> Result<bool> {
+        // Un nom qui n'est pas un simple nom de repertoire (remontee,
+        // separateur, lecteur) ne peut designer aucun index : on refuse
+        // avant toute suppression de repertoire.
+        if !nom_sur(name) {
+            return Ok(false);
+        }
         let existed = {
             let mut state = self.state.lock().unwrap();
             state.remove(name).is_some()
@@ -558,6 +564,12 @@ impl IndexStore {
 
     /// Recoit un bucket replique par un master et l'integre a l'index.
     pub fn receive_bucket(&self, index: &str, bucket_id: &str, archive: &[u8]) -> Result<PathBuf> {
+        // Le nom d'index et l'identifiant de bucket viennent de l'URL : ils
+        // doivent rester des noms simples, sans quoi le repertoire cible
+        // pourrait sortir de la racine des index (ou de la destination).
+        if !nom_sur(index) || !nom_sur(bucket_id) {
+            anyhow::bail!("nom d'index ou de bucket invalide : {index}/{bucket_id}");
+        }
         let dir = self
             .index_dir(index)
             .join(BucketKind::Hot.dir_name())
@@ -722,6 +734,20 @@ impl EventSink for IndexStore {
     fn flush(&self) -> Result<()> {
         self.commit()
     }
+}
+
+/// Un nom d'index ou de bucket est-il un simple nom de repertoire ?
+///
+/// Sont refuses : le vide, « . », « .. », tout chemin contenant une
+/// remontee ou un separateur, et les caracteres hors [A-Za-z0-9_.-].
+fn nom_sur(nom: &str) -> bool {
+    !nom.is_empty()
+        && nom != "."
+        && nom != ".."
+        && !nom.contains("..")
+        && nom
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
 }
 
 /// Construit le document tantivy a partir d'un evenement.
@@ -1178,5 +1204,29 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(store.search(&req).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn les_noms_qui_sortent_de_la_racine_sont_refuses() {
+        assert!(nom_sur("main"));
+        assert!(nom_sur("web_2026-01"));
+        assert!(!nom_sur(".."));
+        assert!(!nom_sur("."));
+        assert!(!nom_sur("a/b"));
+        assert!(!nom_sur("a\\b"));
+        assert!(!nom_sur(""));
+
+        let dir = test_dir("noms-surs");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        // Une archive piegee ou un identifiant de bucket qui remonte ne doit
+        // toucher a aucun repertoire.
+        assert!(store
+            .receive_bucket("main", "..", b"UPAK1\0\0\0\0")
+            .is_err());
+        assert!(store.receive_bucket("../evade", "b", b"x").is_err());
+        assert!(!store.delete_index("..").unwrap());
+        assert!(dir.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

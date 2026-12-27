@@ -65,6 +65,9 @@ pub fn pack_dir(dir: &Path) -> Result<Vec<u8>> {
     out.extend_from_slice(&(files.len() as u32).to_be_bytes());
     for rel in files {
         let name = rel.to_string_lossy().to_string();
+        if name.len() > u16::MAX as usize {
+            bail!("nom de fichier trop long pour l'archive : {name}");
+        }
         let content = std::fs::read(dir.join(&rel))?;
         out.extend_from_slice(&(name.len() as u16).to_be_bytes());
         out.extend_from_slice(name.as_bytes());
@@ -103,16 +106,29 @@ pub fn unpack_dir(bytes: &[u8], dest: &Path) -> Result<()> {
         )?
         .to_string();
         pos += name_len;
-        let size = read_u64(bytes, &mut pos)? as usize;
-        let content = bytes
-            .get(pos..pos + size)
+        let size = read_u64(bytes, &mut pos)?;
+        let size = usize::try_from(size).map_err(|_| anyhow!("archive tronquee"))?;
+        let fin = pos
+            .checked_add(size)
             .ok_or_else(|| anyhow!("archive tronquee"))?;
-        pos += size;
-        // On refuse les chemins qui sortent du repertoire de destination.
-        let path = dest.join(&name);
-        if !path.starts_with(dest) {
+        let content = bytes
+            .get(pos..fin)
+            .ok_or_else(|| anyhow!("archive tronquee"))?;
+        pos = fin;
+        // On refuse les chemins qui sortent du repertoire de destination :
+        // chaque composante doit etre un nom simple (ni « .. », ni racine,
+        // ni prefixe de lecteur). Un simple starts_with ne suffirait pas :
+        // « dest/../ailleurs » commence bien par « dest » une fois compare
+        // composante par composante.
+        let nom_path = Path::new(&name);
+        if name.is_empty()
+            || !nom_path
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
             bail!("chemin invalide dans l'archive : {name}");
         }
+        let path = dest.join(nom_path);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -235,5 +251,43 @@ mod tests {
     #[test]
     fn refuse_une_archive_invalide() {
         assert!(unpack_dir(b"pas une archive", Path::new(".")).is_err());
+    }
+
+    /// Construit une archive UPAK1 d'un seul fichier au nom impose.
+    fn archive_avec(nom: &str, contenu: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"UPAK1");
+        out.extend_from_slice(&1u32.to_be_bytes());
+        out.extend_from_slice(&(nom.len() as u16).to_be_bytes());
+        out.extend_from_slice(nom.as_bytes());
+        out.extend_from_slice(&(contenu.len() as u64).to_be_bytes());
+        out.extend_from_slice(contenu);
+        out
+    }
+
+    #[test]
+    fn refuse_une_archive_qui_remonte_hors_de_la_destination() {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-cluster/traversee");
+        let _ = std::fs::remove_dir_all(&base);
+        let dest = base.join("dest");
+        let archive = archive_avec("../evade.txt", b"x");
+        assert!(
+            unpack_dir(&archive, &dest).is_err(),
+            "un nom en .. doit etre refuse"
+        );
+        assert!(!base.join("evade.txt").exists());
+
+        // Un chemin absolu est refuse aussi.
+        let absolu = base.join("absolu.txt");
+        let archive = archive_avec(&absolu.to_string_lossy(), b"x");
+        assert!(unpack_dir(&archive, &dest).is_err());
+        assert!(!absolu.exists());
+
+        // Un nom simple reste accepte.
+        let archive = archive_avec("sous/ok.txt", b"x");
+        unpack_dir(&archive, &dest).unwrap();
+        assert_eq!(std::fs::read(dest.join("sous/ok.txt")).unwrap(), b"x");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
