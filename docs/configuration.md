@@ -474,6 +474,20 @@ Comme chez Splunk, `db_path` est un chemin absolu, sans variable. Sans lui, urbe
 `action.*`, `disabled`. Les tableaux de bord sont les fichiers
 `data/ui/views/*.xml`. L'API écrit dans `etc/users/<compte>/<app>/local`.
 
+Partager une vue déplace son fichier dans `etc/apps/<app>/local` et écrit ses droits dans
+`metadata/local.meta` :
+
+```
+[views/ventes]
+access = read : [ * ], write : [ admin, power ]
+export = system      # visible depuis toutes les applications ; none : la sienne seulement
+owner = alice
+```
+
+`local.meta` passe avant `default.meta`, et une vue sans réglage suit `[views]`, puis `[]`.
+Sans rien, tous les rôles lisent et `admin` écrit, avec `power` dans l'application `search`.
+Le propriétaire garde l'écriture. Partager demande d'écrire dans l'application (`[]`).
+
 ### 10.1 Actions des alertes
 
 `alert_actions.conf` porte les réglages communs ; une recherche les remplace par

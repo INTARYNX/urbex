@@ -14,6 +14,7 @@ mod objets;
 mod recherche;
 mod rendu;
 mod rest;
+mod vues;
 
 use anyhow::{anyhow, bail, Context, Result};
 use axum::Router;

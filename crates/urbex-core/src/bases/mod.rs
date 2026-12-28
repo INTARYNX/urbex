@@ -8,6 +8,7 @@ pub mod sql;
 pub mod sqlserver;
 
 use crate::config::{booleen, load_conf, ConfFile, ConfTree};
+use crate::metadata::roles;
 use crate::secrets;
 use anyhow::{anyhow, bail, Result};
 use objets::{Consultation, Sortie};
@@ -133,15 +134,6 @@ impl std::fmt::Debug for Bases {
 const OBJETS: &[&str] = &["db_connections", "identities", "db_outputs", "db_lookups"];
 const LECTEURS: &[&str] = &["admin", "db_connect_admin", "db_connect_user"];
 
-/// Roles lecteurs d'une ligne `access = read : [ a, b ], write : [ c ]`.
-fn lecteurs(acces: &str) -> Option<BTreeSet<String>> {
-    let (_, r) = acces.split_once("read")?;
-    let r = r.trim_start().strip_prefix(':')?.trim_start();
-    let r = r.strip_prefix('[')?.split(']').next()?;
-    let roles = r.split(',').map(|x| x.trim().to_string());
-    Some(roles.filter(|x| !x.is_empty()).collect())
-}
-
 /// Droits des objets, `local.meta` passant apres `default.meta`.
 fn lire_droits(etc: &Path) -> Result<BTreeMap<String, BTreeSet<String>>> {
     let mut out = BTreeMap::new();
@@ -157,7 +149,7 @@ fn lire_droits(etc: &Path) -> Result<BTreeMap<String, BTreeSet<String>>> {
                 let concerne = OBJETS.contains(&genre);
                 if let Some(l) = cles.get("access").filter(|_| concerne) {
                     // Un droit illisible n'ouvre rien.
-                    out.insert(objet, lecteurs(l).unwrap_or_default());
+                    out.insert(objet, roles(l, "read").unwrap_or_default());
                 }
             }
         }
@@ -334,7 +326,7 @@ mod tests {
         let permis = |b: &Bases, l: &[&str]| b.permis("db_connections", "ventes", Some(&r(l)));
         assert!(permis(&b, &["user", "db_connect_user"]));
         assert!(!permis(&b, &["user", "power"]));
-        let l = lecteurs("read : [ power, compta ], write : [ admin ]").unwrap();
+        let l = roles("read : [ power, compta ], write : [ admin ]", "read").unwrap();
         assert_eq!(l, r(&["power", "compta"]));
         b.lecteurs.insert("db_connections/ventes".into(), l);
         assert!(permis(&b, &["compta"]));

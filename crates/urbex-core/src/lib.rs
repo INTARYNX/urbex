@@ -25,6 +25,7 @@ pub mod ingest;
 pub mod joker;
 pub mod kvstore;
 pub mod langage;
+pub mod metadata;
 mod parallele;
 pub mod secrets;
 pub mod segment;
