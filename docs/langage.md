@@ -52,7 +52,7 @@ Les différences suivantes ne sont pas comptées comme des écarts :
 Prises en charge : `abstract` `accum` `addcoltotals` `addinfo` `addtotals`
 `anomalydetection` `append` `appendcols` `appendpipe` `autoregress` `bin` (`bucket`,
 `discretize`) `chart` `cluster` `collect` `contingency` `convert` `correlate` `datamodel`
-`dbinspect` `dbxlookup` `dbxquery` `dedup`
+`dbinspect` `dbxlookup` `dbxoutput` `dbxquery` `dedup`
 `delta` `eval` `eventcount` `eventstats` `extract` (`kv`) `fieldformat`
 `fields` `fieldsummary` `filldown` `fillnull` `foreach` `format` `gentimes` `geostats`
 `head` `highlight` `iconify` `inputlookup` `iplocation` `join` `kmeans` `loadjob` `lookup`
@@ -182,7 +182,7 @@ demandent le serveur, et `savedsearch` n'existe pas dans le serveur MCP.
 - En recherche distribuée, le search head demande aux indexeurs leurs événements pour la
   période, les index et les mots cherchés, puis calcule.
 
-## Bases de données : `dbxquery` et `dbxlookup`
+## Bases de données : `dbxquery`, `dbxlookup` et `dbxoutput`
 
 Ce sont les commandes de Splunk DB Connect, écrites d'après sa documentation et non
 comparées à lui. Les connexions se déclarent dans `db_connections.conf`
@@ -221,7 +221,23 @@ dans un message `INFO`.
 
 `dbxlookup` complète des événements par une requête :
 `… | dbxlookup connection=boutique query="SELECT * FROM clients" id AS client_id OUTPUT nom`.
-La forme `lookup=` et la commande `dbxoutput` manquent.
+`… | dbxlookup lookup=clients` prend la connexion, la requête et les champs dans
+`db_lookups.conf`.
+
+`… | dbxoutput output=commandes` écrit les lignes dans la table que décrit
+`db_outputs.conf` ; elles continuent ensuite dans la recherche.
+
+- Une ligne sans aucun des champs de la sortie n'est pas écrite, et le job le signale. Un
+  champ absent ou vide devient `NULL` ; les valeurs multiples sont jointes par un saut de ligne.
+- `_time` et `_indextime` deviennent des dates UTC si la colonne est une date.
+- Tout est écrit, ou rien. Avec `batch_size`, chaque lot a sa transaction : en cas d'erreur,
+  les lots précédents restent, et le message dit combien de lignes.
+- Avec `using_upsert`, urbex remplace les lignes dont la colonne `unique_key` a la même
+  valeur et ajoute les autres. La table n'a pas besoin d'index unique, mais sans index chaque
+  ligne la parcourt. Sur PostgreSQL, deux recherches simultanées peuvent ajouter la même clé
+  si aucun index unique ne l'interdit.
+- La documentation de DB Connect ne dit pas ce que deviennent les champs absents, les erreurs et
+  les lignes après `dbxoutput` : ces règles sont celles d'urbex.
 
 `cargo test -p urbex-core --lib bases` joue environ 2 390 recherches traduites puis non
 traduites, et exige la même réponse. Les serveurs se donnent dans `URBEX_TEST_POSTGRES` et

@@ -38,6 +38,11 @@ pub trait Dialecte: Sync {
     /// Texte entre apostrophes.
     fn litteral(&self, s: &str) -> String;
 
+    /// Suit la table ou l'on cherche une cle avant de l'ajouter.
+    fn verrou(&self) -> &'static str {
+        ""
+    }
+
     /// Colonne convertie en texte, pour la comparer a des textes.
     fn en_texte(&self, c: &Colonne) -> Option<String>;
 
@@ -364,6 +369,11 @@ impl Dialecte for SqlServer {
     fn litteral(&self, s: &str) -> String {
         let n = if s.is_ascii() { "" } else { "N" };
         format!("{n}'{}'", s.replace('\'', "''"))
+    }
+
+    /// Une autre ecriture ne peut pas ajouter la meme cle entre-temps.
+    fn verrou(&self) -> &'static str {
+        " WITH (UPDLOCK, HOLDLOCK)"
     }
 
     /// Une comparaison convertit deja ; l'index d'un texte peut servir.

@@ -1,4 +1,4 @@
-//! `dbxquery` et `dbxlookup`, et la traduction en SQL des commandes qui suivent
+//! `dbxquery`, `dbxlookup` et `dbxoutput`, et la traduction en SQL des commandes qui suivent
 //! `dbxquery`.
 //!
 //! Une condition ou un calcul n'est traduit que si la base repond exactement
@@ -14,8 +14,9 @@ use super::temps::Unite;
 use super::valeur::{Ligne, Nb, Val};
 use super::{crochets, mots, Moteur, Options, Tab};
 use crate::bases::dialecte::{Cle as Groupe, Mesure};
+use crate::bases::objets;
 use crate::bases::sql::{parametres, Source};
-use crate::bases::{Base, Classe, Rangee};
+use crate::bases::{Base, Classe, Colonne, Rangee};
 use crate::kvstore::KvTable;
 use anyhow::{anyhow, bail, Result};
 use std::collections::BTreeSet;
@@ -479,6 +480,17 @@ struct Lecture {
     max: Option<usize>,
 }
 
+impl Lecture {
+    fn new(nom: &str, mut base: Box<dyn Base>, sql: &str, max: Option<usize>) -> Result<Lecture> {
+        Ok(Lecture {
+            nom: nom.to_string(),
+            source: Source::new(sql, &mut *base)?,
+            base,
+            max,
+        })
+    }
+}
+
 /// Nombre de lignes que garde `head`.
 fn debut(args: &str) -> Option<usize> {
     match args.trim().trim_start_matches("limit=") {
@@ -562,19 +574,14 @@ impl Moteur<'_> {
             Some(_) => Some(o.nombre("maxrows", 0)?),
             None => None,
         };
-        let mut base = self.backend.base(nom, o.nombre("timeout", DELAI)? as u64)?;
+        let base = self.backend.base(nom, o.nombre("timeout", DELAI)? as u64)?;
         let sql = match o.texte("params") {
             Some(p) => parametres(&sql, &valeurs(p), base.dialecte()).ok_or_else(|| {
                 anyhow!("The number of 'params' does not match the '?' of the query.")
             })?,
             None => sql,
         };
-        Ok(Lecture {
-            nom: nom.to_string(),
-            source: Source::new(&sql, &mut *base)?,
-            base,
-            max,
-        })
+        Lecture::new(nom, base, &sql, max)
     }
 
     /// Lignes que rend une source, dans l'ordre de la base.
@@ -731,14 +738,31 @@ impl Moteur<'_> {
             }
         }
         let o = Options::des_mots(options.clone(), OPTIONS);
-        if o.texte("lookup").is_some() {
-            bail!("The 'lookup' argument is not supported by urbex: use connection and query.");
-        }
         let paquet = o.nombre("chunksize", 1_000)?.max(1);
         let sans_paquet = options
             .into_iter()
             .filter(|m| !m.to_lowercase().starts_with("chunksize="));
-        let mut d = self.ouvrir_base(&sans_paquet.collect::<Vec<_>>().join(" "))?;
+        let mut d = match o.texte("lookup") {
+            Some(nom) => {
+                if !reste.is_empty() || o.texte("connection").or(o.texte("query")).is_some() {
+                    bail!("With 'lookup', only the 'chunksize' argument is allowed.");
+                }
+                let c = self.backend.consultation(nom)?;
+                // Dits comme les ecrirait la commande.
+                let dire = |l: Vec<(String, String)>| {
+                    l.into_iter()
+                        .flat_map(|(col, champ)| [col, "AS".into(), champ])
+                };
+                reste.extend(dire(c.cles));
+                if !c.sorties.is_empty() {
+                    reste.push("OUTPUT".into());
+                    reste.extend(dire(c.sorties));
+                }
+                let base = self.backend.base(&c.connexion, DELAI as u64)?;
+                Lecture::new(&c.connexion, base, &c.sql, None)?
+            }
+            None => self.ouvrir_base(&sans_paquet.collect::<Vec<_>>().join(" "))?,
+        };
         if !d.source.entourer(&mut *d.base) {
             bail!("The query cannot be used by dbxlookup: every column needs a distinct name.");
         }
@@ -807,6 +831,57 @@ impl Moteur<'_> {
             }
         }
         self.completer_par(&table, &reste, tab)
+    }
+
+    /// `dbxoutput` : ecrit les lignes dans la table d'une sortie ; elles
+    /// continuent ensuite leur chemin.
+    pub(super) fn dbxoutput(&self, args: &str, tab: &Tab) -> Result<()> {
+        let o = Options::lire(args, &["output"]);
+        if let Some(m) = o.reste.first() {
+            bail!("Invalid argument: '{m}'.");
+        }
+        let nom = o
+            .texte("output")
+            .ok_or_else(|| anyhow!("The 'output' argument is required."))?;
+        let (s, mut base) = self.backend.sortie_de_base(nom)?;
+        let colonnes = s.decrire(&mut *base)?;
+        let valeur = |l: &Ligne, champ: &str, c: &Colonne| -> Option<String> {
+            let v = l.get(champ)?.valeurs().join("\n");
+            // Les dates d'urbex sont des secondes, pas celles d'une base.
+            let date = matches!(champ, "_time" | "_indextime").then(|| objets::date(&v, c));
+            Some(date.flatten().unwrap_or(v)).filter(|v| !v.is_empty())
+        };
+        let lignes = tab.lignes.iter().map(|l| -> Rangee {
+            let l = s
+                .colonnes
+                .iter()
+                .zip(&colonnes)
+                .map(|(x, c)| valeur(l, &x.0, c));
+            l.collect()
+        });
+        let toutes = tab.lignes.len();
+        // Une ligne sans aucun des champs n'a rien a ecrire.
+        let lignes: Vec<Rangee> = lignes.filter(|l| l.iter().any(Option::is_some)).collect();
+        let mut ecrites = 0;
+        for l in lignes.chunks(if s.lot == 0 { usize::MAX } else { s.lot }) {
+            let textes = s.textes(&*base, l);
+            base.ecrire(&textes).map_err(|e| match ecrites {
+                0 => anyhow!("Nothing was written to {}: {e:#}", s.table),
+                n => anyhow!("Only the first {n} rows were written to {}: {e:#}", s.table),
+            })?;
+            ecrites += l.len();
+        }
+        self.backend.informer(format!(
+            "dbxoutput: {ecrites} rows written to {} through '{}'.",
+            s.table, s.connexion
+        ));
+        if ecrites < toutes {
+            self.backend.avertir(format!(
+                "dbxoutput: {} rows have none of the fields of the output '{nom}' and were not written.",
+                toutes - ecrites
+            ));
+        }
+        Ok(())
     }
 }
 

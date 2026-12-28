@@ -2,6 +2,7 @@
 //! `db_connections.conf`, `identities.conf` et les droits de `metadata/*.meta`.
 
 pub mod dialecte;
+pub mod objets;
 pub mod postgres;
 pub mod sql;
 pub mod sqlserver;
@@ -9,6 +10,7 @@ pub mod sqlserver;
 use crate::config::{booleen, load_conf, ConfFile, ConfTree};
 use crate::secrets;
 use anyhow::{anyhow, bail, Result};
+use objets::{Consultation, Sortie};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -63,7 +65,7 @@ impl Colonne {
     }
 }
 
-/// Une base ouverte pour une recherche. Rien ne peut y etre ecrit.
+/// Une base ouverte pour une recherche. Seul `ecrire` peut la modifier.
 pub trait Base {
     fn dialecte(&self) -> &'static dyn dialecte::Dialecte;
 
@@ -73,6 +75,10 @@ pub trait Base {
 
     /// Execute une requete et rend ses `max` premieres lignes.
     fn lire(&mut self, sql: &str, max: usize) -> Result<Vec<Rangee>>;
+
+    /// Joue des textes SQL d'urbex dans une seule transaction : tout est ecrit,
+    /// ou rien.
+    fn ecrire(&mut self, textes: &[String]) -> Result<()>;
 
     /// Faux pour tout calculer sur les lignes lues, sans traduire en SQL.
     fn traduit(&self) -> bool {
@@ -93,6 +99,7 @@ pub struct Connexion {
     mot_de_passe: String,
     identite: String,
     active: bool,
+    lecture_seule: bool,
 }
 
 /// Sans le mot de passe.
@@ -106,7 +113,10 @@ impl std::fmt::Debug for Connexion {
 #[derive(Clone, Default)]
 pub struct Bases {
     connexions: BTreeMap<String, Connexion>,
-    /// Roles lecteurs, par objet : `db_connections/<nom>`, `identities/<nom>`.
+    sorties: ConfFile,
+    consultations: ConfFile,
+    /// Roles lecteurs, par objet : `db_connections/<nom>`, `identities/<nom>`,
+    /// `db_outputs/<nom>`, `db_lookups/<nom>`.
     lecteurs: BTreeMap<String, BTreeSet<String>>,
     secret: String,
     /// Autorite des certificats, `[sslConfig] sslRootCAPath`.
@@ -120,6 +130,7 @@ impl std::fmt::Debug for Bases {
     }
 }
 
+const OBJETS: &[&str] = &["db_connections", "identities", "db_outputs", "db_lookups"];
 const LECTEURS: &[&str] = &["admin", "db_connect_admin", "db_connect_user"];
 
 /// Roles lecteurs d'une ligne `access = read : [ a, b ], write : [ c ]`.
@@ -142,8 +153,8 @@ fn lire_droits(etc: &Path) -> Result<BTreeMap<String, BTreeSet<String>>> {
     for fichier in ["default.meta", "local.meta"] {
         for f in dirs.iter().map(|d| d.join(fichier)).filter(|f| f.exists()) {
             for (objet, cles) in load_conf(&f)?.stanzas {
-                let concerne =
-                    objet.starts_with("db_connections") || objet.starts_with("identities");
+                let genre = objet.split('/').next().unwrap_or_default();
+                let concerne = OBJETS.contains(&genre);
                 if let Some(l) = cles.get("access").filter(|_| concerne) {
                     // Un droit illisible n'ouvre rien.
                     out.insert(objet, lecteurs(l).unwrap_or_default());
@@ -172,6 +183,8 @@ impl Bases {
         }
         Ok(Bases {
             connexions: lire_connexions(&conf, &identites),
+            sorties: arbre.merged("db_outputs.conf"),
+            consultations: arbre.merged("db_lookups.conf"),
             lecteurs: lire_droits(etc)?,
             secret,
             autorite: None,
@@ -190,12 +203,59 @@ impl Bases {
         }
     }
 
-    /// Ouvre une connexion au nom d'un compte.
+    /// Refuse un objet absent ou interdit, avec le meme message.
+    fn exiger(
+        &self,
+        conf: &ConfFile,
+        genre: &str,
+        nom: &str,
+        roles: Option<&BTreeSet<String>>,
+    ) -> Result<()> {
+        if conf.noms().any(|n| n == nom) && self.permis(genre, nom, roles) {
+            return Ok(());
+        }
+        let quoi = genre.trim_start_matches("db_").trim_end_matches('s');
+        bail!("The {quoi} '{nom}' does not exist or you do not have permission to use it.")
+    }
+
+    /// Une correspondance de `db_lookups.conf`, au nom d'un compte.
+    pub fn consultation(
+        &self,
+        nom: &str,
+        roles: Option<&BTreeSet<String>>,
+    ) -> Result<Consultation> {
+        self.exiger(&self.consultations, "db_lookups", nom, roles)?;
+        Consultation::lire(&self.consultations, nom)
+    }
+
+    /// Une sortie de `db_outputs.conf`, et sa base prete a etre ecrite.
+    pub fn sortie(
+        &self,
+        nom: &str,
+        roles: Option<&BTreeSet<String>>,
+    ) -> Result<(Sortie, Box<dyn Base>)> {
+        self.exiger(&self.sorties, "db_outputs", nom, roles)?;
+        let s = Sortie::lire(&self.sorties, nom)?;
+        let base = self.joindre(&s.connexion, roles, s.delai, true)?;
+        Ok((s, base))
+    }
+
+    /// Ouvre une connexion au nom d'un compte, pour y lire.
     pub fn ouvrir(
         &self,
         nom: &str,
         roles: Option<&BTreeSet<String>>,
         delai: u64,
+    ) -> Result<Box<dyn Base>> {
+        self.joindre(nom, roles, delai, false)
+    }
+
+    fn joindre(
+        &self,
+        nom: &str,
+        roles: Option<&BTreeSet<String>>,
+        delai: u64,
+        ecriture: bool,
     ) -> Result<Box<dyn Base>> {
         // Le meme message pour une connexion absente ou interdite.
         let c = self
@@ -211,6 +271,9 @@ impl Bases {
         if !c.active {
             bail!("The connection '{nom}' is disabled.");
         }
+        if ecriture && c.lecture_seule {
+            bail!("The connection '{nom}' is read-only.");
+        }
         let mot_de_passe = secrets::dechiffrer(&self.secret, &c.mot_de_passe)
             .map_err(|e| anyhow!("identities.conf [{}] : {e}", c.identite))?;
         let ca = self.autorite.as_deref();
@@ -220,7 +283,8 @@ impl Bases {
             }
             // Les pilotes de DB Connect pour SQL Server : Microsoft et jTDS.
             "generic_mssql" | "mssql" => {
-                sqlserver::SqlServer::ouvrir(c, &mot_de_passe, ca, delai).map(|b| Box::new(b) as _)
+                sqlserver::SqlServer::ouvrir(c, &mot_de_passe, ca, delai, ecriture)
+                    .map(|b| Box::new(b) as _)
             }
             autre => bail!(
                 "The connection type '{autre}' is not supported: use postgres or generic_mssql."
@@ -245,6 +309,7 @@ fn lire_connexions(conf: &ConfFile, identites: &ConfFile) -> BTreeMap<String, Co
             utilisateur: i("username").to_string(),
             mot_de_passe: i("password").to_string(),
             active: !booleen(&v("disabled")),
+            lecture_seule: booleen(&v("readonly")),
             identite: identite.clone(),
         };
         (nom.to_string(), c)
@@ -281,5 +346,28 @@ mod tests {
         assert!(e("absente", None).contains("permission"));
         assert!(e("fermee", None).contains("disabled"));
         assert!(!format!("{b:?}").contains("secret-visible"));
+    }
+
+    #[test]
+    fn une_sortie_demande_ses_droits_et_une_connexion_ouverte_en_ecriture() {
+        let conf = parse_conf("[lue]\nconnection_type = postgres\nidentity = i\nreadonly = 1\n");
+        let sorties = "[s]\nconnection = lue\ntable_name = t\ncustomized_mappings = a:b:12\n";
+        let mut b = Bases {
+            connexions: lire_connexions(&conf, &parse_conf("[i]\nusername = u\n")),
+            sorties: parse_conf(sorties),
+            ..Default::default()
+        };
+        let e = |b: &Bases, nom: &str, role: &str| {
+            let roles = BTreeSet::from([role.to_string()]);
+            b.sortie(nom, Some(&roles)).err().unwrap().to_string()
+        };
+        assert!(e(&b, "s", "db_connect_user").contains("read-only"));
+        assert!(e(&b, "s", "user").contains("The output 's' does not exist"));
+        assert!(e(&b, "absente", "admin").contains("does not exist"));
+        let compta = BTreeSet::from(["compta".to_string()]);
+        b.lecteurs.insert("db_outputs/s".into(), compta);
+        assert!(e(&b, "s", "admin").contains("The output"));
+        // Lire la sortie ne suffit pas : il faut aussi lire sa connexion.
+        assert!(e(&b, "s", "compta").contains("The connection"));
     }
 }

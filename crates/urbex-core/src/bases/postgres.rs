@@ -1,4 +1,4 @@
-//! PostgreSQL. Chaque requete se lit dans une transaction en lecture seule, par
+//! PostgreSQL. Une requete de l'utilisateur se lit dans une transaction en lecture seule, par
 //! un curseur : seule une instruction `SELECT` ou `VALUES` y passe.
 
 use super::dialecte::{self, Dialecte};
@@ -144,5 +144,14 @@ impl Base for Postgres {
         }
         // Rien n'a ete ecrit : la transaction s'annule en sortant.
         Ok(out)
+    }
+
+    fn ecrire(&mut self, textes: &[String]) -> Result<()> {
+        // Annulee en sortant si elle n'aboutit pas.
+        let mut t = self.0.transaction().map_err(dire)?;
+        for s in textes {
+            t.batch_execute(s).map_err(dire)?;
+        }
+        t.commit().map_err(dire)
     }
 }
