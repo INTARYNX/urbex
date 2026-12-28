@@ -4,6 +4,7 @@
 use super::*;
 use crate::backend::{Mots, SearchRequest};
 use crate::context::Contexte;
+use crate::geoip::{tests::base_d_essai, Geoip};
 use crate::kvstore::KvTable;
 use std::sync::{Arc, Mutex};
 
@@ -216,7 +217,12 @@ fn sachant(etc: &[(&str, &str)], modeles: &[(&str, &str)]) -> Faux {
     }
     let c = crate::connaissances::Connaissances::lire(&arbre);
     Faux {
-        contexte: Contexte::new(c, Default::default(), Default::default()),
+        contexte: Contexte::new(
+            c,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        ),
         ..faux()
     }
 }
@@ -660,6 +666,8 @@ fn les_macros_se_developpent_comme_chez_splunk() {
     assert_eq!(x("| makeresults | `un(b)`").1, "$autre$");
     let q = "| makeresults | eval x=\"`simple`\" ```et `absente` ici```";
     assert_eq!(x(q).0, "`simple`");
+    let q = "| makeresults | eval x=\"a```b```c\" ```un \"guillemet```";
+    assert_eq!(x(q).0, "a```b```c");
     // Une sous-recherche, et le texte de `map`, voient aussi les macros.
     let q = "| makeresults | map search=\"| makeresults | `simple`\"";
     assert_eq!(x(q).0, "a");
@@ -816,5 +824,556 @@ fn l_index_ne_verifie_que_les_valeurs_ecrites_dans_l_evenement() {
         "calcule=x",
     ] {
         assert_eq!(mots(q), Mots::Tout, "{q}");
+    }
+}
+
+/// Des regles de chaque sorte, qui s'enchainent.
+fn savant() -> Faux {
+    let b = sachant(
+        &[
+            (
+                "props.conf",
+                "[st]\nEXTRACT-a = status=(?<classe>\\d)\nEXTRACT-b = (?<tete>.) in source\nREPORT-c = paires\nFIELDALIAS-d = classe AS rang\nEVAL-gros = rang*10\nLOOKUP-e = codes code AS status OUTPUT sens\nLOOKUP-f = noms sens OUTPUT nom\n[source::s]\nLOOKUP-e = codes code AS status OUTPUT sens\n",
+            ),
+            (
+                "transforms.conf",
+                "[paires]\nREGEX = (\\w)=(\\w)\nFORMAT = p_$1::$2\n[codes]\nfilename = codes.csv\n[noms]\nfilename = noms.csv\n",
+            ),
+            (
+                "eventtypes.conf",
+                "[bon]\nsearch = sens=ok\n[cinq]\nsearch = gros=50\n",
+            ),
+            (
+                "tags.conf",
+                "[eventtype=cinq]\ngrave = enabled\n[u=a]\npremier = enabled\n",
+            ),
+        ],
+        &[],
+    );
+    for (nom, csv) in [
+        ("codes", "code,sens\n200,ok\n500,panne\n"),
+        ("noms", "sens,nom\nok,Bien\npanne,Mal\n"),
+    ] {
+        let t = KvTable::from_csv(nom, csv).unwrap();
+        b.contexte.write_table(t).unwrap();
+    }
+    b
+}
+
+#[test]
+fn ne_calculer_que_les_champs_utiles_ne_change_rien() {
+    let b = savant();
+    assert_eq!(
+        jouer(
+            &b,
+            "index=web | sort u | table u tete classe gros p_u sens nom eventtype tag"
+        ),
+        [
+            "a|s|2|20|a|ok|Bien|bon|premier",
+            "b|s|5|50|b|panne|Mal|cinq|grave",
+            "c|s|4|40|c|-|-|-|-"
+        ]
+    );
+    for suite in [
+        "stats count by nom",
+        "stats count by tag",
+        "stats count by tag::u",
+        "stats count by eventtype",
+        "stats count by p_u",
+        "stats values(tete) values(gros)",
+        "stats count(eval(gros>30)) as n sum(rang)",
+        "stats sum(*)",
+        "chart count over classe by sens",
+        "timechart span=1s count by nom",
+        "top nom",
+        "where gros>30 | stats count by u",
+        "eval x=nom.\"-\".tete | dedup x | table x",
+        "eval nom=u, y=nom.gros | stats count by nom y",
+        "eval x=if(searchmatch(\"panne\"),1,0) | stats sum(x)",
+        "rename nom as n | search n=B* | sort - n | table n",
+        "convert num(gros) as g | stats sum(g)",
+        "rex field=nom \"(?<i>.)\" | stats count by i",
+        "regex nom=\"^M\" | stats count",
+        "replace Mal with Rien in nom | stats count by nom",
+        "fillnull value=rien nom | stats count by nom",
+        "bin gros span=20 | stats count by gros",
+        "lookup codes sens OUTPUT code | table code",
+        "strcat u \"/\" nom z | sort z | table z",
+        "eventstats sum(gros) as t | table t",
+        "fields nom eventtype | head 2",
+        "fields - nom | sort u | head 1",
+        "sort - nom | head 1 | table nom",
+    ] {
+        // `highlight` ne fait rien, mais demande tous les champs.
+        assert_eq!(
+            jouer(&b, &format!("index=web | {suite}")),
+            jouer(&b, &format!("index=web | highlight x | {suite}")),
+            "{suite}"
+        );
+    }
+    // Comme Splunk, la couleur ne vient qu'avec l'eventtype.
+    let couleur = |q: &str| champs(&b, q).contains(&"_eventtype_color".to_string());
+    assert!(couleur("index=web | fields nom eventtype"));
+    assert!(!couleur("index=web | fields nom"));
+    assert_eq!(jouer(&b, "index=web tag=grave | stats count"), ["1"]);
+    assert_eq!(jouer(&b, "index=web nom=Mal | stats count by u"), ["b|1"]);
+}
+
+#[test]
+fn le_texte_n_est_lu_que_s_il_sert() {
+    let sans_texte = |b: &Faux, q: &str| {
+        b.demandes.lock().unwrap().clear();
+        jouer(b, q);
+        b.demandes.lock().unwrap().iter().all(|d| d.leger)
+    };
+    let b = savant();
+    assert!(sans_texte(&b, "index=web | stats count by host"));
+    assert!(sans_texte(
+        &b,
+        "index=web | eval h=upper(host) | stats count by h"
+    ));
+    assert!(!sans_texte(&b, "index=web | stats count by nom"));
+    assert!(!sans_texte(&b, "index=web panne | stats count by host"));
+    // Une regle tire l'hote du texte.
+    let props = |sourcetype: &str| {
+        let regle = format!("[{sourcetype}]\nFIELDALIAS-h = u AS host\n");
+        sachant(&[("props.conf", regle.as_str())], &[])
+    };
+    assert_eq!(
+        jouer(&props("st"), "index=web | stats count by host"),
+        ["a|1", "b|1", "c|1"]
+    );
+    assert!(sans_texte(
+        &props("autre"),
+        "index=web | stats count by host"
+    ));
+}
+
+#[test]
+fn une_condition_se_simplifie_selon_l_origine() {
+    let l = |st: &str, u: &str| {
+        Ligne::from([
+            ("sourcetype".to_string(), Val::txt(st)),
+            ("u".into(), Val::txt(u)),
+            ("_raw".into(), Val::txt(u)),
+        ])
+    };
+    for q in [
+        "sourcetype=a",
+        "sourcetype=a u=1",
+        "sourcetype=a OR u=1",
+        "NOT sourcetype=a",
+        "NOT (sourcetype=a u=1)",
+        "NOT (sourcetype=a OR u=1)",
+        "sourcetype!=a (u=1 OR sourcetype=b*)",
+        "source=x OR NOT source=x",
+        "tag=x OR 1",
+        "*",
+    ] {
+        let r = recherche::analyser(q).unwrap().r;
+        for (st, u) in [("a", "1"), ("a", "2"), ("b", "1"), ("b", "2")] {
+            let connus = ["sourcetype", "source"];
+            let reste = r.sachant(&l(st, "autre"), &connus);
+            assert_eq!(
+                reste.is_some_and(|r| r.accepte(&l(st, u))),
+                r.accepte(&l(st, u)),
+                "{q} : {st} {u}"
+            );
+        }
+    }
+}
+
+#[test]
+fn un_agregat_ne_prend_pas_le_nom_d_un_groupe() {
+    let q = "| makeresults | eval lat=1, lon=2, g=\"a\" |";
+    for c in ["geostats maxzoomlevel=0", "stats"] {
+        let e = refus(&faux(), &format!("{q} {c} count max(x) as g by g"));
+        assert!(e.contains("same name as a group-by field"), "{e}");
+    }
+}
+
+#[test]
+fn iplocation_situe_les_adresses() {
+    let geoip = Geoip::new(base_d_essai("urbex-iplocation"));
+    let b = Faux {
+        contexte: Contexte::new(
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            geoip,
+        ),
+        ..faux()
+    };
+    let depuis = |ip: &str, suite: &str| {
+        jouer(
+            &b,
+            &format!("| makeresults | eval ip={ip} | table ip | iplocation {suite}"),
+        )
+    };
+    let ip = "\"203.0.113.7\"";
+    assert_eq!(
+        depuis(ip, "ip"),
+        ["203.0.113.7|Testville|Testland|North|48.50000|-2.25000"]
+    );
+    assert_eq!(
+        depuis(ip, "allfields=t lang=FR prefix=x_ ip | table x_*"),
+        ["Testville|Europe|Pays d'essai|807|Nord|Europe/Paris|48.50000|-2.25000"]
+    );
+    assert_eq!(
+        depuis(
+            ip,
+            "ip lang=code allfields=t | table City Continent Country Region"
+        ),
+        ["Testville|EU|XX|R1"]
+    );
+    assert_eq!(depuis(ip, "lang=xx ip | table Country"), ["Testland"]);
+    assert_eq!(
+        depuis("\"::ffff:203.0.113.7\"", "ip | table City"),
+        Vec::<String>::new()
+    );
+    // Adresse privee, invalide ou multivaluee : les colonnes restent vides.
+    for ip in [
+        "\"10.0.0.1\"",
+        "\"x\"",
+        "split(\"203.0.113.7,203.0.113.8\",\",\")",
+    ] {
+        assert!(depuis(ip, "ip")[0].ends_with("|-|-|-|-|-"), "{ip}");
+    }
+    // Une option inconnue est prise pour le champ, absent des lignes.
+    assert_eq!(depuis(ip, "userdb=t ip"), ["203.0.113.7"]);
+    assert_eq!(
+        jouer(
+            &b,
+            "| makeresults | eval ip=\"10.0.0.1\", City=\"a\" | iplocation ip | table City"
+        ),
+        ["a"]
+    );
+    assert!(refus(&b, "| makeresults | iplocation").contains("IP Address field"));
+    assert!(refus(&b, "| makeresults | iplocation allfields=x ip").contains("boolean"));
+    assert!(refus(&faux(), "| makeresults | iplocation ip").contains("db_path"));
+}
+
+#[test]
+fn predict_prolonge_la_serie_et_refuse_ce_qu_il_ne_sait_pas_faire() {
+    let f = faux();
+    let base =
+        "| makeresults count=5 | streamstats count as n | eval _time=n*60, x=if(n=3,null(),n) \
+                | table _time x | predict x as p future_timespan=2 algorithm=";
+    let jouer = |q: String| executer(&f, &q, Periode::lire("", ""), 100);
+    let r = jouer(format!("{base}LLT")).unwrap();
+    let col = |c: &str| -> Vec<String> {
+        r.lignes
+            .iter()
+            .map(|l| l.get(c).map(Val::texte).unwrap_or_default())
+            .collect()
+    };
+    // Une droite se prolonge sans incertitude.
+    assert_eq!(col("p"), ["1.0", "2.0", "3.0", "4.0", "5.0", "6.0", "7.0"]);
+    assert_eq!(col("upper95(p)"), col("p"));
+    assert_eq!(col("_time")[5..], ["360", "420"]);
+    for a in ["LLB", "BiLL"] {
+        let e = jouer(format!("{base}{a}")).unwrap_err().to_string();
+        assert!(e.contains("is not supported by urbex"), "{e}");
+    }
+}
+
+const PIVOT: &str = r#"{"objects":[
+ {"objectName":"Acces","parentName":"BaseEvent","constraints":[{"search":"index=web"}],
+  "fields":[{"fieldName":"status","type":"number","displayName":"code"},{"fieldName":"u"},
+   {"fieldName":"host","type":"string","hidden":true}],
+  "calculations":[{"calculationType":"Eval","expression":"if(status>=500,\"true\",\"false\")",
+   "outputFields":[{"fieldName":"grave","type":"boolean"}]}]},
+ {"objectName":"Erreurs","parentName":"Acces","constraints":[{"search":"status>=400"}],"fields":[]}]}"#;
+
+// Traductions et refus releves sur Splunk avec `internal_audit_logs`.
+#[test]
+fn pivot_se_traduit_en_stats_et_en_chart() {
+    let b = sachant(&[], &[("Web", PIVOT)]);
+    let tableau = |suite: &str| {
+        let r = executer(
+            &b,
+            &format!("| pivot Web Acces {suite}"),
+            Periode::lire("", ""),
+            100,
+        );
+        let r = r.unwrap_or_else(|e| panic!("{suite} : {e}"));
+        let mut cols = r.champs.clone();
+        cols.retain(|c| c != "_span");
+        let ligne = |l: &Ligne| {
+            let v = cols.iter().map(|c| l.get(c).map(Val::texte));
+            v.map(Option::unwrap_or_default)
+                .collect::<Vec<_>>()
+                .join("|")
+        };
+        let mut out = vec![cols.join("|")];
+        out.extend(r.lignes.iter().map(ligne));
+        out
+    };
+    for (suite, attendu) in [
+        ("count(Acces)", vec!["count(Acces)", "3"]),
+        (
+            "count(Acces) AS n, sum(status) AS s count(is_Erreurs) AS e",
+            vec!["n|s|e", "3|1118|2"],
+        ),
+        // Sans cellule, les objets sont comptes ; le titre est `displayName`.
+        (
+            "SPLITROW status",
+            vec!["code|count(Acces)", "200|1", "418|1", "500|1"],
+        ),
+        (
+            "count(Acces) AS n splitrow u as qui rowsummary true sort 2 u",
+            vec!["qui|n", "a|1", "b|1", "ALL|3"],
+        ),
+        (
+            "count(Acces) AS n SPLITROW status AS s RANGE size=200 start=0",
+            vec!["s|n", "200-400|1", "400-600|2"],
+        ),
+        (
+            "count(Acces) AS n SPLITROW grave AS g TRUELABEL oui FALSELABEL non",
+            vec!["g|n", "non|2", "oui|1"],
+        ),
+        (
+            "count(Acces) AS n SPLITROW u SPLITCOL grave ROWSUMMARY 1 COLSUMMARY 1",
+            vec![
+                "u|false|true|ALL",
+                "a|1|0|1",
+                "b|0|1|1",
+                "c|1|0|1",
+                "ALL|2|1|3",
+            ],
+        ),
+        (
+            "count(Acces) AS n SPLITROW u SPLITROW status SPLITCOL grave",
+            vec!["u|code|false|true", "a|200|1|0", "b|500|0|1", "c|418|1|0"],
+        ),
+        (
+            "count(Acces) AS n SPLITCOL u NUMCOLS 1",
+            vec!["a|OTHER", "1|2"],
+        ),
+        (
+            "count(Acces) AS n SPLITROW _time PERIOD minute",
+            vec!["_time|n", "0|3"],
+        ),
+        ("count(Acces) AS n FILTER u in (a, \"b\")", vec!["n", "2"]),
+        ("count(Acces) AS n FILTER status >= 418", vec!["n", "2"]),
+        ("count(Acces) AS n FILTER grave = 1", vec!["n", "1"]),
+        // Un champ cache filtre, mais ne se compte pas.
+        (
+            "count(Acces) AS n count(host) AS h FILTER host is a",
+            vec!["n|h", "3|3"],
+        ),
+        (
+            "count(Acces) AS n SPLITROW u LIMIT u BY TOP 1 max(status)",
+            vec!["u|n", "b|1"],
+        ),
+        // `LIMIT` agit avant les calculs du modele.
+        (
+            "count(Acces) AS n LIMIT grave BY TOP 1 count(Acces)",
+            vec!["n", "0"],
+        ),
+    ] {
+        assert_eq!(tableau(suite), attendu, "{suite}");
+    }
+    // La marque du fils n'existe pas dans le fils lui-meme.
+    assert_eq!(jouer(&b, "| pivot Web Erreurs count(is_Erreurs)"), [""; 0]);
+    let mal = "Could not parse pivot search. Search appears to be malformed.";
+    for (q, attendu) in [
+        ("Web", mal),
+        ("Web Acces count(Acces) SPLITROW", mal),
+        ("Web Acces count(Acces) SPLITCOL u AS x", mal),
+        ("Web Acces count(Acces) NUMCOLS x", mal),
+        ("Web Acces count(Acces) FILTER u in ()", mal),
+        (
+            "nope Acces count(Acces)",
+            "Error in 'DataModelEvaluator': Data model 'nope' was not found.",
+        ),
+        (
+            "Web nope count(nope)",
+            "Error in 'PivotEvaluator': Cannot use Pivot because no dataset is loaded.",
+        ),
+        (
+            "Web Acces",
+            "Error in 'PivotReport': Must have non-empty cells or non-empty rows.",
+        ),
+        (
+            "Web Acces foo(u)",
+            "Error in 'PivotCell': Invalid stats function 'foo' in cell.",
+        ),
+        (
+            "Web Acces sum(u)",
+            "Error in 'PivotCell': Cannot use 'sum' on field type 'string'.",
+        ),
+        (
+            "Web Acces count(nope)",
+            "Error in 'PivotCell': The dataset 'Acces' has no field 'nope'.",
+        ),
+        (
+            "Web Acces SPLITROW is_Erreurs",
+            "Error in 'PivotRowCol': Cannot split using field of type 'childCount'.",
+        ),
+        (
+            "Web Acces count(Acces) FILTER status contains 1",
+            "Error in 'PivotUtil': Cannot filter using 'contains' on field type 'number'.",
+        ),
+    ] {
+        assert_eq!(
+            refus(&b, &format!("| pivot {q}")),
+            format!("Error in 'PivotProcessor': {attendu}"),
+            "{q}"
+        );
+    }
+    assert_eq!(
+        refus(&b, "| makeresults | pivot Web Acces count(Acces)"),
+        "Error in 'SearchParser': The pivot command can only be used as the first command on a search"
+    );
+}
+
+/// Trois releves de deux machines, une minute entre chacun.
+fn mesures() -> Faux {
+    let mut b = faux();
+    b.events.clear();
+    for (i, hote) in ["a", "b", "a", "b", "a", "b"].into_iter().enumerate() {
+        let i = i as i64;
+        let champs = [
+            (
+                "metric_name:cpu.idle",
+                crate::event::FieldValue::Str((10 * i).to_string()),
+            ),
+            (
+                "metric_name:cpu.user",
+                crate::event::FieldValue::Str(i.to_string()),
+            ),
+            ("Zone", crate::event::FieldValue::Str("Nord".into())),
+        ];
+        b.events.push(Event {
+            time: 1_200_000 + (i / 2) * 60_000 + i * 1000,
+            index: "m".into(),
+            host: hote.into(),
+            source: "s".into(),
+            sourcetype: "st".into(),
+            raw: "metric".into(),
+            fields: champs.map(|(c, v)| (c.to_string(), v)).into(),
+        });
+    }
+    b
+}
+
+#[test]
+fn mstats_calcule_sur_les_mesures() {
+    let b = mesures();
+    for (q, attendu) in [
+        ("avg(cpu.idle) max(cpu.user) as m where index=m", &["25|5.000000"][..]),
+        ("sum(_value) as s count(_value) as n where index=m metric_name=cpu.* by metric_name, host",
+            &["cpu.idle|a|60.000000|3", "cpu.idle|b|90.000000|3", "cpu.user|a|6.000000|3", "cpu.user|b|9.000000|3"]),
+        // `rate` se sert de l'heure exacte, pas du debut de la tranche.
+        ("rate(cpu.idle) as r latest(cpu.idle) as l where index=m by host span=5m | eval r=round(r,4) | table _time host r l",
+            &["1200|a|0.3226|40", "1200|b|0.3226|50"]),
+        ("sum(cpu.*) as * where index=m span=1m | table _time idle user",
+            &["1200|10.000000|1.000000", "1260|50.000000|5.000000", "1320|90.000000|9.000000"]),
+        // La casse compte, et `!=` garde les mesures sans le champ.
+        ("count(cpu.idle) as n where index=m Zone=nord", &["0"]),
+        ("count(cpu.idle) as n where index=m Zone=No*", &["6"]),
+        ("count(cpu.idle) as n where index=m Zone!=nord absent!=x", &["6"]),
+        ("count(cpu.idle) as n where index=m absent!=1", &["0"]),
+        ("avg(absent) where index=m", &[]),
+        ("prestats=t avg(cpu.idle) where index=m by host | stats avg(cpu.idle) by host", &["a|20", "b|30"]),
+        ("prestats=t avg(cpu.idle) where index=m | mstats prestats=t append=t max(cpu.user) where index=m | stats avg(cpu.idle) max(cpu.user)", &["25|5"]),
+        ("chart=t avg(cpu.*) where index=m by host", &["a|20|2", "b|30|3"]),
+        ("chart=t span=1m max(_value) where index=m metric_name=cpu.* by metric_name | fields - _span",
+            &["1200|10.000000|1.000000", "1260|30.000000|3.000000", "1320|50.000000|5.000000"]),
+    ] {
+        assert_eq!(jouer(&b, &format!("| mstats {q}")), attendu, "{q}");
+    }
+    for (q, attendu) in [
+        (
+            "values(metric_name) as m where index=m",
+            "cpu.idle cpu.user",
+        ),
+        ("values(_dims) as d where index=m", "Zone"),
+        ("values(Zone) where index=m by host | head 1", "a|Nord"),
+    ] {
+        assert_eq!(jouer(&b, &format!("| mcatalog {q}")), [attendu], "{q}");
+    }
+}
+
+#[test]
+fn mstats_refuse_comme_splunk() {
+    let b = mesures();
+    for (q, attendu) in [
+        ("| mstats avg(_value) where index=m", "You must include at least one metric_name filter."),
+        ("| mstats avg(cpu.idle) where index=m metric_name=x", "Cannot filter on 'metric_name' in normalized syntax."),
+        ("| mstats dc(cpu.idle) where index=m", "Unsupported aggregation type: dc. Please see the Search Reference for supported mstats aggregations."),
+        ("| mstats avg(cpu.idle) where index=m mot", "Metrics indexes do not support term-based search: term=mot"),
+        ("| mstats avg(cpu.idle) where index=m Zone>a", "WHERE clause is not an exact query"),
+        ("| mstats append=t avg(cpu.idle) where index=m", "The append argument is only valid for prestats mode."),
+        ("| mstats chart=t avg(cpu.idle) where index=m", "Chart mode without a span requires one or two groupby fields."),
+        ("| mstats rate_avg(cpu.idle) where index=m", "The rate_avg function is not supported by urbex."),
+        ("| makeresults | mstats avg(cpu.idle) where index=m", "This command must be the first command of a search."),
+        ("| mcatalog dc(host) where index=m", "The mcatalog command only supports aggregation on values"),
+    ] {
+        let e = refus(&b, q);
+        assert!(e.ends_with(attendu), "{q} : {e}");
+    }
+}
+
+#[test]
+fn les_commandes_d_analyse_rendent_les_valeurs_de_splunk() {
+    let xml = "| makeresults | eval x=\"<a><b n='1'>un</b><b n='2'>deux</b></a>\" | xpath outfield=y field=x";
+    let bornes = "| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5)";
+    let rares = "| makeresults count=200 | streamstats count as n | eval a=if(n>198,\"r\".n,\"k\".(n%3)) | anomalydetection a";
+    for (q, attendu) in [
+        (format!("{xml} \"//b[@n='2']\" | table y"), vec!["deux"]),
+        (
+            "| makeresults count=4 | streamstats count as n | eval m=case(n=1,\"a b c d\",n=2,\"a b c e\",n=3,\"x y z\",n=4,\"a b c d\") | cluster field=m t=0.5 showcount=t | table m cluster_count cluster_label".into(),
+            vec!["a b c d|3|1", "x y z|1|2"],
+        ),
+        (
+            "| makeresults count=6 | streamstats count as n | eval x=if(n<4,n,n+100) | kmeans k=2 reps=20 x | stats count by centroid_x".into(),
+            vec!["105.000000|3", "2.000000|3"],
+        ),
+        (format!("{bornes} | outlier v param=1.1 | eval r=round(v,2) | table v r | tail 1"), vec!["27|27.30"]),
+        (format!("{bornes} | anomalydetection v method=iqr | table v | tail 1"), vec!["42"]),
+        (
+            format!("{rares} | table a log_event_prob probable_cause"),
+            vec!["r199|-5.2055|a", "r200|-5.2055|a"],
+        ),
+        (
+            format!("{rares} method=zscore pthresh=0.1 | table a \"Anomaly_Score_Cat(a)\""),
+            vec!["r199|0.015152", "r200|0.015152"],
+        ),
+    ] {
+        assert_eq!(jouer(&faux(), &q), attendu, "{q}");
+    }
+}
+
+#[test]
+fn access_combined_donne_les_champs_de_splunk() {
+    let conf = include_str!("../../../../etc/system/default/props.conf");
+    let mut b = sachant(
+        &[("props.conf", &conf.replace("[access_combined]", "[st]"))],
+        &[],
+    );
+    let champs = "uri uri_domain uri_path uri_query root file version referer referer_domain useragent cookie other";
+    // Reponses de Splunk, un champ absent etant note « - ».
+    for (suite, attendu) in [
+        (
+            r#""GET /a/b/c.html?x=1&y=2 HTTP/1.1" 200 12 "https://ex.com:8080/p" "UA" "ck=1; b=2" reste ici"#,
+            "/a/b/c.html?x=1&y=2|-|/a/b/c.html|x=1&y=2|a|c.html|HTTP/1.1|https://ex.com:8080/p|https://ex.com:8080|UA|ck=1; b=2|reste ici",
+        ),
+        (
+            r#""GET http://h.ex.com/a/ HTTP/1.1" 200 12"#,
+            "http://h.ex.com/a/|http://h.ex.com|/a/|-|a|-|HTTP/1.1|-|-|-|-|-",
+        ),
+        (
+            r#""GET /a?u="z" HTTP/1.1" 200 12 "x" "UA" 0.12"#,
+            "/a?u=\"z\"|-|/a|u=\"z\"|-|a|HTTP/1.1|x|-|UA|-|0.12",
+        ),
+        (r#""" 400 0 "" "UA""#, "-|-|-|-|-|-|-|-|-|UA|-|-"),
+        (r#""GET /a" 200 12"#, "/a|-|/a|-|-|a|-|-|-|-|-|-"),
+    ] {
+        b.events.truncate(1);
+        b.events[0].raw = format!("1.2.3.4 - bob [d] {suite}");
+        let q = format!("index=web clientip=1.2.3.4 user=bob req_time=d | table {champs}");
+        assert_eq!(jouer(&b, &q), [attendu], "{suite}");
     }
 }

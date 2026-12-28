@@ -2,27 +2,38 @@
 //! vrai Splunk.
 
 mod agregats;
+mod anomalies;
 mod bases;
+mod cluster;
 mod commandes;
+mod comptes;
 mod enrichir;
 mod expr;
 mod flux;
+mod geo;
 mod graphes;
 mod json;
+mod kmeans;
 mod macros;
+mod metriques;
 mod modeles;
+mod pivot;
+mod predire;
 mod recherche;
 mod serveur;
 mod temps;
+mod utiles;
 mod valeur;
+mod xpath;
 
 use crate::backend::Backend;
 use crate::event::{Event, FieldValue};
 use anyhow::{bail, Result};
-pub(crate) use commandes::sed;
+pub(crate) use commandes::virgules;
+pub(crate) use expr::{analyser, E};
+pub(crate) use json::J;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-pub(crate) use temps::strptime;
 pub use valeur::Nb;
 pub use valeur::{Ligne, Val};
 
@@ -117,6 +128,7 @@ const TRANSFORMANTES: &[&str] = &[
     "stats",
     "chart",
     "timechart",
+    "geostats",
     "top",
     "rare",
     "table",
@@ -136,6 +148,10 @@ const TRANSFORMANTES: &[&str] = &[
     "correlate",
     "inputlookup",
     "dbxquery",
+    "dbinspect",
+    "mstats",
+    "mcatalog",
+    "pivot",
     "rest",
     "loadjob",
 ];
@@ -254,6 +270,23 @@ impl Tab {
         out
     }
 
+    /// Effet du passage par un script, que Splunk emploie pour certaines commandes :
+    /// l'ordre des colonnes est fixe, les textes perdent leurs blancs de bord, un
+    /// texte vide devient nul et plusieurs valeurs n'en font plus qu'une.
+    fn par_script(&mut self) {
+        self.cols = self.colonnes();
+        for l in &mut self.lignes {
+            for v in l.values_mut() {
+                match v {
+                    Val::Mv(m) => *v = Val::Txt(m.join("\n").trim().into()),
+                    Val::Txt(s) if s.trim() != s => *v = Val::txt(s.trim()),
+                    _ => {}
+                }
+            }
+            l.retain(|_, v| !matches!(v, Val::Txt(s) if s.is_empty()));
+        }
+    }
+
     fn de(cols: Vec<String>, lignes: Vec<Ligne>) -> Tab {
         Tab {
             cols,
@@ -343,9 +376,9 @@ pub(crate) fn evenement(l: &Ligne) -> Event {
 }
 
 /// Champs indexes et metadonnees d'un evenement.
-fn ligne_de_base(e: &Event) -> Ligne {
+pub(crate) fn ligne_de_base(e: &Event, garde: impl Fn(&str) -> bool) -> Ligne {
     let mut l = Ligne::new();
-    for (k, v) in &e.fields {
+    for (k, v) in e.fields.iter().filter(|(k, _)| garde(k)) {
         let v = match v {
             FieldValue::Null => continue,
             FieldValue::Multi(m) => Val::liste(m.iter().map(FieldValue::to_text).collect()),
@@ -373,13 +406,17 @@ fn ligne_de_base(e: &Event) -> Ligne {
         ("sourcetype", &e.sourcetype),
         ("index", &e.index),
     ] {
-        l.insert(k.into(), Val::txt(v));
+        if garde(k) {
+            l.insert(k.into(), Val::txt(v));
+        }
     }
-    l.insert(
-        "linecount".into(),
-        Val::nb(e.raw.split('\n').count() as f64),
-    );
-    l.insert("splunk_server".into(), Val::txt("urbex"));
+    if garde("linecount") {
+        let n = e.raw.split('\n').count();
+        l.insert("linecount".into(), Val::nb(n as f64));
+    }
+    if garde("splunk_server") {
+        l.insert("splunk_server".into(), Val::txt("urbex"));
+    }
     l
 }
 
@@ -564,23 +601,34 @@ fn balayer(s: &str, mut f: impl FnMut(usize, char)) -> bool {
     !cite
 }
 
-/// Retire les commentaires ```...```.
-fn sans_commentaires(s: &str) -> String {
+/// Remplace par un blanc les commentaires ```...```, hors guillemets.
+fn sans_commentaires(s: &str) -> Result<String> {
     let mut out = String::new();
     let mut r = s;
-    while let Some(i) = r.find("```") {
-        out += &r[..i];
-        let Some(j) = r[i + 3..].find("```") else {
-            break;
+    loop {
+        // Un guillemet ouvert dans un commentaire ne compte pas : chaque
+        // commentaire est retire avant de lire la suite.
+        let mut debut = None;
+        balayer(r, |i, _| {
+            if debut.is_none() && r[i..].starts_with("```") {
+                debut = Some(i);
+            }
+        });
+        let Some(i) = debut else {
+            return Ok(out + r);
         };
+        let Some(j) = r[i + 3..].find("```") else {
+            bail!("Error in 'SearchParser': Missing comment closing tickmarks.");
+        };
+        out += &r[..i];
+        out.push(' ');
         r = &r[i + 3 + j + 3..];
     }
-    out + r
 }
 
 /// Decoupe une recherche en commandes : (nom, arguments).
 pub(crate) fn decouper(requete: &str) -> Result<Vec<(String, String)>> {
-    let q = sans_commentaires(requete);
+    let q = sans_commentaires(requete)?;
     let q = q.trim();
     let mut coupes = Vec::new();
     let mut n = 0i32;

@@ -9,6 +9,15 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// Index a lire, selon leur `datatype`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum Genre {
+    #[default]
+    Evenements,
+    Metriques,
+    Tous,
+}
+
 /// Contraintes indexables transmises au magasin. C'est aussi le corps de la
 /// recherche qu'un master de cluster envoie a ses pairs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -31,6 +40,7 @@ pub struct SearchRequest {
     /// Seuls la date, l'index et les metadonnees importent : ni texte brut ni
     /// champs dans la reponse.
     pub leger: bool,
+    pub genre: Genre,
     /// Taille de page visee.
     pub limit: usize,
 }
@@ -55,6 +65,56 @@ pub enum Mots {
     Meta(String, String),
 }
 
+/// Un bucket, tel que `dbinspect` le montre.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InfoBucket {
+    pub index: String,
+    pub serveur: String,
+    pub numero: u64,
+    /// Noeud qui a cree le bucket ; vide s'il n'est pas connu.
+    pub guid: String,
+    pub etat: String,
+    pub chemin: String,
+    /// Dates du premier et du dernier evenement, en millisecondes.
+    pub debut: i64,
+    pub fin: i64,
+    /// Un index encore vide a un bucket sans evenement.
+    pub evenements: u64,
+    pub octets: u64,
+    /// Derniere modification du repertoire, en secondes.
+    pub modifie: i64,
+    /// Nombre de valeurs de host, source et sourcetype.
+    pub distincts: [u64; 3],
+    /// Ce qui est abime, si l'examen a ete demande.
+    pub degat: Option<String>,
+}
+
+/// Comptes demandes au magasin, sans lire les evenements.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DemandeDeComptes {
+    /// Index, droits et periode ; les mots et les metadonnees n'y servent pas.
+    pub recherche: SearchRequest,
+    /// Metadonnees a distinguer, parmi host, source et sourcetype.
+    pub par: Vec<String>,
+    /// Largeur des tranches de temps a distinguer, en millisecondes.
+    pub tranche: Option<i64>,
+    /// Dates du premier et du dernier evenement de chaque groupe.
+    pub dates: bool,
+}
+
+/// Evenements qui partagent les metadonnees et la tranche demandees. Une
+/// metadonnee non demandee est vide ; une date non demandee vaut 0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Compte {
+    pub index: String,
+    pub host: String,
+    pub source: String,
+    pub sourcetype: String,
+    pub n: u64,
+    pub min: i64,
+    pub max: i64,
+}
+
 /// Job dont `loadjob` relit les resultats.
 #[derive(Debug, Clone, Copy)]
 pub enum RefJob<'a> {
@@ -76,6 +136,20 @@ pub trait Backend: Sync {
     /// d'entre eux. La page suivante se demande donc avec `latest` juste
     /// avant cette date ; une page plus courte que `limit` est la derniere.
     fn search(&self, req: &SearchRequest) -> Result<Vec<Event>>;
+
+    /// Buckets des index de la demande, bornes comprises. `examiner` : relit
+    /// leurs fichiers pour trouver ceux qui sont abimes.
+    fn buckets(&self, req: &SearchRequest, examiner: bool) -> Result<Vec<InfoBucket>> {
+        let _ = (req, examiner);
+        Ok(Vec::new())
+    }
+
+    /// Comptes exacts des evenements ; `None` si le magasin ne sait pas les
+    /// donner : l'appelant lit alors les evenements.
+    fn compter(&self, demande: &DemandeDeComptes) -> Result<Option<Vec<Compte>>> {
+        let _ = demande;
+        Ok(None)
+    }
 
     /// Ressources annexes : tables de correspondance, data models, tags.
     /// Leur absence n'est pas une erreur : seules les commandes qui en ont

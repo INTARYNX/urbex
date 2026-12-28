@@ -119,28 +119,20 @@ impl KvTable {
 
     /// Lit une table depuis un contenu CSV.
     ///
-    /// La première ligne est l'en-tête de colonnes. Une ligne dont le nombre
-    /// de valeurs ne correspond pas à l'en-tête est une erreur.
+    /// La première ligne est l'en-tête de colonnes. Comme Splunk, une ligne trop
+    /// courte est complétée par des vides, et les valeurs en trop sont ignorées.
     pub fn from_csv(name: impl Into<String>, content: &str) -> Result<KvTable> {
         let name = name.into();
-        let enregistrements = parse_csv(content)
-            .with_context(|| format!("table « {} » : contenu CSV illisible", name))?;
+        let enregistrements = parse_csv(content);
         let Some(en_tete) = enregistrements.first() else {
             bail!("table « {} » : le CSV est vide (en-tête manquant)", name);
         };
         let mut table = KvTable::new(name);
         table.columns = en_tete.clone();
-        for (i, ligne) in enregistrements.iter().enumerate().skip(1) {
-            if ligne.len() != table.columns.len() {
-                bail!(
-                    "table « {} » : ligne {} : {} valeur(s) au lieu de {} (en-tête)",
-                    table.name,
-                    i + 1,
-                    ligne.len(),
-                    table.columns.len()
-                );
-            }
-            table.rows.push(ligne.clone());
+        for ligne in enregistrements.iter().skip(1) {
+            let mut ligne = ligne.clone();
+            ligne.resize(table.columns.len(), String::new());
+            table.rows.push(ligne);
         }
         Ok(table)
     }
@@ -209,11 +201,14 @@ impl KvStore {
             let Some(nom) = fichier.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            let contenu = fs::read_to_string(&fichier).with_context(|| {
-                format!("impossible de lire le fichier « {} »", fichier.display())
-            })?;
-            let table = KvTable::from_csv(nom, &contenu)?;
-            store.tables.insert(table.name.clone(), table);
+            // Une table illisible n'empeche pas les autres de servir.
+            let lue = fs::read(&fichier)
+                .map_err(anyhow::Error::from)
+                .and_then(|t| KvTable::from_csv(nom, &String::from_utf8_lossy(&t)));
+            match lue {
+                Ok(table) => drop(store.tables.insert(table.name.clone(), table)),
+                Err(e) => tracing::warn!("{} ignore : {e:#}", fichier.display()),
+            }
         }
         Ok(store)
     }
@@ -409,7 +404,7 @@ fn echapper_csv(valeur: &str) -> String {
 /// Les champs peuvent être encadrés par des guillemets doubles (un guillemet
 /// interne est alors doublé) et contenir des virgules ou des retours à la
 /// ligne. Les lignes vides sont ignorées.
-pub(crate) fn parse_csv(contenu: &str) -> Result<Vec<Vec<String>>> {
+pub(crate) fn parse_csv(contenu: &str) -> Vec<Vec<String>> {
     #[derive(PartialEq)]
     enum Etat {
         Debut,
@@ -471,10 +466,6 @@ pub(crate) fn parse_csv(contenu: &str) -> Result<Vec<Vec<String>>> {
                     enregistrements.push(std::mem::take(&mut enregistrement));
                     etat = Etat::Debut;
                 }
-                '"' => bail!(
-                    "guillemet inattendu dans un champ non encadré (position {})",
-                    i
-                ),
                 _ => {
                     champ.push(c);
                     i += 1;
@@ -510,25 +501,22 @@ pub(crate) fn parse_csv(contenu: &str) -> Result<Vec<Vec<String>>> {
                     enregistrements.push(std::mem::take(&mut enregistrement));
                     etat = Etat::Debut;
                 }
-                _ => bail!(
-                    "caractère inattendu après un champ encadré par des guillemets (position {})",
-                    i
-                ),
+                // Comme Splunk, ce qui suit le guillemet fermant est ignoré.
+                _ => i += 1,
             },
         }
     }
 
     match etat {
-        Etat::Entoure => bail!("guillemet fermant manquant"),
-        Etat::Debut => {
-            // Fin de fichier sur un champ vide : rien à ajouter.
-        }
+        // Fin de fichier sur un champ vide, ou, comme Splunk, dans un champ
+        // jamais refermé : rien à ajouter.
+        Etat::Debut | Etat::Entoure => {}
         Etat::Nu | Etat::Ferme => {
             enregistrement.push(std::mem::take(&mut champ));
             enregistrements.push(enregistrement);
         }
     }
-    Ok(enregistrements)
+    enregistrements
 }
 
 #[cfg(test)]
@@ -605,13 +593,24 @@ mod tests {
     }
 
     #[test]
-    fn csv_ligne_avec_mauvais_nombre_de_valeurs_erreur() {
-        let csv = "ip,hote\n10.0.0.1,web01,extra\n";
-        let err = KvTable::from_csv("serveurs", csv).expect_err("doit échouer");
-        assert!(
-            err.to_string().contains("ligne 2"),
-            "message inattendu : {err}"
+    fn csv_malforme_se_lit_comme_dans_splunk() {
+        let csv = "a,b\n1\n2,3,4\n5,x\"y\"z\n\"6\"z,7\n8,\"9";
+        let table = KvTable::from_csv("t", csv).expect("lecture CSV");
+        assert_eq!(
+            table.rows,
+            [["1", ""], ["2", "3"], ["5", "x\"y\"z"], ["6", "7"]]
         );
+    }
+
+    #[test]
+    fn une_table_illisible_n_empeche_pas_les_autres() {
+        let dir = rep_test("illisible");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("vide.csv"), "").unwrap();
+        fs::write(dir.join("latin.csv"), b"nom\ncaf\xe9\n").unwrap();
+        let store = KvStore::open(&dir).expect("ouverture du magasin");
+        assert_eq!(store.names(), ["latin"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

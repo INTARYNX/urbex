@@ -3,32 +3,36 @@
 use super::agregats::{self, Accu, Agregat, Arg, Plan, Reduit, F};
 use super::expr::{self, E, T};
 use super::flux::{Connu, Lecture, Prepare};
+use super::geo::{booleen, option};
 use super::graphes::Intervalle;
+use super::metriques::{rendre_l_heure, TRANCHE};
 use super::temps::{self, Pas};
 use super::valeur::{captures_joker, comparer, comparer_axe, fixe, joker, Ligne, Nb, Val};
 use super::{
-    extraire, graphes, json, mots, nu, paires, recherche, regrouper, Moteur, Options, Tab,
+    extraire, graphes, json, mots, nu, paires, predire, recherche, regrouper, Moteur, Options, Tab,
 };
+use crate::backend::Genre;
 use crate::kvstore::KvTable;
 use anyhow::{anyhow, bail, Result};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-const CONNUES: &str = " abstract accum addcoltotals addinfo addtotals append appendcols appendpipe autoregress bin \
-bucket chart collect contingency convert correlate datamodel dbxlookup dbxquery dedup delta discretize eval eventcount \
-eventstats extract fieldformat fields fieldsummary filldown fillnull foreach format from gentimes head highlight iconify \
-inputlookup join kv loadjob lookup makecontinuous makemv makeresults map metadata multikv multisearch mvcombine mvexpand \
-nomv outlier outputlookup rangemap rare regex rename replace rest return reverse rex savedsearch search selfjoin set sichart sirare sistats sitimechart sitop sort spath \
-stats strcat streamstats table tags tail timechart timewrap top transaction transpose trendline tstats union \
-untable where xmlkv xyseries ";
+const CONNUES: &str = " abstract accum addcoltotals addinfo addtotals anomalydetection append appendcols appendpipe autoregress bin \
+bucket chart cluster collect contingency convert correlate datamodel dbinspect dbxlookup dbxquery dedup \
+delta discretize eval eventcount eventstats extract fieldformat fields fieldsummary filldown fillnull \
+foreach format from gentimes geostats head highlight iconify inputlookup iplocation join kmeans kv loadjob \
+lookup makecontinuous makemv makeresults map mcatalog metadata mstats multikv multisearch mvcombine mvexpand \
+nomv outlier outputlookup pivot predict rangemap rare regex rename replace rest return reverse rex \
+savedsearch search selfjoin set sichart sirare sistats sitimechart sitop sort spath stats strcat streamstats \
+table tags tail timechart timewrap top transaction transpose trendline tstats union untable where xmlkv \
+xpath xyseries ";
 
 /// Commandes de Splunk qu'urbex n'offre pas.
-const ABSENTES: &str = " dbxoutput analyzefields anomalies anomalousvalue anomalydetection arules associate audit \
-bucketdir cluster cofilter dbinspect diff dump erex findtypes folderize gauge geom geomfilter geostats \
-history input iplocation kmeans localize localop mcatalog mcollect meventcollect mpreview msearch mstats \
-nearestneighbor outputcsv inputcsv outputtext overlap pivot predict rawstats redistribute relevancy reltime require \
-run script scrub searchtxn sendalert sendemail setfields \
-tscollect typeahead typelearner typer walklex x11 xpath ";
+const ABSENTES: &str = " analyzefields anomalies anomalousvalue arules associate audit bucketdir cofilter dbxoutput diff dump erex \
+findtypes folderize gauge geom geomfilter history input inputcsv localize localop mcollect meventcollect \
+mpreview msearch nearestneighbor outputcsv outputtext overlap rawstats redistribute relevancy reltime \
+require run script scrub searchtxn sendalert sendemail setfields tscollect typeahead typelearner typer \
+walklex x11 ";
 
 pub fn connue(nom: &str) -> bool {
     !nom.is_empty()
@@ -40,8 +44,8 @@ pub fn connue(nom: &str) -> bool {
 /// Refuse une commande qui doit ouvrir la recherche et ne l'ouvre pas.
 pub fn bien_placee(nom: &str, premiere: bool) -> Result<()> {
     match nom {
-        "savedsearch" if !premiere => bail!("Error in 'SearchParser': The savedsearch command can only be used as the first command on a search"),
-        "rest" | "loadjob" | "dbxquery" if !premiere => bail!("Error in '{nom}' command: This command must be the first command of a search."),
+        "savedsearch" | "pivot" if !premiere => bail!("Error in 'SearchParser': The {nom} command can only be used as the first command on a search"),
+        "rest" | "loadjob" | "dbxquery" | "dbinspect" | "mcatalog" if !premiere => bail!("Error in '{nom}' command: This command must be the first command of a search."),
         _ => Ok(()),
     }
 }
@@ -63,7 +67,7 @@ pub(super) fn sur_erreur(nom: &str) -> impl Fn(anyhow::Error) -> anyhow::Error +
 }
 
 /// Decoupe sur les virgules de premier niveau.
-fn virgules(s: &str) -> Vec<&str> {
+pub(crate) fn virgules(s: &str) -> Vec<&str> {
     let (mut out, mut d, mut n, mut cite, mut echap) = (Vec::new(), 0, 0i32, None, false);
     for (i, c) in s.char_indices() {
         match (cite, c) {
@@ -150,7 +154,9 @@ fn choisir(motifs: &[String], cols: &[String]) -> Vec<String> {
     for m in motifs {
         if m.contains('*') {
             for c in cols {
+                // Un champ nomme garde sa place, meme apres le joker.
                 if captures_joker(m, c).is_some()
+                    && !motifs.contains(c)
                     && (m.starts_with('_') || !c.starts_with('_'))
                     && !out.contains(c)
                 {
@@ -327,7 +333,7 @@ fn somme<'a>(valeurs: impl Iterator<Item = &'a Val>) -> Val {
     a.resultat()
 }
 
-pub(crate) fn sed(s: &str, texte: &str) -> Result<String> {
+fn sed(s: &str, texte: &str) -> Result<String> {
     let mut it = s.chars();
     let cmd = it.next();
     let sep = it
@@ -819,6 +825,17 @@ fn addtotals(args: &str, mut tab: Tab, colonne_seule: bool) -> Result<Tab> {
 
 /// Un agregat sur une expression doit recevoir un nom.
 pub(super) fn nommes(aggs: &[Agregat]) -> Result<()> {
+    let noms: Vec<&str> = aggs.iter().map(|a| a.nom.as_str()).collect();
+    let doubles = (0..noms.len()).filter(|i| noms[..*i].contains(&noms[*i]));
+    let doubles: Vec<&str> = doubles.map(|i| noms[i]).collect();
+    if !doubles.is_empty() {
+        bail!(
+            "{} duplicate rename field(s). Original renames: [{}]. Duplicate renames: [{}].",
+            doubles.len(),
+            noms.join(" "),
+            doubles.join(" ")
+        );
+    }
     match aggs.iter().find(|a| a.par_defaut && matches!(a.arg, Arg::Eval(_))) {
         Some(a) => bail!(
             "You must specify a rename for the aggregation specifier on the dynamically evaluated field '{}'.",
@@ -843,7 +860,9 @@ fn streamstats(args: &str, mut tab: Tab) -> Result<Tab> {
         ],
     );
     let (a, by) = agregats::aggs_by(&o.reste.join(" "));
-    let aggs = Agregat::developper(Agregat::liste_stats(&a)?, &tab.colonnes());
+    let aggs = Agregat::liste_stats(&a)?;
+    nommes(&aggs)?;
+    let aggs = Agregat::developper(aggs, &tab.colonnes());
     let fenetre = o.nombre("window", 0)?;
     let duree = o
         .texte("time_window")
@@ -1249,7 +1268,7 @@ fn makeresults(args: &str) -> Result<Tab> {
         let mut lignes = Vec::new();
         let mut cols = Vec::new();
         if f == "csv" {
-            let mut r = crate::kvstore::parse_csv(data.trim())?.into_iter();
+            let mut r = crate::kvstore::parse_csv(data.trim()).into_iter();
             cols = r
                 .next()
                 .unwrap_or_default()
@@ -1640,44 +1659,80 @@ fn multikv(tab: &mut Tab) {
 }
 
 /// Ramene a la limite les valeurs trop eloignees de la mediane.
-fn outlier(args: &str, tab: &mut Tab) -> Result<()> {
-    let o = Options::lire(args, &["action", "param", "uselower", "mark", "type"]);
-    let param: f64 = o.ou("param", "2.5").parse()?;
-    let retire = matches!(o.ou("action", "transform").as_str(), "rm" | "remove");
-    let cols = tab.colonnes();
-    let vises = if o.reste.is_empty() {
-        cols
-    } else {
-        choisir(&noms(&o.reste), &cols)
+/// Ramene les valeurs trop eloignees des quartiles a la borne, ou les retire.
+pub(super) fn outlier(args: &str, tab: &mut Tab) -> Result<()> {
+    let o = Options::lire(args, &["action", "param", "uselower", "mark"]);
+    let retire = match o.ou("action", "tf").to_lowercase().as_str() {
+        "tf" | "transform" => false,
+        "rm" | "remove" => true,
+        _ => bail!("The 'action' option value is invalid for this method. It must be 'tf' (default), 'transform', 'rm', or 'remove'."),
     };
-    for c in vises.iter().filter(|c| !c.starts_with('_')) {
-        let mut v: Vec<f64> = tab.lignes.iter().filter_map(|l| l.get(c)?.f64()).collect();
-        if v.is_empty() {
+    let nombre = |v: &str| Nb::lire(v).map(|n| n.v);
+    let param = option(&o, "param", "numerical", nombre)?.unwrap_or(2.5);
+    if param < 0.0 {
+        bail!("The 'param' option value is invalid. It must be >= 0.0.");
+    }
+    let (basses, marque) = (booleen(&o, "uselower", false)?, booleen(&o, "mark", false)?);
+    if let Some(x) = o.reste.iter().find(|x| x.contains('=')) {
+        bail!("Invalid argument: '{x}'");
+    }
+    let mut vises = noms(&o.reste);
+    if let Some(x) = vises
+        .iter()
+        .enumerate()
+        .find(|(i, c)| vises[..*i].contains(c))
+    {
+        bail!("Field '{}' should not be specified more than once.", x.1);
+    }
+    if vises.is_empty() {
+        vises = tab.colonnes();
+        vises.retain(|c| !c.starts_with('_'));
+    }
+    let nombre = |l: &Ligne, c: &str| l.get(c).filter(|v| !matches!(v, Val::Mv(_)))?.f64();
+    vises.retain(|c| tab.lignes.iter().any(|l| nombre(l, c).is_some()));
+    if vises.is_empty() {
+        *tab = Tab::default();
+    }
+    for c in &vises {
+        let mut v: Vec<f64> = tab.lignes.iter().filter_map(|l| nombre(l, c)).collect();
+        v.sort_by(f64::total_cmp);
+        // Splunk interpole entre les deux valeurs voisines en echangeant
+        // leurs poids.
+        let quartile = |p: f64| {
+            let place = (v.len() - 1) as f64 * p;
+            let (i, reste) = (place.floor() as usize, place.fract());
+            match reste > 0.0 {
+                true => v[i] * reste + v[i + 1] * (1.0 - reste),
+                false => v[i],
+            }
+        };
+        let (q1, q3) = (quartile(0.25), quartile(0.75));
+        if v.len() < 10 || q1 == q3 {
             continue;
         }
-        v.sort_by(f64::total_cmp);
-        let q = |p: f64| v[((v.len() - 1) as f64 * p).round() as usize];
-        let ecart = param * (q(0.75) - q(0.25));
-        let (bas, haut) = (q(0.5) - ecart, q(0.5) + ecart);
+        let (bas, haut) = (q1 - param * (q3 - q1), q3 + param * (q3 - q1));
         for l in &mut tab.lignes {
-            let Some(x) = l.get(c).and_then(Val::f64) else {
-                continue;
-            };
-            let borne = match () {
-                _ if x > haut => haut,
-                _ if x < bas && o.bool("uselower", false) => bas,
+            let borne = match nombre(l, c) {
+                Some(x) if x > haut => haut,
+                Some(x) if x < bas && basses => bas,
                 _ => continue,
             };
-            let marque = if o.bool("mark", false) { "000" } else { "" };
-            poser(
-                l,
-                c.clone(),
-                if retire {
-                    Val::Nul
-                } else {
-                    Val::Txt(format!("{marque}{}", Val::nb(borne).texte()))
-                },
-            );
+            // La borne prend les decimales de la valeur remplacee.
+            let texte = l[c].texte();
+            let decimales = texte.split_once('.').map_or(0, |p| p.1.len());
+            let borne = Nb::avec(borne, decimales as i32);
+            let valeur = match (retire, marque) {
+                (true, _) => Val::Nul,
+                (_, false) => Val::Num(borne),
+                (_, true) => {
+                    let t = borne.texte();
+                    Val::Txt(match t.strip_prefix('-') {
+                        Some(t) => format!("-000{t}"),
+                        None => format!("000{t}"),
+                    })
+                }
+            };
+            poser(l, c.clone(), valeur);
         }
     }
     Ok(())
@@ -1735,11 +1790,17 @@ pub(super) fn arguments_de_stats(args: &str) -> Result<(Vec<Agregat>, Vec<String
     if let Some(c) = by.iter().enumerate().find(|(i, c)| by[..*i].contains(c)) {
         bail!("Repeated group-by field '{}'.", c.1);
     }
+    if let Some(a) = aggs.iter().find(|a| by.contains(&a.nom)) {
+        bail!(
+            "The output field '{}' cannot have the same name as a group-by field.",
+            a.nom
+        );
+    }
     Ok((aggs, by))
 }
 
 /// Nombre d'evenements par tranche de temps, dans l'ecriture de Splunk.
-fn sparkline(a: &Accu, etendue: Option<(f64, f64)>, periode: super::Periode) -> Val {
+pub(super) fn sparkline(a: &Accu, etendue: Option<(f64, f64)>, periode: super::Periode) -> Val {
     let Some((min, max)) = etendue else {
         return Val::Nul;
     };
@@ -1762,13 +1823,12 @@ fn sparkline(a: &Accu, etendue: Option<(f64, f64)>, periode: super::Periode) -> 
 /// Les tsidx datent les evenements a la seconde ; `i` decoupe le temps.
 fn dater(lignes: &mut Vec<Ligne>, i: Option<&Intervalle>) {
     for l in lignes {
-        if let Some(v) = l.get_mut("_time") {
-            if let Some(t) = v.f64() {
-                *v = Val::nb(t.floor());
-                if let Some(i) = i {
-                    *v = i.placer(v);
-                }
+        if let Some(t) = l.get("_time").and_then(Val::f64) {
+            let t = Val::nb(t.floor());
+            if let Some(i) = i {
+                l.insert(TRANCHE.into(), i.placer(&t));
             }
+            l.insert("_time".into(), t);
         }
     }
 }
@@ -1788,6 +1848,11 @@ impl Moteur<'_> {
             bail!("Unknown search command '{nom}'.");
         }
         bien_placee(nom, premiere)?;
+        // Seule, avec `append`, elle peut suivre une autre commande.
+        if nom == "mstats" {
+            let r = self.mstats(args, tab, premiere);
+            return r.map_err(sur_erreur(nom));
+        }
         self.appliquer(nom, args, tab).map_err(sur_erreur(nom))
     }
 
@@ -1832,6 +1897,10 @@ impl Moteur<'_> {
             }
             "rex" => rex(args, &mut tab)?,
             "spath" => spath(args, &mut tab)?,
+            "xpath" => return super::xpath::commande(args, tab),
+            "cluster" => return super::cluster::commande(args, tab),
+            "kmeans" => return super::kmeans::commande(args, tab),
+            "anomalydetection" => return super::anomalies::commande(args, tab),
             "extract" | "kv" => {
                 let o = Options::lire(
                     args,
@@ -1897,12 +1966,12 @@ impl Moteur<'_> {
                         .iter_mut()
                         .for_each(|l| l.retain(|k, _| !vises.contains(k)));
                 } else {
-                    if tab.cols.is_empty() {
-                        cols.sort();
-                    }
+                    // Un joker rend ses colonnes par ordre alphabetique.
+                    cols.sort();
                     tab.cols = choisir(&m, &cols);
                     let garde: HashSet<&String> = tab.cols.iter().collect();
-                    let interne = nom == "fields";
+                    // `*` garde aussi les champs internes, sans les nommer.
+                    let interne = nom == "fields" || m.iter().any(|x| x == "*");
                     tab.lignes.iter_mut().for_each(|l| {
                         l.retain(|k, _| garde.contains(k) || (interne && k.starts_with('_')))
                     });
@@ -1967,13 +2036,15 @@ impl Moteur<'_> {
             }
             "dedup" => dedup(args, &mut tab)?,
 
-            "stats" | "chart" | "timechart" | "top" | "rare" => {
+            "stats" | "chart" | "timechart" | "top" | "rare" | "geostats" => {
                 return self.reduire(nom, args, &tab)
             }
             "eventstats" => {
                 let o = Options::lire(args, &["allnum"]);
                 let (a, by) = agregats::aggs_by(&o.reste.join(" "));
-                let aggs = Agregat::developper(Agregat::liste_stats(&a)?, &tab.colonnes());
+                let aggs = Agregat::liste_stats(&a)?;
+                nommes(&aggs)?;
+                let aggs = Agregat::developper(aggs, &tab.colonnes());
                 let g: HashMap<Vec<String>, Vec<Accu>> = agregats::stats(&tab.lignes, &aggs, &by)
                     .into_iter()
                     .collect();
@@ -1988,6 +2059,7 @@ impl Moteur<'_> {
             }
             "streamstats" => return streamstats(args, tab),
             "timewrap" => return graphes::timewrap(args, tab),
+            "predict" => return predire::predict(args, tab),
             "bin" | "bucket" | "discretize" => return graphes::bin(args, tab),
             "makecontinuous" => return graphes::makecontinuous(args, tab),
             "trendline" => return trendline(args, tab),
@@ -2434,11 +2506,14 @@ impl Moteur<'_> {
                 }
                 return Ok(Tab::de(Vec::new(), lignes));
             }
+            "dbinspect" => return self.dbinspect(args),
+            "mcatalog" => return self.mcatalog(args),
             "rest" => return self.rest(args),
             "loadjob" => return self.charger_job(args),
             "tstats" => return self.tstats(args),
             "metadata" | "eventcount" => return self.metadonnees(nom, args),
             "lookup" => return self.lookup(args, tab),
+            "iplocation" => return self.iplocation(args, tab),
             "dbxlookup" => return self.dbxlookup(args, tab),
             "inputlookup" => return self.inputlookup(args, tab),
             "outputlookup" => {
@@ -2553,13 +2628,14 @@ impl Moteur<'_> {
                 }
             }
             "datamodel" => return self.datamodel(args),
+            "pivot" => return self.pivot(args),
             "from" => return self.depuis(args),
             _ => bail!("Unknown search command '{nom}'."),
         }
         Ok(tab)
     }
 
-    fn contexte(&self) -> Result<std::sync::Arc<crate::context::Contexte>> {
+    pub(super) fn contexte(&self) -> Result<std::sync::Arc<crate::context::Contexte>> {
         self.backend
             .context()
             .ok_or_else(|| anyhow!("Lookup tables are not available."))
@@ -2692,7 +2768,7 @@ impl Moteur<'_> {
         Ok(tab)
     }
 
-    fn ajouter(&self, tab: &mut Tab, s: Tab) {
+    pub(super) fn ajouter(&self, tab: &mut Tab, s: Tab) {
         if tab.cols.is_empty() && tab.lignes.is_empty() {
             tab.cols = s.cols;
         } else {
@@ -2892,7 +2968,7 @@ impl Moteur<'_> {
         m.periode.latest = r.latest.or(self.periode.latest);
         if o.bool("prestats", false) {
             let mut lignes = match source.transpose()? {
-                None => m.lire(&r)?,
+                None => m.lire(&r, Lecture::default())?,
                 Some(s) => m.lignes_du_modele(&s, &r, &o)?,
             };
             dater(&mut lignes, None);
@@ -2901,24 +2977,31 @@ impl Moteur<'_> {
         let source = source.transpose()?;
         let du_modele = source.map(|s| m.lignes_du_modele(&s, &r, &o)).transpose()?;
         let par_temps = champs.iter().any(|c| c == "_time");
+        // Les calculs gardent l'heure de l'evenement : seul le groupe a la tranche.
+        let mut groupes = champs.clone();
+        for c in groupes.iter_mut().filter(|c| *c == "_time") {
+            *c = TRANCHE.into();
+        }
         let preparer = |connu: &Connu| -> Result<(Prepare, Option<Intervalle>)> {
             let i = match graphes::intervalle("_time", &o, false, connu) {
                 _ if !par_temps => None,
-                Ok(Some(i)) => i,
+                Ok(Some(i)) => Some(i.unwrap_or(Intervalle::Temps(Pas::fixe(1.0)))),
                 Ok(None) => return Ok((Prepare::Etendue("_time".into()), None)),
                 Err(e) => return Err(e),
             };
-            let p = m.preparer_stats(aggs.clone(), champs.clone(), connu)?;
+            let p = m.preparer_stats(aggs.clone(), groupes.clone(), connu)?;
             Ok((p, i))
         };
-        match du_modele {
-            None => m.reduire_la_lecture(&r, Lecture::default(), preparer, dater),
+        let mut tab = match du_modele {
+            None => m.reduire_les_comptes(&r, Lecture::default(), preparer, dater),
             Some(lignes) => super::flux::reduire_avec(preparer, |plan, i| {
                 let mut lignes = lignes.clone();
                 dater(&mut lignes, i);
                 Ok(plan.reduire(&lignes))
             }),
-        }
+        }?;
+        rendre_l_heure(&mut tab);
+        Ok(tab)
     }
 
     /// Lignes de `tstats from datamodel=`, filtrees par son `where`.
@@ -2967,10 +3050,11 @@ impl Moteur<'_> {
             let lecture = Lecture {
                 // Splunk compte l'index entier, sans le filtre du role.
                 sans_filtre: true,
+                genre: Genre::Tous,
                 ..Default::default()
             };
             let a = aggs("count")?;
-            let mut tab = m.reduire_la_lecture(
+            let mut tab = m.reduire_les_comptes(
                 &r,
                 lecture,
                 |connu| {
@@ -2996,7 +3080,7 @@ impl Moteur<'_> {
             ),
         };
         let a = aggs("min(_time) as firstTime max(_time) as lastTime max(_time) as recentTime count as totalCount")?;
-        let mut t = self.reduire_la_lecture(
+        let mut t = self.reduire_les_comptes(
             &r,
             Lecture::default(),
             |connu| {

@@ -5,17 +5,18 @@
 Urbex vise le comportement de Splunk Enterprise 10 : mêmes fichiers, mêmes routes,
 langage compatible. Ce qui était propre à urbex a été retiré ou converti.
 
-**177 tests** : 114 dans `urbex-core` et 1 de comparaison à Splunk, 17 unitaires et 14
-d'intégration dans `urbex`, 8 pour le forwarder, 23 pour le serveur MCP. La CI
+**245 tests** : 177 dans `urbex-core` et 1 de comparaison à Splunk, 21 unitaires et 17
+d'intégration dans `urbex`, 6 pour le forwarder, 23 pour le serveur MCP. La CI
 (`.github/workflows/ci.yml`) rejoue tests, `clippy` et `fmt`.
 
 | Domaine | État |
 |---|---|
-| Langage UPL | 950 recherches identiques à Splunk sur 961 ([langage.md](langage.md)) |
+| Langage UPL | 2 164 recherches identiques à Splunk sur 2 181 ([langage.md](langage.md)) |
 | Bases de données | `dbxquery` traduit en SQL, `dbxlookup` ; PostgreSQL, SQL Server ([langage.md](langage.md)) |
 | Fichiers `.conf`, tags, eventtypes, data models | formats de Splunk |
 | API REST, HEC, jobs, alertes | routes et réponses de Splunk, sous-ensemble ([api.md](api.md)) |
-| Forwarder | lit des fichiers, envoie en HEC vers urbex ou Splunk |
+| Entrées `inputs.conf` | fichiers, `batch`, TCP, UDP, scripts, HEC ([configuration.md](configuration.md)) |
+| Forwarder | mêmes entrées, envoie en HEC vers urbex ou Splunk |
 | Cluster, recherche distribuée | rôles de Splunk, protocole propre à urbex |
 | Serveur MCP | en plus de Splunk |
 | Interface web | dans un autre dépôt ; elle vise urbex et Splunk sans distinction |
@@ -41,13 +42,14 @@ dépôt : voir [langage.md](langage.md). Sans lui, son test passe sans rien comp
 
 Par rôle :
 
-- **Forwarder** : `[tcpout]` (protocole S2S), entrées `tcp`, `udp`, `script`,
-  événements Windows.
-- **Indexeur** : copie des buckets hot, `useACK`, volumes, SmartStore.
+- **Entrées** : événements Windows, TCP en TLS, file d'attente sur disque
+  (`persistentQueueSize`), archives autres que `.gz`.
+- **Forwarder** : `[tcpout]` (protocole S2S).
+- **Indexeur** : copie des buckets hot, SmartStore.
 - **Search head** : objets `BaseTransaction`, accélération, tags et eventtypes propres à un compte, actions
   d'alerte autres que `webhook`, condition `custom`, `alert.suppress`, export au fil
   de l'eau, `rest` sur les indexeurs, commandes listées dans [langage.md](langage.md).
-- **Bases de données** : SQL Server, Oracle, `dbxoutput`, `dbxlookup lookup=`, écran de
+- **Bases de données** : Oracle, `dbxoutput`, `dbxlookup lookup=`, écran de
   configuration, entrées planifiées.
 - **Partout** : clé privée chiffrée (`sslPassword`), jetons JWT, LDAP et SAML,
   rechargement sans redémarrage.
@@ -64,7 +66,7 @@ identiques, sauf que `head 50` rend en plus les champs extraits des mêmes évé
 
 | Opération | urbex | Splunk |
 |---|---|---|
-| Collecte HEC des 2 millions, jusqu'à les trouver tous | 22 s | 11 s |
+| Collecte HEC des 2 millions, jusqu'à les trouver tous (1) | 21 s | 11 s |
 | Mot rare, 10 trouvés | 0,08 s | 0,13 s |
 | `champ=valeur`, 400 trouvés | 0,10 s | 0,16 s |
 | `top` des erreurs, 400 000 événements | 0,11 s | 0,16 s |
@@ -72,10 +74,33 @@ identiques, sauf que `head 50` rend en plus les champs extraits des mêmes évé
 | `timechart`, 400 000 lus | 0,9 s | 0,8 s |
 | `stats` par champ, 2 millions lus | 4,6 s | 3,5 s |
 | `head 50` | 0,19 s | 0,10 s |
-| `tstats count`, 2 millions | 1,6 s | 0,10 s |
+| `tstats count`, 2 millions (1) | 0,09 s | 0,10 s |
 
-Restent plus lents : la collecte, et `tstats`, qui parcourt les événements un par un
-là où Splunk lit un compte tout fait.
+(1) Mesuré le 2026-12-28 pour urbex, sur une machine plus chargée : la version de la
+veille y collectait en 28 s.
+
+Reste plus lente : la collecte. L'analyse des événements, avant l'index, est une suite de
+trois tâches qui ne se répartit pas entre plus de cœurs.
+
+Une recherche ne calcule que les champs qu'elle lit (`langage/utiles.rs`) : extractions,
+champs calculés, correspondances, eventtypes et tags inutiles ne coûtent rien. Mesuré avec
+39 apps installées (88 eventtypes, 544 champs calculés), sur les mêmes 2 millions
+d'événements, démarrage de la commande compris :
+
+| Recherche | Avant | Après |
+|---|---|---|
+| `stats count` | 26,2 s | 0,2 s |
+| `timechart` par sourcetype | 25,4 s | 0,4 s |
+| `stats` par champ extrait | 26,4 s | 4,4 s |
+| `champ=valeur`, puis `stats` | 3,7 s | 1,0 s |
+| `stats` par eventtype | 25,2 s | 6,0 s |
+
+Les deux premières ne lisent aucun événement : juste après une recherche qui ne porte que
+sur `index`, `host`, `source`, `sourcetype` et la période, un compte se lit dans l'index
+(`langage/comptes.rs`).
+
+Une recherche qui rend les événements entiers, sans `fields` ni `table`, calcule tout ;
+les eventtypes y sont triés une fois par origine (index, sourcetype, source, hôte).
 
 Les calculs n'ont pas de limite de volume. Les commandes qui veulent toutes les lignes
 à la fois (`eventstats`, `transaction`, `join`, `sort 0`…) et les data models n'en

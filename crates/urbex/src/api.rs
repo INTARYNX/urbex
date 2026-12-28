@@ -582,7 +582,7 @@ fn entree_index(app: &AppState, nom: &str) -> Entree {
     Entree::systeme(
         nom,
         json!({
-            "datatype": "event",
+            "datatype": if c.metriques { "metric" } else { "event" },
             "disabled": false,
             "isInternal": nom.starts_with('_'),
             "isReady": true,
@@ -613,8 +613,21 @@ fn index_visibles(app: &AppState, a: &Appel) -> Vec<Entree> {
     noms.iter().map(|n| entree_index(app, n)).collect()
 }
 
+/// Comme Splunk, la liste ne montre que les index d'evenements, sauf avec
+/// `datatype=metric` ou `all`.
 async fn index(State(app): App, a: Appel) -> Reponse {
-    Ok(a.liste(INDEX, index_visibles(&app, &a)))
+    let voulu = match a.param("datatype") {
+        "" => "event",
+        t @ ("event" | "metric" | "all") => t,
+        t => {
+            let e = format!("datatype={t} is not valid. Accepted value=event|metric|all");
+            return Err(a.erreur(StatusCode::BAD_REQUEST, &e));
+        }
+    };
+    let genre = |e: &Entree| e.contenu.as_ref().is_some_and(|c| c["datatype"] == voulu);
+    let mut liste = index_visibles(&app, &a);
+    liste.retain(|e| voulu == "all" || genre(e));
+    Ok(a.liste(INDEX, liste))
 }
 
 async fn un_index(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
@@ -648,8 +661,17 @@ async fn creer_index(State(app): App, a: Appel) -> Reponse {
             &format!("An index with name={nom} already exists"),
         ));
     }
+    let metriques = match a.param("datatype") {
+        "" | "event" => false,
+        "metric" => true,
+        t => {
+            return Err(refus(format!(
+                "datatype={t} is not valid. Accepted value=event|metric"
+            )));
+        }
+    };
     let panne = |e: anyhow::Error| a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"));
-    let cles = BTreeMap::from(
+    let mut cles = BTreeMap::from(
         [
             ("homePath", "db"),
             ("coldPath", "colddb"),
@@ -657,7 +679,11 @@ async fn creer_index(State(app): App, a: Appel) -> Reponse {
         ]
         .map(|(k, dir)| (k.to_string(), format!("$SPLUNK_DB/{nom}/{dir}"))),
     );
+    if metriques {
+        cles.insert("datatype".into(), "metric".into());
+    }
     ecrire_stanza(&conf_index(&app), &nom, Some(&cles)).map_err(panne)?;
+    app.store.fixer_metriques(&nom, metriques);
     app.store.ensure_index(&nom).map_err(panne)?;
     app.audit(AuditEvent::new(&a.id.username, "indexes_edit", "granted").avec("object", &nom));
     Ok(a.objet(StatusCode::CREATED, INDEX, entree_index(&app, &nom)))
@@ -852,6 +878,9 @@ pub async fn entretien(app: Arc<AppState>) {
                 if let Err(e) = store.age_buckets(&nom) {
                     tracing::warn!("retention de l'index {nom} : {e:#}");
                 }
+            }
+            if let Err(e) = store.age_volumes() {
+                tracing::warn!("taille des volumes : {e:#}");
             }
             if let Err(e) = store.commit_et_liberer() {
                 tracing::warn!("enregistrement periodique en echec : {e:#}");

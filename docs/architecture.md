@@ -50,8 +50,8 @@ porte aussi l'identifiant du pair d'origine.
 | État | Passage à la suite |
 |---|---|
 | `hot` | `maxDataSize` ou `maxHotSpanSecs` atteint, ou `roll-hot-buckets` |
-| `warm` | plus de `maxWarmDBCount` buckets : le plus ancien passe en `cold` |
-| `cold` | `frozenTimePeriodInSecs` ou `maxTotalDataSizeMB` dépassé : gelé |
+| `warm` | plus de `maxWarmDBCount` buckets, ou volume plein : le plus ancien passe en `cold` |
+| `cold` | `frozenTimePeriodInSecs` ou `maxTotalDataSizeMB` dépassé, ou volume plein : gelé |
 | `frozen` | copié dans `coldToFrozenDir`, **supprimé** sans cette clé |
 | `thawed` | reconnu dans `thaweddb` à l'ouverture ; ne vieillit pas |
 
@@ -60,18 +60,24 @@ bucket hot est estimée : texte brut plus 64 octets par événement.
 
 ## 3. La chaîne d'indexation
 
-L'indexation est une suite de tâches Tokio reliées par des files bornées : une étape
-lente ralentit l'émetteur au lieu de perdre des événements.
+Les entrées (`entrees/`) lisent les fichiers, les ports et les scripts, dans leurs
+propres fils. Le serveur et le forwarder les partagent : l'un les branche sur son
+pipeline, l'autre sur la collecte HTTP des indexeurs. Elles coupent leurs envois entre
+deux événements, et une position n'avance qu'une fois l'envoi accepté.
 
-1. **Découpage** : `LINE_BREAKER`, puis `TRUNCATE`.
+L'indexation (`ingest`) analyse chaque envoi, puis l'écrit. Les files sont bornées : une
+écriture lente ralentit l'émetteur au lieu de perdre des événements.
+
+1. **Découpage** : `LINE_BREAKER`, puis `TRUNCATE` ; ou les enregistrements
+   d'`INDEXED_EXTRACTIONS`.
 2. **Fusion** : avec `SHOULD_LINEMERGE`, une ligne sans date rejoint la précédente.
 3. **Horodatage** : `TIME_PREFIX`, `TIME_FORMAT`, sinon les formes courantes (epoch,
-   ISO 8601, Apache, syslog), sinon l'heure de réception.
-4. **Routage** : `SEDCMD-` et `TRANSFORMS-`, puis écriture.
+   ISO 8601, Apache, syslog), sinon l'événement précédent, le fichier ou la réception.
+4. **Transformation** : `SEDCMD-`, puis `TRANSFORMS-`.
 
 Un événement reçu par `/services/collector/event` est déjà entier : il saute le
 découpage et la fusion. Aucun champ n'est extrait ici, hors champs indexés de
-`WRITE_META` et de HEC.
+`WRITE_META`, d'`INGEST_EVAL`, d'`INDEXED_EXTRACTIONS` et de HEC.
 
 ### 3.1 La segmentation
 
@@ -81,6 +87,29 @@ compte pas dessus.
 
 L'index ne sert qu'à écarter vite : la recherche rejoue toujours ses conditions sur
 l'événement lu.
+
+### 3.2 L'écriture et le journal
+
+Un événement va à la fois à Tantivy et dans le journal de son bucket hot,
+`journal.<n>` : taille (u32), contrôle (u32), puis l'événement en JSON. Tantivy ne garde
+que ce qui est commité ; le journal rend le reste.
+
+- Un commit a lieu avant chaque recherche, toutes les 60 secondes, et tous les 500 000
+  événements. Il note dans l'index le numéro du journal suivant, puis efface l'ancien.
+- À l'ouverture, un journal que l'index n'a pas encore pris est rejoué. Le numéro et le
+  commit s'écrivent ensemble : rien n'est perdu ni pris deux fois.
+- Le journal passe au système par blocs de 256 Ko, et sur le disque tous les
+  25 000 événements, dans un fil à part.
+
+Ce qui peut se perdre, une fois la réponse `200` rendue :
+
+| Arrêt | Perdu au plus |
+|---|---|
+| du processus | le dernier bloc de 256 Ko, et ce que la chaîne n'a pas encore écrit |
+| de la machine | 50 000 événements ou 60 secondes, et ce que la chaîne n'a pas encore écrit |
+
+Tantivy indexe avec un fil. Au-delà de 50 000 événements sans commit, il passe à la moitié
+des cœurs, quatre au plus, jusqu'à la prochaine pause.
 
 ## 4. Le schéma Tantivy
 
@@ -92,13 +121,14 @@ l'événement lu.
 | `_raw` | texte `stored` | l'événement |
 | `_fields` | texte `stored` (JSON) | champs indexés (HEC, `WRITE_META`) |
 | `_valeurs` | texte entier, indexé | les valeurs que le texte n'écrit pas ainsi |
+| `_ordre` | `u64`, `fast` | rang d'arrivée dans le bucket : départage les dates égales |
 
 `_valeurs` rend `champ=valeur` cherchable par l'index sans rien manquer : mots des champs
 indexés, valeurs d'un JSON échappé (`caf\u00e9`), forme courte des nombres. Comme chez
 Splunk, `a=200` trouve `200.0` et `2e2`.
 
 Un bucket garde le schéma de sa création. Ceux d'avant `_valeurs` se lisent toujours,
-plus lentement.
+plus lentement ; ceux d'avant `_ordre` gardent l'ordre de leurs segments.
 
 ## 5. La recherche
 
@@ -116,7 +146,7 @@ plus lentement.
    `KV_MODE`, `FIELDALIAS`, `EVAL`, `LOOKUP`, eventtypes, tags.
 6. Chaque page est répartie entre les cœurs. Les commandes qui traitent une ligne à la
    fois (`eval`, `where`, `rex`…) s'y appliquent aussitôt.
-7. `stats`, `chart`, `timechart`, `top` et `rare` calculent un résultat partiel par lot,
+7. `stats`, `chart`, `timechart`, `geostats`, `top` et `rare` calculent un résultat partiel par lot,
    puis les fusionnent (`Plan`, `Reduit`) : seuls les groupes restent en mémoire.
    `head`, `tail`, `dedup` et `sort` ne gardent que les lignes utiles, et `head`
    arrête la lecture. Devant toute autre commande, au plus 500 000 lignes sont gardées,
@@ -125,6 +155,12 @@ plus lentement.
 Un calcul qui dépend de l'étendue des données (`timechart` sans période, `bins`) ou de
 leurs champs (`avg(*)`) lit les données deux fois. Un calcul qui ne porte que sur
 `_time`, `index`, `host`, `source` et `sourcetype` ne lit pas le texte des événements.
+
+`tstats`, `metadata` et `eventcount` demandent à l'index des comptes tout faits, par
+index, `host`, `source`, `sourcetype` et tranche de temps (`index/comptes.rs`,
+`langage/comptes.rs`). Un indexeur rend les siens par `/services/streams/count`. La
+lecture des événements reprend la main au moindre doute : autre fonction ou champ, règle
+de `props.conf` qui change une métadonnée à la recherche, indexeur muet.
 
 Splunk calcule une partie des statistiques sur les indexeurs. Urbex y transporte les
 événements : le résultat est le même, le coût réseau plus élevé.

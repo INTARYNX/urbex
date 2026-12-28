@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/INTARYNX/urbex/actions/workflows/ci.yml/badge.svg)](https://github.com/INTARYNX/urbex/actions/workflows/ci.yml)
 
+**Explore everything. Understand anything.**
+
 Clone de Splunk Enterprise ecrit en Rust, avec **Tantivy** comme moteur d'index.
 
 Objectif : reproduire les comportements observables de Splunk — ingestion
@@ -14,16 +16,17 @@ l'original.
 
 Urbex reprend les fichiers et les routes de Splunk Enterprise 10, et son langage,
 UPL, est compatible avec le SPL. Les comportements sont releves sur un vrai Splunk,
-puis testes (177 tests).
+puis testes (245 tests).
 
 | Domaine | Etat |
 |---|---|
-| Langage UPL | 950 recherches identiques a Splunk sur 961 |
+| Langage UPL | 2 164 recherches identiques a Splunk sur 2 181 |
 | Bases de donnees externes | `dbxquery`, traduit en SQL, et `dbxlookup` ; PostgreSQL, SQL Server |
 | Fichiers `.conf`, tags, eventtypes, data models | formats de Splunk |
 | API REST, jobs, alertes, collecte HEC | routes et reponses de Splunk, sous-ensemble |
 | Comptes et roles, index et filtres par role, audit dans `_audit` | fait |
-| Forwarder | lit des fichiers, envoie en HEC vers urbex ou Splunk |
+| Entrees | fichiers, `batch`, TCP, UDP, scripts, HEC avec accuses de reception |
+| Forwarder | memes entrees, envoie en HEC vers urbex ou Splunk |
 | Recherche distribuee, cluster manager / pairs / search head | fait, protocole propre a urbex |
 | Serveur MCP | en plus de Splunk |
 | Interface web | autre depot |
@@ -94,8 +97,8 @@ de la lecture, sur tous les coeurs.
 ## Langage UPL
 
 UPL (Urbex Pipeline Language) enchaine des commandes separees par `|`. Il est
-compatible avec le SPL de Splunk : sur un corpus de 961 recherches jouees sur un vrai Splunk 10.9, 950 reponses sont
-identiques. Les commandes, les ecarts connus et la methode de mesure sont dans
+compatible avec le SPL de Splunk : sur un corpus de 2 181 recherches
+jouees sur un vrai Splunk 10.9, 2 164 reponses sont identiques. Les commandes, les ecarts connus et la methode de mesure sont dans
 [docs/langage.md](docs/langage.md).
 
 ## Demarrer
@@ -158,7 +161,7 @@ et les recherches sauvegardees, en lecture. Detail :
   et pas de protocole S2S (`[tcpout]`).
 - Un bucket hot n'est copie aux autres pairs qu'une fois ferme.
 - `sslVerifyServerCert` vaut `true` par defaut, `false` chez Splunk.
-- Les data models ne sont pas acceleres : `tstats` relit les evenements.
+- Les data models ne sont pas acceleres : `tstats ... from datamodel=` relit les evenements.
 - `rest` interroge le search head seul, pas ses indexeurs.
 
 La liste complete est dans [docs/etat-du-projet.md](docs/etat-du-projet.md).

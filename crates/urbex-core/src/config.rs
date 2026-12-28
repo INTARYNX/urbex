@@ -185,8 +185,8 @@ fn precedence_rank(path: &Path) -> u8 {
         .collect();
     let parts: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
     match parts.as_slice() {
-        [_, "apps", _, "local", _] => 3,
-        [_, "apps", _, "default", _] => 2,
+        ["apps", _, "local", _] => 3,
+        ["apps", _, "default", _] => 2,
         [_, "local", _] => 4,
         [_, "default", _] => 1,
         _ => 2,
@@ -243,6 +243,23 @@ impl ConfTree {
         out
     }
 
+    /// Répertoire (`system` ou `apps/<app>`) du fichier le plus prioritaire qui
+    /// déclare une stanza.
+    pub fn application(&self, name: &str, stanza: &str) -> Option<PathBuf> {
+        self.files
+            .iter()
+            .filter(|(p, f)| {
+                p.file_name().and_then(|f| f.to_str()) == Some(name)
+                    && f.stanzas.contains_key(stanza)
+            })
+            .map(|(p, _)| p)
+            .max_by_key(|p| {
+                let nom = p.to_string_lossy().to_string();
+                (precedence_rank(p), std::cmp::Reverse(nom))
+            })
+            .and_then(|p| Some(p.parent()?.parent()?.to_path_buf()))
+    }
+
     /// Charge l'arborescence $SPLUNK_HOME/etc en appliquant la précédence :
     /// system/local > apps/<app>/local > apps/<app>/default > system/default.
     pub fn load_etc(root: &Path) -> anyhow::Result<ConfTree> {
@@ -277,6 +294,41 @@ impl ConfTree {
     }
 }
 
+/// Un volume d'indexes.conf (`[volume:<nom>]`) : un emplacement que plusieurs
+/// index partagent, et sa taille maximale.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Volume {
+    pub nom: String,
+    pub path: PathBuf,
+    /// `maxVolumeDataSizeMB` ; sans limite si la cle manque.
+    pub max_bytes: Option<u64>,
+}
+
+impl Volume {
+    fn lire(conf: &ConfFile, nom: &str, home: &Path, db: &Path) -> anyhow::Result<Volume> {
+        let stanza = format!("volume:{nom}");
+        let v = |cle: &str| conf.get(&stanza, cle).filter(|v| !v.is_empty());
+        if !conf.stanzas.contains_key(&stanza) {
+            anyhow::bail!("indexes.conf : le volume '{nom}' n'est pas defini");
+        }
+        if v("storageType").is_some_and(|t| t != "local") {
+            anyhow::bail!("indexes.conf [{stanza}] : seul storageType = local est pris en charge");
+        }
+        let path = v("path")
+            .map(|p| resolve_path(p, home, db))
+            .with_context(|| format!("indexes.conf [{stanza}] : path est obligatoire"))?;
+        let mo = v("maxVolumeDataSizeMB")
+            .map(|n| n.parse::<u64>())
+            .transpose()
+            .with_context(|| format!("indexes.conf [{stanza}] : maxVolumeDataSizeMB invalide"))?;
+        Ok(Volume {
+            nom: nom.to_string(),
+            path,
+            max_bytes: mo.filter(|n| *n > 0).map(|n| n.saturating_mul(MO)),
+        })
+    }
+}
+
 /// Configuration d'un index, lue dans indexes.conf.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndexConfig {
@@ -285,8 +337,13 @@ pub struct IndexConfig {
     pub home_path: PathBuf,
     /// Repertoire des buckets cold (`coldPath`).
     pub cold_path: PathBuf,
+    /// Volumes de `homePath` et de `coldPath`, s'ils en citent un.
+    pub home_volume: Option<Volume>,
+    pub cold_volume: Option<Volume>,
     /// Repertoire des buckets restaures (`thawedPath`).
     pub thawed_path: PathBuf,
+    /// Index de metriques (`datatype = metric`).
+    pub metriques: bool,
     /// Taille d'un bucket hot avant roulement (`maxDataSize`).
     pub max_data_bytes: u64,
     /// Etendue de temps d'un bucket hot (`maxHotSpanSecs`).
@@ -311,7 +368,10 @@ impl IndexConfig {
             name: name.to_string(),
             home_path: base.join("db"),
             cold_path: base.join("colddb"),
+            home_volume: None,
+            cold_volume: None,
             thawed_path: base.join("thaweddb"),
+            metriques: false,
             max_data_bytes: 750 * MO,
             max_hot_span_secs: 7_776_000,
             max_warm: 300,
@@ -321,7 +381,7 @@ impl IndexConfig {
         }
     }
 
-    fn lire(conf: &ConfFile, name: &str, home: &Path, db: &Path) -> IndexConfig {
+    fn lire(conf: &ConfFile, name: &str, home: &Path, db: &Path) -> anyhow::Result<IndexConfig> {
         let mut c = IndexConfig::defaut(name, db);
         let v = |cle: &str| {
             conf.valeur(name, cle)
@@ -338,10 +398,29 @@ impl IndexConfig {
             }
             None => defaut,
         };
-        c.home_path = chemin("homePath").unwrap_or(c.home_path);
-        c.cold_path = chemin("coldPath").unwrap_or(c.cold_path);
+        // `volume:<nom>/<chemin>` ; sans chemin, le nom de l'index.
+        let place = |cle: &str, defaut: PathBuf| -> anyhow::Result<(PathBuf, Option<Volume>)> {
+            let Some(reference) = v(cle).and_then(|p| p.strip_prefix("volume:")) else {
+                return Ok((chemin(cle).unwrap_or(defaut), None));
+            };
+            let (nom, suite) = reference.split_once(['/', '\\']).unwrap_or((reference, ""));
+            let volume = Volume::lire(conf, nom, home, db)?;
+            let suite = match suite.trim_matches(['/', '\\']) {
+                "" => name.to_string(),
+                s => s.replace("$_index_name", name),
+            };
+            Ok((volume.path.join(suite), Some(volume)))
+        };
+        (c.home_path, c.home_volume) = place("homePath", c.home_path)?;
+        (c.cold_path, c.cold_volume) = place("coldPath", c.cold_path)?;
+        for cle in ["thawedPath", "coldToFrozenDir"] {
+            if v(cle).is_some_and(|p| p.starts_with("volume:")) {
+                anyhow::bail!("indexes.conf [{name}] : {cle} ne peut pas citer un volume");
+            }
+        }
         c.thawed_path = chemin("thawedPath").unwrap_or(c.thawed_path);
         c.frozen_dir = chemin("coldToFrozenDir");
+        c.metriques = v("datatype").is_some_and(|t| t.eq_ignore_ascii_case("metric"));
         c.max_data_bytes = match v("maxDataSize") {
             Some("auto") => 750 * MO,
             Some("auto_high_volume") => 10_240 * MO,
@@ -351,7 +430,7 @@ impl IndexConfig {
         c.max_warm = nombre("maxWarmDBCount", c.max_warm as u64) as usize;
         c.frozen_secs = nombre("frozenTimePeriodInSecs", c.frozen_secs as u64) as i64;
         c.max_total_bytes = nombre("maxTotalDataSizeMB", c.max_total_bytes / MO) * MO;
-        c
+        Ok(c)
     }
 }
 
@@ -366,6 +445,8 @@ pub struct JetonHec {
     pub sourcetype: String,
     pub source: String,
     pub host: String,
+    /// Accuses de reception (`useACK`).
+    pub accuses: bool,
 }
 
 /// Collecte HTTP (inputs.conf, [http]), sur son propre port.
@@ -374,6 +455,9 @@ pub struct HecConfig {
     pub port: u16,
     pub tls: bool,
     pub jetons: Vec<JetonHec>,
+    /// Silence apres lequel un canal d'accuses s'oublie (`ackIdleCleanup`,
+    /// `maxIdleTime`) ; jamais par defaut.
+    pub oubli_canal: Option<std::time::Duration>,
 }
 
 impl HecConfig {
@@ -401,9 +485,14 @@ impl HecConfig {
                 sourcetype: v("sourcetype"),
                 source: v("source"),
                 host: v("host"),
+                accuses: booleen(&v("useACK")),
             })
         });
+        let muet = g("maxIdleTime").and_then(|v| v.parse().ok()).unwrap_or(600);
         Some(HecConfig {
+            oubli_canal: g("ackIdleCleanup")
+                .is_some_and(booleen)
+                .then(|| std::time::Duration::from_secs(muet)),
             port: g("port").and_then(|p| p.parse().ok()).unwrap_or(8088),
             tls: g("enableSSL").is_none_or(booleen),
             jetons: jetons.collect(),
@@ -412,7 +501,7 @@ impl HecConfig {
 }
 
 /// Duree d'un .conf : `3600`, `60s`, `30m`, `1h`, `2d`.
-fn duree(v: &str) -> Option<i64> {
+pub(crate) fn duree(v: &str) -> Option<i64> {
     let v = v.trim();
     let fin = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
     let n: i64 = v[..fin].parse().ok()?;
@@ -453,6 +542,8 @@ pub struct ServerSettings {
     pub connaissances: Connaissances,
     /// Bases externes (db_connections.conf, identities.conf).
     pub bases: Bases,
+    /// Base d'adresses IP (limits.conf, [iplocation] db_path).
+    pub geoip: PathBuf,
     /// Index declares dans indexes.conf.
     pub indexes: Vec<IndexConfig>,
     /// Decoupage et horodatage de l'indexeur (props.conf, transforms.conf).
@@ -474,6 +565,7 @@ impl Default for ServerSettings {
             session_timeout_secs: 3600,
             connaissances: Connaissances::default(),
             bases: Bases::default(),
+            geoip: PathBuf::new(),
             indexes: Vec::new(),
             analyse: Analyse::default(),
         }
@@ -594,6 +686,12 @@ impl ServerSettings {
         settings.connaissances = Connaissances::lire(&tree);
         settings.bases = Bases::charger(etc, &tree)?;
         settings.bases.autorite = settings.autorite.clone();
+        // Comme chez Splunk, `db_path` ne developpe pas $SPLUNK_HOME.
+        settings.geoip = tree
+            .merged("limits.conf")
+            .get("iplocation", "db_path")
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| home.join("share/dbip-city-lite.mmdb"), PathBuf::from);
         settings.analyse = Analyse::new(tree.merged("props.conf"), tree.merged("transforms.conf"));
 
         let indexes = tree.merged("indexes.conf");
@@ -603,7 +701,7 @@ impl ServerSettings {
             .filter(|n| !n.contains(':'))
             .filter(|n| !indexes.valeur(n, "disabled").is_some_and(booleen))
             .map(|n| IndexConfig::lire(&indexes, n, home, db_root))
-            .collect();
+            .collect::<anyhow::Result<_>>()?;
         if !settings.indexes.iter().any(|i| i.name == "main") {
             settings.indexes.push(IndexConfig::defaut("main", db_root));
         }
@@ -686,6 +784,23 @@ mod tests {
         assert_eq!(merged.get("splunkd", "listen"), Some("8181"));
     }
 
+    #[test]
+    fn le_local_d_une_application_l_emporte_sur_son_default() {
+        let mut tree = ConfTree::default();
+        for (f, k) in [
+            ("apps/a/local/x.conf", "a-local"),
+            ("apps/a/default/x.conf", "a-defaut"),
+            ("apps/b/local/x.conf", "b-local"),
+            ("system/default/x.conf", "systeme"),
+        ] {
+            tree.insert(f.into(), parse_conf(&format!("[s]\nk = {k}\n[{k}]\n")));
+        }
+        assert_eq!(tree.merged("x.conf").get("s", "k"), Some("a-local"));
+        assert_eq!(tree.application("x.conf", "s"), Some("apps/a".into()));
+        assert_eq!(tree.application("x.conf", "b-local"), Some("apps/b".into()));
+        assert_eq!(tree.application("x.conf", "absente"), None);
+    }
+
     fn charger(nom: &str, fichiers: &[(&str, &str)]) -> anyhow::Result<ServerSettings> {
         let base = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-config")
@@ -709,6 +824,7 @@ mod tests {
                     "system/local/server.conf",
                     "[general]\nserverName = idx1\nsessionTimeout = 30m\n[sslConfig]\nserverCert = $SPLUNK_HOME/etc/auth/server.pem\n[clustering]\nmode = peer\nmanager_uri = https://cm:8089\npass4SymmKey = s\n",
                 ),
+                ("system/local/limits.conf", "[iplocation]\ndb_path = /bases/ville.mmdb\n"),
                 ("system/local/distsearch.conf", "[distributedSearch]\nservers = https://a:8089, https://b:8089\n"),
                 (
                     "apps/x/local/inputs.conf",
@@ -721,6 +837,7 @@ mod tests {
         assert_eq!(s.session_timeout_secs, 1800);
         assert!(s.tls && s.verifier && s.certificat.ends_with("etc/auth/server.pem"));
         assert_eq!(s.pairs_recherche.len(), 2);
+        assert_eq!(s.geoip, Path::new("/bases/ville.mmdb"));
         assert_eq!(s.cluster.mode, crate::cluster::Mode::Peer);
         let hec = s.hec.unwrap();
         assert_eq!((hec.port, hec.tls, hec.jetons.len()), (8088, false, 1));
@@ -732,6 +849,11 @@ mod tests {
         let s = charger("vide", &[]).unwrap();
         assert!(s.hec.is_none() && s.tls);
         assert!(s.certificat.ends_with("etc/auth/server.pem"));
+        assert!(
+            s.geoip.ends_with("vide/share/dbip-city-lite.mmdb"),
+            "{:?}",
+            s.geoip
+        );
         assert_eq!(s.indexes, [IndexConfig::defaut("main", Path::new("/db"))]);
     }
 
@@ -757,6 +879,38 @@ mod tests {
             (10_240 * MO, 2, 86_400)
         );
         assert_eq!(web.home_path, Path::new("/db/web/db"));
+    }
+
+    #[test]
+    fn un_index_se_range_dans_des_volumes() {
+        let conf = |t: &str| charger("volumes", &[("system/local/indexes.conf", t)]);
+        let volumes = "[volume:vif]\npath = $SPLUNK_DB/vif\nmaxVolumeDataSizeMB = 10\n[volume:lent]\npath = /lent\n";
+        let s = conf(&format!(
+            "{volumes}[web]\nhomePath = volume:vif/web/db\ncoldPath = volume:lent/$_index_name/colddb\n[nu]\nhomePath = volume:vif\n"
+        ))
+        .unwrap();
+        let (nu, web) = (&s.indexes[0], &s.indexes[1]);
+        assert_eq!(web.home_path, Path::new("/db/vif/web/db"));
+        assert_eq!(web.cold_path, Path::new("/lent/web/colddb"));
+        assert_eq!(web.home_volume.as_ref().unwrap().max_bytes, Some(10 * MO));
+        assert_eq!(web.cold_volume.as_ref().unwrap().max_bytes, None);
+        assert_eq!(nu.home_path, Path::new("/db/vif/nu"));
+        assert_eq!(
+            (&nu.cold_path, &nu.cold_volume),
+            (&PathBuf::from("/db/nu/colddb"), &None)
+        );
+        for faux in [
+            "homePath = volume:absent/x",
+            "thawedPath = volume:vif/x",
+            "coldToFrozenDir = volume:vif/x",
+            "homePath = volume:loin/x\n[volume:loin]\nstorageType = remote\npath = s3://b",
+            "homePath = volume:vide/x\n[volume:vide]\n",
+        ] {
+            assert!(
+                conf(&format!("{volumes}[web]\n{faux}\n")).is_err(),
+                "{faux}"
+            );
+        }
     }
 
     #[test]

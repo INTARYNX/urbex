@@ -3,13 +3,13 @@
 
 use super::expr::{cidr, regex};
 use super::temps;
-use super::valeur::{joker, Ligne, Nb, Val};
+use super::valeur::{joker, joker_exact, Ligne, Nb, Val};
 use crate::backend::Mots;
 use crate::connaissances::Tags;
 use crate::joker::suit_joker;
 use crate::segment::jetons;
 use anyhow::{bail, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 #[derive(Debug, Clone)]
 pub enum R {
@@ -27,14 +27,19 @@ pub enum R {
         op: &'static str,
         val: String,
     },
+    /// Valeur de champ dont la casse compte, `*` compris.
+    Exact {
+        nom: String,
+        motif: String,
+    },
 }
 
 impl R {
-    fn nomme(&self, champ: &str) -> bool {
+    pub(super) fn nomme(&self, champ: &str) -> bool {
         match self {
             R::Et(l) | R::Ou(l) => l.iter().any(|r| r.nomme(champ)),
             R::Non(r) => r.nomme(champ),
-            R::Champ { nom, .. } => nom == champ,
+            R::Champ { nom, .. } | R::Exact { nom, .. } => nom == champ,
             _ => false,
         }
     }
@@ -395,6 +400,10 @@ impl R {
                 regex(&motif_brut(motif, *casse))
                     .is_ok_and(|re| re.is_match(&raw.texte()).unwrap_or(false))
             }),
+            R::Exact { nom, motif } => l.get(nom).is_some_and(|v| {
+                let mut v = v.valeurs().into_iter();
+                v.any(|x| joker_exact(motif, &x))
+            }),
             // Les tags respectent la casse, et `!=` vaut `NOT`.
             R::Champ { nom, op, val } if nom == "tag" || nom.starts_with("tag::") => {
                 let porte = l.get(nom).is_some_and(|v| {
@@ -454,18 +463,49 @@ impl R {
                 }
                 Mots::Ou([vec![ecrite], autres].concat())
             }
-            R::Champ { .. } => Mots::Tout,
+            R::Champ { .. } | R::Exact { .. } => Mots::Tout,
         }
     }
 
-    /// Vrai si `f` accepte tous les champs lus, et que le texte ne l'est pas.
-    pub fn champs_lus(&self, f: &dyn Fn(&str) -> bool) -> bool {
+    /// Ajoute a `lus` les champs lus ; un mot cherche lit `_raw`.
+    pub fn lus(&self, lus: &mut HashSet<String>) {
         match self {
-            R::Tout => true,
-            R::Et(l) | R::Ou(l) => l.iter().all(|r| r.champs_lus(f)),
-            R::Non(r) => r.champs_lus(f),
-            R::Mot { .. } => false,
-            R::Champ { nom, .. } => f(nom),
+            R::Tout => {}
+            R::Et(l) | R::Ou(l) => l.iter().for_each(|r| r.lus(lus)),
+            R::Non(r) => r.lus(lus),
+            R::Mot { .. } => drop(lus.replace("_raw".into())),
+            R::Champ { nom, .. } | R::Exact { nom, .. } => drop(lus.replace(nom.clone())),
+        }
+    }
+}
+
+impl R {
+    /// La meme condition pour toutes les lignes qui portent les valeurs de `l`
+    /// dans les champs `connus`, deja verifies. `None` si elle est fausse.
+    pub fn sachant(&self, l: &Ligne, connus: &[&str]) -> Option<R> {
+        match self {
+            R::Champ { nom, .. } | R::Exact { nom, .. } if connus.contains(&nom.as_str()) => {
+                self.accepte(l).then_some(R::Tout)
+            }
+            R::Et(v) => {
+                let v: Option<Vec<R>> = v.iter().map(|r| r.sachant(l, connus)).collect();
+                let mut v = v?;
+                v.retain(|r| !matches!(r, R::Tout));
+                Some(if v.is_empty() { R::Tout } else { R::Et(v) })
+            }
+            R::Ou(v) => {
+                let v: Vec<R> = v.iter().filter_map(|r| r.sachant(l, connus)).collect();
+                if v.iter().any(|r| matches!(r, R::Tout)) {
+                    return Some(R::Tout);
+                }
+                (!v.is_empty()).then_some(R::Ou(v))
+            }
+            R::Non(r) => match r.sachant(l, connus) {
+                None => Some(R::Tout),
+                Some(R::Tout) => None,
+                Some(r) => Some(R::Non(Box::new(r))),
+            },
+            r => Some(r.clone()),
         }
     }
 }

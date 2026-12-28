@@ -58,6 +58,7 @@ impl Engine {
             tables,
             // Sans compte, aucun droit a controler : pas de base externe.
             Default::default(),
+            urbex_core::geoip::Geoip::new(settings.geoip.clone()),
         ));
         // Les index declares doivent exister, meme vides.
         for cfg in &settings.indexes {

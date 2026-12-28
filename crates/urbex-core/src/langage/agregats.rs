@@ -1,12 +1,13 @@
 //! Fonctions d'agregation de `stats` et des commandes voisines.
 
 use super::expr::{self, E};
+use super::geo::Grille;
 use super::graphes::Intervalle;
 use super::temps::Pas;
 use super::valeur::{arrondir, comparer, court, fixe, Ligne, Nb, Val};
 use super::{mots, nu};
 use anyhow::{bail, Result};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum F {
@@ -230,6 +231,10 @@ impl Agregat {
                             for x in caps {
                                 nom = nom.replacen('*', &x, 1);
                             }
+                            // `sum(x*) as *` devant `x` : sans nom, rien.
+                            if nom.is_empty() {
+                                continue;
+                            }
                         }
                         out.push(Agregat {
                             arg: Arg::Champ(c.clone()),
@@ -424,7 +429,10 @@ impl Accu {
                 if self.tard.as_ref().is_none_or(|x| t > x.0) {
                     self.tard = Some((t, s.to_string()));
                 }
-                return;
+                // `rate` a aussi besoin du maximum.
+                if !matches!(f, F::Rate) {
+                    return;
+                }
             }
             _ => {}
         }
@@ -620,7 +628,13 @@ impl Accu {
                 .map_or(Val::Nul, |x| Val::Txt(fixe(x.0, 6))),
             F::Rate => match (&self.tot, &self.tard) {
                 (Some(a), Some(b)) if b.0 > a.0 => match (Nb::lire(&a.1), Nb::lire(&b.1)) {
-                    (Some(x), Some(y)) => Val::nb((y.v - x.v) / (b.0 - a.0)),
+                    (Some(x), Some(y)) => {
+                        // Un compteur retombe : il est reparti de zero apres
+                        // son maximum.
+                        let max = self.max.as_ref().map_or(y.v, |m| m.v);
+                        let perdu = if max > y.v { max } else { 0.0 };
+                        Val::nb((y.v - x.v + perdu) / (b.0 - a.0))
+                    }
                     _ => Val::Nul,
                 },
                 _ => Val::Nul,
@@ -673,6 +687,8 @@ pub enum Cle {
         x: Axe,
         serie: Serie,
     },
+    /// Case de la carte a chaque niveau de zoom, puis champs.
+    Carte(Grille, Vec<String>),
 }
 
 pub enum Axe {
@@ -707,6 +723,16 @@ impl Cle {
     fn de(&self, l: &Ligne) -> Vec<Vec<String>> {
         match self {
             Cle::Champs(by) => cles(l, by),
+            Cle::Carte(grille, by) => {
+                let cles = cles(l, by);
+                let cases = grille.cases(l).into_iter();
+                cases
+                    .flat_map(|c| {
+                        cles.iter()
+                            .map(move |k| [std::slice::from_ref(&c), k].concat())
+                    })
+                    .collect()
+            }
             Cle::Case { x, serie } => {
                 let xs = match x {
                     Axe::Aucun => vec![String::new()],
@@ -750,6 +776,14 @@ impl Plan {
         }
     }
 
+    /// `geostats <aggs> by <champs>`.
+    pub fn sur_une_carte(aggs: Vec<Agregat>, grille: Grille, by: Vec<String>) -> Plan {
+        Plan {
+            cle: Cle::Carte(grille, by),
+            ..Plan::par_champs(aggs, Vec::new())
+        }
+    }
+
     /// Ne releve que l'etendue d'un champ, ou les noms des champs.
     pub fn releve(etendue: Option<String>) -> Plan {
         Plan {
@@ -760,25 +794,54 @@ impl Plan {
         }
     }
 
-    /// Vrai si `f` accepte tous les champs lus.
-    pub fn champs_lus(&self, f: impl Fn(&str) -> bool) -> bool {
-        let cle = match &self.cle {
-            Cle::Champs(by) => by.iter().all(|c| f(c)),
+    /// Pas de l'axe du temps.
+    pub fn pas(&self) -> Option<&Pas> {
+        match &self.cle {
+            Cle::Case {
+                x: Axe::Temps(p), ..
+            } => Some(p),
+            Cle::Case {
+                x: Axe::Decoupe(c, Intervalle::Temps(p)),
+                ..
+            } if c == "_time" => Some(p),
+            _ => None,
+        }
+    }
+
+    /// Vrai si chaque valeur de ce champ a son groupe.
+    pub fn groupe_par(&self, champ: &str) -> bool {
+        match &self.cle {
+            Cle::Champs(by) | Cle::Carte(_, by) => by.iter().any(|c| c == champ),
             Cle::Case { x, serie } => {
-                let x = match x {
-                    Axe::Aucun => true,
-                    Axe::Champ(c) | Axe::Decoupe(c, _) => f(c),
-                    Axe::Temps(_) => f("_time"),
-                };
-                x && serie.champ.iter().all(|c| f(c))
+                matches!(x, Axe::Champ(c) if c == champ) || serie.champ.as_deref() == Some(champ)
             }
-        };
-        cle && !self.colonnes
-            && self.etendue.iter().all(|c| f(c))
+        }
+    }
+
+    /// Ajoute a `lus` les champs lus. Faux s'il les lui faut tous.
+    pub fn lus(&self, lus: &mut HashSet<String>) -> bool {
+        match &self.cle {
+            Cle::Champs(by) => lus.extend(by.iter().cloned()),
+            Cle::Carte(grille, by) => {
+                lus.extend(grille.champs().iter().map(|c| c.to_string()));
+                lus.extend(by.iter().cloned());
+            }
+            Cle::Case { x, serie } => {
+                if let Axe::Champ(c) | Axe::Decoupe(c, _) = x {
+                    lus.insert(c.clone());
+                }
+                lus.extend(serie.champ.clone());
+            }
+        }
+        lus.extend(self.etendue.clone());
+        !self.colonnes
             && self.aggs.iter().all(|a| match &a.arg {
                 Arg::Rien => true,
-                Arg::Champ(c) => f(c),
-                Arg::Eval(_) => false,
+                Arg::Champ(c) => {
+                    lus.insert(c.clone());
+                    !c.contains('*')
+                }
+                Arg::Eval(e) => e.lus(lus),
             })
     }
 

@@ -983,3 +983,1243 @@ index=splcompat | eval taille=len(_raw) | stats sum(taille) as o by sourcetype |
 | makeresults | eval m=split("b,a,c,a",",") | eval d=mvsort(mvdedup(m)), n=mvcount(mvfilter(m="a")) | table d n
 | makeresults | eval x=10, y=3 | eval a=x/y, b=x%y, c=round(x/y,2), d=floor(x/y), e=x*1.0/y | table a b c d e
 | makeresults | eval x="12", y=" 12" | eval a=if(x=12,1,0), b=if(y=12,1,0), c=x+0, d=y+0 | table a b c d
+# --- geostats
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=2 count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3, g="g".(n%2) | geostats maxzoomlevel=2 count by g
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3, g="g".(n%2) | geostats maxzoomlevel=1 count sum(n) avg(n) as m
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3, g="g".(n%2) | geostats maxzoomlevel=1 count sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=0 translatetoxy=false count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=0 translatetoxy=true count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=1 outputlatfield=la outputlongfield=lo count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=1 outlatfield=la outlongfield=lo count
+| makeresults count=4 | streamstats count as n | eval a=48.8566+n, b=2.3522+n*3 | geostats maxzoomlevel=1 latfield=a longfield=b count
+| makeresults count=4 | streamstats count as n | eval a=48.8566+n, b=2.3522+n*3 | geostats maxzoomlevel=1 count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=2 binspanlat=10 binspanlong=10 count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=2 binspanlat=10 count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=2 binspanlong=10 count
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats maxzoomlevel=1
+| makeresults count=4 | streamstats count as n | eval lat=48.8566+n, lon=2.3522+n*3 | geostats
+| makeresults count=6 | streamstats count as n | eval lat=case(n=1,-33.9,n=2,90,n=3,-90,n=4,0,n=5,95,n=6,-91), lon=case(n=1,-70.7,n=2,180,n=3,-180,n=4,0,n=5,5,n=6,5) | geostats maxzoomlevel=1 count values(n)
+| makeresults count=8 | streamstats count as n | eval lat=1, lon=case(n=1,181,n=2,-181,n=3,360,n=4,"abc",n=5,"",n=6,179.99,n=7,-200,n=8,540) | geostats maxzoomlevel=0 count values(n)
+| makeresults count=5 | streamstats count as n | eval lon=1, lat=case(n=1,"12.5N",n=2,"",n=3," 7 ",n=4,"1e1",n=5,"0x10") | geostats maxzoomlevel=0 count values(n)
+| makeresults count=3 | streamstats count as n | eval lon=split("1,50",","), lat=split("1,30",",") | geostats maxzoomlevel=0 count values(n)
+| makeresults count=3 | streamstats count as n | eval lon=split("1,50",","), lat=5 | geostats maxzoomlevel=0 count values(n)
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 count by g
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 globallimit=3 count by g
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 globallimit=0 count by g
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 locallimit=3 count by g
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 locallimit=2 globallimit=4 count by g
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 locallimit=2 globallimit=0 count by g
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 globallimit=3 avg(n) by g
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 globallimit=3 sum(n) by g
+| makeresults count=30 | streamstats count as n | eval lat=10+n%2*30, lon=20, g="g".(n%13) | geostats maxzoomlevel=0 globallimit=2 count sum(n) max(n) by g
+| makeresults count=6 | streamstats count as n | eval lat=10, lon=20, g=if(n<3,null(),"g".(n%2)) | geostats maxzoomlevel=0 count by g
+| makeresults count=6 | streamstats count as n | eval lat=10, lon=20, g="g".(n%2), h="h".(n%3) | geostats maxzoomlevel=0 count by g h
+| makeresults count=6 | streamstats count as n | eval lat=10, lon=20, g="g".(n%2), h="h".(n%3) | geostats maxzoomlevel=0 count by absent
+| makeresults count=6 | streamstats count as n | eval lat=10, lon=20, g="g".(n%2) | geostats maxzoomlevel=0 translatetoxy=false count by g
+| makeresults count=6 | streamstats count as n | eval lat=10, lon=20, g="g".(n%2) | geostats maxzoomlevel=1 translatetoxy=false count sum(n) as s by g
+| makeresults count=6 | streamstats count as n | eval lat=10, lon=20, g="g".(n%2) | geostats maxzoomlevel=0 translatetoxy=false globallimit=1 count by g
+| makeresults count=6 | streamstats count as n | eval lat=10, lon=20, g="g".(n%2) | geostats maxzoomlevel=-1 count
+| makeresults count=6 | streamstats count as n | eval lat=10, lon=20, g="g".(n%2) | geostats maxzoomlevel=x count
+| makeresults count=2 | streamstats count as n | eval lat=10+n/1000, lon=20 | geostats maxzoomlevel=11 count
+| makeresults count=2 | streamstats count as n | eval lat=10+n/1000, lon=20 | geostats maxzoomlevel=25 count
+| makeresults count=2 | streamstats count as n | eval lat=10, lon=20 | geostats binspanlat=0 binspanlong=0 count
+| makeresults count=2 | streamstats count as n | eval lat=10, lon=20 | geostats binspanlat=-1 binspanlong=5 count
+| makeresults count=2 | streamstats count as n | eval lat=10, lon=20 | geostats binspanlat=200 binspanlong=400 maxzoomlevel=1 count
+| makeresults count=2 | streamstats count as n | eval lat=10, lon=20 | geostats binspanlat=x binspanlong=5 count
+| makeresults count=2 | streamstats count as n | eval lat=10, lon=20 | geostats binspanlat=7 binspanlong=11 maxzoomlevel=2 count
+| makeresults count=2 | streamstats count as n | eval lat=10, lon=20 | geostats binspanlat=0.5 binspanlong=0.3 maxzoomlevel=1 count
+| makeresults count=7 | streamstats count as n | eval lat=n, lon=n*2, g=case(n=1,"z",n=2,"a",n<5,"m",n<6,"b") | geostats maxzoomlevel=0 count by g
+| makeresults count=7 | streamstats count as n | eval lat=n, lon=n*2, g=case(n=1,"z",n=2,"a",n<5,"m",n<6,"b") | geostats maxzoomlevel=0 globallimit=2 list(n) by g
+| makeresults count=7 | streamstats count as n | eval lat=if(n<3,-60,40)+n, lon=n*2, g=case(n=1,"z",n=2,"y",n<5,"m",n<6,"b",n<8,"a") | geostats maxzoomlevel=1 globallimit=2 list(n) by g
+| makeresults count=7 | streamstats count as n | eval lat=if(n<3,-60,40)+n, lon=n*2, g=case(n=1,"z",n=2,"y",n<5,"m",n<6,"b",n<8,"a") | geostats maxzoomlevel=1 globallimit=2 list(n) first(n) sum(n) by g
+| makeresults count=7 | streamstats count as n | eval lat=n, lon=n*2, g=if(n<6,"a","b") | geostats maxzoomlevel=0 translatetoxy=false sum(n) count by g
+| makeresults count=7 | streamstats count as n | eval lat=n, lon=n*2, g=if(n<6,"a","b") | geostats maxzoomlevel=0 sum(n) as z count as a by g
+| makeresults count=7 | streamstats count as n | eval lat=n, lon=n*2, g=if(n<6,"a","b"), h=n%2 | geostats maxzoomlevel=0 translatetoxy=f sum(n) count by h g
+| makeresults count=7 | streamstats count as n | eval lat=n, lon=n*2, g=if(n<6,"a","b"), h=if(n>2,n%2,null()) | geostats maxzoomlevel=0 translatetoxy=f sum(n) count by h g
+| makeresults count=3 | streamstats count as n | eval lat=n, lon=n*2, g=split("a,b",",") | geostats maxzoomlevel=0 count by g
+| makeresults count=14 | streamstats count as n | eval lat=n, lon=n*2, g=n | geostats maxzoomlevel=0 globallimit=0 count by g
+| makeresults count=14 | streamstats count as n | eval lat=n, lon=n*2, g=n | geostats maxzoomlevel=0 globallimit=5 sum(n) by g
+| makeresults count=14 | streamstats count as n | eval lat=n, lon=n*2, g=n | geostats maxzoomlevel=0 translatetoxy=f sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a" | geostats maxzoomlevel=0 z=1 count
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a" | geostats maxzoomlevel=0 count by
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a" | geostats maxzoomlevel=0 by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a" | geostats count maxzoomlevel=0
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a" | geostats count by g maxzoomlevel=0
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a" | geostats maxzoomlevel=0 count(eval(n>2)) as gros dc(n) values(n) max(n) range(n) stdev(n) median(n) perc90(n) mode(n)
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a" | geostats maxzoomlevel=0 count count(absent) sum(absent) max(absent)
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a".(n%2), k=if(n=1,5,null()) | geostats maxzoomlevel=0 sum(k) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="a".(n%2), k=if(n=1,5,null()) | geostats maxzoomlevel=0 count(k) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, m=n*n | geostats maxzoomlevel=0 sum(*)
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, m=n*n | geostats maxzoomlevel=0 avg(n) avg(m)
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, m=n*n | geostats maxzoomlevel=0 toto(n)
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, m=n*n | geostats maxzoomlevel=0 sparkline(count)
+| makeresults count=2 | streamstats count as n | eval lat=89.9, lon=179.9 | geostats binspanlat=7 binspanlong=11 maxzoomlevel=1 count
+| makeresults count=9 | streamstats count as n | eval lat=n/10, lon=n/10 | geostats binspanlat=0.1 binspanlong=0.1 maxzoomlevel=1 count
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats binspanlat=180 binspanlong=360 maxzoomlevel=1 count
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats binspanlat=180 binspanlong=361 maxzoomlevel=1 count
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=18 count | tail 1
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=19 count
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=0 globallimit=-1 count by n
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=0 globallimit=x count by n
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=0 locallimit=x count by n
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=0 locallimit=-1 count by n
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=0 translatetoxy=x count by n
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=0 latfield=lat longfield=lat outputlatfield=lat outputlongfield=lat count
+| makeresults count=3 | streamstats count as n | eval lat=n, lon=n*2, g=if(n=1,split("a,b",","),"a") | geostats maxzoomlevel=0 count by g
+| makeresults count=3 | streamstats count as n | eval lat=n, lon=n*2, g=if(n=1,split("a,b",","),"a") | geostats maxzoomlevel=0 translatetoxy=f count by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2 | geostats maxzoomlevel=0 sum(lat) avg(lon) count(lat) values(lat)
+| makeresults count=4 | streamstats count as n | eval la=n, lo=n*2 | geostats latfield=la longfield=lo maxzoomlevel=0 max(la) count(*)
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="g".n, k=if(n=4,null(),n) | geostats maxzoomlevel=0 globallimit=1 sum(k) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="g".n, k=if(n=4,null(),n) | geostats maxzoomlevel=0 globallimit=1 sum(k) count by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="g".n | geostats maxzoomlevel=0 globallimit=3 sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g=case(n=1,"OTHER",n=2,"P",n=3,"A",n=4,"B") | geostats maxzoomlevel=0 globallimit=2 sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g=case(n=1,"OTHER",n=2,"P",n=3,"A",n=4,"B") | geostats maxzoomlevel=0 globallimit=3 sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g=case(n=1,"é",n=2,"Z",n=3,"a",n=4,"") | geostats maxzoomlevel=0 globallimit=0 sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g=case(n=1,"é",n=2,"Z",n=3,"a",n=4,"") | geostats maxzoomlevel=0 globallimit=2 sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 count as a by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(n) as z count by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(n) as z count as y by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 count as y sum(n) as z by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(n) as z count as y
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(n) as z max(n) as y by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 translatetoxy=f by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 translatetoxy=f
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 translatetoxy=f count by g outputlatfield=a outputlongfield=b
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 count by g outputlatfield=a outputlongfield=B
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats binspanlat=179.9 binspanlong=360 maxzoomlevel=1 count
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats binspanlat=179.9 binspanlong=359.9 maxzoomlevel=1 count
+| makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats binspanlat=1e1 binspanlong=.5 maxzoomlevel=0 count
+| makeresults count=3 | streamstats count as n | eval lat=0.000005*n, lon=-0.000003*n | geostats maxzoomlevel=0 count
+| makeresults count=3 | streamstats count as n | eval lat=0.000005, lon=-0.000003 | geostats maxzoomlevel=0 count
+| makeresults count=2 | eval lat="+12.5", lon="-5" | geostats maxzoomlevel=0 count
+| makeresults count=2 | eval lat="12.5 ", lon="5" | geostats maxzoomlevel=0 count
+| makeresults count=2 | eval lat=12, lon=5 | geostats maxzoomlevel=0 count | table *
+| makeresults count=2 | eval lat=12, lon=5 | geostats maxzoomlevel=0 count | fields - _geo*
+| makeresults count=2 | eval lat=12, lon=5 | geostats maxzoomlevel=0 count | fields - _*
+| makeresults count=2 | eval lat=12, lon=5, latitude=3 | geostats maxzoomlevel=0 avg(latitude) as latitude count
+| makeresults count=0 | eval lat=12, lon=5 | geostats maxzoomlevel=0 count
+| geostats count
+| makeresults count=2 | eval lat=12, lon=5 | geostats maxzoomlevel=0 count count
+| makeresults count=2 | eval lat=12, lon=5 | geostats maxzoomlevel=0 count max()
+| makeresults count=2 | eval lat=12, lon=5 | geostats maxzoomlevel=0 c mean(lat)
+index=splcompat sourcetype=compat:kv | eval lat=duration, lon=duration/2 | geostats maxzoomlevel=1 globallimit=2 count sum(duration) by user
+index=splcompat sourcetype=compat:kv | eval lat=duration, lon=duration/2 | geostats maxzoomlevel=1 latest(user) earliest(user) sparkline
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=0 count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 locallimit=1 count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 max(absent) count by g
+index=splcompat sourcetype=compat:kv | eval lat=duration, lon=duration/2 | geostats maxzoomlevel=1 globallimit=0 count by user
+index=splcompat sourcetype=compat:kv | eval lat=duration, lon=duration/2 | geostats maxzoomlevel=1 globallimit=1 count by user
+index=splcompat sourcetype=compat:kv | eval lat=duration, lon=duration/2 | geostats maxzoomlevel=0 globallimit=1 count by user
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 count sum(n) as s by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 count as a sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 translatetoxy=f count as a by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(lat) as s count
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(lat) count(lon) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(lat) count by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(lat) as s count by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 translatetoxy=f sum(lat) count by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 sum(n) as z max(n) as z
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 count by lat
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 translatetoxy=f count by lat
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 translatetoxy=f count by g g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="x" | geostats maxzoomlevel=0 translatetoxy=f count by g*
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g="latitude" | geostats maxzoomlevel=0 count by g
+| makeresults count=1 | eval lat=1, lon=1 | geostats binspanlat=10 binspanlong=10 maxzoomlevel=18 count | tail 1
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 avg(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 avg(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 avg(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 list(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 list(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 list(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 dc(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 dc(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 dc(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 count(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 count(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 c by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 c by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 c by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count(eval(n>2)) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 count(eval(n>2)) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 count(eval(n>2)) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 count sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 count sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 sum(n) count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 sum(n) count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 sum(n) max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 sum(n) max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) avg(n) count(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 sum(n) avg(n) count(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 sum(n) avg(n) count(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 max(n) sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 max(n) sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 max(n) sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as count max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=2 sum(n) as count max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=3 sum(n) as count max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as c max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 max(n) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 max(n) as z sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 max(n) as z sum(n) as y by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as z sum(count) as y by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 avg(n) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 avg(n) as z avg(count) as y max(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count(n) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count(eval(n>2)) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count(eval(n>2)) as z count(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as latitude by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as "count" by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as countx by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count as count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count AS a by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count(n) as y count by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 c as a by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 dc(n) as d by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 dc(n) as d max(n) as e by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 first(n) as f last(n) as l by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 max(n) as f max(n) as l by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 max(n) as abc max(count) as def by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count as abc by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 count as abc
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as abc sum(n) as def by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 sum(n) as a b by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c") | geostats maxzoomlevel=2 globallimit=1 translatetoxy=f count as a sum(n) as s by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 avg(z) sum(n) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=2 avg(z) sum(n) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 min(z) sum(n) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 sum(z) count as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 max(g) sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=0 count as a by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=0 sum(k) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 sum(k) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 max(k) sum(k) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 sum(*) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 sum(lat) sum(n) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 count(lat) by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,n,null()) | geostats maxzoomlevel=2 globallimit=1 values(g) sum(n) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2 | geostats maxzoomlevel=0 max(*) by n
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g=1 | geostats maxzoomlevel=0 count(*) max(*) by g
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g=1 | geostats maxzoomlevel=0 max(*) as m_*
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g=1 | geostats maxzoomlevel=0 sum(x)
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, g=1 | geostats maxzoomlevel=0 count as _geo_bounds_east
+| makeresults count=4 | streamstats count as n | eval lat=n, lon=n*2, geobin=1 | geostats maxzoomlevel=0 count by geobin
+| makeresults count=2 | eval lat=-12.3, lon=-5 | geostats maxzoomlevel=7 count | tail 2
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=0-n | geostats maxzoomlevel=2 globallimit=1 max(z) sum(k) as z by g
+| makeresults count=20 | streamstats count as n | eval lat=if(n<11,1,40), lon=if(n<11,1,n), g=case(n<8,"a",n<10,"c",n=10,"b",n<13,"z",n<15,"y",n<17,"b",1=1,"c"), k=if(n<11,null(),0-n) | geostats maxzoomlevel=2 globallimit=1 max(z) sum(k) as z by g
+| makeresults count=2 | eval lat=1.015625, lon=-1.015625 | geostats maxzoomlevel=0 count
+| makeresults count=2 | eval lat=1.015625, lon=-1.015625, g="a" | geostats maxzoomlevel=0 count by g
+| makeresults count=2 | streamstats count as n | eval lat=n/2+0.015625, lon=-n/2-0.015625 | geostats maxzoomlevel=0 count
+| makeresults count=3 | streamstats count as n | eval lat=n/3, lon=-n/7, g=n%2 | geostats maxzoomlevel=3 count by g
+| makeresults count=60 | streamstats count as n | eval lat=(n*37)%170-85+n/7, lon=(n*53)%350-175+n/9, g="s".(n%14) | geostats globallimit=4 maxzoomlevel=5 count avg(n) by g
+| makeresults count=60 | streamstats count as n | eval lat=(n*37)%170-85+n/7, lon=(n*53)%350-175+n/9 | geostats sum(n) max(lat) dc(n)
+| makeresults count=60 | streamstats count as n | eval lat=(n*37)%170-85+n/7, lon=(n*53)%350-175+n/9, g=n%3, h=n%2 | geostats binspanlat=13 binspanlong=17.5 maxzoomlevel=2 translatetoxy=f sum(n) by g h
+index=splcompat sourcetype=compat:kv | eval lat=duration-50, lon=duration*1.5-90 | geostats count by action
+index=splcompat | eval lat=len(_raw)-60, lon=len(host)*3 | geostats maxzoomlevel=4 count dc(host) by sourcetype
+index=splcompat sourcetype=compat:kv | eval lat=duration-50, lon=duration | geostats maxzoomlevel=1 values(user) avg(duration) | fields - _geo* | sort - count | head 5
+index=splcompat sourcetype=compat:kv | eval lat=duration-50, lon=duration | geostats maxzoomlevel=2 avg(duration) by user | stats count
+
+# --- predict
+| makeresults count=18 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|9|14|4|10|15|5|12|16|6|13|18|8|14|19|9|15|21","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LL
+| makeresults count=8 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("5||9|7||11|12|","|"),n-1), y=(n*7)%11 | table _time x y | predict x as p algorithm=LL period=2 future_timespan=3
+| makeresults count=18 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|9|14|4|10|15|5|12|16|6|13|18|8|14|19|9|15|21","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LLT
+| makeresults count=8 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("5||9|7||11|12|","|"),n-1), y=(n*7)%11 | table _time x y | predict x as p algorithm=LLT period=2 future_timespan=3
+| makeresults count=18 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|9|14|4|10|15|5|12|16|6|13|18|8|14|19|9|15|21","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LLP
+| makeresults count=8 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("5||9|7||11|12|","|"),n-1), y=(n*7)%11 | table _time x y | predict x as p algorithm=LLP period=2 future_timespan=3
+| makeresults count=18 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|9|14|4|10|15|5|12|16|6|13|18|8|14|19|9|15|21","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LLP5
+| makeresults count=8 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("5||9|7||11|12|","|"),n-1), y=(n*7)%11 | table _time x y | predict x as p algorithm=LLP5 period=2 future_timespan=3
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LLT future_timespan=0
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LLP
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x as p y as q algorithm=LL future_timespan=2
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x, y algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x as "le futur" upper80=haut lower99=bas
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x upper=u lower50=l algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x as x holdback=3 future_timespan=1
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x holdback=4 future_timespan=6
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LLP5 period=4
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x period=1
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x nonnegative=t algorithm=LL upper99=u lower99=l
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x nonnegative=true algorithm=LL lower99=l
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x y suppress=x algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x suppress=x algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict algorithm=LL x AS p
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x correlate=y algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x upper0=u algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict zz
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=ll
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm = LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x foo=3
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x as
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x upper100=u
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x future_timespan=-1
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x future_timespan=1.5
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x holdback=12
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x holdback=11
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x period=0
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x period=13
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LLB
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x y algorithm=LLB correlate=zz
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=BiLL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LLB correlate=y holdback=3
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x y algorithm=BiLL
+| makeresults count=8 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("a||3|5|abc|4|8|2","|"),n-1), y=(n*7)%11 | table _time x y | predict x as p algorithm=LL future_timespan=2
+| makeresults count=8 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("a||3|5|abc|4|8|2","|"),n-1), y=(n*7)%11 | table _time x y | predict x as p
+| makeresults count=5 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("7|7|7|7|7","|"),n-1), y=(n*7)%11 | table _time x y | predict x
+| makeresults count=5 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("7|7|7|7|7","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LL
+| makeresults count=1 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3","|"),n-1), y=(n*7)%11 | table _time x y | predict x
+| makeresults count=2 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|8","|"),n-1), y=(n*7)%11 | table _time x y | predict x
+| makeresults count=2 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|8","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | fields - _time | predict x
+| makeresults | where 1=2 | predict x
+| makeresults count=6 | streamstats count as n | eval _time=1797724800+n*n*60.5, x=n%4 | table _time x | predict x algorithm=LL future_timespan=2
+| makeresults count=6 | streamstats count as n | eval _time=1797746400-n*3600, x=n%4 | table _time x | predict x algorithm=LL future_timespan=2
+index=splcompat sourcetype=compat:kv | timechart span=1h avg(duration) as d count | predict d
+index=splcompat sourcetype=compat:kv | timechart span=1h avg(duration) as d count | predict count as p algorithm=LL future_timespan=3
+index=splcompat sourcetype=compat:kv | timechart span=1h avg(duration) as d count | predict d count algorithm=LLT holdback=5
+index=splcompat sourcetype=compat:kv | timechart span=1h avg(duration) as d count | predict count period=6 upper90=h lower90=b
+index=splcompat | timechart span=2h count | predict count
+index=splcompat | timechart span=30m count | predict count algorithm=LLP5 future_timespan=12
+index=splcompat | timechart span=2h count by host | predict web-02 algorithm=LL
+index=splcompat | timechart span=1h count | predict count algorithm=LL | tail 3 | fields _time prediction(count)
+index=splcompat | bin _time span=1h | stats count avg(duration) as d by _time | predict count d
+| makeresults count=14 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|||-1|1|2|-1|-3|-1|0|-2|-4|-5|-2","|"),n-1) | table _time x | predict x algorithm=LLP period=4
+| makeresults count=14 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|||-1|1|2|-1|-3|-1|0|-2|-4|-5|-2","|"),n-1) | table _time x | predict x period=4
+| makeresults count=14 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|||-1|1|2|-1|-3|-1|0|-2|-4|-5|-2","|"),n-1) | table _time x | predict x 
+| makeresults count=8 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("4.1|||7.3||||2.7","|"),n-1) | table _time x | predict x algorithm=LLP period=8 future_timespan=0
+| makeresults count=4 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|5|4|","|"),n-1) | table _time x | predict x algorithm=LLP period=4
+| makeresults count=4 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|5||","|"),n-1) | table _time x | predict x algorithm=LLP5
+| makeresults count=3 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3||","|"),n-1) | table _time x | predict x algorithm=LLP5 period=2
+| makeresults count=4 | streamstats count as n | eval _time=1796083200+n*31*86400, x=n*n%7 | timechart span=1mon sum(x) as x | predict x algorithm=LL future_timespan=3
+| makeresults count=3 | streamstats count as n | eval _time=1797724800+n*3600, x=n*n%7, _span=if(n=3,90,120) | predict x algorithm=LL future_timespan=2
+| makeresults count=3 | streamstats count as n | eval _time=1797724800+n*3600, x=n*n%7, _span=if(n=3,90,null()) | predict x algorithm=LL future_timespan=2
+# --- dbinspect : sans les nombres et chemins propres a chaque serveur ---
+| dbinspect index=splcompat | table index tsidxState corruptReason
+| dbinspect index=splcompat | fields - rawSize | transpose 0 | table column
+| dbinspect index=SPLC* index=splcompat | stats count by index
+| dbinspect index=nexistepas
+| dbinspect index=nexistepas span=1h
+| dbinspect index=splcompat timeformat="fixe" | table modTime
+| dbinspect index=splcompat span=1h | table _time _span
+| dbinspect index=splcompat span=7h | table _time _span
+| dbinspect index=splcompat span=1d | table _time _span
+| dbinspect index=splcompat span=1w | table _time _span
+| dbinspect index=splcompat span=1mon | table _time _span
+| dbinspect index=splcompat span=xyz
+| dbinspect index=splcompat span=0
+| dbinspect index=splcompat corruptonly=xx
+| dbinspect index=splcompat corruptonly=t span=1h
+| dbinspect index=splcompat | dbinspect index=splcompat
+| dbinspect index=SPLC* | stats count by index
+# --- jokers de fields et table, noms de sortie en double, rate et remise a zero ---
+index=splcompat | chart count by user action limit=2 | fields + user, *
+index=splcompat | chart count by user action limit=2 | table user, *
+index=splcompat | stats count by user | eval z=1, b=2, Z=3 | table *
+index=splcompat | stats count by user | eval z=1, b=2, Z=3 | fields z, *
+| makeresults | stats count as n count as n
+| makeresults | stats count count
+| makeresults | eventstats count as n count as n
+| makeresults | streamstats count as n count as n
+| makeresults | eval a=1 | stats count as a by a
+| makeresults | eval a=1 | chart count as n count as n by a
+| makeresults count=5 | streamstats count as i | eval _time=1000+i*10, v=case(i=1,5,i=2,20,i=3,3,i=4,8,i=5,9) | stats rate(v) as r
+| makeresults count=5 | streamstats count as i | eval _time=1000+i*10, v=case(i=1,5,i=2,6,i=3,7,i=4,8,i=5,9) | stats rate(v) as r
+| makeresults count=3 | streamstats count as i | eval _time=1000+i*10, v=case(i=1,9,i=2,5,i=3,2) | stats rate(v) as r
+# --- pivot : sans data model commun, seuls les refus se comparent ---
+| pivot
+| pivot nexistepas
+| pivot nexistepas objet count(objet)
+| makeresults | pivot nexistepas objet count(objet)
+| makeresults count=4 | streamstats count as i | eval c=case(i<3,"x",i=3,"y",i=4,"z"), v=if(i<3,i,null()) | chart count as n avg(v) as a by i c
+| makeresults count=4 | streamstats count as i | eval c=case(i<3,"x",i=3,"y",i=4,"z"), v=if(i<3,i,null()) | chart avg(v) as a by i c
+| makeresults count=4 | streamstats count as i | eval c=case(i<3,"x",i=3,"y",i=4,"z"), v=if(i<3,i,null()) | chart limit=1 avg(v) as a by i c
+| makeresults count=4 | streamstats count as i | eval c=case(i<3,"x",i=3,"y",i=4,"z"), v=if(i<3,i,null()) | chart avg(v) as a by i c | fields i, *
+| makeresults count=4 | streamstats count as i | eval c=case(i<3,"x",i=3,"y",i=4,"z"), v=if(i<3,i,null()) | chart limit=1 avg(v) as a by i c | fields i, *
+| makeresults count=4 | streamstats count as i | eval c=case(i<3,"x",i=3,"y",i=4,"z"), v=if(i<3,i,null()) | chart count as n avg(v) as a by i c | fields i, *
+index=splcompat | eval v=if(user="bob",status,null()) | timechart span=6h limit=1 avg(v) as a by user
+| makeresults | eval a=1, b=2, c=3, d=4 | table *, b
+| makeresults | eval a=1, ab=2, ac=3, d=4 | table a*, *, ab
+| makeresults | eval a=1, ab=2, ac=3, d=4 | fields - _time | table *, a*
+| makeresults | eval a="10" | search a>"9"
+| makeresults | eval a="10" | search a>9
+| makeresults count=4 | streamstats count as i | eval v=if(i<3,i,null()) | chart avg(v) as a by i
+| makeresults count=4 | streamstats count as i | eval c="x", v=if(i<3,i,null()) | chart avg(v) as a max(v) as m by i c
+| makeresults | eval a=1, _x=2 | fields - _time | table *
+| makeresults | eval a=1, _x=2 | fields - _time | table _*, a
+| mstats count(_value) as n where index=splcompat metric_name=*
+| mstats avg(x) where index=splcompat
+| mstats avg(_value) where index=splcompat
+| mstats dc(x) where index=splcompat
+| mstats avg(x) where index=splcompat mot
+| mstats append=t avg(x) where index=splcompat
+| mstats chart=t avg(x) where index=splcompat
+| mstats avg(x) by _time where index=splcompat
+| makeresults | mstats avg(x) where index=splcompat
+| mcatalog values(metric_name) where index=splcompat
+| mcatalog values(host) where index=splcompat span=1m
+| makeresults | eval xa=1, x=2 | stats sum(x*) as *
+# --- xpath
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b/@n"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//c"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b/@k"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "/a"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "/a/b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "a/b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "."
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "/"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "/."
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "/.."
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "/data/a"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "/*"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//*"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "/a|/a/b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "a|/a"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b|/a"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z " /a"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "(//b)[1]"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "(/a)[1]"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "/(a)[1]"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "name(//b)"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "'abc'"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b/.."
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b/ancestor::*"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[@n='q']"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[2]"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[last()]"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[position()=1]"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[2]/preceding-sibling::b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[contains(text(),'eu')]"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[not(following-sibling::*)]"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "count(//b)"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b=1"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "1+1"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "string(//b)"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "string(//c)"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b["
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z ""
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "foo(//b)"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "$v"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "c[foo()]"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "c/zz:b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//zz:b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "id('x')"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[2]/following::node()|//b[2]/preceding::node()"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b/@*"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//@*"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//text()"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b/text()"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b/child::node()/.."
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[1]/following-sibling::*[1]/@n"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "descendant::b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[string-length()>2]"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[.='un']"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[starts-with(.,'d') or @n='p']"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[ @n ]"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "a//b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "a/"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "a b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "*"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "*/*"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "@x"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "a/@x"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[0]"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[1.0]"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[-1]"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "-//b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b[../@x=1]"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "parent::*"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "self::data"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//self::b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b/parent::a/@x"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//node()"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x "//b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z default=rien "//c"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z default=rien "count(//b)"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z default=rien "//b["
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z default="deux mots" "//b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield="z" "//b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield="z t" "//b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x zz=3 "//b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=x "//b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=_raw "//b"
+| makeresults | eval x="<a x=\"1\"><b n=\"p\">un</b><b n=\"q\">deux</b></a>" | xpath field=x outfield=z "//b" "//c"
+| makeresults | eval x="pas du xml" | xpath field=x outfield=z "//b"
+| makeresults | eval x="a & b <b>1</b>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b>1</b>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b>1</b></a><a><b>2</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="log: <a><b>1</b></a> fin" | xpath field=x outfield=z "//b"
+| makeresults | eval x="  <a><b>1</b></a>  " | xpath field=x outfield=z "/a"
+| makeresults | eval x="<?xml version=\"1.0\"?><a><b>1</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<!DOCTYPE a><a><b>1</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a b=1><b>1</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a b='1' b='2'><b>1</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a>&nbsp;<b>1</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a>&#233;<b>&#x41;</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a>&#0;<b>1</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b/><b> </b><b>k</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b></b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b/>queue</a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b>1</b>queue</a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b><c>2</c></b>queue<b>1</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b>1<c>2</c>3</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b>1<c>2</c>3</b></a>" | xpath field=x outfield=z "//b/text()"
+| makeresults | eval x="<a><b>1<c>2</c>3</b></a>" | xpath field=x outfield=z "string(//b)"
+| makeresults | eval x="<a><b k='1' j=\"2\"><c/></b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b>x &amp; y &lt; z</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b>x &amp; y &lt; z &gt; &quot;<c>é</c></b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b><![CDATA[x<y]]></b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b>x<![CDATA[y<]]>z<c/></b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b>x<![CDATA[y]]>z</b></a>" | xpath field=x outfield=z "//b/text()"
+| makeresults | eval x="<a><b>x &amp;amp; y</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><!-- c --><b><!-- d -->k</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><!-- c --><b><!-- d -->k</b></a>" | xpath field=x outfield=z "//comment()"
+| makeresults | eval x="<a><b><!-- k --></b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b><c>1</c></b><!-- k --> t</a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><?pi t?><b>1</b></a>" | xpath field=x outfield=z "//processing-instruction()"
+| makeresults | eval x="<a><b><?pi t?></b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b><c/></b> queue &amp; </a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a xmlns=\"u\"><b>1</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a xmlns:s=\"u\"><s:b>1</s:b></a>" | xpath field=x outfield=z "//s:b"
+| makeresults | eval x="<a xmlns:s=\"u\"><s:b>1</s:b></a>" | xpath field=x outfield=z "//*[local-name()='b']"
+| makeresults | eval x="<a xmlns:s=\"u\"><s:b>1</s:b></a>" | xpath field=x outfield=z "name(//a/*)"
+| makeresults | eval x="<a xmlns:s=\"u\"><s:b>1</s:b></a>" | xpath field=x outfield=z "namespace-uri(//a/*)"
+| makeresults | eval x="<a xmlns:s=\"u\"><s:b>1<c/></s:b></a>" | xpath field=x outfield=z "//*[local-name()='b']"
+| makeresults | eval x="<a xmlns=\"u\"><b>1<c/></b></a>" | xpath field=x outfield=z "//*[local-name()='b']"
+| makeresults | eval x="<a xmlns:s='u' xmlns:t='v' xmlns='w'><b><c/></b></a>" | xpath field=x outfield=z "//*[local-name()='b']"
+| makeresults | eval x="<a xmlns:s='u'><b xmlns:t='v' s:k='1'><c/></b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a xmlns:s='u'><b k='&lt;\"é&amp;&gt;&#10;x'><c></c></b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<r xmlns:p='1' xmlns:q='2'><a xmlns:s='u' xmlns:t='v'><b xmlns:k='z' t:o='1' s:l='3' k:m='4'><c/></b></a></r>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<r xmlns:p='1' xmlns:q='2'><a xmlns:s='u' xmlns:p='v'><q:b><c/></q:b></a></r>" | xpath field=x outfield=z "//*[local-name()='b']"
+| makeresults | eval x="<r xmlns:p='1'><p:b><p:c/></p:b></r>" | xpath field=x outfield=z "//*"
+| makeresults | eval x="<s:a><s:b>1</s:b><c>2</c></s:a>" | xpath field=x outfield=z "//c"
+| makeresults | eval x="<a xmlns:s='u'><b s:k='1'/></a>" | xpath field=x outfield=z "//@k"
+| makeresults | eval x="<a xmlns:s='u'><b s:k='1'/></a>" | xpath field=x outfield=z "//@*"
+| makeresults | eval x="<a><b xml:lang='fr'>1</b></a>" | xpath field=x outfield=z "//@xml:lang"
+| makeresults | eval x="<a><b xml:lang='fr-CA'>1</b></a>" | xpath field=x outfield=z "//b[lang('fr')]"
+| makeresults | eval x="<a><b xml:lang='fr'>1<c/></b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b xml:id='k'>1</b></a>" | xpath field=x outfield=z "id('k')"
+| makeresults | eval x="<a><b n=''>1</b></a>" | xpath field=x outfield=z "//b/@n"
+| makeresults | eval x="<a><b n=''>1</b><b n='2'/></a>" | xpath field=x outfield=z "//b/@n"
+| makeresults | eval x="<a><b>1&#13;&#9;<c d='&#9;&#13;a	b'>&#13;</c></b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b>1</b><b>2</b><b>3</b></a>" | xpath field=x outfield=z "//b[3]/preceding-sibling::b[1]"
+| makeresults | eval x="<a><b>1</b><b>2</b><b>3</b></a>" | xpath field=x outfield=z "//b[. > 1 and . != 3 or position() = 1]"
+| makeresults | eval x="<a><b>1</b><b>2</b><b>3</b></a>" | xpath field=x outfield=z "concat(sum(//b),'-',count(//b),'-',substring('12345',1.5,2.6),'-',translate('bar','abc','AB'),'-',normalize-space('  a  b '),'-',round(-2.5),'-',7 mod 3,'-',string-length('é€'))"
+| makeresults | eval x="<a><b>1</b><b>2</b><b>3</b></a>" | xpath field=x outfield=z "//b[. = //b[2]]"
+| makeresults | eval x="<a><b>1</b><b>2</b><b>3</b></a>" | xpath field=x outfield=z "//b[. * 2 >= 4]"
+| makeresults | eval x="<a><b>1</b><b>2</b><b>3</b></a>" | xpath field=x outfield=z "//b[position() mod 2 = 1]"
+| makeresults | eval x="<a><b>1</b><b>2</b><b>3</b></a>" | xpath field=x outfield=z "//b[boolean(@k)]"
+| makeresults | eval x="<a><b>1</b><b>2</b><b>3</b></a>" | xpath field=x outfield=z "concat(substring-before('a-b','-'),substring-after('a-b','-'),floor(1.5),ceiling(1.5),number('x'),true(),string(1=2))"
+| makeresults | eval x="<a/>" | xpath field=x outfield=z "concat(1 div 0,'|',-1 div 0,'|',0 div 0,'|',100000000000,'|',0.1,'|',1.5e3)"
+| makeresults | eval x="<a/>" | xpath field=x outfield=z "concat(123456789012345678,'|',0.00001,'|',12345.678901234567,'|',-0.5,'|',1 div 3,'|',0.000001234,'|',2147483648,'|',999999999.5,'|',-0)"
+| makeresults | eval x="<a><b>1</b>
+</a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a>
+<b> k
+</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b>
+<c>1</c>
+</b>
+</a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b><c>1</c><d>2</d></b><b><c>3</c></b></a>" | xpath field=x outfield=z "//b/c"
+| makeresults | eval x="<a><b><c>1</c><d>2</d></b><b><c>3</c></b></a>" | xpath field=x outfield=z "//b[1]/*[1]"
+| makeresults | eval x="<a><b><c>1</c><d>2</d></b><b><c>3</c></b></a>" | xpath field=x outfield=z "//b//*[1]"
+| makeresults | eval x="<a><b><c>1</c><d>2</d></b><b><c>3</c></b></a>" | xpath field=x outfield=z "(//b//*)[1]"
+| makeresults | eval x="<a><b><c>1</c><d>2</d></b><b><c>3</c></b></a>" | xpath field=x outfield=z "//c/ancestor::*[1]"
+| makeresults | eval x="<a><b><c>1</c><d>2</d></b><b><c>3</c></b></a>" | xpath field=x outfield=z "//c[../d]"
+| makeresults | eval x="<a><b>x ]] y</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b>x]]>y</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b k=\"1\"j=\"2\">x</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b k=\"a<b\">x</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<A><b>x</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b>é</b></a>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a-b.c><d_e>1</d_e></a-b.c>" | xpath field=x outfield=z "//d_e"
+| makeresults | eval x="<a><and>1</and><div>2</div></a>" | xpath field=x outfield=z "//and|//div"
+| makeresults | eval x="</data><data>" | xpath field=x outfield=z "//b"
+| makeresults | eval x="</data>" | xpath field=x outfield=z "."
+| makeresults | eval x="<a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a>1</a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a>" | xpath field=x outfield=z "name(//a)"
+| makeresults | eval x="<a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a><a>1</a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a></a>" | xpath field=x outfield=z "name(//a)"
+| makeresults | eval x="<a><b>1</b></a>" | xpath field=y outfield=z default=rien "//b"
+| makeresults | eval x="<a><b>1</b></a>" | xpath field=y outfield=z default="deux mots" "//b["
+| makeresults | eval x="<a><b>1</b></a>" | xpath field=y outfield=z "//b"
+| makeresults | eval x="<a><b>1</b></a>" | xpath field="x" default=d outfield=z "//b"
+| makeresults | eval x="<a><b>1</b></a>" | xpath field=x
+| makeresults | eval x="<a><b>1</b></a>" | xpath
+| makeresults | eval x="<a><b>1</b></a>" | xpath field = x outfield = z "//b"
+| makeresults | eval x="<a><b>1</b></a>" | xpath "//b" field=x outfield=z
+| makeresults | eval x="<a><b>1</b></a>" | xpath FIELD=x outfield=z "//b"
+| makeresults | eval x="<a><b>1</b></a>" | xpath field=x outfield=z //b
+| makeresults | eval x="<a><b n='2'>1</b></a>" | xpath field=x outfield=z //b/@n
+| makeresults | eval x="<a><b n=\"2\">1</b></a>" | xpath field=x outfield=z "//b[@n=\"2\"]"
+| makeresults | eval x="<a><b>1</b></a>" | xpath field=x outfield=z //b=1
+| makeresults | eval x="<a><b>1</b></a>" | xpath field=x outfield=z '//b'
+| makeresults | eval x="<a><b>1</b></a>", z="deja" | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b>1</b></a>", z="deja" | xpath field=x outfield=z "//c"
+| makeresults | eval x="<a><b>1</b></a>", z="deja" | xpath field=x outfield=z "//b["
+| makeresults count=3 | streamstats count as n | eval x=case(n=1,"<a><b>1</b></a>",n=2,"pas xml",n=3,"<a><b>3</b><b>4</b></a>") | xpath field=x outfield=z default="d" "//b"
+| makeresults count=3 | streamstats count as n | eval x=case(n=1,"<a><b>1</b></a>",n=2,"<b",n=3,"<a><b>3</b><b>4</b></a>") | xpath field=x outfield=z "//b"
+| makeresults count=3 | streamstats count as n | eval x=case(n=1,"<a><b>1</b></a>",n=2,"<a><b>3</b><b>4</b></a>") | xpath field=x outfield=z default="d" "//b"
+| makeresults | eval x=split("<a><b>1</b></a>|<a><b>2</b></a>","|") | xpath field=x outfield=z "//b"
+| makeresults | eval x="<a><b>1</b></a>", y=1 | table y x | xpath field=x outfield=a "//b" | eval w=1
+| makeresults | eval x="<a><b>1</b></a>", n=1, _m=1, B=2 | xpath field=x outfield=c "//b" | eval p=1, f=2
+| makeresults | eval x="<a><b>1</b></a>" | xpath field=x outfield=z "//c" | rename z as k
+| makeresults | eval x="<a><b>1</b></a>" | xpath field=x outfield=z "//c" | fields - x
+| makeresults | eval x="<a><b>1</b></a>" | xpath field=x outfield=z "//c" | fields - z
+| makeresults | eval x="<a><b>1</b></a>" | xpath field=x outfield=z "//c" | fillnull value=k
+| makeresults | eval x="<a><b>1</b></a>" | xpath field=x outfield=z "//c" | stats count count(z)
+| makeresults | eval x="<a><b n=''>1</b><b n='2'/></a>" | xpath field=x outfield=z "//b/@n" | eval l=mvcount(z), n=if(isnull(z),1,0)
+index=splcompat sourcetype=compat:kv | head 3 | xpath field=user outfield=z default=k "//b" | table user z
+index=splcompat sourcetype=compat:kv | head 3 | xpath field=rien outfield=z default=k "//b" | table user z
+index=splcompat sourcetype=compat:kv | stats count by user | xpath field=user outfield=z "." | sort - user
+index=splcompat sourcetype=compat:kv | eval x="<e u='".user."'><s>".status."</s></e>" | xpath field=x outfield=s "/e/s" | xpath field=x outfield=u "/e/@u" | stats count by u s
+index=splcompat sourcetype=compat:kv | xpath
+| xpath "//b"
+| makeresults | eval x="  <a/>  ", m=split("a|b","|"), s="  t  ", v="" | xpath field=x outfield=z "//a" | eval l=len(s), nx=mvcount(m), w=if(isnull(v),"nul","vide"), t=len(x)
+| makeresults | eval x="  <a/>  ", m=split("a|b","|"), s="  t  " | xpath field=y outfield=z "//a" | eval l=len(s), nx=mvcount(m), t=len(x)
+| makeresults | eval x="<a><b> </b></a>" | xpath field=x outfield=z "//b" | eval l=len(z)
+# --- cluster
+| makeresults count=3 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b x y",n=3,"z z x y") | cluster labelonly=t showcount=t t=0.5 | table n _raw cluster_label cluster_count
+| makeresults count=3 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"x y z t",n=3,"a b z t") | cluster labelonly=t showcount=t t=0.5 | table n _raw cluster_label cluster_count
+| makeresults count=3 | streamstats count as n | eval _raw=case(n=1,"x y z t",n=2,"a b c d",n=3,"a b z t") | cluster labelonly=t showcount=t t=0.5 | table n _raw cluster_label cluster_count
+| makeresults count=7 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"x y z t",n=3,"k l m n",n=4,"a b z t",n=5,"k b m t",n=6,"a l c n",n=7,"x l z n") | cluster labelonly=t showcount=t t=0.5 | table n _raw cluster_label cluster_count
+| makeresults count=3 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"x y z t",n=3,"a b z t") | cluster labelonly=t showcount=t t=0.5 match=termset | table n _raw cluster_label cluster_count
+| makeresults count=5 | streamstats count as n | eval _raw=case(n=1,"1",n=2,"a b",n=3,"2 3",n=4,"a c",n=5,"") | cluster labelonly=t showcount=t t=0.5 | table n _raw cluster_label cluster_count
+| makeresults count=5 | streamstats count as n | eval _raw=case(n=1,"1",n=2,"a b",n=3,"2 3",n=4,"a c",n=5,"") | cluster t=0.5 | table n _raw cluster_label cluster_count
+| makeresults count=5 | streamstats count as n | eval _raw=case(n=1,"ab",n=2,"abcd",n=3,"abc",n=4,"c",n=5,"xabc") | cluster labelonly=t showcount=t t=0.5 match=ngramset | table n _raw cluster_label cluster_count
+| makeresults count=4 | streamstats count as n | eval _raw=case(n=1,"a b c d e",n=2,"a b x y z",n=3,"a b c y z",n=4,"a b x y e") | cluster labelonly=t showcount=t t=0.6 | table n _raw cluster_label cluster_count
+| makeresults count=4 | streamstats count as n | eval _raw=case(n=1,"a b c d e",n=2,"a b x y z",n=3,"a b c d z",n=4,"a b x d z") | cluster labelonly=t showcount=t t=0.6 | table n _raw cluster_label cluster_count
+| makeresults count=4 | streamstats count as n | eval _raw=case(n=1,"a b c d e",n=2,"x y z t u",n=3,"a b z t u",n=4,"a b c t u") | cluster labelonly=t showcount=t t=0.4 | table n _raw cluster_label cluster_count
+| makeresults count=4 | streamstats count as n | eval _raw=case(n=1,"a b c d e",n=2,"a b x y z",n=3,"z y b a c",n=4,"b a x y e") | cluster labelonly=t showcount=t t=0.6 match=termset | table n _raw cluster_label cluster_count
+| makeresults count=4 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c",n=3,"A B C D",n=4,"a b c d x") | cluster labelonly=t showcount=t t=0.86 | table n _raw cluster_label cluster_count
+| makeresults count=3 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c",n=3,"a b c d x") | cluster labelonly=t showcount=t t=0.87 | table n _raw cluster_label cluster_count
+| makeresults count=7 | streamstats count as n | eval _raw=case(n=1,"a 1x c",n=2,"a b c",n=3,"a 0x1f c",n=4,"a x1 c",n=5,"a 1_5 c",n=6,"a _1 c",n=7,"a 1.5 c") | cluster labelonly=t showcount=t t=0.5 | table n _raw cluster_label cluster_count
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b é",n=2,"a b è",n=3,"a b éa",n=4,"a b c_d",n=5,"a b c-d",n=6,"a,b,c;d") | cluster labelonly=t showcount=t t=0.99 | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.35 match=termlist | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.5 match=termlist | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.7 match=termlist | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.8 match=termlist | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.35 match=termset | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.5 match=termset | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.7 match=termset | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.8 match=termset | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.35 match=ngramset | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.5 match=ngramset | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.7 match=ngramset | table n _raw cluster_label cluster_count
+| makeresults count=14 | streamstats count as n | eval _raw=case(n=1,"a a b b",n=2,"a b",n=3,"a b b",n=4,"b a",n=5,"aaaaaa",n=6,"aaa",n=7,"aaab",n=8,"abc1def",n=9,"abc2def",n=10,"éabc",n=11,"èabc",n=12,"connexion de alice",n=13,"connexion de bob",n=14,"deconnexion de alice") | cluster labelonly=t showcount=t t=0.8 match=ngramset | table n _raw cluster_label cluster_count
+| makeresults count=3 | streamstats count as n | eval _raw=case(n=1,"a c b d",n=2,"a cbde",n=3,"a c b 1") | cluster labelonly=t showcount=t t=0.5 delims="b" | table n _raw cluster_label cluster_count
+| makeresults count=3 | streamstats count as n | eval _raw=case(n=1,"atbnc",n=2,"a t b n c",n=3,"a\\b\\c") | cluster labelonly=t showcount=t t=0.5 delims="tn\\" | table n _raw cluster_label cluster_count
+| makeresults count=2 | streamstats count as n | eval _raw=case(n=1,"atbtc",n=2,"atbtd") | cluster labelonly=t showcount=t t=0.6 delims="\t" | table n _raw cluster_label cluster_count
+| makeresults count=2 | streamstats count as n | eval _raw=case(n=1,"a b c",n=2,"a b d") | cluster labelonly=t showcount=t t=0.6 delims="" | table n _raw cluster_label cluster_count
+| makeresults count=3 | streamstats count as n | eval _raw=case(n=1,"a.b c -1",n=2,"a.b c -2",n=3,"a.b c 2") | cluster labelonly=t showcount=t t=0.6 delims=" " | table n _raw cluster_label cluster_count
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.75
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.75 showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.75 showcount=t labelonly=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.5 countfield=k labelfield=m showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.5 countfield=k labelfield=m labelonly=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=1
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=-1
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=abc
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster match=zz
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster zz=1
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster zz
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster "t=0.5"
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster showcount=zz
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster labelonly=zz
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster field=n t=0.5 showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster field=rien t=0.5 labelonly=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | eval g=if(n%2=0,_raw,null()) | cluster field=g t=0.5 showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | eval g=if(n%2=0,_raw,null()) | cluster field=g t=0.5 labelonly=t showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.5 labelfield=n showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.76 showcount=t | sort - cluster_count
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | table n _raw | cluster t=0.76 showcount=t | eval b=1
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | where n>10 | cluster t=0.76 showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | eval m=split("a b|c d","|") | cluster field=m t=0.76 showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.76 showcount=t labelfield=x countfield=x
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster T="0.76" match="TERMSET" SHOWCOUNT=1
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | cluster t=0.76 labelfield=_l countfield=_c showcount=t
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | eval cluster_label="k", cluster_count=7 | cluster t=0.5
+| makeresults count=6 | streamstats count as n | eval _raw=case(n=1,"a b c d",n=2,"a b c e",n=3,"x y z t",n=4,"a b f e",n=5,"x y z u",n=6,"a b c d") | eval _raw=if(n<4,"1",_raw), cluster_label="k" | cluster t=0.5 labelonly=t
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.5 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.7 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.9 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.5 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.7 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.9 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.5 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.7 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.9 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.5 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.7 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.9 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.5 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.7 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.9 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.5 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.7 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:json | sort 0 _time | cluster t=0.9 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.5 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.7 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.9 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.5 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.7 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.9 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.5 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.7 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.9 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.5 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.7 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.9 match=termlist showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.5 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.7 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.9 match=termset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.5 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.7 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=* | sort 0 _time | cluster t=0.9 match=ngramset showcount=t | table _time cluster_count cluster_label _raw
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.6 field=msg labelonly=t showcount=t | table _time msg cluster_label cluster_count
+index=splcompat sourcetype=compat:kv | sort 0 _time | cluster t=0.3 field=path delims="/" showcount=t | table _time path cluster_label cluster_count
+index=splcompat | sort 0 _time | cluster t=0.6 field=user labelonly=t | stats count by cluster_label
+index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.7 | table cluster_label _raw | sort - cluster_label
+| cluster
+| makeresults count=2 | eval _raw="1 2" | cluster labelonly=t
+# --- kmeans : le numero des groupes est tire au hasard, les recherches ne le comparent pas
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans reps=100  | fields - CLUSTERNUM | sort n
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans reps=100 x | fields - CLUSTERNUM | sort n
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans reps=100 k=3 x | fields - CLUSTERNUM | sort n
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans reps=100 k=3 x showcentroid=f | fields - CLUSTERNUM | sort n
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans reps=100 k=2-2 x | fields - CLUSTERNUM | sort n
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans reps=100 k=3 dt=l1 x | fields - CLUSTERNUM | sort n
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans reps=100 k=3 dt=l2 x | fields - CLUSTERNUM | sort n
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=8 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=9 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 rien
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 s
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=0 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=1 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=a x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3-2 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=1-3 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=2- x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=2.5 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=-2 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=1001 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=2-102 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=2-8 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=2-9 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 distype=cosine x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 dt=zz x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 dt=euclidean x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 zz=2 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 reps=0 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 maxiters=0 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 reps=-1 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 reps=a x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 t=a x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 t=-1 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 showcentroid=zz x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 x x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 x*
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 x rien
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=l1 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=l2 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=l1norm x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=l2norm x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=cityblock x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=cb x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=sq x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=SQeuclidean x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=cos x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=cosine y x | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100  | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 x, y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 "x" | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 K=2 T=0 MAXITERS=50 x | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 showcentroid=t y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=if(n=2,"a",x) | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=if(n=2,"a",x) | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=if(n=2,null(),x) | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=if(n=2,null(),x) | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | table n y x | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | table n y x | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=x/7 | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=x/7 | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval centroid_x=5 | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval centroid_x=5 | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval CLUSTERNUM=5 | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval CLUSTERNUM=5 | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval z=" 5 ", w="0x1f" | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval z=" 5 ", w="0x1f" | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval b=1 | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval b=1 | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | where n>9 | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | where n>9 | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | where n=1 | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | where n=1 | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | rename x as "a b" | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval z=if(n=1,null(),"") | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval z=if(n=1,null(),"") | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | rename x as "a b" | kmeans reps=100 "a b" | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=if(n=2,"a",x) | kmeans k=5 x
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=if(n=2,"a",x) | kmeans k=2-5 x
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=1 | kmeans x
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=1 | kmeans k=2-4 x
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | where n<4 | kmeans reps=100 dt=cos x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 cfield=c x | fields - c | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 cfield="mon groupe" x | rename "mon groupe" as g | stats dc(g) count
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | table n y x | kmeans k=6 x | eval a=1
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | table n y x | kmeans reps=100 y | eval a=1 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 cfield=x x | table n centroid_x | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans k=2-5 reps=300 dt=sq x y | table clusters distortion
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans k=2-3 reps=300 dt=sq x y | fields - cluster*_size
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans k=2-5 reps=300 dt=l1 x y | table clusters distortion
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans k=2-3 reps=300 dt=l1 x y | fields - cluster*_size
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans k=2-5 reps=300 dt=l2 x y | table clusters distortion
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans k=2-3 reps=300 dt=l2 x y | fields - cluster*_size
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans k=2-5 reps=300 dt=cos x y | table clusters distortion
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans k=2-3 reps=300 dt=cos x y | fields - cluster*_size
+| makeresults | eval x=split("1,3,4,11,12,23,40,59",",") | mvexpand x | kmeans k=3 reps=300 dt=sq x | stats count by centroid_x
+| makeresults | eval x=split("1,3,4,11,12,23,40,59",",") | mvexpand x | kmeans k=2-4 reps=300 dt=sq x | table clusters distortion
+| makeresults | eval x=split("1,3,4,11,12,23,40,59",",") | mvexpand x | kmeans k=3 reps=300 dt=l1 x | stats count by centroid_x
+| makeresults | eval x=split("1,3,4,11,12,23,40,59",",") | mvexpand x | kmeans k=2-4 reps=300 dt=l1 x | table clusters distortion
+| makeresults | eval x=split("1,3,4,11,12,23,40,59",",") | mvexpand x | kmeans k=3 reps=300 dt=l2 x | stats count by centroid_x
+| makeresults | eval x=split("1,3,4,11,12,23,40,59",",") | mvexpand x | kmeans k=2-4 reps=300 dt=l2 x | table clusters distortion
+| makeresults | eval x=split("3,4,12,29,37,44,48,53,55",",") | mvexpand x | kmeans k=3 reps=300 dt=sq x | stats count by centroid_x
+| makeresults | eval x=split("3,4,12,29,37,44,48,53,55",",") | mvexpand x | kmeans k=2-4 reps=300 dt=sq x | table clusters distortion
+| makeresults | eval x=split("3,4,12,29,37,44,48,53,55",",") | mvexpand x | kmeans k=3 reps=300 dt=l1 x | stats count by centroid_x
+| makeresults | eval x=split("3,4,12,29,37,44,48,53,55",",") | mvexpand x | kmeans k=2-4 reps=300 dt=l1 x | table clusters distortion
+| makeresults | eval x=split("3,4,12,29,37,44,48,53,55",",") | mvexpand x | kmeans k=3 reps=300 dt=l2 x | stats count by centroid_x
+| makeresults | eval x=split("3,4,12,29,37,44,48,53,55",",") | mvexpand x | kmeans k=2-4 reps=300 dt=l2 x | table clusters distortion
+| makeresults | eval x=split("12,17,21,24,27,33,34,36,50",",") | mvexpand x | kmeans k=3 reps=300 dt=sq x | stats count by centroid_x
+| makeresults | eval x=split("12,17,21,24,27,33,34,36,50",",") | mvexpand x | kmeans k=2-4 reps=300 dt=sq x | table clusters distortion
+| makeresults | eval x=split("12,17,21,24,27,33,34,36,50",",") | mvexpand x | kmeans k=3 reps=300 dt=l1 x | stats count by centroid_x
+| makeresults | eval x=split("12,17,21,24,27,33,34,36,50",",") | mvexpand x | kmeans k=2-4 reps=300 dt=l1 x | table clusters distortion
+| makeresults | eval x=split("12,17,21,24,27,33,34,36,50",",") | mvexpand x | kmeans k=3 reps=300 dt=l2 x | stats count by centroid_x
+| makeresults | eval x=split("12,17,21,24,27,33,34,36,50",",") | mvexpand x | kmeans k=2-4 reps=300 dt=l2 x | table clusters distortion
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=2 reps=300 duration | stats count min(duration) max(duration) by centroid_duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=2 reps=300 duration status | stats count by centroid_duration centroid_status
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=3 reps=300 duration | stats count min(duration) max(duration) by centroid_duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=3 reps=300 duration status | stats count by centroid_duration centroid_status
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=4 reps=300 duration | stats count min(duration) max(duration) by centroid_duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=4 reps=300 duration status | stats count by centroid_duration centroid_status
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=5 reps=300 duration | stats count min(duration) max(duration) by centroid_duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=5 reps=300 duration status | stats count by centroid_duration centroid_status
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=2-4 reps=300 duration | table clusters distortion
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=2 reps=300 | table _time duration status centroid_duration centroid_status | sort 0 _time
+index=splcompat | spath | sort 0 _time | kmeans k=3 reps=300 ms | stats count by centroid_ms
+| kmeans
+# --- anomalydetection
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection b pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection b
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection b action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection c pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection c
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection c action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection d pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection d
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection d action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection e pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection e
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection e action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection f pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection f
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection f action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a b pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a b
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a b action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection b a pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection b a
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection b a action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a c pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a c
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a c action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection c d pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection c d
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection c d action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a rien pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a rien
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a rien action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection rien pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection rien
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection rien action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection n pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection n
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection n action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a a
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a*
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a method=zz
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a action=zz
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a zz=1
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a pthresh=a
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a pthresh=2
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a pthresh=-1
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a cutoff=zz
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a action=remove
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a method=zscore cutoff=t
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a method=zscore action=rm
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a method=iqr pthresh=0.1
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a method=iqr action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a method=iqr action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a method=iqr cutoff=t
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a param=2
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a pthresh=0 action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection A METHOD=HISTOGRAM ACTION=Summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | where n>99 | anomalydetection
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | table n a b | anomalydetection b pthresh=1
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | table n a b | anomalydetection b action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | fields - _time | anomalydetection pthresh=1 action=annotate
+| anomalydetection
+| makeresults count=10 | streamstats count as n | eval v=if(n=5,null(),"g") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n=1,"","g") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,"",null()) | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,"",n) | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n=4,null(),n) | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=case(n<3,"",n<5,null(),1=1,"g") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4," a","a") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4," 5","5") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,"5.0","5") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,"05","5") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<7,"5.00","5.0") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,"1e1","5") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,"0x10","5") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,"A","a") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,"-3","+5") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=split("a,b",",") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,split("a,b",","),"a") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=n*1000000000000 | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=n/1000000 | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=n." " | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n=3," 3",n) | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=n.".0" | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=1 | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v="a" | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n=1,100,n) | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=n*n*n | anomalydetection v pthresh=1 action=annotate
+| makeresults count=100 | streamstats count as n | eval v=case(n<=80,"v1",n<=92,"v2",n<=100,"v3") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=80,"v1",n<=92,"v2",n<=100,"v3") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=80,"v1",n<=88,"v2",n<=94,"v3",n<=98,"v4",n<=100,"v5") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=80,"v1",n<=88,"v2",n<=94,"v3",n<=98,"v4",n<=100,"v5") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=40,"v1",n<=78,"v2",n<=88,"v3",n<=94,"v4",n<=98,"v5",n<=100,"v6") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=40,"v1",n<=78,"v2",n<=88,"v3",n<=94,"v4",n<=98,"v5",n<=100,"v6") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=50,"v1",n<=80,"v2",n<=92,"v3",n<=97,"v4",n<=100,"v5") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=50,"v1",n<=80,"v2",n<=92,"v3",n<=97,"v4",n<=100,"v5") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=85,"v2",n<=95,"v3",n<=100,"v4") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=85,"v2",n<=95,"v3",n<=100,"v4") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=80,"v1",n<=85,"v2",n<=90,"v3",n<=95,"v4",n<=100,"v5") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=80,"v1",n<=85,"v2",n<=90,"v3",n<=95,"v4",n<=100,"v5") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=97,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=97,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=100,"v1") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=100,"v1") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=50,"v1",n<=76,"v2",n<=90,"v3",n<=100,"v4") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=50,"v1",n<=76,"v2",n<=90,"v3",n<=100,"v4") | anomalydetection v action=summary cutoff=f
+| makeresults count=7 | streamstats count as n | eval v=case(n<=7,"v1") | anomalydetection v action=summary
+| makeresults count=7 | streamstats count as n | eval v=case(n<=7,"v1") | anomalydetection v action=summary cutoff=f
+| makeresults count=1 | streamstats count as n | eval v=case(n<=1,"v1") | anomalydetection v action=summary
+| makeresults count=1 | streamstats count as n | eval v=case(n<=1,"v1") | anomalydetection v action=summary cutoff=f
+| makeresults count=2 | streamstats count as n | eval v=case(n<=1,"v1",n<=2,"v2") | anomalydetection v action=summary
+| makeresults count=2 | streamstats count as n | eval v=case(n<=1,"v1",n<=2,"v2") | anomalydetection v action=summary cutoff=f
+| makeresults count=3 | streamstats count as n | eval v=case(n<=2,"v1",n<=3,"v2") | anomalydetection v action=summary
+| makeresults count=3 | streamstats count as n | eval v=case(n<=2,"v1",n<=3,"v2") | anomalydetection v action=summary cutoff=f
+| makeresults count=6 | streamstats count as n | eval v=case(n<=5,"v1",n<=6,"v2") | anomalydetection v action=summary
+| makeresults count=6 | streamstats count as n | eval v=case(n<=5,"v1",n<=6,"v2") | anomalydetection v action=summary cutoff=f
+| makeresults count=9 | streamstats count as n | eval v=case(n<=6,"v1",n<=8,"v2",n<=9,"v3") | anomalydetection v action=summary
+| makeresults count=9 | streamstats count as n | eval v=case(n<=6,"v1",n<=8,"v2",n<=9,"v3") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=80,"v1",n<=88,"v2",n<=94,"v3",n<=98,"v4",n<=100,"v5") | anomalydetection v
+| makeresults count=100 | streamstats count as n | eval v=case(n<=80,"v1",n<=88,"v2",n<=94,"v3",n<=98,"v4",n<=100,"v5") | anomalydetection v pthresh=0.03
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=97,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=97,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v pthresh=0.03
+| makeresults count=6 | streamstats count as n | eval v=case(n<=5,"v1",n<=6,"v2") | anomalydetection v
+| makeresults count=6 | streamstats count as n | eval v=case(n<=5,"v1",n<=6,"v2") | anomalydetection v pthresh=0.03
+| makeresults count=1000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary
+| makeresults count=1000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary
+| makeresults count=1000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary cutoff=f
+| makeresults count=1000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary cutoff=f
+| makeresults count=5000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary
+| makeresults count=5000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary
+| makeresults count=5000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary cutoff=f
+| makeresults count=5000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary cutoff=f
+| makeresults count=9990 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary
+| makeresults count=9990 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary
+| makeresults count=9990 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary cutoff=f
+| makeresults count=9990 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary cutoff=f
+| makeresults count=10000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary
+| makeresults count=10000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary
+| makeresults count=10000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary cutoff=f
+| makeresults count=10000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary cutoff=f
+| makeresults count=12000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary
+| makeresults count=12000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary
+| makeresults count=12000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary cutoff=f
+| makeresults count=12000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary cutoff=f
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore action=summary pthresh=0.05
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore pthresh=0.05
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore action=summary pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore action=summary pthresh=0.5
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore pthresh=0.5
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore action=summary pthresh=0
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore pthresh=0
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore action=summary pthresh=1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection i b a method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection i b a method=zscore pthresh=0.05 action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection a rien method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection a rien method=zscore pthresh=0.05 action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection rien method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection rien method=zscore pthresh=0.05 action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection b method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection b method=zscore pthresh=0.05 action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection d method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection d method=zscore pthresh=0.05 action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection n method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection n method=zscore pthresh=0.05 action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection a a method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection a a method=zscore pthresh=0.05 action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection b method=zscore pthresh=0.1 action=annotate | where n>45 AND n<72
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table a n | anomalydetection a method=zscore action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table a n | anomalydetection a method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | eval b=" ".n | anomalydetection b method=zscore pthresh=0.045
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | head 100 | anomalydetection method=zscore pthresh=0.05 action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | head 99 | anomalydetection method=zscore pthresh=0.05 action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=99,"v1",n<=100,"v2") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=99,"v1",n<=100,"v2") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=99,"v1",n<=100,"v2") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=99,"v1",n<=100,"v2") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=98,"v1",n<=100,"v2") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=98,"v1",n<=100,"v2") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=98,"v1",n<=100,"v2") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=98,"v1",n<=100,"v2") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=100,"v2") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=100,"v2") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=100,"v2") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=100,"v2") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=80,"v2",n<=90,"v3",n<=95,"v4",n<=98,"v5",n<=99,"v6",n<=100,"v7") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=80,"v2",n<=90,"v3",n<=95,"v4",n<=98,"v5",n<=99,"v6",n<=100,"v7") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=80,"v2",n<=90,"v3",n<=95,"v4",n<=98,"v5",n<=99,"v6",n<=100,"v7") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=80,"v2",n<=90,"v3",n<=95,"v4",n<=98,"v5",n<=99,"v6",n<=100,"v7") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=50,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=50,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=50,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=50,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=96,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=96,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=96,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=96,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=95,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=95,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=95,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=95,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=94,"v1",n<=97,"v2",n<=100,"v3") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=94,"v1",n<=97,"v2",n<=100,"v3") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=94,"v1",n<=97,"v2",n<=100,"v3") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=94,"v1",n<=97,"v2",n<=100,"v3") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=823 | streamstats count as n | eval v=case(n<=500,"v1",n<=800,"v2",n<=810,"v3",n<=815,"v4",n<=820,"v5",n<=823,"v6") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=823 | streamstats count as n | eval v=case(n<=500,"v1",n<=800,"v2",n<=810,"v3",n<=815,"v4",n<=820,"v5",n<=823,"v6") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=823 | streamstats count as n | eval v=case(n<=500,"v1",n<=800,"v2",n<=810,"v3",n<=815,"v4",n<=820,"v5",n<=823,"v6") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=823 | streamstats count as n | eval v=case(n<=500,"v1",n<=800,"v2",n<=810,"v3",n<=815,"v4",n<=820,"v5",n<=823,"v6") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=201 | streamstats count as n | eval v=case(n<=150,"v1",n<=190,"v2",n<=193,"v3",n<=196,"v4",n<=198,"v5",n<=200,"v6",n<=201,"v7") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=201 | streamstats count as n | eval v=case(n<=150,"v1",n<=190,"v2",n<=193,"v3",n<=196,"v4",n<=198,"v5",n<=200,"v6",n<=201,"v7") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=201 | streamstats count as n | eval v=case(n<=150,"v1",n<=190,"v2",n<=193,"v3",n<=196,"v4",n<=198,"v5",n<=200,"v6",n<=201,"v7") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=201 | streamstats count as n | eval v=case(n<=150,"v1",n<=190,"v2",n<=193,"v3",n<=196,"v4",n<=198,"v5",n<=200,"v6",n<=201,"v7") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=1105 | streamstats count as n | eval v=case(n<=1000,"v1",n<=1040,"v2",n<=1070,"v3",n<=1090,"v4",n<=1100,"v5",n<=1105,"v6") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=1105 | streamstats count as n | eval v=case(n<=1000,"v1",n<=1040,"v2",n<=1070,"v3",n<=1090,"v4",n<=1100,"v5",n<=1105,"v6") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=1105 | streamstats count as n | eval v=case(n<=1000,"v1",n<=1040,"v2",n<=1070,"v3",n<=1090,"v4",n<=1100,"v5",n<=1105,"v6") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=1105 | streamstats count as n | eval v=case(n<=1000,"v1",n<=1040,"v2",n<=1070,"v3",n<=1090,"v4",n<=1100,"v5",n<=1105,"v6") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=400 | streamstats count as n | eval v=case(n<=200,"v1",n<=300,"v2",n<=350,"v3",n<=375,"v4",n<=385,"v5",n<=390,"v6",n<=394,"v7",n<=397,"v8",n<=399,"v9",n<=400,"v10") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=400 | streamstats count as n | eval v=case(n<=200,"v1",n<=300,"v2",n<=350,"v3",n<=375,"v4",n<=385,"v5",n<=390,"v6",n<=394,"v7",n<=397,"v8",n<=399,"v9",n<=400,"v10") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=400 | streamstats count as n | eval v=case(n<=200,"v1",n<=300,"v2",n<=350,"v3",n<=375,"v4",n<=385,"v5",n<=390,"v6",n<=394,"v7",n<=397,"v8",n<=399,"v9",n<=400,"v10") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=400 | streamstats count as n | eval v=case(n<=200,"v1",n<=300,"v2",n<=350,"v3",n<=375,"v4",n<=385,"v5",n<=390,"v6",n<=394,"v7",n<=397,"v8",n<=399,"v9",n<=400,"v10") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table n b i | anomalydetection b method=iqr
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table n b i | anomalydetection b method=iqr param=1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table n b i | anomalydetection b method=iqr param=2 uselower=t mark=t
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table n b i | anomalydetection b method=iqr action=rm
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table n b i | anomalydetection b method=iqr action=remove param=0.5
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table n b i | anomalydetection method=iqr action=transform
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table n b i | anomalydetection b method=iqr action=filter
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection pthresh=0.05
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection pthresh=1
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration pthresh=0.05
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration pthresh=1
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection status
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection status action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection status pthresh=0.05
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection status pthresh=1
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection user
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection user action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection user pthresh=0.05
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection user pthresh=1
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration status
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration status action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration status pthresh=0.05
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration status pthresh=1
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection user action level
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection user action level action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection user action level pthresh=0.05
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection user action level pthresh=1
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection path duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection path duration action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection path duration pthresh=0.05
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection path duration pthresh=1
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection method=zscore
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection method=zscore action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection method=zscore pthresh=0.05
+index=splcompat | sort 0 _time | table _time host sourcetype source | anomalydetection
+index=splcompat | sort 0 _time | table _time host sourcetype source | anomalydetection method=zscore pthresh=0.3
+index=splcompat | sort 0 _time | table _time host sourcetype source | anomalydetection method=zscore action=summary
+index=splcompat | spath | sort 0 _time | table _time ms ok note level user.id | anomalydetection
+index=splcompat | spath | sort 0 _time | table _time ms ok note level user.id | anomalydetection action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration method=iqr param=0.5
+# --- outlier
+| makeresults count=9 | streamstats count as n | eval v=if(n<9,n,n*100) | outlier v | table v
+| makeresults count=10 | streamstats count as n | eval v=if(n<10,n,n*100) | outlier v | table v
+| makeresults count=12 | streamstats count as n | eval v=if(n<12,n,n*100), v=if(n<4,null(),v) | outlier v | table v
+| makeresults count=13 | streamstats count as n | eval v=if(n<13,n,n*100), v=if(n<4,null(),v) | outlier v | table v
+| makeresults count=13 | streamstats count as n | eval v=if(n<13,n,n*100), v=if(n<4,"abc",v) | outlier v | table v
+| makeresults count=13 | streamstats count as n | eval v=if(n<13,n,n*100), v=if(n<4,"",v) | outlier v | table v
+| makeresults count=15 | streamstats count as n | eval v=if(n<13,n,n*100), v=if(n<4,"abc",v) | outlier v | table v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v param=1.1 | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v action=rm | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v action=remove param=0.1 uselower=t | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v mark=t | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v mark=t uselower=t param=0.1 | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v mark=t action=rm uselower=t param=0.1 | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v uselower=f param=0 | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v param=-0.1 | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v param=abc | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v action=foo | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v uselower=foo | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier param=1 | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | eval w=v*2, t="abc" | outlier param=1 action=rm | table n v w t
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | eval w=v*2 | outlier w v param=1 | table n v w
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | eval w=v*2 | outlier w, v param=1 | table n v w
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | eval w=v*2 | outlier w param=1 | table n v w
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | eval w=v*2 | outlier w* param=1 | table n v w
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | eval w=v*2 | outlier absent param=1 | table n v w
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v type=iqr param=0.5 | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v type=foo | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v foo=1 | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | eval v=mvappend(v,"3") | outlier v param=0.5 | table n v
+| makeresults count=30 | streamstats count as n | eval v=if(n>28,n,5) | outlier v | table n v
+| makeresults count=30 | streamstats count as n | eval v=if(n>28,n,5) | outlier v mark=t action=rm | table n v
+| makeresults count=30 | streamstats count as n | eval _w=if(n>28,n*100,n) | outlier param=0.1 | eval w=_w | table n w
+| makeresults count=30 | streamstats count as n | eval w=if(n>28,n*100,n)/3 | outlier w param=0.1 | table n w
+index=splcompat sourcetype=compat:kv | sort 0 _time | outlier duration param=0.3 | table duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | outlier duration param=0.5 uselower=t mark=t | table duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | outlier | table _time user status duration
+| makeresults count=20 | eval t="abc" | outlier t
+| makeresults count=20 | outlier
+| makeresults count=20 | streamstats count as n | eval n=n*n, t="abc" | outlier absent n param=0 | table n t
+| makeresults count=20 | streamstats count as n | outlier n n param=0
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v param=1.1 | eval x=round(v,2) | table n x
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5), v=-v | outlier v param=1.1 mark=t uselower=t | table n v
+# --- anomalydetection : seuils eleves et arrondis
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), h=if(n<=3,null(),if(n=5,"z","w")), j=if(n<90,null(),n), k=if(n<150,null(),n), l=if(n<50,null(),n%3) | anomalydetection method=zscore action=summary pthresh=0.9
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), h=if(n<=3,null(),if(n=5,"z","w")), j=if(n<90,null(),n), k=if(n<150,null(),n), l=if(n<50,null(),n%3) | anomalydetection method=zscore action=summary pthresh=0.99
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), h=if(n<=3,null(),if(n=5,"z","w")), j=if(n<90,null(),n), k=if(n<150,null(),n), l=if(n<50,null(),n%3) | anomalydetection method=zscore action=summary pthresh=0.999999
+| makeresults count=3200 | streamstats count as n | eval a=if(n<=9,null(),n%2), b=if(n<=9,"z","w") | anomalydetection a b method=zscore action=summary
+# --- commentaires et accents graves dans une chaine
+| makeresults | eval x="a```b```c", l=len(x)
+| makeresults | eval x="a```b", l=len(x)
+| makeresults | eval x="a```b", y="c```d", l=len(x)
+| makeresults | eval x="a" ```fin "x" y``` | eval z=1
+| makeresults | eval x="a" ```un "guillemet``` | eval z=1 ```"```
+| makeresults | eval x="a" ```un``` ```deux``` | eval z=1
+| makeresults ```un | eval y=2``` | eval z=1
+| makeresults ```| eval y=2 | eval z=1
+| makeresults ``` | eval y=2 ``` | eval z="b```c```d"
+| makeresults | eval x="a\"```b```c"
+| makeresults | eval x="a\\"```b```."c"
+| makeresults | eval x=1```b```+2
+| makeresults | eval x=1 ```b````+2
+| makeresults | eval x=1 ````b```
+| makeresults | eval x=1 ``````
+| makeresults | eval x="a``````c"
+| makeresults | eval x=1 ```a``b```
+| makeresults | eval 'a```b```c'=1
+| makeresults | eval x=1 | fields - "a```b```c" ```n``` _time
+| makeresults | eval ab=1 | rename ab as "a```b```c"
+| makeresults | eval ab=1 | search "a```b```" ```x```
+| makeresults | eval x="v" | append [| makeresults | eval x="s```t```u" ```w```]
+| makeresults | eval x="v" | append [| makeresults ```]``` | eval x="s"]
+| makeresults | eval x=replace("a```b","```","-")
+| makeresults | rex field=x "```(?<a>.)```"
+| makeresults | eval x="1```" | eval y="```2"
+| makeresults | eval x="1```" ```c``` , y="```2"
+| makeresults | eval x="a" ```un "guillemet``` , y="b```c```d" ```"```
+| makeresults | eval x="`a`"
+| makeresults | eval x="a
+b```c```d"
+| makeresults | eval x=1 ```a
+b``` | eval y=2
+| makeresults | eval x=mvcount(split("a```b```c","```"))
+index=splcompat "```a```" | stats count
+index=splcompat ```a``` error ```b "``` | stats count ```"```
+| makeresults | eval x=1```b```2
+| makeresults | eval x="a" ```b"```."c" ```"```
+| makeresults | eval x=1 ``
+| tstats max(_time) as a min(_time) as b range(_time) as r count where index=splcompat by _time span=6h
+| tstats latest(sourcetype) as l earliest(sourcetype) as e where index=splcompat sourcetype=compat:* by _time span=1h
+| tstats max(_time) as a dc(host) as h where index=splcompat sourcetype=compat:* by host _time span=12h
+| tstats min(_time) as b count where index=splcompat sourcetype=compat:* by _time
+| makeresults count=30 | streamstats count as n | eval _time=1797724800+n*3600, x=n*3+((n*31)%17), y=n%5 | table _time x y | predict x algorithm=LL as p y as q
+| makeresults count=30 | streamstats count as n | eval _time=1797724800+n*3600, x=n*3+((n*31)%17) | table _time x | predict x upper90=h lower90=b as p future_timespan=2 holdback=1
+| makeresults count=30 | streamstats count as n | eval _time=1797724800+n*3600, x=n | table _time x | predict x as
+| makeresults count=30 | streamstats count as n | eval _time=1797724800+n*3600, x=n*3+((n*31)%17), y=(n*7)%5+n | table _time x y | predict x as p future_timespan=2 y as q
+| makeresults count=30 | streamstats count as n | eval _time=1797724800+n*3600, x=n*3+((n*31)%17), y=(n*7)%5+n | table _time x y | predict algorithm=LL x as p y as q algorithm=LLT
+| makeresults count=30 | streamstats count as n | eval _time=1797724800+n*3600, x=n*3+((n*31)%17), y=(n*7)%5+n | table _time x y | predict x algorithm=LL holdback=3 as p y as q upper80=h
+| makeresults format=csv data="a,b\n1\n2,3,4"

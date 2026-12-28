@@ -65,6 +65,9 @@ Une macro à arguments porte leur nombre dans son nom : `erreurs(1)`.
 il hérite. `configs/conf-fields` est accepté sans effet. Les tags, eventtypes et data models se
 modifient dans leurs fichiers, pas par l'API. Les entrées portent les champs
 utiles de Splunk, pas tous : `data/indexes` en rend une quinzaine sur une centaine.
+La liste de `data/indexes` ne montre que les index d'événements ; `datatype=metric` ou
+`datatype=all` montre les autres. `datatype=metric` à la création donne un index de
+métriques.
 
 ## 4. Recherches
 
@@ -128,6 +131,12 @@ curl --cacert $CA 'https://127.0.0.1:8088/services/collector/raw?sourcetype=acce
 
 - `collector` et `collector/event` : des objets JSON à la suite. Chaque `event` est
   un événement entier, sans découpage ; `fields` porte des champs indexés.
+- Une mesure est un événement `"metric"` envoyé vers un index de métriques. Ses `fields`
+  portent `metric_name:<métrique>` et sa valeur, ou la paire `metric_name` et `_value` ;
+  les autres sont ses dimensions :
+  `{"event":"metric","index":"mesures","fields":{"metric_name:cpu.idle":10.5,"region":"eu"}}`.
+  Cette forme suit la documentation de Splunk. Un événement sans mesure y est accepté,
+  mais aucune recherche ne le rend.
 - `collector/raw` : du texte, découpé et horodaté selon `props.conf`.
 - `collector/health` : sonde.
 
@@ -141,16 +150,44 @@ curl --cacert $CA 'https://127.0.0.1:8088/services/collector/raw?sourcetype=acce
 | 400 | 6 | `Invalid data format` |
 | 400 | 7 | `Incorrect index` |
 | 503 | 9 | `Server is busy` |
+| 400 | 10 | `Data channel is missing` |
+| 400 | 11 | `Invalid data channel` |
 | 400 | 12 | `Event field is required` |
 | 400 | 13 | `Event field cannot be blank` |
+| 400 | 14 | `ACK is disabled` |
 | 400 | 15 | `Error in handling indexed fields` |
 
-Un envoi refusé n'est jamais indexé à moitié. Les accusés de réception (`useACK`) ne
-sont pas pris en charge.
+Un envoi refusé n'est jamais indexé à moitié.
+
+### Accusés de réception
+
+Avec `useACK = true`, chaque envoi porte un canal, un GUID choisi par l'émetteur, dans
+l'en-tête `X-Splunk-Request-Channel` ou le paramètre `channel`. La réponse donne le numéro
+de l'envoi dans ce canal, et `collector/ack` dit s'il est sur le disque :
+
+```bash
+curl --cacert $CA https://127.0.0.1:8088/services/collector \
+  -H 'Authorization: Splunk 11111111-2222-3333-4444-555555555555' \
+  -H 'X-Splunk-Request-Channel: fe0ecfad-13d5-401b-847d-77833bd77131' -d '{"event":"achat"}'
+# {"text":"Success","code":0,"ackId":0}
+
+curl --cacert $CA https://127.0.0.1:8088/services/collector/ack \
+  -H 'Authorization: Splunk 11111111-2222-3333-4444-555555555555' \
+  -H 'X-Splunk-Request-Channel: fe0ecfad-13d5-401b-847d-77833bd77131' -d '{"acks":[0,1]}'
+# {"acks":{"0":true,"1":false}}
+```
+
+- `true` signifie que les événements survivent à une panne de courant. Il n'est rendu
+  qu'une fois ; l'envoi est ensuite oublié et redevient `false`.
+- Un envoi dont un événement n'a pas pu être écrit reste à `false` : l'émetteur le renvoie.
+- Les numéros sont en mémoire : un redémarrage les oublie, sans perdre les événements.
+- Au-delà d'un million d'envois non confirmés dans un canal, ou d'un million de canaux :
+  code 9.
 
 ## 7. Échanges entre nœuds
 
-`streams/search`, `cluster/manager/generation`, `cluster/peer/buckets/…` et
+`streams/search`, `streams/count`, `streams/buckets` (pour `dbinspect`),
+`cluster/manager/generation`, `cluster/peer/buckets/…` et
 `POST cluster/manager/peers` servent aux nœuds d'urbex entre eux et exigent
 `pass4SymmKey`. Leur format est propre à urbex : un nœud Splunk ne peut pas
 rejoindre un cluster urbex, ni l'inverse.

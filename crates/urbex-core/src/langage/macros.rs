@@ -22,7 +22,7 @@ fn etendre(b: &dyn Backend, texte: &str, niveau: usize, reste: &mut usize) -> Re
     if niveau > PROFONDEUR {
         bail!("Error in 'SearchParser': Reached maximum recursion depth ({PROFONDEUR}) while expanding macros. Check for infinitely recursive macro definitions.");
     }
-    let texte = sans_commentaires(texte);
+    let texte = sans_commentaires(texte)?;
     let mut out = String::new();
     let mut suite = texte.as_str();
     while let Some(i) = accent(suite) {

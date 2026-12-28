@@ -370,6 +370,13 @@ impl Demande {
                 });
             }
         }
+        // Deux mesures du meme nom n'ont qu'une colonne.
+        let mut uniques = Vec::new();
+        for c in &cols {
+            if !uniques.contains(c) {
+                uniques.push(c.clone());
+            }
+        }
         let mut out = HashMap::new();
         for x in xs {
             let mut l = Ligne::new();
@@ -384,8 +391,18 @@ impl Demande {
             }
             out.insert(x, l);
         }
-        if self.by.is_some() && self.mesures.len() > 1 {
-            cols.sort();
+        let mut cols = uniques;
+        if self.by.is_some() {
+            // Une serie sans aucune valeur n'a pas de colonne, ni une abscisse
+            // sans aucune valeur de ligne.
+            cols.retain(|c| out.values().any(|l: &Ligne| !l[c].est_nul()));
+            for l in out.values_mut() {
+                l.retain(|_, v| !v.est_nul());
+            }
+            out.retain(|_, l| !l.is_empty());
+            if self.mesures.len() > 1 {
+                cols.sort();
+            }
         }
         (cols, out)
     }

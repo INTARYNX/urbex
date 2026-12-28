@@ -10,7 +10,7 @@
 //! - un **search head** demande au manager la liste des pairs, puis les
 //!   interroge tous.
 
-use crate::backend::SearchRequest;
+use crate::backend::{Compte, DemandeDeComptes, InfoBucket, SearchRequest};
 use crate::config::ConfFile;
 use crate::http::HttpClient;
 use crate::tls::Confiance;
@@ -328,7 +328,7 @@ fn read_u64(bytes: &[u8], pos: &mut usize) -> Result<u64> {
 }
 
 /// Hachage FNV-1a 64 bits, stable entre processus et plates-formes.
-fn hash64(bytes: &[u8]) -> u64 {
+pub(crate) fn hash64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in bytes {
         h ^= *b as u64;
@@ -384,6 +384,16 @@ impl Reseau {
     /// Evenements d'un indexeur pour une recherche.
     pub fn chercher(&self, uri: &str, r: &SearchRequest) -> Result<Vec<crate::event::Event>> {
         self.json(uri, "/services/streams/search", r)
+    }
+
+    /// Buckets d'un indexeur, pour `dbinspect`.
+    pub fn buckets(&self, uri: &str, r: &SearchRequest, examiner: bool) -> Result<Vec<InfoBucket>> {
+        self.json(uri, "/services/streams/buckets", &(r, examiner))
+    }
+
+    /// Comptes d'un indexeur ; `None` s'il ne sait pas les donner.
+    pub fn compter(&self, uri: &str, d: &DemandeDeComptes) -> Result<Option<Vec<Compte>>> {
+        self.json(uri, "/services/streams/count", d)
     }
 
     /// Copie un bucket vers un pair.

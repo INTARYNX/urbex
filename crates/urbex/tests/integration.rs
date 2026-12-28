@@ -73,6 +73,7 @@ impl Noeud {
                 &std::fs::read_to_string(f.path()).unwrap(),
             );
         }
+        n.ecrire("splunk-launch.conf", "SPLUNK_BINDIP=127.0.0.1\n");
         // Les appels des tests sont en clair ; system/local peut l'inverser.
         n.ecrire(
             "apps/essai/local/server.conf",
@@ -169,9 +170,14 @@ impl Noeud {
         } else {
             format!("Authorization: Splunk {auth}\r\n")
         };
+        let genre = if chemin.starts_with("/services/streams/") {
+            "json"
+        } else {
+            "x-www-form-urlencoded"
+        };
         let requete = format!(
             "{methode} {chemin} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{auth}\
-             Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{corps}",
+             Content-Type: application/{genre}\r\nContent-Length: {}\r\n\r\n{corps}",
             corps.len()
         );
         flux.write_all(requete.as_bytes()).unwrap();
@@ -413,6 +419,65 @@ fn la_collecte_repond_comme_splunk() {
 }
 
 #[test]
+fn la_collecte_accuse_reception() {
+    let inputs = "[http://suivi]\ntoken = suivi\nuseACK = true\n";
+    let conf = [("apps/essai/local/inputs.conf", inputs)];
+    let mut n = Noeud::preparer("accuses", &conf).demarrer();
+    let r = |texte: &str, code: u32| (400, json!({ "text": texte, "code": code }));
+    let canal = "FE0ECFAD-13D5-401B-847D-77833BD77131";
+    let appel = |n: &Noeud, auth: &str, chemin: &str, corps: &str| {
+        let (code, corps) = n.appel(n.hec, "POST", chemin, auth, corps);
+        (code, json_de(&corps))
+    };
+    let (evt, ack) = ("/services/collector/event", "/services/collector/ack");
+    let avec = |chemin: &str| format!("{chemin}?channel={canal}");
+    for chemin in [evt, ack, "/services/collector/raw"] {
+        assert_eq!(
+            appel(&n, "suivi", chemin, "x"),
+            r("Data channel is missing", 10)
+        );
+        let faux = format!("{chemin}?channel=x");
+        assert_eq!(
+            appel(&n, "suivi", &faux, "x"),
+            r("Invalid data channel", 11)
+        );
+    }
+    let demande = |l: &[u64]| json!({ "acks": l }).to_string();
+    let sans = appel(&n, JETON, &avec(ack), &demande(&[0]));
+    assert_eq!(sans, r("ACK is disabled", 14));
+    assert_eq!(
+        appel(&n, "suivi", &avec(ack), "{}"),
+        r("Invalid data format", 6)
+    );
+
+    // Trois envois numerotes par canal ; un envoi refuse n'a pas de numero.
+    for i in 0..3 {
+        let corps = format!("{{\"event\":\"envoi {i}\"}}").repeat(50);
+        let attendu = json!({ "text": "Success", "code": 0, "ackId": i });
+        assert_eq!(appel(&n, "suivi", &avec(evt), &corps), (200, attendu));
+        assert_eq!(appel(&n, "suivi", &avec(evt), "{").0, 400);
+    }
+    let mut recus = [false; 3];
+    assert!(attendre(20, || {
+        let (code, v) = appel(&n, "suivi", &avec(ack), &demande(&[0, 1, 2, 9]));
+        assert_eq!((code, &v["acks"]["9"]), (200, &json!(false)));
+        for (i, recu) in recus.iter_mut().enumerate() {
+            *recu |= v["acks"][i.to_string()] == json!(true);
+        }
+        recus == [true; 3]
+    }));
+    // Un accuse ne se rend qu'une fois.
+    let v = appel(&n, "suivi", &avec(ack), &demande(&[0])).1;
+    assert_eq!(v, json!({ "acks": { "0": false } }));
+
+    // Ce qui est confirme survit a un arret brutal, sans doublon.
+    n.arreter();
+    n.relancer();
+    let cle = n.connecter("admin", SECRET);
+    assert_eq!(n.compter(&cle, "search index=main envoi"), 150);
+}
+
+#[test]
 fn la_ligne_de_commande_suit_splunk() {
     let n = Noeud::preparer("cli", &[]);
     let hash = n.cli(&["hash-passwd", "secret"]);
@@ -448,6 +513,104 @@ fn la_ligne_de_commande_suit_splunk() {
     assert!(!o.status.success());
     assert!(texte(&o.stderr).contains("Unknown search command 'crosstab'."));
     assert!(texte(&n.cli(&["list", "index"]).stdout).contains("main\n"));
+}
+
+#[test]
+fn les_entrees_d_inputs_conf_sont_indexees() {
+    let (tcp, udp) = (port_libre(), port_libre());
+    let n = Noeud::preparer("entrees", &[]);
+    let log = n.rep.join("log");
+    std::fs::create_dir_all(log.join("lot")).unwrap();
+    std::fs::write(
+        log.join("web01.log"),
+        "2026-12-26 10:00:00 un\n  suite\n2026-12-26 10:00:01 deux\n",
+    )
+    .unwrap();
+    std::fs::write(log.join("lot/a.csv"), "nom,n\nx,1\ny,2\n").unwrap();
+    let (script, contenu) = if cfg!(windows) {
+        ("essai.bat", "@echo sortie du script\r\n")
+    } else {
+        ("essai.sh", "#!/bin/sh\necho sortie du script\n")
+    };
+    n.ecrire(&format!("apps/essai/bin/{script}"), contenu);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let f = n.rep.join("etc/apps/essai/bin").join(script);
+        std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    n.ecrire(
+        "apps/essai/local/inputs.conf",
+        &format!(
+            "[monitor://{0}/*.log]\nsourcetype = journal\nhost_regex = (web\\d+)\n\
+             [batch://{0}/lot]\nmove_policy = sinkhole\nsourcetype = lot\ntime_before_close = 1\n\
+             [tcp://127.0.0.1:{tcp}]\nsourcetype = flux\nconnection_host = ip\n\
+             [udp://{udp}]\nsourcetype = syslog\nacceptFrom = 127.0.0.1\n\
+             [script://./bin/{script}]\ninterval = -1\nsourcetype = script\n\
+             [monitor://{0}/perdu]\nindex = nulle_part\n",
+            log.display()
+        ),
+    );
+    n.ecrire(
+        "apps/essai/local/props.conf",
+        "[lot]\nINDEXED_EXTRACTIONS = csv\n",
+    );
+    let mut n = n.demarrer();
+    let cle = n.connecter("admin", SECRET);
+    let mut flux = TcpStream::connect(("127.0.0.1", tcp)).unwrap();
+    flux.write_all(b"2026-12-26 10:00:00 par tcp\n").unwrap();
+    drop(flux);
+    let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    s.send_to(b"<34>Dec 26 10:00:01 h1 app: par udp", ("127.0.0.1", udp))
+        .unwrap();
+    let liste = "search index=main earliest=0 | sort 0 sourcetype _time \
+                 | table sourcetype host _raw | eval _raw=replace(_raw, \"\\n\", \"|\")";
+    let attendu = [
+        ("flux", "127.0.0.1", "2026-12-26 10:00:00 par tcp"),
+        ("journal", "web01", "2026-12-26 10:00:00 un|  suite"),
+        ("journal", "web01", "2026-12-26 10:00:01 deux"),
+        ("lot", "", "x,1"),
+        ("lot", "", "y,2"),
+        ("script", "", "sortie du script"),
+        ("syslog", "127.0.0.1", "Dec 26 10:00:01 h1 app: par udp"),
+    ];
+    let lire = |n: &Noeud, cle: &str| -> Vec<(String, String, String)> {
+        let l = n.chercher(cle, liste);
+        let v = |e: &Value, c: &str| e[c].as_str().unwrap_or_default().to_string();
+        l.iter()
+            .map(|e| (v(e, "sourcetype"), v(e, "host"), v(e, "_raw")))
+            .collect()
+    };
+    assert!(
+        attendre(30, || lire(&n, &cle).len() >= attendu.len()),
+        "{:?}\n{}",
+        lire(&n, &cle),
+        std::fs::read_to_string(n.rep.join("journal.txt")).unwrap()
+    );
+    let lus = lire(&n, &cle);
+    assert_eq!(lus.len(), attendu.len(), "{lus:?}");
+    for (lu, (sourcetype, host, raw)) in lus.iter().zip(attendu) {
+        assert_eq!((lu.0.as_str(), lu.2.as_str()), (sourcetype, raw));
+        assert!(host.is_empty() || lu.1 == host, "{lu:?}");
+    }
+    assert_eq!(n.compter(&cle, "search index=main nom=x n=1"), 1);
+    // `batch` supprime ce qu'il a lu, `monitor` non.
+    assert!(attendre(15, || !log.join("lot/a.csv").exists()));
+    assert!(log.join("web01.log").exists());
+    // Un redemarrage ne relit rien ; le script, lui, repart.
+    n.arreter();
+    n.relancer();
+    let cle = n.connecter("admin", SECRET);
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(log.join("web01.log"))
+        .unwrap();
+    f.write_all(b"2026-12-26 10:00:02 trois\n").unwrap();
+    assert!(attendre(30, || {
+        n.compter(&cle, "search index=main trois") == 1
+            && n.compter(&cle, "search index=main sourcetype=script") == 2
+    }));
+    assert_eq!(lire(&n, &cle).len(), attendu.len() + 2);
 }
 
 #[test]
@@ -606,6 +769,57 @@ fn un_index_cree_par_l_api_est_dans_indexes_conf() {
     );
     assert_eq!(n.api(&cle, "GET", &format!("{base}/web_prod"), "").0, 404);
     assert!(!n.lire_etc(conf).contains("web_prod"));
+}
+
+#[test]
+fn un_index_de_metriques_ne_repond_qu_a_mstats() {
+    let mut n = Noeud::preparer("metriques", &[]).demarrer();
+    let cle = n.connecter("admin", SECRET);
+    let route = "/services/data/indexes";
+    let (code, v) = n.api(&cle, "POST", route, "name=mesures&datatype=metric");
+    assert_eq!(code, 201, "{v}");
+    assert_eq!(v["entry"][0]["content"]["datatype"], "metric");
+    let (code, _) = n.api(&cle, "POST", route, "name=autre&datatype=x");
+    assert_eq!(code, 400);
+
+    let corps = [
+        json!({ "time": 1000, "index": "mesures", "event": "metric", "host": "a",
+            "fields": { "metric_name:cpu.idle": 10.5, "metric_name:cpu.user": 2, "region": "eu" } }),
+        json!({ "time": 1001, "index": "mesures", "event": "metric", "host": "b",
+            "fields": { "metric_name": "cpu.idle", "_value": 20, "region": "us" } }),
+        json!({ "time": 1002, "index": "main", "event": "texte" }),
+    ];
+    let corps: String = corps.iter().map(Value::to_string).collect();
+    assert_eq!(n.collecter("/services/collector", &corps).0, 200);
+
+    // Le genre de l'index vient d'indexes.conf apres un redemarrage.
+    for _ in 0..2 {
+        let cle = n.connecter("admin", SECRET);
+        assert_eq!(n.compter(&cle, "search index=main"), 1);
+        assert_eq!(n.compter(&cle, "search index=*"), 1);
+        let l = n.chercher(
+            &cle,
+            "| mstats avg(cpu.idle) as idle max(cpu.user) as user where index=mesures by region",
+        );
+        assert_eq!(
+            json!(l),
+            json!([{ "region": "eu", "idle": "10.5", "user": "2.000000" },
+                { "region": "us", "idle": "20" }])
+        );
+        let l = n.chercher(&cle, "| eventcount index=mes* index=main");
+        assert_eq!(l[0]["count"], "3");
+        let noms = |t: &str| n.noms(&cle, &format!("{route}{t}"));
+        assert!(!noms("").contains(&"mesures".into()));
+        assert_eq!(noms("?datatype=metric"), ["mesures"]);
+        assert!(noms("?datatype=all").contains(&"main".into()));
+        assert_eq!(noms("/mesures"), ["mesures"]);
+        assert_eq!(
+            n.api(&cle, "GET", &format!("{route}?datatype=x"), "").0,
+            400
+        );
+        n.arreter();
+        n.relancer();
+    }
 }
 
 #[test]
@@ -897,6 +1111,11 @@ fn les_filtres_de_role_s_appliquent_partout() {
     let q = "search index=* | stats count by index | table index";
     assert_eq!(tete.chercher(&sans, q), [json!({ "index": "main" })]);
     assert_eq!(tete.compter(&sans, "search index=secret"), 0);
+    let l = tete.chercher(
+        &sans,
+        "| dbinspect index=* index=secret | stats count by index",
+    );
+    assert_eq!(l, [json!({ "index": "main", "count": "1" })]);
     let visibles = tete.noms(&sans, "/services/data/indexes");
     assert!(!visibles.contains(&"secret".into()), "{visibles:?}");
     // Un filtre illisible ferme l'acces.
@@ -1059,9 +1278,14 @@ fn un_search_head_interroge_ses_indexeurs() {
         json!(l),
         json!([{"code": "200", "count": "2"}, {"code": "500", "count": "1"}])
     );
+    let q = "| dbinspect | stats dc(guId) as noeuds sum(eventCount) as n";
+    assert_eq!(tete.chercher(&cle, q), [json!({ "noeuds": "2", "n": "3" })]);
     // Sans le secret, un indexeur ne rend rien.
-    let (code, _) = a.appel(a.port, "POST", "/services/streams/search", "faux", "{}");
-    assert_ne!(code, 200);
+    for (route, corps) in [("search", "{}"), ("buckets", "[{},false]")] {
+        let route = format!("/services/streams/{route}");
+        let (code, _) = a.appel(a.port, "POST", &route, "faux", corps);
+        assert_eq!(code, 401);
+    }
 
     b.arreter();
     let corps = "exec_mode=blocking&search=search%20index%3Dmain";

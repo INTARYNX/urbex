@@ -16,9 +16,9 @@ Le dossier `compat/` contient :
 | Fichier | Contenu |
 |---|---|
 | `donnees.jsonl` | 240 événements synthétiques, sur une journée |
-| `corpus.txt` | 961 recherches |
+| `corpus.txt` | 2 181 recherches |
 | `reference.json` | la réponse de Splunk 10.9.0.3 à chacune ; **hors du dépôt**, à produire localement |
-| `ecarts.txt` | les 11 recherches dont l'écart est connu, avec la raison |
+| `ecarts.txt` | les 17 recherches dont l'écart est connu, avec la raison |
 | `enregistrer.mjs` | rejoue le corpus sur un Splunk et met `reference.json` à jour |
 
 `cargo test -p urbex-core --test comparaison_splunk` rejoue le corpus sans
@@ -26,7 +26,7 @@ Splunk, à partir de `reference.json`. Si ce fichier manque, le test passe sans
 rien comparer. Sinon il échoue si une recherche hors de `ecarts.txt` diffère, ou si un écart
 listé a disparu. `COMPAT_RAPPORT=rapport.txt` écrit le détail.
 
-950 réponses sur 961 sont identiques. Ce score est obtenu après correction :
+2 164 réponses sur 2 181 sont identiques. Ce score est obtenu après correction :
 sur des recherches que le moteur n'avait jamais vues, le premier passage a
 donné 283 sur 316, puis 135 sur 141 après une première série de corrections.
 Une recherche courante a donc de bonnes chances d'être exacte, sans garantie.
@@ -50,17 +50,19 @@ Les différences suivantes ne sont pas comptées comme des écarts :
 ## Commandes
 
 Prises en charge : `abstract` `accum` `addcoltotals` `addinfo` `addtotals`
-`append` `appendcols` `appendpipe` `autoregress` `bin` (`bucket`,
-`discretize`) `chart` `collect` `contingency` `convert` `correlate` `datamodel` `dbxlookup` `dbxquery` `dedup`
+`anomalydetection` `append` `appendcols` `appendpipe` `autoregress` `bin` (`bucket`,
+`discretize`) `chart` `cluster` `collect` `contingency` `convert` `correlate` `datamodel`
+`dbinspect` `dbxlookup` `dbxquery` `dedup`
 `delta` `eval` `eventcount` `eventstats` `extract` (`kv`) `fieldformat`
-`fields` `fieldsummary` `filldown` `fillnull` `foreach` `format` `gentimes`
-`head` `highlight` `iconify` `inputlookup` `join` `loadjob` `lookup` `makecontinuous`
-`makemv` `makeresults` `map` `metadata` `multikv` `multisearch` `mvcombine`
-`mvexpand` `nomv` `outlier` `outputlookup` `rangemap` `rare` `regex` `rename`
+`fields` `fieldsummary` `filldown` `fillnull` `foreach` `format` `gentimes` `geostats`
+`head` `highlight` `iconify` `inputlookup` `iplocation` `join` `kmeans` `loadjob` `lookup`
+`makecontinuous` `makemv` `makeresults` `map` `mcatalog` `metadata` `mstats` `multikv`
+`multisearch` `mvcombine` `mvexpand` `nomv` `outlier` `outputlookup` `pivot` `predict`
+`rangemap` `rare` `regex` `rename`
 `replace` `rest` `return` `reverse` `rex` `savedsearch` `search` `selfjoin` `set` `sort` `spath`
 `stats` `strcat` `streamstats` `table` `tags` `tail` `timechart` `timewrap`
 `top` `transaction` `transpose` `trendline` `tstats` `union` `untable` `where`
-`xmlkv` `xyseries`.
+`xmlkv` `xpath` `xyseries`.
 
 Vérifiées par des tests locaux, et non contre Splunk : `lookup`,
 `inputlookup`, `outputlookup`, `collect`. Écrites d'après la documentation,
@@ -71,17 +73,76 @@ Particularités :
 - `sistats`, `sichart`, `sitimechart`, `sitop`, `sirare` et `tstats
   prestats=t` laissent passer les événements. La commande finale donne le bon
   résultat, mais les champs intermédiaires `psrsvd_*` n'existent pas.
-- `tstats` et `metadata` lisent les événements au lieu de résumés.
+- `tstats` et `metadata` lisent des comptes dans l'index quand le résultat ne dépend que
+  des métadonnées et du temps, sinon les événements ; jamais de résumés. `stats`, `chart`,
+  `timechart`, `top` et `rare` font de même juste après la recherche.
+- `predict` offre `LL`, `LLT`, `LLP` et `LLP5` (par défaut), avec toutes les options. Comme
+  chez Splunk, une option vaut pour les champs qui la précèdent, pas pour les suivants.
+  `LLB` et `BiLL` sont refusés : leur calcul n'a pas pu être retrouvé. La recherche du
+  paramètre dépend du dernier chiffre des nombres : sur 180 séries tirées au hasard, 174
+  sont identiques sous Windows, et les autres s'écartent de 10⁻⁷ à 10⁻⁴ en relatif.
 - `highlight`, `iconify` et `abstract` ne changent rien aux données.
 - `datamodel`, `from datamodel:` et `tstats … from datamodel=` lisent les modèles de
   Splunk et nomment les champs `Racine.Fils.champ`. Leur comportement a été relevé
   sur Splunk avec deux modèles d'essai, hors du corpus. Il n'y a pas d'accélération.
+- `dbinspect` décrit les buckets d'urbex, un par indexeur et par copie de cluster ; ils
+  sont numérotés à partir de 1. Sans `index=`, il lit `main` ; `index=*` couvre aussi les
+  index internes. Un index interdit au rôle n'apparaît pas, mais `srchFilter` ne
+  s'applique pas aux nombres rendus. `rawSize` manque, car urbex ne garde pas la taille
+  brute ; `tsidxState` vaut toujours `full` ; `corruptReason` n'est rempli que par
+  `corruptonly=t`, qui vérifie les sommes de contrôle. Avec `span=`, comme chez Splunk,
+  seul le premier index est montré. Au-delà de 50000 tranches, urbex refuse.
+- `pivot` est traduit en `stats`, `chart` ou `timechart`, comme chez Splunk, défauts
+  compris : `SORT` ne trie plus rien après un `SPLITCOL`, et `LIMIT` s'applique avant
+  les champs calculés du modèle. Relevé hors du corpus, sur une heure de `_audit` et le
+  modèle `internal_audit_logs` : 273 pivots identiques sur 279, refus compris. Les
+  écarts viennent des dates, qu'urbex garde à la milliseconde, de l'ordre dans lequel
+  Splunk rend ses événements, et des filtres à décimales (`FILTER duree > 0.1`), que
+  Splunk compare comme du texte. Les champs de type `ipv4` sont traités comme du texte
+  et les objets `BaseSearch` sont acceptés, sans vérification sur Splunk.
+- `mstats` et `mcatalog` lisent les index de métriques (`datatype = metric`), que les
+  autres recherches ignorent, sauf `eventcount` et `dbinspect`. Ils demandent un
+  `index=`, sauf si le rôle a un index de métriques par défaut. Comme chez Splunk, la
+  casse compte dans leur `where`, et `!=` y garde les mesures sans le champ, sauf
+  devant un nombre. Relevé hors du corpus sur dix minutes de `_metrics` : 205 recherches
+  sur 215 identiques, refus compris. Les limites :
+  - `rate_avg` et `rate_sum` sont refusés ;
+  - `chart=t` calcule aussi `rate`, alors que Splunk ne rend alors aucune ligne ;
+  - `prestats=t` rend les mesures, sans champs `psrsvd_*` ; la commande finale donne le
+    bon résultat ;
+  - un même calcul demandé deux fois garde ses deux colonnes, alors que Splunk vide la
+    première ;
+  - `earliest` et `latest` peuvent choisir une autre valeur que Splunk quand plusieurs
+    séries ont une mesure à la même heure ;
+  - `search` sur un index de métriques ne rend rien, sans le message de Splunk ;
+  - les mesures ne viennent que du HEC : ni statsd, ni collectd, ni conversion de
+    journaux, ni cumuls (`rollup`).
 - `tags` et les champs `tag`, `tag::<champ>` et `eventtype` suivent aussi des relevés
   hors du corpus.
+- `iplocation` lit une base MMDB qu'urbex ne livre pas
+  ([configuration.md](configuration.md)). Comparée à Splunk hors du corpus, avec la même
+  base. Une adresse inconnue, invalide ou multivaluée ne reçoit aucun champ ; les colonnes
+  restées vides n'apparaissent que si l'ordre des colonnes est déjà fixé, par exemple après
+  `table`, alors que Splunk les montre toujours. `userdb=` n'existe pas dans Splunk 10.9 :
+  il le prend pour le nom du champ, et urbex aussi.
+- `geostats` reproduit deux singularités de Splunk : `locallimit` est sans effet, et
+  `OTHER` contient la valeur de la dernière série écartée, pas leur total. Avec `by`, un
+  alias qui n'est pas un nom de fonction peut être refusé (`count as total by x`). Les clés
+  `[geostats]` de `limits.conf` ne sont pas lues.
+- `kmeans` tire ses centres de départ au hasard, comme Splunk, mais toujours les mêmes :
+  le numéro des groupes ne correspond donc pas à celui de Splunk, et sans `reps` élevé la
+  partition peut différer aussi. La comparaison porte sur les groupes, pas sur leur numéro.
+- `xpath` refuse l'axe `namespace`.
+- `anomalydetection` traite toutes les lignes reçues, alors que Splunk s'arrête aux
+  50 000 premières.
 
-Absentes, avec une erreur explicite : `cluster`, `anomalydetection`, `kmeans`,
-`predict`, `iplocation`, `geostats`, `erex`, `xpath`, `sendemail`, `dbinspect`,
-`mstats`, et les autres commandes rares.
+Absentes, avec une erreur explicite : `erex`, `sendemail`, `mpreview`, `mcollect`, et les
+autres commandes rares.
+
+`erex` reste absente à dessein. Splunk choisit l'expression parmi des candidates selon des
+règles qu'il ne documente pas, et celle qu'il retient n'extrait pas toujours l'exemple
+donné : une expression différente rendrait d'autres valeurs sans prévenir. `rex` la
+remplace.
 
 ## Macros et recherches réutilisées
 
@@ -101,6 +162,8 @@ demandent le serveur, et `savedsearch` n'existe pas dans le serveur MCP.
 
 ## À savoir
 
+- Un commentaire entre triples accents graves peut se placer partout, sauf dans une chaîne,
+  où les accents graves restent du texte. Un commentaire non fermé est refusé.
 - Sans `index=`, la recherche se limite aux index par défaut du rôle
   (`srchIndexesDefault`). `index=*` exclut les index internes.
 - `srchFilter` restreint toutes les lectures du rôle, sauf `eventcount`, comme chez
@@ -110,7 +173,7 @@ demandent le serveur, et `savedsearch` n'existe pas dans le serveur MCP.
 - L'extraction automatique respecte les blocs : `[a=1, b=2]` donne `b=2`, et
   `k=[x y]` donne `k=[x y]`.
 - Les dates sont calculées en UTC.
-- `stats`, `chart`, `timechart`, `top`, `rare`, `tstats`, `head`, `tail`, `dedup` et `sort`
+- `stats`, `chart`, `timechart`, `geostats`, `top`, `rare`, `tstats`, `head`, `tail`, `dedup` et `sort`
   juste après la recherche, ou après des commandes qui traitent une ligne à la fois,
   n'ont pas de limite de volume. Les autres (`eventstats`, `transaction`, `join`,
   `sort 0`…) reçoivent au plus les 500 000 lignes les plus récentes ; au-delà, le job

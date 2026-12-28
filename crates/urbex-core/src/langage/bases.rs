@@ -87,7 +87,7 @@ fn condition(s: &Source, r: &R) -> Option<String> {
         R::Ou(l) => joindre(tous(l)?, " OR "),
         // Une comparaison a une valeur absente est fausse, pas inconnue.
         R::Non(r) => s.dialecte.non(&condition(s, r)?),
-        R::Mot { .. } => return None,
+        R::Mot { .. } | R::Exact { .. } => return None,
         R::Champ { nom, op, val } => terme(s, nom, op, val)?,
     })
 }
@@ -305,6 +305,7 @@ fn traduire(s: &Source, plan: &Plan) -> Option<Traduit> {
                 par.push(groupe(c)?);
             }
         }
+        Cle::Carte(..) => return None,
         Cle::Case { x: axe, serie } => {
             match axe {
                 Axe::Aucun => {}
@@ -418,6 +419,7 @@ fn cle(s: &Source, plan: &Plan, l: &[Option<String>]) -> Option<Vec<String>> {
     };
     let (x, serie) = match &plan.cle {
         Cle::Champs(by) => return by.iter().map(|c| lire(c)).collect(),
+        Cle::Carte(..) => return None,
         Cle::Case { x, serie } => (x, serie),
     };
     let abscisse = match x {

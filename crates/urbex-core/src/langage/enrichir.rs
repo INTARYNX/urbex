@@ -4,6 +4,7 @@
 
 use super::expr::{self, regex, E};
 use super::recherche::{self, Recherche};
+use super::utiles::{avec_etiquettes, Noms, Travail};
 use super::valeur::{Ligne, Val};
 use super::{extraire, ligne_de_base, paires, Moteur, Tab};
 use crate::backend::Mots;
@@ -11,6 +12,7 @@ use crate::connaissances::{Connaissances, Extraction, Regles, Tags};
 use crate::event::Event;
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 fn extraire_selon(x: &Extraction, l: &mut Ligne) {
     let Some(texte) = l.get(&x.source).map(Val::texte) else {
@@ -101,14 +103,7 @@ pub(super) fn produits(c: &Connaissances) -> Produits {
 fn champs_produits(r: &Regles) -> Option<HashSet<String>> {
     let mut out = HashSet::new();
     for x in &r.extractions {
-        if x.delims.len() > 1 || x.format.iter().any(|(nom, _)| nom.contains('$')) {
-            return None;
-        }
-        out.extend(x.champs.iter().cloned());
-        out.extend(x.format.iter().map(|f| f.0.clone()));
-        if let Ok(re) = regex(&x.regex) {
-            out.extend(re.capture_names().flatten().map(String::from));
-        }
+        out.extend(produits_par(x)?);
     }
     out.extend(r.alias.iter().map(|a| a.1.clone()));
     out.extend(r.calculs.iter().map(|c| c.0.clone()));
@@ -123,43 +118,116 @@ fn champs_produits(r: &Regles) -> Option<HashSet<String>> {
     Some(out)
 }
 
-/// Connaissances pretes a servir : expressions et recherches analysees.
-struct Prets<'a> {
+/// Champs d'une extraction, sous la meme reserve.
+pub(super) fn produits_par(x: &Extraction) -> Option<Vec<String>> {
+    if x.delims.len() > 1 || x.format.iter().any(|(nom, _)| nom.contains('$')) {
+        return None;
+    }
+    let mut out = x.champs.clone();
+    out.extend(x.format.iter().map(|f| f.0.clone()));
+    if let Ok(re) = regex(&x.regex) {
+        out.extend(re.capture_names().flatten().map(String::from));
+    }
+    Some(out)
+}
+
+type Origine = (String, String, String);
+
+const ORIGINE: [&str; 4] = ["index", "sourcetype", "source", "host"];
+
+/// Connaissances pretes a servir pour une recherche : expressions et
+/// recherches analysees, reduites a ce qui lui est utile.
+pub(super) struct Prets<'a> {
     c: &'a Connaissances,
+    utiles: Option<Noms>,
     eventtypes: Vec<(&'a str, &'a str, Recherche)>,
     calculs: HashMap<&'a str, E>,
+    /// Travail par sourcetype, host et source.
+    travaux: Mutex<HashMap<Origine, Arc<Travail<'a>>>>,
 }
 
 impl<'a> Prets<'a> {
-    fn new(c: &'a Connaissances) -> Prets<'a> {
-        let eventtypes = c.eventtypes.iter().filter_map(|e| {
-            let r = recherche::analyser(&e.recherche)
-                .map_err(|x| tracing::warn!("eventtype '{}' ignore : {x}", e.nom))
-                .ok()?;
-            Some((e.nom.as_str(), e.couleur.as_str(), r))
-        });
+    pub fn new(c: &'a Connaissances, mut utiles: Option<Noms>) -> Prets<'a> {
+        let voulu = |champ: &str| utiles.as_ref().is_none_or(|l| l.contains(champ));
+        // Un tag peut porter sur un eventtype.
+        let par_tag = c.tags.0.contains_key("eventtype")
+            && utiles
+                .iter()
+                .flatten()
+                .any(|c| c == "tag" || c.starts_with("tag::"));
+        let mut eventtypes = Vec::new();
+        if voulu("eventtype") || par_tag {
+            eventtypes.extend(c.eventtypes.iter().filter_map(|e| {
+                let r = recherche::analyser(&e.recherche)
+                    .map_err(|x| tracing::warn!("eventtype '{}' ignore : {x}", e.nom))
+                    .ok()?;
+                Some((e.nom.as_str(), e.couleur.as_str(), r))
+            }));
+        }
+        if let Some(l) = &mut utiles {
+            let r: Vec<_> = eventtypes.iter().map(|e| &e.2.r).collect();
+            avec_etiquettes(c, &r, l);
+        }
         let calculs = c.props.0.iter().flat_map(|(_, r)| &r.calculs);
         Prets {
             c,
-            eventtypes: eventtypes.collect(),
+            utiles,
+            eventtypes,
             calculs: calculs
                 .filter_map(|(_, e)| Some((e.as_str(), expr::analyser(e).ok()?)))
                 .collect(),
+            travaux: Mutex::default(),
         }
     }
 
-    fn ligne(&self, e: &Event, regles: &[&Regles]) -> Ligne {
-        let mut l = ligne_de_base(e);
-        for x in regles.iter().rev().flat_map(|r| &r.extractions) {
+    fn travail(&self, sourcetype: &str, host: &str, source: &str) -> Arc<Travail<'a>> {
+        let origine = (sourcetype.into(), host.into(), source.into());
+        if let Some(t) = self.travaux.lock().unwrap().get(&origine) {
+            return t.clone();
+        }
+        let regles = self.c.props.pour(sourcetype, host, source);
+        let t = Arc::new(Travail::new(&regles, self.utiles.as_ref()));
+        self.travaux.lock().unwrap().insert(origine, t.clone());
+        t
+    }
+
+    /// Vrai si l'index suffit pour ces evenements, sans relire leur texte.
+    pub fn sans_texte(&self, events: &[Event]) -> bool {
+        let mut vus = HashSet::new();
+        events.iter().all(|e| {
+            let o = (e.sourcetype.as_str(), e.host.as_str(), e.source.as_str());
+            !vus.insert(o) || self.travail(o.0, o.1, o.2).sans_texte()
+        })
+    }
+
+    /// Vrai si aucune regle ne touche aux champs utiles.
+    pub fn origines_intactes(&self) -> bool {
+        let regles = self.c.props.0.iter();
+        regles
+            .map(|(_, r)| Travail::new(&[r], self.utiles.as_ref()))
+            .all(|t| t.rien())
+    }
+
+    /// Vrai si aucune regle ne touche aux champs utiles, pour cette origine.
+    pub fn intacte(&self, sourcetype: &str, host: &str, source: &str) -> bool {
+        self.travail(sourcetype, host, source).rien()
+    }
+
+    fn ligne(&self, e: &Event, t: &Travail) -> Ligne {
+        // Les champs internes ne coutent rien et `fields` les garde.
+        let interne = |c: &str| c.starts_with('_') && c != "_raw";
+        let mut l = ligne_de_base(e, |c| t.garde(c) || interne(c));
+        for x in &t.extractions {
             extraire_selon(x, &mut l);
         }
-        let mode = regles.iter().rev().find_map(|r| r.kv_mode.as_deref());
-        if mode != Some("none") {
+        if t.automatique {
             for (k, v) in extraire(&e.raw) {
-                l.entry(k).or_insert(v);
+                if t.garde(&k) {
+                    l.entry(k).or_insert(v);
+                }
             }
         }
-        for (de, vers, nouveau) in regles.iter().flat_map(|r| &r.alias) {
+        for (de, vers, nouveau) in &t.alias {
             match l.get(de).cloned() {
                 Some(v) if !nouveau || !l.contains_key(vers) => drop(l.insert(vers.clone(), v)),
                 None if !nouveau => drop(l.remove(vers)),
@@ -167,9 +235,9 @@ impl<'a> Prets<'a> {
             }
         }
         // Les champs calcules ne se voient pas entre eux.
-        let calcules: Vec<(&String, Val)> = regles
+        let calcules: Vec<(&String, Val)> = t
+            .calculs
             .iter()
-            .flat_map(|r| &r.calculs)
             .filter_map(|(nom, e)| Some((nom, self.calculs.get(e.as_str())?.calc(&l))))
             .collect();
         for (nom, v) in calcules {
@@ -178,12 +246,42 @@ impl<'a> Prets<'a> {
         l
     }
 
-    fn etiqueter(&self, l: &mut Ligne) {
-        let types: Vec<_> = self
-            .eventtypes
-            .iter()
-            .filter(|(_, _, r)| r.accepte(l))
-            .collect();
+    fn etiqueter(&self, lignes: &mut [Ligne]) {
+        let tags = !self.c.tags.0.is_empty()
+            && self
+                .utiles
+                .as_ref()
+                .is_none_or(|l| l.iter().any(|c| c == "tag" || c.starts_with("tag::")));
+        if !tags && self.eventtypes.is_empty() {
+            return;
+        }
+        // Presque tous les eventtypes se jugent sur l'origine de l'evenement :
+        // une fois par origine suffit.
+        let mut possibles = HashMap::new();
+        for l in lignes {
+            let types = possibles
+                .entry(ORIGINE.map(|c| l.get(c).map(Val::valeurs)))
+                .or_insert_with(|| self.possibles(l));
+            self.etiqueter_une(l, types, tags);
+        }
+    }
+
+    /// Eventtypes qu'un evenement de meme origine que `l` peut porter.
+    fn possibles(&self, l: &Ligne) -> Vec<(&'a str, &'a str, Recherche)> {
+        let types = self.eventtypes.iter();
+        types
+            .filter_map(|(nom, couleur, r)| {
+                let reste = Recherche {
+                    r: r.r.sachant(l, &ORIGINE)?,
+                    ..*r
+                };
+                Some((*nom, *couleur, reste))
+            })
+            .collect()
+    }
+
+    fn etiqueter_une(&self, l: &mut Ligne, types: &[(&str, &str, Recherche)], tags: bool) {
+        let types: Vec<_> = types.iter().filter(|(_, _, r)| r.accepte(l)).collect();
         if !types.is_empty() {
             let couleur = types
                 .iter()
@@ -195,7 +293,9 @@ impl<'a> Prets<'a> {
             noms.sort();
             l.insert("eventtype".into(), Val::liste(noms));
         }
-        taguer(&self.c.tags, l, &OptionsTags::default());
+        if tags {
+            taguer(&self.c.tags, l, &OptionsTags::default());
+        }
     }
 }
 
@@ -249,23 +349,19 @@ pub(super) fn taguer(tags: &Tags, l: &mut Ligne, o: &OptionsTags) {
 }
 
 impl Moteur<'_> {
-    /// Lignes des evenements lus, avec toutes les connaissances de recherche.
-    pub(super) fn enrichir(&self, events: &[Event]) -> Result<Vec<Ligne>> {
-        let contexte = self.backend.context();
-        let vide = Connaissances::default();
-        let c = contexte.as_ref().map_or(&vide, |c| &c.connaissances);
-        let prets = Prets::new(c);
-        let mut cache: HashMap<(&str, &str, &str), Vec<&Regles>> = HashMap::new();
+    /// Lignes des evenements lus, avec les connaissances utiles.
+    pub(super) fn enrichir(&self, prets: &Prets, events: &[Event]) -> Result<Vec<Ligne>> {
+        let mut travaux: HashMap<(&str, &str, &str), Arc<Travail>> = HashMap::new();
         let mut lookups: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         let mut lignes = Vec::with_capacity(events.len());
         for (i, e) in events.iter().enumerate() {
-            let regles = cache
+            let t = travaux
                 .entry((&e.sourcetype, &e.host, &e.source))
-                .or_insert_with(|| c.props.pour(&e.sourcetype, &e.host, &e.source));
-            for l in regles.iter().flat_map(|r| &r.lookups) {
+                .or_insert_with(|| prets.travail(&e.sourcetype, &e.host, &e.source));
+            for l in &t.lookups {
                 lookups.entry(l).or_default().push(i);
             }
-            lignes.push(prets.ligne(e, regles));
+            lignes.push(prets.ligne(e, t));
         }
         for (args, places) in lookups {
             let extraites = places.iter().map(|i| std::mem::take(&mut lignes[*i]));
@@ -277,9 +373,7 @@ impl Moteur<'_> {
                 lignes[i] = l;
             }
         }
-        if !c.eventtypes.is_empty() || !c.tags.0.is_empty() {
-            lignes.iter_mut().for_each(|l| prets.etiqueter(l));
-        }
+        prets.etiqueter(&mut lignes);
         Ok(lignes)
     }
 }
