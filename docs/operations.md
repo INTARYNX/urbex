@@ -117,7 +117,12 @@ chaque fichier est gardée dans `$SPLUNK_HOME/var/lib/splunk/fishbucket` et n'av
 qu'après l'accord de l'indexeur : une panne ne perd rien, mais un arrêt entre l'accord
 et l'écriture de la position peut renvoyer un lot. Les fichiers eux-mêmes servent de
 file d'attente ; un fichier supprimé avant d'être lu est perdu. Une rotation par
-renommage est suivie.
+renommage est suivie. Les ports et les scripts n'ont pas cette réserve : pendant une
+panne, un émetteur TCP ou un script attend, et les messages UDP en trop sont perdus.
+
+Un serveur urbex lit les mêmes entrées. Là, une position avance dès que l'événement est
+dans la file de l'indexeur : un arrêt brutal, avant l'enregistrement suivant de l'index,
+peut perdre les derniers événements lus. Un arrêt normal n'en perd pas.
 
 Le forwarder vérifie le certificat de l'indexeur : copier son `etc/auth/cacert.pem` et
 le donner dans `sslRootCAPath`.

@@ -60,18 +60,24 @@ bucket hot est estimée : texte brut plus 64 octets par événement.
 
 ## 3. La chaîne d'indexation
 
-L'indexation est une suite de tâches Tokio reliées par des files bornées : une étape
-lente ralentit l'émetteur au lieu de perdre des événements.
+Les entrées (`entrees/`) lisent les fichiers, les ports et les scripts, dans leurs
+propres fils. Le serveur et le forwarder les partagent : l'un les branche sur son
+pipeline, l'autre sur la collecte HTTP des indexeurs. Elles coupent leurs envois entre
+deux événements, et une position n'avance qu'une fois l'envoi accepté.
 
-1. **Découpage** : `LINE_BREAKER`, puis `TRUNCATE`.
+L'indexation (`ingest`) analyse chaque envoi, puis l'écrit. Les files sont bornées : une
+écriture lente ralentit l'émetteur au lieu de perdre des événements.
+
+1. **Découpage** : `LINE_BREAKER`, puis `TRUNCATE` ; ou les enregistrements
+   d'`INDEXED_EXTRACTIONS`.
 2. **Fusion** : avec `SHOULD_LINEMERGE`, une ligne sans date rejoint la précédente.
 3. **Horodatage** : `TIME_PREFIX`, `TIME_FORMAT`, sinon les formes courantes (epoch,
-   ISO 8601, Apache, syslog), sinon l'heure de réception.
-4. **Routage** : `SEDCMD-` et `TRANSFORMS-`, puis écriture.
+   ISO 8601, Apache, syslog), sinon l'événement précédent, le fichier ou la réception.
+4. **Transformation** : `SEDCMD-`, puis `TRANSFORMS-`.
 
 Un événement reçu par `/services/collector/event` est déjà entier : il saute le
 découpage et la fusion. Aucun champ n'est extrait ici, hors champs indexés de
-`WRITE_META` et de HEC.
+`WRITE_META`, d'`INGEST_EVAL`, d'`INDEXED_EXTRACTIONS` et de HEC.
 
 ### 3.1 La segmentation
 

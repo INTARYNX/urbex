@@ -451,6 +451,104 @@ fn la_ligne_de_commande_suit_splunk() {
 }
 
 #[test]
+fn les_entrees_d_inputs_conf_sont_indexees() {
+    let (tcp, udp) = (port_libre(), port_libre());
+    let mut n = Noeud::preparer("entrees", &[]);
+    let log = n.rep.join("log");
+    std::fs::create_dir_all(log.join("lot")).unwrap();
+    std::fs::write(
+        log.join("web01.log"),
+        "2026-12-26 10:00:00 un\n  suite\n2026-12-26 10:00:01 deux\n",
+    )
+    .unwrap();
+    std::fs::write(log.join("lot/a.csv"), "nom,n\nx,1\ny,2\n").unwrap();
+    let (script, contenu) = if cfg!(windows) {
+        ("essai.bat", "@echo sortie du script\r\n")
+    } else {
+        ("essai.sh", "#!/bin/sh\necho sortie du script\n")
+    };
+    n.ecrire(&format!("apps/essai/bin/{script}"), contenu);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let f = n.rep.join("etc/apps/essai/bin").join(script);
+        std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    n.ecrire(
+        "apps/essai/local/inputs.conf",
+        &format!(
+            "[monitor://{0}/*.log]\nsourcetype = journal\nhost_regex = (web\\d+)\n\
+             [batch://{0}/lot]\nmove_policy = sinkhole\nsourcetype = lot\ntime_before_close = 1\n\
+             [tcp://127.0.0.1:{tcp}]\nsourcetype = flux\nconnection_host = ip\n\
+             [udp://{udp}]\nsourcetype = syslog\nacceptFrom = 127.0.0.1\n\
+             [script://./bin/{script}]\ninterval = -1\nsourcetype = script\n\
+             [monitor://{0}/perdu]\nindex = nulle_part\n",
+            log.display()
+        ),
+    );
+    n.ecrire(
+        "apps/essai/local/props.conf",
+        "[lot]\nINDEXED_EXTRACTIONS = csv\n",
+    );
+    let mut n = n.demarrer();
+    let cle = n.connecter("admin", SECRET);
+    let mut flux = TcpStream::connect(("127.0.0.1", tcp)).unwrap();
+    flux.write_all(b"2026-12-26 10:00:00 par tcp\n").unwrap();
+    drop(flux);
+    let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    s.send_to(b"<34>Dec 26 10:00:01 h1 app: par udp", ("127.0.0.1", udp))
+        .unwrap();
+    let liste = "search index=main earliest=0 | sort 0 sourcetype _time \
+                 | table sourcetype host _raw | eval _raw=replace(_raw, \"\\n\", \"|\")";
+    let attendu = [
+        ("flux", "127.0.0.1", "2026-12-26 10:00:00 par tcp"),
+        ("journal", "web01", "2026-12-26 10:00:00 un|  suite"),
+        ("journal", "web01", "2026-12-26 10:00:01 deux"),
+        ("lot", "", "x,1"),
+        ("lot", "", "y,2"),
+        ("script", "", "sortie du script"),
+        ("syslog", "127.0.0.1", "Dec 26 10:00:01 h1 app: par udp"),
+    ];
+    let lire = |n: &Noeud, cle: &str| -> Vec<(String, String, String)> {
+        let l = n.chercher(cle, liste);
+        let v = |e: &Value, c: &str| e[c].as_str().unwrap_or_default().to_string();
+        l.iter()
+            .map(|e| (v(e, "sourcetype"), v(e, "host"), v(e, "_raw")))
+            .collect()
+    };
+    assert!(
+        attendre(30, || lire(&n, &cle).len() >= attendu.len()),
+        "{:?}\n{}",
+        lire(&n, &cle),
+        std::fs::read_to_string(n.rep.join("journal.txt")).unwrap()
+    );
+    let lus = lire(&n, &cle);
+    assert_eq!(lus.len(), attendu.len(), "{lus:?}");
+    for (lu, (sourcetype, host, raw)) in lus.iter().zip(attendu) {
+        assert_eq!((lu.0.as_str(), lu.2.as_str()), (sourcetype, raw));
+        assert!(host.is_empty() || lu.1 == host, "{lu:?}");
+    }
+    assert_eq!(n.compter(&cle, "search index=main nom=x n=1"), 1);
+    // `batch` supprime ce qu'il a lu, `monitor` non.
+    assert!(attendre(15, || !log.join("lot/a.csv").exists()));
+    assert!(log.join("web01.log").exists());
+    // Un redemarrage ne relit rien ; le script, lui, repart.
+    n.arreter();
+    n.relancer();
+    let cle = n.connecter("admin", SECRET);
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(log.join("web01.log"))
+        .unwrap();
+    f.write_all(b"2026-12-26 10:00:02 trois\n").unwrap();
+    assert!(attendre(30, || {
+        n.compter(&cle, "search index=main trois") == 1
+            && n.compter(&cle, "search index=main sourcetype=script") == 2
+    }));
+    assert_eq!(lire(&n, &cle).len(), attendu.len() + 2);
+}
+
+#[test]
 fn les_jobs_se_controlent() {
     let n = Noeud::preparer("jobs", &[]).demarrer();
     let cle = n.connecter("admin", SECRET);
