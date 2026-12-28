@@ -34,6 +34,7 @@ const CAPACITES: &[&str] = &[
     "edit_udp",
     "edit_user",
     "indexes_edit",
+    "install_apps",
     "list_indexer_cluster",
     "list_inputs",
     "list_introspection",
@@ -244,7 +245,7 @@ fn appliquer(app: &AppState, a: &Appel, nom: &str, cles: Option<Cles>) -> Result
     Ok(())
 }
 
-fn auditer(app: &AppState, a: &Appel, action: &str, nom: &str) {
+pub fn auditer(app: &AppState, a: &Appel, action: &str, nom: &str) {
     app.audit(AuditEvent::new(&a.id.username, action, "succeeded").avec("object", nom));
 }
 

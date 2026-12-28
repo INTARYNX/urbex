@@ -16,6 +16,7 @@ use axum::Router;
 use std::hash::{DefaultHasher, Hasher};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use urbex_core::config::application_active;
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
@@ -71,7 +72,8 @@ async fn servir(
     (entetes, octets).into_response()
 }
 
-/// Fichier publie par une app ; rien si le chemin sort de son dossier.
+/// Fichier publie par une app ; rien si le chemin sort de son dossier
+/// ou si l'app est coupee.
 fn chemin(etc: &Path, app: &str, fichier: &str) -> Option<PathBuf> {
     let simple = |p: &str| {
         !p.is_empty()
@@ -80,12 +82,11 @@ fn chemin(etc: &Path, app: &str, fichier: &str) -> Option<PathBuf> {
                 .components()
                 .all(|c| matches!(c, Component::Normal(_)))
     };
-    (simple(app) && !app.contains('/') && simple(fichier)).then(|| {
-        etc.join("apps")
-            .join(app)
-            .join("appserver/static")
-            .join(fichier)
-    })
+    if !simple(app) || app.contains('/') || !simple(fichier) {
+        return None;
+    }
+    let dossier = etc.join("apps").join(app);
+    application_active(&dossier).then(|| dossier.join("appserver/static").join(fichier))
 }
 
 fn genre(fichier: &str) -> &'static str {

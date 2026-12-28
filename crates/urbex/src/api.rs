@@ -191,6 +191,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         // `fields.conf` est accepte sans effet.
         .route("/services/configs/conf-fields", post(declarer_champ))
         .merge(crate::administration::router())
+        .merge(crate::apps::router())
         .merge(crate::objets::router())
         .merge(crate::bases::router())
         .merge(crate::entrees::router())
@@ -760,8 +761,10 @@ async fn rouler(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Repon
 // -------------------------------------------------------- connaissances
 
 fn entrees_modeles(app: &AppState) -> Vec<Entree> {
-    let m = &app.contexte.connaissances.modeles;
-    m.0.values()
+    let c = app.contexte.connaissances();
+    c.modeles
+        .0
+        .values()
         .map(|m| {
             let acceleration = json!({ "enabled": m.acceleration }).to_string();
             Entree {
@@ -789,7 +792,8 @@ async fn modele(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Repon
 }
 
 async fn tags(State(app): App, a: Appel) -> Reponse {
-    let t = &app.contexte.connaissances.tags.0;
+    let c = app.contexte.connaissances();
+    let t = &c.tags.0;
     let noms: BTreeSet<&String> = t.values().flat_map(|v| v.values()).flatten().collect();
     let entrees = noms.into_iter().map(Entree::nue).collect();
     Ok(a.liste("/services/search/tags", entrees))
@@ -797,7 +801,7 @@ async fn tags(State(app): App, a: Appel) -> Reponse {
 
 async fn un_tag(State(app): App, AxPath(tag): AxPath<String>, a: Appel) -> Reponse {
     let mut entrees = Vec::new();
-    for (champ, valeurs) in &app.contexte.connaissances.tags.0 {
+    for (champ, valeurs) in &app.contexte.connaissances().tags.0 {
         for (valeur, _) in valeurs.iter().filter(|(_, t)| t.contains(&tag)) {
             entrees.push(Entree::nue(format!("{champ}::{valeur}")));
         }
@@ -809,7 +813,8 @@ async fn un_tag(State(app): App, AxPath(tag): AxPath<String>, a: Appel) -> Repon
 }
 
 async fn tags_du_champ(State(app): App, AxPath(champ): AxPath<String>, a: Appel) -> Reponse {
-    let t = &app.contexte.connaissances.tags.0;
+    let c = app.contexte.connaissances();
+    let t = &c.tags.0;
     let entrees = t
         .get(&champ)
         .into_iter()
@@ -820,7 +825,7 @@ async fn tags_du_champ(State(app): App, AxPath(champ): AxPath<String>, a: Appel)
 }
 
 fn entrees_eventtypes(app: &AppState) -> Vec<Entree> {
-    let c = &app.contexte.connaissances;
+    let c = app.contexte.connaissances();
     c.eventtypes
         .iter()
         .map(|e| Entree {

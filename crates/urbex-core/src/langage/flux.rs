@@ -12,7 +12,6 @@ use super::utiles::{de_l_index, Noms};
 use super::valeur::Ligne;
 use super::{crochets, graphes, metriques, mots, Moteur, Options, Tab};
 use crate::backend::{Genre, SearchRequest};
-use crate::connaissances::Connaissances;
 use crate::parallele::sur_les_lots;
 use anyhow::{bail, Result};
 use std::sync::atomic::Ordering;
@@ -176,7 +175,7 @@ impl Moteur<'_> {
             .map_err(|e| anyhow::anyhow!("Error in 'search' command: {e}"))?;
         r.r = r.r.avec_index(&self.backend.index_defaut());
         if let Some(c) = self.backend.context() {
-            r.r = r.r.avec_tags(&c.connaissances.tags);
+            r.r = r.r.avec_tags(&c.connaissances().tags);
         }
         // Les bornes ecrites dans la recherche priment sur la periode.
         self.periode.earliest = r.earliest.or(self.periode.earliest);
@@ -385,7 +384,7 @@ impl Moteur<'_> {
 
     fn produits(&self) -> Produits {
         let c = self.backend.context();
-        c.map_or_else(Default::default, |c| produits(&c.connaissances))
+        c.map_or_else(Default::default, |c| produits(&c.connaissances()))
     }
 
     /// Joint a la recherche le filtre des roles du compte.
@@ -399,7 +398,7 @@ impl Moteur<'_> {
             bail!("Error in 'search' command: srchFilter cannot contain time operators.");
         }
         let f = match self.backend.context() {
-            Some(c) => f.r.avec_tags(&c.connaissances.tags),
+            Some(c) => f.r.avec_tags(&c.connaissances().tags),
             None => f.r,
         };
         Ok(Recherche {
@@ -434,9 +433,8 @@ impl Moteur<'_> {
             .as_ref()
             .is_some_and(|l| l.iter().all(|c| de_l_index(c)));
         let contexte = self.backend.context();
-        let vide = Connaissances::default();
-        let c = contexte.as_ref().map_or(&vide, |c| &c.connaissances);
-        let prets = Prets::new(c, utiles);
+        let c = contexte.map_or_else(Default::default, |c| c.connaissances());
+        let prets = Prets::new(&c, utiles);
         let ms = |t: f64| (t * 1000.0).round() as i64;
         let mut req = SearchRequest {
             indexes: r.r.valeurs_imposees("index").unwrap_or_default(),

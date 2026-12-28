@@ -14,7 +14,9 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use urbex_core::config::{booleen, ecrire_stanza, load_conf, ConfFile};
+use urbex_core::config::{
+    application_active, applications, booleen, ecrire_stanza, load_conf, ConfFile,
+};
 use urbex_core::connaissances::Cles;
 use urbex_core::cron::parse_cron;
 use urbex_core::langage as moteur;
@@ -191,7 +193,9 @@ impl Objets {
 
     /// Repertoires d'un compte, puis ceux des applications.
     fn couches(&self, comptes: &[String], app: Option<&str>) -> Vec<Couche> {
-        let garde = |a: &String| app.is_none_or(|x| x == a);
+        let garde = |a: &String| {
+            app.is_none_or(|x| x == a) && application_active(&self.etc.join("apps").join(a))
+        };
         let mut out = Vec::new();
         for compte in comptes.iter().filter(|c| nom_de_fichier(c)) {
             let base = self.etc.join("users").join(compte);
@@ -234,7 +238,7 @@ impl Objets {
     /// d'abord ; a rang egal, l'application `app` passe devant.
     fn systeme(&self, fichier: &str, app: &str) -> Vec<(Option<PathBuf>, PathBuf)> {
         let base = self.etc.join("apps");
-        let mut apps = sous_dossiers(&base);
+        let mut apps = applications(&self.etc);
         apps.sort_by_key(|a| a != app);
         let systeme = |c: &str| (None, self.etc.join("system").join(c).join(fichier));
         let mut out = vec![systeme("local")];

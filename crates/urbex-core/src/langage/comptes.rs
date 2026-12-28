@@ -160,10 +160,10 @@ impl Moteur<'_> {
         }
         // Une regle peut changer une metadonnee : son travail se juge alors
         // sur chaque origine.
-        let contexte = self.backend.context();
+        let contexte = self.backend.context().map(|c| c.connaissances());
         let prets = contexte
             .as_ref()
-            .map(|c| Prets::new(&c.connaissances, Some(lus.clone())))
+            .map(|c| Prets::new(c, Some(lus.clone())))
             .filter(|p| !p.origines_intactes());
         let par = COLONNES
             .iter()

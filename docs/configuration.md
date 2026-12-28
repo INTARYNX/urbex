@@ -84,9 +84,10 @@ list_indexer_cluster = enabled
 Capacités vérifiées : `search`, `schedule_search`, `edit_user`, `edit_roles`, `indexes_edit`,
 `upload_lookup_files`, `list_indexer_cluster`, `list_introspection`, `edit_search_server`,
 `output_file`, `run_collect`, `admin_all_objects` ; pour les entrées, `list_inputs`,
-`list_token_http`, `edit_monitor`, `edit_tcp`, `edit_udp`, `edit_token_http`.
+`list_token_http`, `edit_monitor`, `edit_tcp`, `edit_udp`, `edit_token_http` ; pour les
+applications, `install_apps`.
 
-Comptes, rôles, limites des index et entrées se règlent aussi dans l'onglet « Administration » d'urbex-front.
+Comptes, rôles, applications, limites des index et entrées se règlent aussi dans l'onglet « Administration » d'urbex-front.
 
 ## 4. `web.conf` et `server.conf`
 
@@ -684,6 +685,12 @@ Sans rien, tous les rôles lisent et `admin` écrit, avec `power` dans l'applica
 Le propriétaire garde l'écriture. Partager demande d'écrire dans l'application (`[]`).
 Redevenue privée, une vue garde ses droits dans `etc/users/<compte>/<app>/metadata/local.meta`
 pour le partage suivant.
+
+### Application coupée
+
+`[install] state = disabled`, dans le `app.conf` de l'application, la coupe comme sur Splunk : aucun de
+ses fichiers n'est lu, ni ses vues, ni ses entrées, ni `appserver/static`. L'API et l'onglet
+« Administration » d'urbex-front l'écrivent dans son `local/`.
 
 ### Fichiers d'une app : `appserver/static`
 

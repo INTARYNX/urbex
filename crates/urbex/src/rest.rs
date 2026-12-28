@@ -210,6 +210,9 @@ fn est_formulaire(en_tetes: &HeaderMap) -> bool {
         .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"))
 }
 
+/// Cle du contenu d'un objet ou une route range ses actions ; elle ne sort pas.
+pub const ACTIONS: &str = "urbex:actions";
+
 /// Un objet d'une liste.
 #[derive(Debug, Clone)]
 pub struct Entree {
@@ -335,6 +338,14 @@ impl Entree {
         self.contenu.as_ref()?.get("eai:acl")
     }
 
+    /// Actions que la route offre sur l'objet, et la fin de leur adresse.
+    fn actions(&self) -> Vec<(&str, &str)> {
+        let l = self.contenu.as_ref().and_then(|c| c.get(ACTIONS));
+        let l = l.and_then(Value::as_object).into_iter().flatten();
+        l.map(|(k, v)| (k.as_str(), v.as_str().unwrap_or_default()))
+            .collect()
+    }
+
     fn lien(&self, chemin: &str) -> String {
         let fin = format!("/{}", self.nom);
         let base = chemin.strip_suffix(&fin).unwrap_or(chemin);
@@ -382,12 +393,19 @@ impl Entree {
         o.insert("id".into(), lien.clone().into());
         o.insert("updated".into(), "1970-01-01T00:00:00+00:00".into());
         if let Some(c) = &self.contenu {
-            o.insert("links".into(), json!({ "alternate": lien, "list": lien }));
+            let mut liens = json!({ "alternate": lien, "list": lien });
+            for (action, suite) in self.actions() {
+                liens[action] = format!("{lien}{suite}").into();
+            }
+            o.insert("links".into(), liens);
             o.insert("author".into(), self.proprietaire.clone().into());
             o.insert("acl".into(), self.acl());
             let mut c = c.clone();
             if self.droits().is_some() {
                 c["eai:acl"] = Value::Null;
+            }
+            if let Some(c) = c.as_object_mut() {
+                c.remove(ACTIONS);
             }
             o.insert("content".into(), c);
         }
@@ -403,10 +421,17 @@ impl Entree {
         if let Some(c) = &self.contenu {
             *x += &format!(
                 "<link href=\"{lien}\" rel=\"alternate\"/>\n<author>\n<name>{}</name>\n</author>\n\
-                 <link href=\"{lien}\" rel=\"list\"/>\n<content type=\"text/xml\">\n",
+                 <link href=\"{lien}\" rel=\"list\"/>\n",
                 xml(&self.proprietaire)
             );
+            for (action, suite) in self.actions() {
+                *x += &format!("<link href=\"{lien}{suite}\" rel=\"{action}\"/>\n");
+            }
+            *x += "<content type=\"text/xml\">\n";
             let mut c = c.clone();
+            if let Some(c) = c.as_object_mut() {
+                c.remove(ACTIONS);
+            }
             c["eai:acl"] = self.acl();
             atom_valeur(&c, x);
             *x += "</content>\n";
