@@ -1890,6 +1890,8 @@ fn les_roles_et_les_limites_des_index_se_reglent_par_l_api() {
         "frozenTimePeriodInSecs=0",
         "maxTotalDataSizeMB=x",
         "homePath=x",
+        "coldPath.maxDataSizeMB=-1",
+        "coldToFrozenScript=a.sh",
         "coldToFrozenDir=gel",
         "coldToFrozenDir=volume:v/gel",
         "coldToFrozenDir=%24SPLUNK_DB/../gel",
@@ -1909,6 +1911,17 @@ fn les_roles_et_les_limites_des_index_se_reglent_par_l_api() {
     assert_eq!(n.api(&admin, "POST", &main, gel).0, 200);
     let (code, v) = n.api(&admin, "POST", &main, "coldToFrozenDir=");
     assert_eq!((code, archive(&v)), (200, json!("")));
+    let corps = "homePath.maxDataSizeMB=5&coldPath.maxDataSizeMB=0";
+    let (code, v) = n.api(&admin, "POST", &ventes, corps);
+    let c = &v["entry"][0]["content"];
+    assert_eq!(
+        (
+            code,
+            &c["homePath.maxDataSizeMB"],
+            &c["coldPath.maxDataSizeMB"]
+        ),
+        (200, &json!(5), &json!(0))
+    );
     let corps = "frozenTimePeriodInSecs=172800";
     let (_, v) = n.api(&admin, "POST", &ventes, corps);
     assert_eq!(limites(&v), json!([172800, 10]));

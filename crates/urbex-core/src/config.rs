@@ -7,6 +7,7 @@
 use crate::bases::Bases;
 use crate::cluster::ClusterConfig;
 use crate::connaissances::Connaissances;
+use crate::index::ScriptDeGel;
 use crate::ingest::Analyse;
 use crate::tls::{creer_certificat, refuser_cle_chiffree, Confiance};
 use anyhow::Context;
@@ -405,6 +406,12 @@ pub struct IndexConfig {
     pub max_total_bytes: u64,
     /// Destination des buckets geles (`coldToFrozenDir`) ; sinon supprimes.
     pub frozen_dir: Option<PathBuf>,
+    /// Programme qui les archive (`coldToFrozenScript`), sans `frozen_dir`.
+    pub frozen_script: Option<ScriptDeGel>,
+    /// Taille des buckets hot et warm (`homePath.maxDataSizeMB`), puis cold
+    /// (`coldPath.maxDataSizeMB`) ; 0 : sans limite.
+    pub max_home_bytes: u64,
+    pub max_cold_bytes: u64,
 }
 
 const MO: u64 = 1024 * 1024;
@@ -431,6 +438,9 @@ impl IndexConfig {
             frozen_secs: 188_697_600,
             max_total_bytes: 500_000 * MO,
             frozen_dir: None,
+            frozen_script: None,
+            max_home_bytes: 0,
+            max_cold_bytes: 0,
         }
     }
 
@@ -473,6 +483,11 @@ impl IndexConfig {
         }
         c.thawed_path = chemin("thawedPath").unwrap_or(c.thawed_path);
         c.frozen_dir = chemin("coldToFrozenDir");
+        c.frozen_script = v("coldToFrozenScript").map(|s| ScriptDeGel {
+            commande: s.to_string(),
+            home: home.to_path_buf(),
+            etc: home.join("etc"),
+        });
         c.metriques = v("datatype").is_some_and(|t| t.eq_ignore_ascii_case("metric"));
         c.max_data_bytes = match v("maxDataSize") {
             Some("auto") => 750 * MO,
@@ -491,6 +506,8 @@ impl IndexConfig {
         c.max_warm = nombre("maxWarmDBCount", c.max_warm as u64) as usize;
         c.frozen_secs = nombre("frozenTimePeriodInSecs", c.frozen_secs as u64) as i64;
         c.max_total_bytes = nombre("maxTotalDataSizeMB", c.max_total_bytes / MO) * MO;
+        c.max_home_bytes = nombre("homePath.maxDataSizeMB", 0).saturating_mul(MO);
+        c.max_cold_bytes = nombre("coldPath.maxDataSizeMB", 0).saturating_mul(MO);
         Ok(c)
     }
 }
@@ -795,7 +812,13 @@ impl ServerSettings {
             // [volume:x] et [provider:x] ne sont pas des index.
             .filter(|n| !n.contains(':'))
             .filter(|n| !indexes.valeur(n, "disabled").is_some_and(booleen))
-            .map(|n| IndexConfig::lire(&indexes, n, home, db_root))
+            .map(|n| {
+                let mut c = IndexConfig::lire(&indexes, n, home, db_root)?;
+                if let Some(s) = &mut c.frozen_script {
+                    s.etc = etc.to_path_buf();
+                }
+                Ok(c)
+            })
             .collect::<anyhow::Result<_>>()?;
         if !settings.indexes.iter().any(|i| i.name == "main") {
             settings.indexes.push(IndexConfig::defaut("main", db_root));
@@ -958,7 +981,7 @@ mod tests {
             "index",
             &[(
                 "system/local/indexes.conf",
-                "[default]\nfrozenTimePeriodInSecs = 86400\n[volume:v]\npath = /v\n[web]\nhomePath = $SPLUNK_DB/$_index_name/db\nmaxDataSize = auto_high_volume\nmaxWarmDBCount = 2\n[vieux]\ndisabled = 1\n[logs]\nmaxDataSize = 10\nfrozenTimePeriodInSecs = 60\n",
+                "[default]\nfrozenTimePeriodInSecs = 86400\n[volume:v]\npath = /v\n[web]\nhomePath = $SPLUNK_DB/$_index_name/db\nmaxDataSize = auto_high_volume\nmaxWarmDBCount = 2\nhomePath.maxDataSizeMB = 5\ncoldToFrozenScript = a.sh\n[vieux]\ndisabled = 1\n[logs]\nmaxDataSize = 10\nfrozenTimePeriodInSecs = 60\n",
             )],
         )
         .unwrap();
@@ -974,6 +997,8 @@ mod tests {
             (10_240 * MO, 2, 86_400)
         );
         assert_eq!(web.home_path, Path::new("/db/web/db"));
+        assert_eq!((web.max_home_bytes, web.max_cold_bytes), (5 * MO, 0));
+        assert_eq!(web.frozen_script.as_ref().unwrap().commande, "a.sh");
     }
 
     #[test]

@@ -12,6 +12,7 @@
 
 mod comptes;
 mod cycle;
+mod gel;
 mod journal;
 
 use crate::backend::{Backend, Compte, DemandeDeComptes, Genre, InfoBucket, Mots, SearchRequest};
@@ -21,6 +22,7 @@ use crate::event::{Event, FieldValue};
 use crate::ingest::{EventSink, Refuse};
 use crate::segment;
 use anyhow::{bail, Context, Result};
+pub use gel::ScriptDeGel;
 use journal::Journal;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -523,6 +525,8 @@ pub struct IndexStore {
     illisibles: Mutex<BTreeMap<PathBuf, String>>,
     /// Pris en lecture par ce qui prepare un bucket sous un nom provisoire.
     transferts: RwLock<()>,
+    /// Buckets confies a `coldToFrozenScript`.
+    gels: Mutex<HashMap<PathBuf, gel::Gel>>,
 }
 
 impl IndexStore {
@@ -553,6 +557,7 @@ impl IndexStore {
             state: Mutex::new(HashMap::new()),
             illisibles: Mutex::default(),
             transferts: RwLock::default(),
+            gels: Mutex::default(),
         };
         store.reload()?;
         Ok(store)

@@ -606,6 +606,9 @@ pub fn entree_index(app: &AppState, a: &Appel, nom: &str) -> Entree {
             "thawedPath": c.thawed_path,
             "thawedPath_expanded": c.thawed_path,
             "coldToFrozenDir": c.frozen_dir.unwrap_or_default(),
+            "coldToFrozenScript": c.frozen_script.map(|s| s.commande).unwrap_or_default(),
+            "homePath.maxDataSizeMB": c.max_home_bytes / mo,
+            "coldPath.maxDataSizeMB": c.max_cold_bytes / mo,
             "maxDataSize": (c.max_data_bytes / mo).to_string(),
             "maxHotSpanSecs": c.max_hot_span_secs,
             "maxHotBuckets": c.max_hot.to_string(),
@@ -897,26 +900,41 @@ async fn supprimer_table(State(app): App, AxPath(nom): AxPath<String>, a: Appel)
     }
 }
 
-/// Entretien : retention des buckets et enregistrement periodique.
+/// Entretien : retention des buckets et enregistrement, chaque minute. Les
+/// programmes d'archivage sont suivis de plus pres : un bucket parti laisse sa
+/// place au suivant.
 pub async fn entretien(app: Arc<AppState>) {
-    let mut horloge = tokio::time::interval(Duration::from_secs(60));
-    loop {
+    const TOURS: u32 = 12;
+    let mut horloge = tokio::time::interval(Duration::from_secs(5));
+    horloge.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    for tour in (0..TOURS).cycle() {
         horloge.tick().await;
         let store = app.store.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            store.nettoyer();
-            for nom in store.index_names() {
-                if let Err(e) = store.age_buckets(&nom) {
-                    tracing::warn!("retention de l'index {nom} : {e:#}");
+            let place = store.suivre_les_gels();
+            if tour == 0 {
+                store.nettoyer();
+            }
+            if tour == 0 || place {
+                retenir(&store);
+            }
+            if tour == 0 {
+                if let Err(e) = store.commit_et_liberer() {
+                    tracing::warn!("enregistrement periodique en echec : {e:#}");
                 }
-            }
-            if let Err(e) = store.age_volumes() {
-                tracing::warn!("taille des volumes : {e:#}");
-            }
-            if let Err(e) = store.commit_et_liberer() {
-                tracing::warn!("enregistrement periodique en echec : {e:#}");
             }
         })
         .await;
+    }
+}
+
+fn retenir(store: &IndexStore) {
+    for nom in store.index_names() {
+        if let Err(e) = store.age_buckets(&nom) {
+            tracing::warn!("retention de l'index {nom} : {e:#}");
+        }
+    }
+    if let Err(e) = store.age_volumes() {
+        tracing::warn!("taille des volumes : {e:#}");
     }
 }
