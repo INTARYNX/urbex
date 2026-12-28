@@ -21,7 +21,7 @@ use regles::Heure;
 pub use regles::{texte_utf8, Regles};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use transforms::EnCours;
 
 /// Metadonnees d'un evenement, renseignees a l'entree.
@@ -343,21 +343,37 @@ impl Default for IngestConfig {
     }
 }
 
+/// Ce qui circule dans les files.
+enum Message<T> {
+    Donnee(T),
+    /// Repond une fois tout ce qui precede ecrit sur le disque.
+    Repere(oneshot::Sender<()>),
+}
+
 /// Pipeline d'ingestion : submit applique la contre-pression.
 pub struct IngestPipeline {
-    input_tx: mpsc::Sender<RawLine>,
+    input_tx: mpsc::Sender<Message<RawLine>>,
     handles: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl IngestPipeline {
     /// Demarre les deux etapes : analyse et ecriture.
     pub fn start(sink: Arc<dyn EventSink>, cfg: IngestConfig) -> Self {
-        let (tx_input, mut rx_input) = mpsc::channel::<RawLine>(cfg.queue_capacity);
-        let (tx_event, mut rx_event) = mpsc::channel::<Event>(cfg.queue_capacity);
+        let (tx_input, mut rx_input) = mpsc::channel::<Message<RawLine>>(cfg.queue_capacity);
+        let (tx_event, mut rx_event) = mpsc::channel::<Message<Event>>(cfg.queue_capacity);
 
         let h1 = tokio::spawn(async move {
             let mut canaux: HashMap<EventMeta, Canal> = HashMap::new();
-            while let Some(raw) = rx_input.recv().await {
+            while let Some(m) = rx_input.recv().await {
+                let raw = match m {
+                    Message::Donnee(raw) => raw,
+                    Message::Repere(r) => {
+                        if tx_event.send(Message::Repere(r)).await.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                };
                 // Une source peut varier sans fin : leur nombre reste borne.
                 if canaux.len() > 1000 {
                     canaux.clear();
@@ -367,7 +383,7 @@ impl IngestPipeline {
                     etat: Etat::default(),
                 });
                 for e in canal.evenements(&raw, &cfg.analyse, &cfg) {
-                    if tx_event.send(e).await.is_err() {
+                    if tx_event.send(Message::Donnee(e)).await.is_err() {
                         return;
                     }
                 }
@@ -375,7 +391,18 @@ impl IngestPipeline {
         });
 
         let h2 = tokio::spawn(async move {
-            while let Some(event) = rx_event.recv().await {
+            while let Some(m) = rx_event.recv().await {
+                let event = match m {
+                    Message::Donnee(e) => e,
+                    Message::Repere(r) => {
+                        // Sans reponse, l'appelant sait que rien n'est sur.
+                        match sink.flush() {
+                            Ok(()) => drop(r.send(())),
+                            Err(e) => tracing::warn!("echec du commit : {e:#}"),
+                        }
+                        continue;
+                    }
+                };
                 let event = [event];
                 let mut attente = std::time::Duration::from_millis(200);
                 let debut = std::time::Instant::now();
@@ -409,9 +436,20 @@ impl IngestPipeline {
     /// Soumet une ligne ; la future attend que la file ait de la place.
     pub async fn submit(&self, raw: RawLine) -> Result<()> {
         self.input_tx
-            .send(raw)
+            .send(Message::Donnee(raw))
             .await
             .map_err(|e| anyhow::anyhow!("pipeline d'ingestion arrete : {e}"))
+    }
+
+    /// Attend que tout ce qui a ete soumis soit ecrit sur le disque.
+    pub async fn enregistrer(&self) -> Result<()> {
+        let (tx, rx) = oneshot::channel();
+        self.input_tx
+            .send(Message::Repere(tx))
+            .await
+            .map_err(|_| anyhow::anyhow!("pipeline d'ingestion arrete"))?;
+        rx.await
+            .map_err(|_| anyhow::anyhow!("l'index n'a pas pu etre enregistre"))
     }
 
     /// Attend la fin du pipeline (fin des entrees).

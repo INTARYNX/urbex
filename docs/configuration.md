@@ -186,7 +186,7 @@ Le chemin est un fichier, un répertoire, ou un motif avec `*` et `...`.
   `CHARSET` UTF-16 dans `props.conf`.
 - **`[batch://]` supprime les fichiers lus.** Il exige `move_policy = sinkhole`, ne suit
   pas les liens, et n'efface un fichier qu'une fois livré en entier et inchangé pendant
-  `time_before_close`.
+  `time_before_close`. Le serveur attend aussi que l'index soit enregistré sur le disque.
 
 ### Réseau : `[tcp://[<émetteur>]:<port>]` et `[udp://[<émetteur>]:<port>]`
 

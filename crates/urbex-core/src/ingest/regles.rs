@@ -349,7 +349,7 @@ impl Charset {
             return octets.iter().rposition(|b| *b == b'\n').map(|i| i + 1);
         };
         let saut: [u8; 2] = if gros { [0, b'\n'] } else { [b'\n', 0] };
-        let i = octets.chunks_exact(2).rposition(|p| p == saut)?;
+        let i = octets.as_chunks::<2>().0.iter().rposition(|p| *p == saut)?;
         Some(i * 2 + 2)
     }
 }

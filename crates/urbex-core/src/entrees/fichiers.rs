@@ -725,6 +725,7 @@ impl Surveillance {
         };
         let Some(morceau) = self.guetteur.nouveau(fichier, &lecture)? else {
             if m.detruire && self.guetteur.fini(fichier, m.repos) {
+                sortie.enregistrer()?;
                 std::fs::remove_file(fichier)?;
                 tracing::info!("{} lu et supprime", fichier.display());
                 self.guetteur.noter(fichier.to_path_buf(), None)?;
@@ -1156,6 +1157,12 @@ mod tests {
         e.sortie.refus = 1.into();
         assert_eq!(e.s.tour(&e.sortie, &e.arret), Tour::Panne);
         assert!(e.log("a.log").exists());
+        // Ni un index qui n'a rien enregistre.
+        e.sortie.fragile = true;
+        assert_eq!(e.s.tour(&e.sortie, &e.arret), Tour::Calme);
+        assert_eq!(e.s.tour(&e.sortie, &e.arret), Tour::Panne);
+        assert!(e.log("a.log").exists());
+        e.sortie.fragile = false;
         assert_eq!(e.lus(), ["deux"]);
         assert!(!e.log("a.log").exists());
         assert!(e.log("garde.txt").exists());

@@ -232,6 +232,10 @@ impl Sortie for Locale {
         // La file pleine fait attendre l'entree, sans rien perdre.
         self.tokio.block_on(self.pipeline.submit(ligne))
     }
+
+    fn enregistrer(&self) -> Result<()> {
+        self.tokio.block_on(self.pipeline.enregistrer())
+    }
 }
 
 /// Les entrees de `inputs.conf` en marche.

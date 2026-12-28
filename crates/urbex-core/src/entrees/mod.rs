@@ -31,6 +31,11 @@ pub struct Donnees {
 pub trait Sortie: Send + Sync + 'static {
     /// Livre des donnees, ou echoue sans les avoir prises.
     fn envoyer(&self, d: &Donnees) -> Result<()>;
+    /// Attend que les donnees deja livrees survivent a un arret brutal, avant
+    /// de supprimer leur fichier.
+    fn enregistrer(&self) -> Result<()> {
+        Ok(())
+    }
     /// Octets d'un envoi.
     fn taille_lot(&self) -> usize {
         65_536
@@ -354,6 +359,8 @@ pub(crate) mod essais {
         pub recus: Mutex<Vec<Donnees>>,
         pub refus: std::sync::atomic::AtomicUsize,
         pub attente: Duration,
+        /// `enregistrer` echoue.
+        pub fragile: bool,
         /// `taille_lot` ; 0 : celle par defaut.
         pub lot: usize,
     }
@@ -370,6 +377,11 @@ pub(crate) mod essais {
 
         fn attente(&self) -> Duration {
             self.attente
+        }
+
+        fn enregistrer(&self) -> Result<()> {
+            anyhow::ensure!(!self.fragile, "index en panne");
+            Ok(())
         }
 
         fn taille_lot(&self) -> usize {

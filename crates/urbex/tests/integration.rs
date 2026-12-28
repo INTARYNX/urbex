@@ -453,7 +453,7 @@ fn la_ligne_de_commande_suit_splunk() {
 #[test]
 fn les_entrees_d_inputs_conf_sont_indexees() {
     let (tcp, udp) = (port_libre(), port_libre());
-    let mut n = Noeud::preparer("entrees", &[]);
+    let n = Noeud::preparer("entrees", &[]);
     let log = n.rep.join("log");
     std::fs::create_dir_all(log.join("lot")).unwrap();
     std::fs::write(
