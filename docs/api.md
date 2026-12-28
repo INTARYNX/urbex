@@ -80,8 +80,8 @@ Un rôle accepte `imported_roles`, `capabilities`, `srchIndexesAllowed`, `srchIn
 `srchIndexesDefault` (répétés, ou séparés par `;`) et `srchFilter`. Une liste envoyée remplace la
 précédente ; vide, elle l'efface. Le changement va dans `etc/system/local/authorize.conf` et vaut aussitôt,
 même pour les sessions ouvertes. Un rôle livré, porté par un compte ou hérité par un autre ne se supprime
-pas. urbex refuse un changement qui ne laisserait aucun compte avec `edit_user`. Ces refus sont les règles
-d'urbex, non comparées à Splunk. Les quotas de recherche des rôles n'existent pas.
+pas. urbex refuse un changement qui ne laisserait aucun compte avec `edit_user`. Ces refus sont propres
+à urbex : Splunk 10.9 supprime un rôle porté par un compte et le retire de ce compte. Les quotas de recherche des rôles n'existent pas.
 
 `authorization/roles` donne les droits propres au rôle et, sous `imported_*`, ceux dont
 il hérite. `configs/conf-fields` est accepté sans effet. Les tags, eventtypes et data models se
