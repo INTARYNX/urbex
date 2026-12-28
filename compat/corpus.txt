@@ -1577,3 +1577,130 @@ index=splcompat | sort 0 _time | cluster t=0.6 field=user labelonly=t | stats co
 index=splcompat sourcetype=compat:texte | sort 0 _time | cluster t=0.7 | table cluster_label _raw | sort - cluster_label
 | cluster
 | makeresults count=2 | eval _raw="1 2" | cluster labelonly=t
+
+# --- kmeans : le numero des groupes est tire au hasard, les recherches ne le comparent pas
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans reps=100  | fields - CLUSTERNUM | sort n
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans reps=100 x | fields - CLUSTERNUM | sort n
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans reps=100 k=3 x | fields - CLUSTERNUM | sort n
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans reps=100 k=3 x showcentroid=f | fields - CLUSTERNUM | sort n
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans reps=100 k=2-2 x | fields - CLUSTERNUM | sort n
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans reps=100 k=3 dt=l1 x | fields - CLUSTERNUM | sort n
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans reps=100 k=3 dt=l2 x | fields - CLUSTERNUM | sort n
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=8 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=9 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 rien
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 s
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=0 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=1 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=a x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3-2 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=1-3 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=2- x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=2.5 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=-2 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=1001 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=2-102 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=2-8 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=2-9 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 distype=cosine x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 dt=zz x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 dt=euclidean x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 zz=2 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 reps=0 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 maxiters=0 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 reps=-1 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 reps=a x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 t=a x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 t=-1 x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 showcentroid=zz x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 x x
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 x*
+| makeresults count=8 | streamstats count as n | eval x=case(n<4,n,n<7,n+100,1=1,n*1000), y=n%3, s="t".n | kmeans k=3 x rien
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=l1 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=l2 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=l1norm x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=l2norm x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=cityblock x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=cb x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=sq x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=SQeuclidean x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=cos x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 dt=cosine y x | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100  | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 x, y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 "x" | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 K=2 T=0 MAXITERS=50 x | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 showcentroid=t y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=if(n=2,"a",x) | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=if(n=2,"a",x) | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=if(n=2,null(),x) | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=if(n=2,null(),x) | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | table n y x | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | table n y x | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=x/7 | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=x/7 | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval centroid_x=5 | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval centroid_x=5 | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval CLUSTERNUM=5 | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval CLUSTERNUM=5 | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval z=" 5 ", w="0x1f" | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval z=" 5 ", w="0x1f" | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval b=1 | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval b=1 | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | where n>9 | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | where n>9 | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | where n=1 | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | where n=1 | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | rename x as "a b" | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval z=if(n=1,null(),"") | kmeans reps=100 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval z=if(n=1,null(),"") | kmeans reps=100 x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | rename x as "a b" | kmeans reps=100 "a b" | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=if(n=2,"a",x) | kmeans k=5 x
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=if(n=2,"a",x) | kmeans k=2-5 x
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=1 | kmeans x
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | eval x=1 | kmeans k=2-4 x
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | where n<4 | kmeans reps=100 dt=cos x y | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 cfield=c x | fields - c | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 cfield="mon groupe" x | rename "mon groupe" as g | stats dc(g) count
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | table n y x | kmeans k=6 x | eval a=1
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | table n y x | kmeans reps=100 y | eval a=1 | fields - CLUSTERNUM | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans reps=100 cfield=x x | table n centroid_x | sort n
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans k=2-5 reps=300 dt=sq x y | table clusters distortion
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans k=2-3 reps=300 dt=sq x y | fields - cluster*_size
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans k=2-5 reps=300 dt=l1 x y | table clusters distortion
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans k=2-3 reps=300 dt=l1 x y | fields - cluster*_size
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans k=2-5 reps=300 dt=l2 x y | table clusters distortion
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans k=2-3 reps=300 dt=l2 x y | fields - cluster*_size
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans k=2-5 reps=300 dt=cos x y | table clusters distortion
+| makeresults count=6 | streamstats count as n | eval x=case(n=1,0,n=2,3,n=3,1,n=4,100,n=5,103,n=6,104), y=case(n=1,0,n=2,4,n=3,7,n=4,100,n=5,104,n=6,99) | kmeans k=2-3 reps=300 dt=cos x y | fields - cluster*_size
+| makeresults | eval x=split("1,3,4,11,12,23,40,59",",") | mvexpand x | kmeans k=3 reps=300 dt=sq x | stats count by centroid_x
+| makeresults | eval x=split("1,3,4,11,12,23,40,59",",") | mvexpand x | kmeans k=2-4 reps=300 dt=sq x | table clusters distortion
+| makeresults | eval x=split("1,3,4,11,12,23,40,59",",") | mvexpand x | kmeans k=3 reps=300 dt=l1 x | stats count by centroid_x
+| makeresults | eval x=split("1,3,4,11,12,23,40,59",",") | mvexpand x | kmeans k=2-4 reps=300 dt=l1 x | table clusters distortion
+| makeresults | eval x=split("1,3,4,11,12,23,40,59",",") | mvexpand x | kmeans k=3 reps=300 dt=l2 x | stats count by centroid_x
+| makeresults | eval x=split("1,3,4,11,12,23,40,59",",") | mvexpand x | kmeans k=2-4 reps=300 dt=l2 x | table clusters distortion
+| makeresults | eval x=split("3,4,12,29,37,44,48,53,55",",") | mvexpand x | kmeans k=3 reps=300 dt=sq x | stats count by centroid_x
+| makeresults | eval x=split("3,4,12,29,37,44,48,53,55",",") | mvexpand x | kmeans k=2-4 reps=300 dt=sq x | table clusters distortion
+| makeresults | eval x=split("3,4,12,29,37,44,48,53,55",",") | mvexpand x | kmeans k=3 reps=300 dt=l1 x | stats count by centroid_x
+| makeresults | eval x=split("3,4,12,29,37,44,48,53,55",",") | mvexpand x | kmeans k=2-4 reps=300 dt=l1 x | table clusters distortion
+| makeresults | eval x=split("3,4,12,29,37,44,48,53,55",",") | mvexpand x | kmeans k=3 reps=300 dt=l2 x | stats count by centroid_x
+| makeresults | eval x=split("3,4,12,29,37,44,48,53,55",",") | mvexpand x | kmeans k=2-4 reps=300 dt=l2 x | table clusters distortion
+| makeresults | eval x=split("12,17,21,24,27,33,34,36,50",",") | mvexpand x | kmeans k=3 reps=300 dt=sq x | stats count by centroid_x
+| makeresults | eval x=split("12,17,21,24,27,33,34,36,50",",") | mvexpand x | kmeans k=2-4 reps=300 dt=sq x | table clusters distortion
+| makeresults | eval x=split("12,17,21,24,27,33,34,36,50",",") | mvexpand x | kmeans k=3 reps=300 dt=l1 x | stats count by centroid_x
+| makeresults | eval x=split("12,17,21,24,27,33,34,36,50",",") | mvexpand x | kmeans k=2-4 reps=300 dt=l1 x | table clusters distortion
+| makeresults | eval x=split("12,17,21,24,27,33,34,36,50",",") | mvexpand x | kmeans k=3 reps=300 dt=l2 x | stats count by centroid_x
+| makeresults | eval x=split("12,17,21,24,27,33,34,36,50",",") | mvexpand x | kmeans k=2-4 reps=300 dt=l2 x | table clusters distortion
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=2 reps=300 duration | stats count min(duration) max(duration) by centroid_duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=2 reps=300 duration status | stats count by centroid_duration centroid_status
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=3 reps=300 duration | stats count min(duration) max(duration) by centroid_duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=3 reps=300 duration status | stats count by centroid_duration centroid_status
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=4 reps=300 duration | stats count min(duration) max(duration) by centroid_duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=4 reps=300 duration status | stats count by centroid_duration centroid_status
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=5 reps=300 duration | stats count min(duration) max(duration) by centroid_duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=5 reps=300 duration status | stats count by centroid_duration centroid_status
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=2-4 reps=300 duration | table clusters distortion
+index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=2 reps=300 | table _time duration status centroid_duration centroid_status | sort 0 _time
+index=splcompat | spath | sort 0 _time | kmeans k=3 reps=300 ms | stats count by centroid_ms
+| kmeans

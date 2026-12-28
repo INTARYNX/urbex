@@ -11,6 +11,7 @@ mod flux;
 mod geo;
 mod graphes;
 mod json;
+mod kmeans;
 mod macros;
 mod modeles;
 mod recherche;

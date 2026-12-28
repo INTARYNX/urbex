@@ -54,7 +54,7 @@ Prises en charge : `abstract` `accum` `addcoltotals` `addinfo` `addtotals`
 `discretize`) `chart` `cluster` `collect` `contingency` `convert` `correlate` `datamodel` `dbxlookup` `dbxquery` `dedup`
 `delta` `eval` `eventcount` `eventstats` `extract` (`kv`) `fieldformat`
 `fields` `fieldsummary` `filldown` `fillnull` `foreach` `format` `gentimes` `geostats`
-`head` `highlight` `iconify` `inputlookup` `iplocation` `join` `loadjob` `lookup` `makecontinuous`
+`head` `highlight` `iconify` `inputlookup` `iplocation` `join` `kmeans` `loadjob` `lookup` `makecontinuous`
 `makemv` `makeresults` `map` `metadata` `multikv` `multisearch` `mvcombine`
 `mvexpand` `nomv` `outlier` `outputlookup` `rangemap` `rare` `regex` `rename`
 `replace` `rest` `return` `reverse` `rex` `savedsearch` `search` `selfjoin` `set` `sort` `spath`
