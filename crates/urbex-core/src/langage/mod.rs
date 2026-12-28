@@ -592,23 +592,34 @@ fn balayer(s: &str, mut f: impl FnMut(usize, char)) -> bool {
     !cite
 }
 
-/// Retire les commentaires ```...```.
-fn sans_commentaires(s: &str) -> String {
+/// Remplace par un blanc les commentaires ```...```, hors guillemets.
+fn sans_commentaires(s: &str) -> Result<String> {
     let mut out = String::new();
     let mut r = s;
-    while let Some(i) = r.find("```") {
-        out += &r[..i];
-        let Some(j) = r[i + 3..].find("```") else {
-            break;
+    loop {
+        // Un guillemet ouvert dans un commentaire ne compte pas : chaque
+        // commentaire est retire avant de lire la suite.
+        let mut debut = None;
+        balayer(r, |i, _| {
+            if debut.is_none() && r[i..].starts_with("```") {
+                debut = Some(i);
+            }
+        });
+        let Some(i) = debut else {
+            return Ok(out + r);
         };
+        let Some(j) = r[i + 3..].find("```") else {
+            bail!("Error in 'SearchParser': Missing comment closing tickmarks.");
+        };
+        out += &r[..i];
+        out.push(' ');
         r = &r[i + 3 + j + 3..];
     }
-    out + r
 }
 
 /// Decoupe une recherche en commandes : (nom, arguments).
 pub(crate) fn decouper(requete: &str) -> Result<Vec<(String, String)>> {
-    let q = sans_commentaires(requete);
+    let q = sans_commentaires(requete)?;
     let q = q.trim();
     let mut coupes = Vec::new();
     let mut n = 0i32;

@@ -2036,3 +2036,44 @@ index=splcompat sourcetype=compat:kv | sort 0 _time | outlier | table _time user
 | makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), h=if(n<=3,null(),if(n=5,"z","w")), j=if(n<90,null(),n), k=if(n<150,null(),n), l=if(n<50,null(),n%3) | anomalydetection method=zscore action=summary pthresh=0.99
 | makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), h=if(n<=3,null(),if(n=5,"z","w")), j=if(n<90,null(),n), k=if(n<150,null(),n), l=if(n<50,null(),n%3) | anomalydetection method=zscore action=summary pthresh=0.999999
 | makeresults count=3200 | streamstats count as n | eval a=if(n<=9,null(),n%2), b=if(n<=9,"z","w") | anomalydetection a b method=zscore action=summary
+
+# --- commentaires et accents graves dans une chaine
+| makeresults | eval x="a```b```c", l=len(x)
+| makeresults | eval x="a```b", l=len(x)
+| makeresults | eval x="a```b", y="c```d", l=len(x)
+| makeresults | eval x="a" ```fin "x" y``` | eval z=1
+| makeresults | eval x="a" ```un "guillemet``` | eval z=1 ```"```
+| makeresults | eval x="a" ```un``` ```deux``` | eval z=1
+| makeresults ```un | eval y=2``` | eval z=1
+| makeresults ```| eval y=2 | eval z=1
+| makeresults ``` | eval y=2 ``` | eval z="b```c```d"
+| makeresults | eval x="a\"```b```c"
+| makeresults | eval x="a\\"```b```."c"
+| makeresults | eval x=1```b```+2
+| makeresults | eval x=1 ```b````+2
+| makeresults | eval x=1 ````b```
+| makeresults | eval x=1 ``````
+| makeresults | eval x="a``````c"
+| makeresults | eval x=1 ```a``b```
+| makeresults | eval 'a```b```c'=1
+| makeresults | eval x=1 | fields - "a```b```c" ```n``` _time
+| makeresults | eval ab=1 | rename ab as "a```b```c"
+| makeresults | eval ab=1 | search "a```b```" ```x```
+| makeresults | eval x="v" | append [| makeresults | eval x="s```t```u" ```w```]
+| makeresults | eval x="v" | append [| makeresults ```]``` | eval x="s"]
+| makeresults | eval x=replace("a```b","```","-")
+| makeresults | rex field=x "```(?<a>.)```"
+| makeresults | eval x="1```" | eval y="```2"
+| makeresults | eval x="1```" ```c``` , y="```2"
+| makeresults | eval x="a" ```un "guillemet``` , y="b```c```d" ```"```
+| makeresults | eval x="`a`"
+| makeresults | eval x="a
+b```c```d"
+| makeresults | eval x=1 ```a
+b``` | eval y=2
+| makeresults | eval x=mvcount(split("a```b```c","```"))
+index=splcompat "```a```" | stats count
+index=splcompat ```a``` error ```b "``` | stats count ```"```
+| makeresults | eval x=1```b```2
+| makeresults | eval x="a" ```b"```."c" ```"```
+| makeresults | eval x=1 ``

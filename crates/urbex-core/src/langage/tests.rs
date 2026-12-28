@@ -666,6 +666,8 @@ fn les_macros_se_developpent_comme_chez_splunk() {
     assert_eq!(x("| makeresults | `un(b)`").1, "$autre$");
     let q = "| makeresults | eval x=\"`simple`\" ```et `absente` ici```";
     assert_eq!(x(q).0, "`simple`");
+    let q = "| makeresults | eval x=\"a```b```c\" ```un \"guillemet```";
+    assert_eq!(x(q).0, "a```b```c");
     // Une sous-recherche, et le texte de `map`, voient aussi les macros.
     let q = "| makeresults | map search=\"| makeresults | `simple`\"";
     assert_eq!(x(q).0, "a");
