@@ -40,7 +40,7 @@ pub struct AppState {
     pub contexte: Arc<Contexte>,
     pub noeud: Arc<Noeud>,
     pub objets: Arc<Objets>,
-    pub alertes: Alertes,
+    pub alertes: Arc<Alertes>,
     /// Adresse publique du serveur, pour les liens des webhooks.
     pub adresse: String,
     /// Vrai si le noeud recoit des evenements.
@@ -73,7 +73,7 @@ impl AppState {
             contexte,
             noeud,
             objets: Arc::new(Objets::new(o.etc)),
-            alertes: Alertes::ouvrir(o.data.join("fired_alerts.json")),
+            alertes: Arc::new(Alertes::ouvrir(o.data)),
             adresse: o.adresse,
             collecte: o.collecte,
             sessions: Mutex::default(),
@@ -106,6 +106,20 @@ impl AppState {
         let s = sessions.get_mut(cle)?;
         s.expire = ms + self.session_ms;
         self.comptes.read().unwrap().identite_de(&s.compte)
+    }
+
+    pub fn ouvrir_session(&self, compte: &str) -> String {
+        let cle = cle_aleatoire();
+        let session = Session {
+            compte: compte.to_string(),
+            expire: now_millis() + self.session_ms,
+        };
+        self.sessions.lock().unwrap().insert(cle.clone(), session);
+        cle
+    }
+
+    pub fn fermer_session(&self, cle: &str) -> bool {
+        self.sessions.lock().unwrap().remove(cle).is_some()
     }
 
     fn roles_du_noeud(&self) -> Vec<&'static str> {
@@ -221,14 +235,7 @@ async fn login(
         )
             .into_response();
     }
-    let cle = cle_aleatoire();
-    app.sessions.lock().unwrap().insert(
-        cle.clone(),
-        Session {
-            compte: nom.clone(),
-            expire: now_millis() + app.session_ms,
-        },
-    );
+    let cle = app.ouvrir_session(&nom);
     app.audit(AuditEvent::new(&nom, "login attempt", "succeeded"));
     if json {
         return Json(json!({ "sessionKey": cle, "message": "", "code": "" })).into_response();

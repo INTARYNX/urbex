@@ -438,9 +438,68 @@ Comme chez Splunk, `db_path` est un chemin absolu, sans variable. Sans lui, urbe
 
 `savedsearches.conf` porte les recherches et les alertes : `search`,
 `dispatch.earliest_time`, `dispatch.latest_time`, `enableSched`, `cron_schedule`,
-`counttype`, `relation`, `quantity`, `alert.track`, `action.webhook`,
-`action.webhook.param.url`, `disabled`. Les tableaux de bord sont les fichiers
+`counttype`, `relation`, `quantity`, `alert_condition`, `alert.track`, `alert.severity`,
+`alert.expires`, `alert.digest_mode`, `alert.suppress*`, `max_concurrent`, `dispatch.ttl`,
+`action.*`, `disabled`. Les tableaux de bord sont les fichiers
 `data/ui/views/*.xml`. L'API écrit dans `etc/users/<compte>/<app>/local`.
+
+### 10.1 Actions des alertes
+
+`alert_actions.conf` porte les réglages communs ; une recherche les remplace par
+`action.<action>.<réglage>`.
+
+```
+# etc/system/local/alert_actions.conf
+[email]
+mailserver = smtp.exemple.org:587
+use_tls = 1
+auth_username = urbex
+auth_password = secret
+from = urbex@exemple.org
+allowedDomainList = exemple.org
+hostname = https://urbex.exemple.org
+```
+
+| Action | Réglages |
+|---|---|
+| `email` | `to`, `cc`, `bcc`, `subject`, `message.alert`, `message.report`, `sendresults`, `inline`, `format` (`table`, `raw`, `csv`), `sendcsv`, `content_type`, `priority`, `include.*`, `footer.text` |
+| `webhook` | `param.url` ; `enable_allowlist` et `allowlist.<nom>` (expression régulière) limitent les adresses |
+| `script` | `filename`, dans `bin/scripts` ou `etc/apps/<app>/bin/scripts` ; neuf arguments, aussi en `SPLUNK_ARG_0` à `SPLUNK_ARG_8` |
+| `lookup` | `filename`, `append` |
+| `populate_lookup` | `dest` |
+| `summary_index` | `_name` (`summary` par défaut) ; les autres clés deviennent des champs |
+| `logevent` | `param.event`, `param.index`, `param.host`, `param.source`, `param.sourcetype` |
+
+- `auth_password` est chiffré au démarrage suivant. Ce compte ne sert qu'avec le
+  `mailserver` de `alert_actions.conf`, pas avec celui qu'une recherche choisirait.
+- `use_tls` passe par STARTTLS, `use_ssl` ouvre directement en TLS. urbex contrôle le
+  certificat, contrairement à Splunk ; `sslRootCAPath` ajoute une autorité et
+  `sslVerifyServerCert = false` retire le contrôle.
+- Sans `hostname`, un message ne porte pas de lien.
+- Une liste `allowlist` vide n'admet rien, alors que Splunk admet tout.
+- Les pièces PDF et PNG, l'action `rss` et les résumés de métriques manquent.
+
+Dans un message ou un paramètre, `$name$`, `$app$`, `$owner$`, `$description$`, `$search$`,
+`$trigger_time$`, `$trigger_date$`, `$results_link$`, `$job.resultCount$`, `$job.sid$`,
+`$server.serverName$` ou tout réglage de la recherche sont remplacés, ainsi que
+`$result.<champ>$` pour le premier résultat. Une variable inconnue devient vide.
+
+Une application déclare sa propre action :
+
+```
+# etc/apps/pager/default/alert_actions.conf
+[pager]
+is_custom = 1
+payload_format = json
+param.ton = bas
+```
+
+Le programme `etc/apps/pager/bin/pager.py` (ou `.sh`, `.bat`, `.exe`, ou celui
+d'`alert.execute.cmd`) reçoit `--execute` et lit la description de l'alerte sur son entrée :
+`search_name`, `sid`, `results_file`, `results_link`, `server_uri`, `session_key`,
+`configuration`, `result`. Un code de sortie non nul est un échec ; au bout de `maxtime`
+(5 min) le programme est arrêté. La forme XML, employée sans `payload_format`, n'a pas été
+comparée à celle de Splunk.
 
 ## 11. Forwarder : `inputs.conf` et `outputs.conf`
 

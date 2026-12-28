@@ -16,7 +16,7 @@ Le dossier `compat/` contient :
 | Fichier | Contenu |
 |---|---|
 | `donnees.jsonl` | 240 événements synthétiques, sur une journée |
-| `corpus.txt` | 2 181 recherches |
+| `corpus.txt` | 2 193 recherches |
 | `reference.json` | la réponse de Splunk 10.9.0.3 à chacune ; **hors du dépôt**, à produire localement |
 | `ecarts.txt` | les 17 recherches dont l'écart est connu, avec la raison |
 | `enregistrer.mjs` | rejoue le corpus sur un Splunk et met `reference.json` à jour |
@@ -26,7 +26,7 @@ Splunk, à partir de `reference.json`. Si ce fichier manque, le test passe sans
 rien comparer. Sinon il échoue si une recherche hors de `ecarts.txt` diffère, ou si un écart
 listé a disparu. `COMPAT_RAPPORT=rapport.txt` écrit le détail.
 
-2 164 réponses sur 2 181 sont identiques. Ce score est obtenu après correction :
+2 176 réponses sur 2 193 sont identiques. Ce score est obtenu après correction :
 sur des recherches que le moteur n'avait jamais vues, le premier passage a
 donné 283 sur 316, puis 135 sur 141 après une première série de corrections.
 Une recherche courante a donc de bonnes chances d'être exacte, sans garantie.
@@ -65,7 +65,8 @@ Prises en charge : `abstract` `accum` `addcoltotals` `addinfo` `addtotals`
 `xmlkv` `xpath` `xyseries`.
 
 Vérifiées par des tests locaux, et non contre Splunk : `lookup`,
-`inputlookup`, `outputlookup`, `collect`. Écrites d'après la documentation,
+`inputlookup`, `outputlookup`. De `collect`, seul le texte écrit est comparé, en
+`testmode=true`. Écrites d'après la documentation,
 sans cas dans le corpus : `xmlkv`, `highlight`, `abstract`.
 
 Particularités :

@@ -501,7 +501,7 @@ impl HecConfig {
 }
 
 /// Duree d'un .conf : `3600`, `60s`, `30m`, `1h`, `2d`.
-pub(crate) fn duree(v: &str) -> Option<i64> {
+pub fn duree(v: &str) -> Option<i64> {
     let v = v.trim();
     let fin = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
     let n: i64 = v[..fin].parse().ok()?;
@@ -512,7 +512,7 @@ pub(crate) fn duree(v: &str) -> Option<i64> {
         "d" | "day" | "days" => 86_400,
         _ => return None,
     };
-    Some(n * unite)
+    n.checked_mul(unite)
 }
 
 /// Configuration effective du serveur, assemblée depuis les .conf.

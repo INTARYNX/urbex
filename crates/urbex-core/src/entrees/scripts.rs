@@ -57,8 +57,21 @@ fn decouper(ligne: &str) -> Vec<String> {
     out
 }
 
+/// Le programme a lancer, ou l'interprete Python devant un `.py`.
+pub fn lanceur(programme: &Path) -> Command {
+    // Windows note un chemin reel `\\?\C:\...`, que tous ne lisent pas.
+    let texte = programme.to_string_lossy();
+    let programme = PathBuf::from(texte.strip_prefix(r"\\?\").unwrap_or(&texte));
+    if programme.extension().is_some_and(|e| e == "py") {
+        let mut c = Command::new(if cfg!(windows) { "python" } else { "python3" });
+        c.arg(programme);
+        return c;
+    }
+    Command::new(programme)
+}
+
 /// Le chemin reel du programme, s'il est dans un repertoire permis.
-fn permis(programme: &Path, etc: &Path, home: &Path) -> Result<PathBuf> {
+pub fn permis(programme: &Path, etc: &Path, home: &Path) -> Result<PathBuf> {
     let reel = programme
         .canonicalize()
         .with_context(|| format!("{}", programme.display()))?;
@@ -150,18 +163,8 @@ impl Script {
         })
     }
 
-    /// Le programme, ou l'interprete Python devant un `.py`.
     fn commande(&self) -> Command {
-        // Windows note un chemin reel `\\?\C:\...`, que tous ne lisent pas.
-        let texte = self.programme.to_string_lossy();
-        let programme = PathBuf::from(texte.strip_prefix(r"\\?\").unwrap_or(&texte));
-        let mut c = if programme.extension().is_some_and(|e| e == "py") {
-            let mut c = Command::new(if cfg!(windows) { "python" } else { "python3" });
-            c.arg(programme);
-            c
-        } else {
-            Command::new(programme)
-        };
+        let mut c = lanceur(&self.programme);
         c.args(&self.args)
             .env("SPLUNK_HOME", &self.home)
             .stdin(Stdio::null())

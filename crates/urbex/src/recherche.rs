@@ -18,7 +18,7 @@ use urbex_core::auth::Identity;
 use urbex_core::langage::{self as moteur, Periode, Resultat, MAX_EVENEMENTS};
 
 use crate::api::AppState;
-use crate::jobs::{Job, JobState, TTL_MS};
+use crate::jobs::{Job, JobState};
 use crate::noeud::Grappe;
 use crate::rendu::Rendu;
 use crate::rest::{message, mode, Appel, Entree, Params, Reponse};
@@ -303,7 +303,7 @@ fn entree(job: &Job) -> Entree {
             "eventCount": lus,
             "resultCount": lignes,
             "runDuration": job.elapsed_ms() as f64 / 1000.0,
-            "ttl": TTL_MS / 1000,
+            "ttl": job.vie / 1000,
             "messages": messages,
         })),
     }

@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use urbex_core::config::{booleen, ecrire_stanza, load_conf, ConfFile};
@@ -27,7 +27,7 @@ const VUES: &str = "data/ui/views";
 pub const PERSONNE: &str = "nobody";
 
 /// Parametres que l'API nomme autrement que `savedsearches.conf`.
-const RENOMS: &[(&str, &str)] = &[
+pub const RENOMS: &[(&str, &str)] = &[
     ("is_scheduled", "enableSched"),
     ("alert_type", "counttype"),
     ("alert_comparator", "relation"),
@@ -164,6 +164,65 @@ impl Objets {
         l.into_iter().find(|r| r.nom == nom).map(|r| r.params)
     }
 
+    /// Chemins d'un `.conf` du systeme et des applications, le plus fort
+    /// d'abord ; a rang egal, l'application `app` passe devant.
+    fn systeme(&self, fichier: &str, app: &str) -> Vec<(Option<PathBuf>, PathBuf)> {
+        let base = self.etc.join("apps");
+        let mut apps = sous_dossiers(&base);
+        apps.sort_by_key(|a| a != app);
+        let systeme = |c: &str| (None, self.etc.join("system").join(c).join(fichier));
+        let mut out = vec![systeme("local")];
+        for couche in ["local", "default"] {
+            for dir in apps.iter().map(|a| base.join(a)) {
+                let f = dir.join(couche).join(fichier);
+                out.push((Some(dir), f));
+            }
+        }
+        out.push(systeme("default"));
+        out.retain(|(_, f)| f.is_file());
+        out
+    }
+
+    /// Stanza d'un `.conf` du systeme et des applications, completee par
+    /// `[default]`, et le repertoire de l'application qui la declare.
+    pub fn stanza(&self, fichier: &str, app: &str, nom: &str) -> Option<(Cles, Option<PathBuf>)> {
+        let mut confs = Vec::new();
+        for (dir, f) in self.systeme(fichier, app) {
+            match load_conf(&f) {
+                Ok(c) => confs.push((dir, c)),
+                Err(e) => tracing::warn!("{} illisible : {e:#}", f.display()),
+            }
+        }
+        let mut cles = Cles::new();
+        let mut dossier = None;
+        let mut trouvee = false;
+        for stanza in [nom, "default"] {
+            for (dir, c) in &confs {
+                let Some(s) = c.stanzas.get(stanza) else {
+                    continue;
+                };
+                if stanza == nom {
+                    trouvee = true;
+                    // `local` peut regler une action qu'une autre application
+                    // declare : `default` en dit l'origine.
+                    dossier = dir.clone().or(dossier);
+                }
+                for (k, v) in s {
+                    cles.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
+        trouvee.then_some((cles, dossier))
+    }
+
+    /// Noms des stanzas d'un `.conf` du systeme et des applications.
+    pub fn noms_de_stanzas(&self, fichier: &str, app: &str) -> BTreeSet<String> {
+        let l = self.systeme(fichier, app).into_iter();
+        let l = l.filter_map(|(_, f)| load_conf(&f).ok());
+        l.flat_map(|c| c.noms().map(str::to_string).collect::<Vec<_>>())
+            .collect()
+    }
+
     fn lire_recherches(&self, couches: Vec<Couche>, cache: bool) -> Vec<Recherche> {
         self.lire_stanzas(RECHERCHES, couches, cache)
     }
@@ -266,7 +325,7 @@ impl Objets {
     }
 }
 
-fn interdit(a: &Appel) -> Response {
+pub fn interdit(a: &Appel) -> Response {
     a.erreur(
         StatusCode::FORBIDDEN,
         "You do not have permission to perform this operation.",
@@ -432,7 +491,7 @@ fn recherches(app: &AppState, a: &Appel) -> Result<Vec<Recherche>, Response> {
     Ok(app.objets.lire_recherches(couches, true))
 }
 
-fn trouver(app: &AppState, a: &Appel, nom: &str) -> Result<Recherche, Response> {
+pub fn trouver(app: &AppState, a: &Appel, nom: &str) -> Result<Recherche, Response> {
     let mut l = recherches(app, a)?.into_iter();
     l.find(|r| r.nom == nom).ok_or_else(|| a.inconnu(nom))
 }
@@ -482,21 +541,11 @@ fn valider(app: &Arc<AppState>, a: &Appel, r: &Recherche) -> Result<(), Response
             ))
         })?;
     }
-    if !crate::alertes::type_connu(r.param("alert_type")) {
-        return Err(refus(format!(
-            "alert_type '{}' is not supported by urbex: use 'always' or 'number of events'.",
-            r.param("alert_type")
-        )));
-    }
-    let actions = r.params.iter().filter(|(_, v)| booleen(v));
-    for (k, _) in actions {
-        if let Some(action) = k.strip_prefix("action.").filter(|x| !x.contains('.')) {
-            if action != "webhook" {
-                return Err(refus(format!(
-                    "Alert action '{action}' is not supported by urbex: use webhook."
-                )));
-            }
-        }
+    crate::alertes::valider(app, r).map_err(refus)?;
+    if r.param("alert_type") == "custom" {
+        let suite = r.param("alert_condition").trim_start_matches('|');
+        moteur::verifier(&grappe, &format!("| loadjob 1 | {suite}"))
+            .map_err(|e| refus(format!("alert_condition: {e}")))?;
     }
     Ok(())
 }
@@ -539,6 +588,7 @@ fn ecrire(app: &Arc<AppState>, a: &Appel, mut r: Recherche, code: StatusCode) ->
     }
     r.proprietaire = cible.proprietaire;
     r.app = cible.app;
+    app.alertes.oublier(&r.proprietaire, &r.app, &r.nom);
     Ok(a.objet(code, "/services/saved/searches", r.entree()))
 }
 
@@ -577,6 +627,8 @@ async fn modifier(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Rep
 
 async fn supprimer(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
     retirer(&app, &a, RECHERCHES, &nom)?;
+    let c = app.objets.cible(&a)?;
+    app.alertes.oublier(&c.proprietaire, &c.app, &nom);
     Ok(a.liste("/services/saved/searches", Vec::new()))
 }
 

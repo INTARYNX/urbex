@@ -13,6 +13,7 @@ pub mod cluster;
 pub mod config;
 pub mod connaissances;
 pub mod context;
+pub mod courriel;
 pub mod cron;
 pub mod datamodel;
 pub mod entrees;

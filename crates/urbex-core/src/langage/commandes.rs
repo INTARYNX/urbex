@@ -23,7 +23,7 @@ delta discretize eval eventcount eventstats extract fieldformat fields fieldsumm
 foreach format from gentimes geostats head highlight iconify inputlookup iplocation join kmeans kv loadjob \
 lookup makecontinuous makemv makeresults map mcatalog metadata mstats multikv multisearch mvcombine mvexpand \
 nomv outlier outputlookup pivot predict rangemap rare regex rename replace rest return reverse rex \
-savedsearch search selfjoin set sichart sirare sistats sitimechart sitop sort spath stats strcat streamstats \
+savedsearch search selfjoin set sichart sirare sistats sitimechart sitop sort spath stats strcat streamstats summaryindex \
 table tags tail timechart timewrap top transaction transpose trendline tstats union untable where xmlkv \
 xpath xyseries ";
 
@@ -33,6 +33,13 @@ findtypes folderize gauge geom geomfilter history input inputcsv localize localo
 mpreview msearch nearestneighbor outputcsv outputtext overlap rawstats redistribute relevancy reltime \
 require run script scrub searchtxn sendalert sendemail setfields tscollect typeahead typelearner typer \
 walklex x11 ";
+
+/// Champs que `collect` renomme `orig_*` : l'evenement ecrit a les siens.
+const ORIGINES: &[&str] = &["host", "index", "source", "sourcetype"];
+
+fn echapper(t: &str) -> String {
+    t.replace('\\', "\\\\").replace('"', "\\\"")
+}
 
 pub fn connue(nom: &str) -> bool {
     !nom.is_empty()
@@ -2559,7 +2566,7 @@ impl Moteur<'_> {
                 }
                 c.write_table(t)?;
             }
-            "collect" => {
+            "collect" | "summaryindex" => {
                 let o = Options::lire(
                     args,
                     &[
@@ -2572,40 +2579,31 @@ impl Moteur<'_> {
                         "marker",
                         "file",
                         "spool",
+                        "uselb",
+                        "name",
                     ],
                 );
-                let index = o
-                    .texte("index")
-                    .ok_or_else(|| anyhow!("The 'index' argument is required."))?;
+                let essai = o.bool("testmode", false);
+                let index = match o.texte("index") {
+                    Some(i) => i,
+                    None if essai => "",
+                    None => bail!("The 'index' argument is required."),
+                };
+                let textes: Vec<Option<String>> =
+                    tab.lignes.iter().map(|l| self.resume(l, &o)).collect();
+                if essai {
+                    for (l, t) in tab.lignes.iter_mut().zip(textes) {
+                        l.extend(t.map(|t| ("_raw".to_string(), Val::Txt(t))));
+                    }
+                    return Ok(tab);
+                }
                 let ev: Vec<crate::event::Event> = tab
                     .lignes
                     .iter()
-                    .map(|l| {
-                        let mut l = l.clone();
-                        if !l.contains_key("_raw") {
-                            let t = l
-                                .get("_time")
-                                .and_then(Val::f64)
-                                .unwrap_or_else(temps::maintenant);
-                            let mut raw =
-                                temps::strftime(t, "%m/%d/%Y %H:%M:%S +0000").unwrap_or_default();
-                            for (k, v) in l.iter().filter(|(k, _)| !k.starts_with('_')) {
-                                raw += &format!(", {k}=\"{}\"", v.texte().replace('"', "\\\""));
-                            }
-                            l.insert("_time".into(), Val::nb(t));
-                            l.insert("_raw".into(), Val::Txt(raw));
-                        }
-                        l.insert("index".into(), Val::txt(index));
-                        l.insert("sourcetype".into(), Val::Txt(o.ou("sourcetype", "stash")));
-                        for c in ["source", "host"] {
-                            l.extend(o.texte(c).map(|v| (c.to_string(), Val::txt(v))));
-                        }
-                        super::evenement(&l)
-                    })
+                    .zip(textes)
+                    .map(|(l, t)| super::evenement(&self.a_ecrire(l, t, index, &o)))
                     .collect();
-                if !o.bool("testmode", false) {
-                    self.backend.collect(index, &ev)?;
-                }
+                self.backend.collect(index, &ev)?;
             }
             "tags" => {
                 let o = Options::lire(
@@ -2633,6 +2631,83 @@ impl Moteur<'_> {
             _ => bail!("Unknown search command '{nom}'."),
         }
         Ok(tab)
+    }
+
+    /// Date d'un resume sans `_time` : le debut de la periode.
+    fn date_du_resume(&self, l: &Ligne) -> f64 {
+        l.get("_time")
+            .and_then(Val::f64)
+            .or(self.periode.earliest)
+            .unwrap_or_else(temps::maintenant)
+    }
+
+    /// L'evenement que `collect` ecrit pour une ligne ; `texte` remplace le
+    /// sien.
+    fn a_ecrire(&self, l: &Ligne, texte: Option<String>, index: &str, o: &Options) -> Ligne {
+        let mut e = l.clone();
+        if let Some(t) = texte {
+            if e.insert("_raw".into(), Val::Txt(t)).is_none() {
+                e.insert("_time".into(), Val::nb(self.date_du_resume(l)));
+                for c in ORIGINES {
+                    if let Some(v) = e.remove(*c) {
+                        e.insert(format!("orig_{c}"), v);
+                    }
+                }
+            }
+        }
+        e.insert("index".into(), Val::txt(index));
+        e.insert("sourcetype".into(), Val::Txt(o.ou("sourcetype", "stash")));
+        for c in ["source", "host"] {
+            e.extend(o.texte(c).map(|v| (c.to_string(), Val::txt(v))));
+        }
+        e
+    }
+
+    /// Texte de l'evenement que `collect` ecrit pour une ligne ; rien si elle
+    /// garde le sien.
+    fn resume(&self, l: &Ligne, o: &Options) -> Option<String> {
+        let suite = o.texte("marker").filter(|m| !m.is_empty());
+        if let Some(brut) = l.get("_raw") {
+            return Some(format!("{}, {}", brut.texte(), suite?));
+        }
+        let mut m = Vec::new();
+        if o.bool("addtime", true) {
+            m.extend(temps::strftime(
+                self.date_du_resume(l),
+                "%m/%d/%Y %H:%M:%S +0000",
+            ));
+        }
+        let ici = temps::maintenant();
+        if let Some(n) = o.texte("name") {
+            m.push(format!("search_name=\"{}\"", echapper(n)));
+            m.push(format!("search_now={}", fixe(ici.floor(), 3)));
+        }
+        for (nom, t) in [
+            ("info_min_time", self.periode.earliest),
+            ("info_max_time", self.periode.latest),
+            ("info_search_time", Some(ici)),
+        ] {
+            m.extend(t.map(|t| format!("{nom}={}", fixe(t, 3))));
+        }
+        let mut champs: Vec<(bool, String, String)> = l
+            .iter()
+            .filter(|(k, v)| !k.starts_with('_') && !v.est_nul())
+            .map(|(k, v)| match ORIGINES.contains(&k.as_str()) {
+                true => (true, format!("orig_{k}"), v.valeurs().join("\n")),
+                false => (false, k.clone(), v.valeurs().join("\n")),
+            })
+            .collect();
+        champs.sort();
+        for (_, k, v) in champs {
+            let nue = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+            m.push(if !v.is_empty() && v.bytes().all(nue) {
+                format!("{k}={v}")
+            } else {
+                format!("{k}=\"{}\"", echapper(&v))
+            });
+        }
+        m.extend(suite.map(str::to_string));
+        Some(m.join(", "))
     }
 
     pub(super) fn contexte(&self) -> Result<std::sync::Arc<crate::context::Contexte>> {

@@ -323,6 +323,7 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
     urbex_core::tls::installer_fournisseur();
     settings.preparer_certificat(&etc)?;
     Comptes::amorcer(&etc)?;
+    alertes::proteger(&etc)?;
     let comptes = Comptes::charger(&etc)?;
     if comptes.comptes.is_empty() {
         tracing::warn!("aucun compte : creer etc/system/local/user-seed.conf puis relancer");

@@ -19,6 +19,14 @@ pub struct Cron {
 }
 
 impl Cron {
+    /// Prochaine minute prevue apres cet instant, dans l'annee qui vient.
+    pub fn suivante(&self, ts_ms: i64) -> Option<i64> {
+        let debut = ts_ms.div_euclid(60_000) + 1;
+        (debut..debut + 366 * 1440)
+            .map(|m| m * 60_000)
+            .find(|ms| self.matches(*ms))
+    }
+
     /// L'horodatage correspond-il à l'expression ?
     ///
     /// La conversion se fait en heure locale (chrono::Local). Les cinq

@@ -343,7 +343,16 @@ impl Backend for Grappe {
     }
 
     fn collect(&self, index: &str, events: &[Event]) -> anyhow::Result<()> {
-        self.store.collect(index, events)
+        // Les index internes gardent les traces du serveur.
+        let admin = |id: &Identity| id.can("admin_all_objects");
+        if index.starts_with('_') && !self.id.as_ref().is_none_or(admin) {
+            anyhow::bail!("You do not have permission to write to index '{index}'.");
+        }
+        let mut events = events.to_vec();
+        for e in events.iter_mut().filter(|e| e.host.is_empty()) {
+            e.host = self.noeud.nom.clone();
+        }
+        self.store.collect(index, &events)
     }
 
     fn search(&self, req: &SearchRequest) -> anyhow::Result<Vec<Event>> {
