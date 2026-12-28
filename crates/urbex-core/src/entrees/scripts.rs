@@ -99,7 +99,7 @@ pub fn permis(programme: &Path, etc: &Path, home: &Path) -> Result<PathBuf> {
 impl Script {
     pub(super) fn lire(
         s: &Stanza,
-        commun: Commun,
+        mut commun: Commun,
         commande: &str,
         etc: &Path,
         app: Option<&Path>,
@@ -110,7 +110,10 @@ impl Script {
             "send_index_as_argument_for_path",
             "python.version",
             "python.required",
+            "queueSize",
+            "persistentQueueSize",
         ]);
+        commun.file = s.file("exec", commande)?;
         let ici = || format!("inputs.conf [{}]", s.nom);
         if s.vrai("start_by_shell", false) {
             tracing::warn!("{} : start_by_shell est refuse", ici());
