@@ -63,7 +63,7 @@ pub(super) fn sur_erreur(nom: &str) -> impl Fn(anyhow::Error) -> anyhow::Error +
 }
 
 /// Decoupe sur les virgules de premier niveau.
-fn virgules(s: &str) -> Vec<&str> {
+pub(crate) fn virgules(s: &str) -> Vec<&str> {
     let (mut out, mut d, mut n, mut cite, mut echap) = (Vec::new(), 0, 0i32, None, false);
     for (i, c) in s.char_indices() {
         match (cite, c) {
@@ -327,7 +327,7 @@ fn somme<'a>(valeurs: impl Iterator<Item = &'a Val>) -> Val {
     a.resultat()
 }
 
-pub(crate) fn sed(s: &str, texte: &str) -> Result<String> {
+fn sed(s: &str, texte: &str) -> Result<String> {
     let mut it = s.chars();
     let cmd = it.next();
     let sep = it

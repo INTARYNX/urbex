@@ -19,10 +19,11 @@ mod valeur;
 use crate::backend::Backend;
 use crate::event::{Event, FieldValue};
 use anyhow::{bail, Result};
-pub(crate) use commandes::sed;
+pub(crate) use commandes::virgules;
+pub(crate) use expr::{analyser, E};
+pub(crate) use json::J;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-pub(crate) use temps::strptime;
 pub use valeur::Nb;
 pub use valeur::{Ligne, Val};
 
@@ -343,7 +344,7 @@ pub(crate) fn evenement(l: &Ligne) -> Event {
 }
 
 /// Champs indexes et metadonnees d'un evenement.
-fn ligne_de_base(e: &Event) -> Ligne {
+pub(crate) fn ligne_de_base(e: &Event) -> Ligne {
     let mut l = Ligne::new();
     for (k, v) in &e.fields {
         let v = match v {
