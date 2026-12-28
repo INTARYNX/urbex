@@ -784,6 +784,7 @@ impl Surveillance {
                 .modifie
                 .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as i64),
+            ..Default::default()
         };
         if !d.texte.trim().is_empty() {
             sortie.envoyer(&d)?;

@@ -16,7 +16,7 @@ l'original.
 
 Urbex reprend les fichiers et les routes de Splunk Enterprise 10, et son langage,
 UPL, est compatible avec le SPL. Les comportements sont releves sur un vrai Splunk,
-puis testes (271 tests).
+puis testes (278 tests).
 
 | Domaine | Etat |
 |---|---|

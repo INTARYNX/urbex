@@ -37,3 +37,13 @@ tracing.workspace = true
 webpki-roots.workspace = true
 maxminddb = "0.34.1"
 roxmltree = { version = "0.21", default-features = false, features = ["std", "positions"] }
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_EventLog",
+    "Win32_System_Threading",
+]
