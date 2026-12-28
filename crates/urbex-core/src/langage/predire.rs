@@ -51,7 +51,30 @@ fn intervalle(taux: &str, prefixe: &str, sens: &str) -> Result<(f64, String)> {
 }
 
 impl Reglages {
-    fn lire(args: &str) -> Result<Reglages> {
+    /// Les arguments forment des groupes « options, champs, options » : un champ
+    /// cite apres les options d'autres champs reprend les reglages par defaut.
+    fn lire(args: &str) -> Result<Vec<Reglages>> {
+        let mut groupes: Vec<Vec<String>> = vec![Vec::new()];
+        // Le groupe a un champ ; puis une option l'a suivi.
+        let (mut champ, mut option, mut nom) = (false, false, false);
+        for m in decouper(args) {
+            if m.contains('=') {
+                option = champ;
+            } else if champ && m.eq_ignore_ascii_case("as") {
+                nom = true;
+            } else if !std::mem::take(&mut nom) {
+                if option {
+                    groupes.push(Vec::new());
+                    option = false;
+                }
+                champ = true;
+            }
+            groupes.last_mut().unwrap().push(m);
+        }
+        groupes.into_iter().map(Reglages::du_groupe).collect()
+    }
+
+    fn du_groupe(mots: Vec<String>) -> Result<Reglages> {
         let mut r = Reglages {
             champs: Vec::new(),
             algorithme: "LLP5".into(),
@@ -67,21 +90,27 @@ impl Reglages {
             v.parse::<usize>()
                 .map_err(|_| anyhow!("Invalid {k}: '{v}'"))
         };
-        let mut mots = decouper(args).into_iter().peekable();
+        let mut mots = mots.into_iter().peekable();
+        let mut dernier: Option<usize> = None;
         while let Some(m) = mots.next() {
             let Some((k, v)) = m.split_once('=') else {
-                let mut nom = None;
-                if mots.next_if(|m| m.eq_ignore_ascii_case("as")).is_some() {
-                    nom = mots.next_if(|m| !m.contains('=')).map(|m| nu(&m));
-                    if nom.is_none() {
+                // Des options peuvent separer `as` de son champ.
+                if let Some(i) = dernier.filter(|_| m.eq_ignore_ascii_case("as")) {
+                    let Some(nom) = mots.next_if(|m| !m.contains('=')) else {
                         bail!("missing new name after 'as'");
-                    }
+                    };
+                    r.champs[i].nom = Some(nu(&nom));
+                    dernier = None;
+                    continue;
                 }
                 let champ = nu(&m);
-                match r.champs.iter_mut().find(|d| d.champ == champ) {
-                    Some(d) => d.nom = nom,
-                    None => r.champs.push(Demande { champ, nom }),
-                }
+                let i = r.champs.iter().position(|d| d.champ == champ);
+                let i = i.unwrap_or_else(|| {
+                    r.champs.push(Demande { champ, nom: None });
+                    r.champs.len() - 1
+                });
+                r.champs[i].nom = None;
+                dernier = Some(i);
                 continue;
             };
             let v = nu(v);
@@ -159,12 +188,16 @@ impl Reglages {
 }
 
 pub(super) fn predict(args: &str, mut tab: Tab) -> Result<Tab> {
-    let r = Reglages::lire(args)?;
+    let groupes = Reglages::lire(args)?;
+    let demandes = || {
+        let g = groupes.iter();
+        g.flat_map(|r| r.champs.iter().map(move |d| (r, d)))
+    };
     if tab.lignes.is_empty() {
         bail!("No data");
     }
     let presents = tab.colonnes();
-    if let Some(d) = r.champs.iter().find(|d| !presents.contains(&d.champ)) {
+    if let Some((_, d)) = demandes().find(|(_, d)| !presents.contains(&d.champ)) {
         bail!("Unknown field: {}", d.champ);
     }
     // Splunk passe les valeurs en texte, ou une chaine vide ne se distingue pas
@@ -177,7 +210,7 @@ pub(super) fn predict(args: &str, mut tab: Tab) -> Result<Tab> {
         }
     }
     let mut courbes = Vec::new();
-    for d in &r.champs {
+    for (r, d) in demandes() {
         let (debut, mut y) = serie(&tab, &d.champ)?;
         y.truncate(y.len().saturating_sub(r.retenus));
         courbes.push((debut, r.courbe(&y)?));
@@ -185,7 +218,7 @@ pub(super) fn predict(args: &str, mut tab: Tab) -> Result<Tab> {
     let fin = courbes.iter().map(|(d, c)| d + c.len()).max().unwrap_or(0);
     prolonger(&mut tab, fin)?;
 
-    for (d, (debut, courbe)) in r.champs.iter().zip(&courbes) {
+    for ((r, d), (debut, courbe)) in demandes().zip(&courbes) {
         if r.tus.contains(&d.champ) {
             continue;
         }

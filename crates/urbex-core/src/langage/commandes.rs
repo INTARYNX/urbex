@@ -1268,7 +1268,7 @@ fn makeresults(args: &str) -> Result<Tab> {
         let mut lignes = Vec::new();
         let mut cols = Vec::new();
         if f == "csv" {
-            let mut r = crate::kvstore::parse_csv(data.trim())?.into_iter();
+            let mut r = crate::kvstore::parse_csv(data.trim()).into_iter();
             cols = r
                 .next()
                 .unwrap_or_default()

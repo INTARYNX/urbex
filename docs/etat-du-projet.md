@@ -5,13 +5,13 @@
 Urbex vise le comportement de Splunk Enterprise 10 : mêmes fichiers, mêmes routes,
 langage compatible. Ce qui était propre à urbex a été retiré ou converti.
 
-**177 tests** : 114 dans `urbex-core` et 1 de comparaison à Splunk, 17 unitaires et 14
-d'intégration dans `urbex`, 8 pour le forwarder, 23 pour le serveur MCP. La CI
+**245 tests** : 177 dans `urbex-core` et 1 de comparaison à Splunk, 21 unitaires et 17
+d'intégration dans `urbex`, 6 pour le forwarder, 23 pour le serveur MCP. La CI
 (`.github/workflows/ci.yml`) rejoue tests, `clippy` et `fmt`.
 
 | Domaine | État |
 |---|---|
-| Langage UPL | 950 recherches identiques à Splunk sur 961 ([langage.md](langage.md)) |
+| Langage UPL | 2 164 recherches identiques à Splunk sur 2 181 ([langage.md](langage.md)) |
 | Bases de données | `dbxquery` traduit en SQL, `dbxlookup` ; PostgreSQL, SQL Server ([langage.md](langage.md)) |
 | Fichiers `.conf`, tags, eventtypes, data models | formats de Splunk |
 | API REST, HEC, jobs, alertes | routes et réponses de Splunk, sous-ensemble ([api.md](api.md)) |
@@ -49,7 +49,7 @@ Par rôle :
 - **Search head** : objets `BaseTransaction`, accélération, tags et eventtypes propres à un compte, actions
   d'alerte autres que `webhook`, condition `custom`, `alert.suppress`, export au fil
   de l'eau, `rest` sur les indexeurs, commandes listées dans [langage.md](langage.md).
-- **Bases de données** : SQL Server, Oracle, `dbxoutput`, `dbxlookup lookup=`, écran de
+- **Bases de données** : Oracle, `dbxoutput`, `dbxlookup lookup=`, écran de
   configuration, entrées planifiées.
 - **Partout** : clé privée chiffrée (`sslPassword`), jetons JWT, LDAP et SAML,
   rechargement sans redémarrage.
@@ -89,11 +89,15 @@ d'événements, démarrage de la commande compris :
 
 | Recherche | Avant | Après |
 |---|---|---|
-| `stats count` | 26,2 s | 2,2 s |
-| `timechart` par sourcetype | 25,4 s | 2,7 s |
+| `stats count` | 26,2 s | 0,2 s |
+| `timechart` par sourcetype | 25,4 s | 0,4 s |
 | `stats` par champ extrait | 26,4 s | 4,4 s |
 | `champ=valeur`, puis `stats` | 3,7 s | 1,0 s |
 | `stats` par eventtype | 25,2 s | 6,0 s |
+
+Les deux premières ne lisent aucun événement : juste après une recherche qui ne porte que
+sur `index`, `host`, `source`, `sourcetype` et la période, un compte se lit dans l'index
+(`langage/comptes.rs`).
 
 Une recherche qui rend les événements entiers, sans `fields` ni `table`, calcule tout ;
 les eventtypes y sont triés une fois par origine (index, sourcetype, source, hôte).

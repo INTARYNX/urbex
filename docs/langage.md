@@ -16,7 +16,7 @@ Le dossier `compat/` contient :
 | Fichier | Contenu |
 |---|---|
 | `donnees.jsonl` | 240 événements synthétiques, sur une journée |
-| `corpus.txt` | 2 170 recherches |
+| `corpus.txt` | 2 181 recherches |
 | `reference.json` | la réponse de Splunk 10.9.0.3 à chacune ; **hors du dépôt**, à produire localement |
 | `ecarts.txt` | les 17 recherches dont l'écart est connu, avec la raison |
 | `enregistrer.mjs` | rejoue le corpus sur un Splunk et met `reference.json` à jour |
@@ -26,7 +26,7 @@ Splunk, à partir de `reference.json`. Si ce fichier manque, le test passe sans
 rien comparer. Sinon il échoue si une recherche hors de `ecarts.txt` diffère, ou si un écart
 listé a disparu. `COMPAT_RAPPORT=rapport.txt` écrit le détail.
 
-2 153 réponses sur 2 170 sont identiques. Ce score est obtenu après correction :
+2 164 réponses sur 2 181 sont identiques. Ce score est obtenu après correction :
 sur des recherches que le moteur n'avait jamais vues, le premier passage a
 donné 283 sur 316, puis 135 sur 141 après une première série de corrections.
 Une recherche courante a donc de bonnes chances d'être exacte, sans garantie.
@@ -76,7 +76,8 @@ Particularités :
 - `tstats` et `metadata` lisent des comptes dans l'index quand le résultat ne dépend que
   des métadonnées et du temps, sinon les événements ; jamais de résumés. `stats`, `chart`,
   `timechart`, `top` et `rare` font de même juste après la recherche.
-- `predict` offre `LL`, `LLT`, `LLP` et `LLP5` (par défaut), avec toutes les options.
+- `predict` offre `LL`, `LLT`, `LLP` et `LLP5` (par défaut), avec toutes les options. Comme
+  chez Splunk, une option vaut pour les champs qui la précèdent, pas pour les suivants.
   `LLB` et `BiLL` sont refusés : leur calcul n'a pas pu être retrouvé. La recherche du
   paramètre dépend du dernier chiffre des nombres : sur 180 séries tirées au hasard, 174
   sont identiques sous Windows, et les autres s'écartent de 10⁻⁷ à 10⁻⁴ en relatif.

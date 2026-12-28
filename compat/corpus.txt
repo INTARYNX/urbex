@@ -2216,3 +2216,10 @@ index=splcompat ```a``` error ```b "``` | stats count ```"```
 | tstats latest(sourcetype) as l earliest(sourcetype) as e where index=splcompat sourcetype=compat:* by _time span=1h
 | tstats max(_time) as a dc(host) as h where index=splcompat sourcetype=compat:* by host _time span=12h
 | tstats min(_time) as b count where index=splcompat sourcetype=compat:* by _time
+| makeresults count=30 | streamstats count as n | eval _time=1797724800+n*3600, x=n*3+((n*31)%17), y=n%5 | table _time x y | predict x algorithm=LL as p y as q
+| makeresults count=30 | streamstats count as n | eval _time=1797724800+n*3600, x=n*3+((n*31)%17) | table _time x | predict x upper90=h lower90=b as p future_timespan=2 holdback=1
+| makeresults count=30 | streamstats count as n | eval _time=1797724800+n*3600, x=n | table _time x | predict x as
+| makeresults count=30 | streamstats count as n | eval _time=1797724800+n*3600, x=n*3+((n*31)%17), y=(n*7)%5+n | table _time x y | predict x as p future_timespan=2 y as q
+| makeresults count=30 | streamstats count as n | eval _time=1797724800+n*3600, x=n*3+((n*31)%17), y=(n*7)%5+n | table _time x y | predict algorithm=LL x as p y as q algorithm=LLT
+| makeresults count=30 | streamstats count as n | eval _time=1797724800+n*3600, x=n*3+((n*31)%17), y=(n*7)%5+n | table _time x y | predict x algorithm=LL holdback=3 as p y as q upper80=h
+| makeresults format=csv data="a,b\n1\n2,3,4"
