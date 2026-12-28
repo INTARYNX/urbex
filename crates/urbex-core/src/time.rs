@@ -116,6 +116,16 @@ impl Fuseau {
         }
     }
 
+    /// Comme `instant`, mais une heure qui existe deux fois est la seconde,
+    /// comme dans une recherche de Splunk.
+    pub fn instant_tardif(self, d: NaiveDateTime) -> i64 {
+        let seconde = match self {
+            Fuseau::Fixe(_) => None,
+            Fuseau::Nomme(tz) => tz.from_local_datetime(&d).latest(),
+        };
+        seconde.map_or_else(|| self.instant(d), |t| t.timestamp_millis())
+    }
+
     fn jour(self, t: i64) -> Option<NaiveDate> {
         Some(self.date(DateTime::from_timestamp_millis(t)?).date_naive())
     }

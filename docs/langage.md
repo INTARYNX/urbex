@@ -180,6 +180,11 @@ demandent le serveur, et `savedsearch` n'existe pas dans le serveur MCP.
   d'heure dure 23 ou 25 h ; `-1d` garde l'heure murale, `-24h` compte 24 heures. Les tranches en
   heures, minutes et secondes partent de 1970 en UTC. `_time` porte son décalage
   (`2026-10-26T08:33:20.000+01:00`).
+- Les tranches de plusieurs jours, d'une semaine ou de plusieurs mois partent du jour (ou du mois)
+  où commence la recherche ; sans début, de 1970, donc d'un jeudi pour les semaines. `span=1w@w1`
+  les cale sur le lundi. Un jour qui manque déborde : le 30 mars moins un mois est le 2 mars.
+- Ces règles sont relevées sur Splunk 10.9, avec un compte à l'heure de Paris. Reste un écart :
+  `-1d` qui tombe dans l'heure doublée d'octobre y perd les minutes.
 - En recherche distribuée, le fuseau est celui du search head.
 - `stats`, `chart`, `timechart`, `geostats`, `top`, `rare`, `tstats`, `head`, `tail`, `dedup` et `sort`
   juste après la recherche, ou après des commandes qui traitent une ligne à la fois,

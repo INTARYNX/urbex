@@ -33,7 +33,7 @@ fn autre_jour(t: f64, vers: impl Fn(NaiveDate) -> Option<NaiveDate>) -> f64 {
     if minuit(d.date_naive()) == t {
         return minuit(j);
     }
-    let ms = fuseau_courant().instant(NaiveDateTime::new(j, d.time()));
+    let ms = fuseau_courant().instant_tardif(NaiveDateTime::new(j, d.time()));
     (ms / 1000) as f64 + (t - t.floor())
 }
 
@@ -97,6 +97,10 @@ pub fn strftime(t: f64, format: &str) -> Option<String> {
             'N' => s += &format!("{:09}", micros * 1000),
             'z' => s += &d.format("%z").to_string(),
             'Z' => s += &fuseau_courant().abreviation(utc(t)?),
+            ':' if it.clone().take(2).eq([':', 'z']) => {
+                it.nth(1);
+                s += &d.format("%::z").to_string();
+            }
             ':' if it.peek() == Some(&'z') => {
                 it.next();
                 s += &d.format("%:z").to_string();
@@ -289,7 +293,7 @@ pub fn strptime(texte: &str, format: &str) -> Option<f64> {
     }
     let d = NaiveDate::from_ymd_opt(an, mois, j)?.and_hms_opt(h, mi, se.min(59))?;
     let fuseau = decalage.map_or_else(fuseau_courant, crate::time::Fuseau::Fixe);
-    let t = (fuseau.instant(d) / 1000) as f64 + frac;
+    let t = (fuseau.instant_tardif(d) / 1000) as f64 + frac;
     // Une heure sans date est la derniere passee.
     Some(if !date_lue && t > maintenant() {
         decaler_jours(t, -1)
@@ -329,23 +333,57 @@ fn unite(nom: &str) -> Option<Unite> {
 pub struct Pas {
     pub n: f64,
     pub unite: Unite,
+    /// Rang d'un jour, ou d'un mois, ou commence une tranche. Sans lui, celui
+    /// du debut de la recherche, ou 1970.
+    origine: Option<i64>,
 }
 
 impl Pas {
     pub fn lire(s: &str) -> Option<Pas> {
+        // `1w@w1` : des semaines qui commencent le lundi.
+        if let Some((p, j)) = s.split_once("@w") {
+            let j = if j.is_empty() { 0 } else { j.parse().ok()? };
+            let p = Pas::lire(p).filter(|p| p.unite == Unite::Semaine && (0..=7).contains(&j))?;
+            return Some(Pas {
+                origine: Some(DIMANCHE + j % 7),
+                ..p
+            });
+        }
         let i = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
         let n = if i == 0 { 1.0 } else { s[..i].parse().ok()? };
         (n > 0.0).then_some(())?;
+        let unite = unite(&s[i..].to_lowercase())?;
+        // Splunk refuse les mois qui ne divisent pas l'annee.
+        if unite == Unite::Mois(1) && n < 12.0 && 12.0 % n != 0.0 {
+            return None;
+        }
         Some(Pas {
             n,
-            unite: unite(&s[i..].to_lowercase())?,
+            unite,
+            origine: None,
         })
+    }
+
+    /// Les tranches de plusieurs jours, semaines ou mois partent du jour, ou
+    /// du mois, ou commence la recherche.
+    pub fn aligne(self, debut: Option<f64>) -> Pas {
+        let debut = debut.filter(|t| *t > 0.0 && self.origine.is_none());
+        let origine = debut.and_then(date).and_then(|d| match self.unite {
+            Unite::Jour | Unite::Semaine => Some(rang_du_jour(d.date_naive())),
+            Unite::Mois(1) => Some(rang_du_mois(d.date_naive())),
+            _ => None,
+        });
+        Pas {
+            origine: origine.or(self.origine),
+            ..self
+        }
     }
 
     pub fn fixe(secondes: f64) -> Pas {
         Pas {
             n: secondes,
             unite: Unite::Fixe(1.0),
+            origine: None,
         }
     }
 
@@ -361,6 +399,7 @@ impl Pas {
         Pas {
             n: 1.0,
             unite: if jours { Unite::Jour } else { Unite::Mois(1) },
+            origine: None,
         }
     }
 
@@ -370,7 +409,7 @@ impl Pas {
         let Some(j) = date(t).map(|d| d.date_naive()) else {
             return t;
         };
-        let rang = (j - NaiveDate::default()).num_days() - origine;
+        let rang = rang_du_jour(j) - origine;
         let reste = rang as f64 - (rang as f64 / n).floor() * n;
         // Un nombre de jours fractionnaire (`0.5d`) tombe dans la journee.
         let debut = minuit(j - Duration::days(reste.ceil() as i64));
@@ -391,16 +430,13 @@ impl Pas {
                 // Marge contre les fractions binaires (0.3 / 0.1).
                 (t / p + 1e-9).floor() * p
             }
-            Unite::Jour => Pas::plancher_en_jours(t, self.n, 0),
-            Unite::Semaine => {
-                // Le 4 janvier 1970 etait un dimanche.
-                Pas::plancher_en_jours(t, 7.0 * self.n, 3)
-            }
+            Unite::Jour => Pas::plancher_en_jours(t, self.n, self.origine.unwrap_or(0)),
+            Unite::Semaine => Pas::plancher_en_jours(t, 7.0 * self.n, self.origine.unwrap_or(0)),
             Unite::Mois(m) => {
                 let Some(d) = date(t) else { return t };
-                let k = (m as f64 * self.n) as i32;
-                let rang = (d.year() * 12 + d.month0() as i32).div_euclid(k.max(1)) * k.max(1);
-                debut_mois(rang)
+                let k = ((f64::from(m) * self.n) as i64).max(1);
+                let o = self.origine.unwrap_or(0);
+                debut_mois((rang_du_mois(d.date_naive()) - o).div_euclid(k) * k + o)
             }
         }
     }
@@ -432,19 +468,37 @@ fn en_jours(t: f64, n: f64) -> f64 {
     }
 }
 
-fn debut_mois(rang: i32) -> f64 {
-    NaiveDate::from_ymd_opt(rang.div_euclid(12), rang.rem_euclid(12) as u32 + 1, 1)
-        .map_or(0.0, minuit)
+/// Le 4 janvier 1970 etait un dimanche.
+const DIMANCHE: i64 = 3;
+
+fn rang_du_jour(j: NaiveDate) -> i64 {
+    (j - NaiveDate::default()).num_days()
 }
 
+fn rang_du_mois(j: NaiveDate) -> i64 {
+    i64::from(j.year()) * 12 + i64::from(j.month0())
+}
+
+fn debut_mois(rang: i64) -> f64 {
+    NaiveDate::from_ymd_opt(
+        rang.div_euclid(12) as i32,
+        rang.rem_euclid(12) as u32 + 1,
+        1,
+    )
+    .map_or(0.0, minuit)
+}
+
+/// Un jour qui manque deborde : le 30 mars moins un mois est le 2 mars.
 pub fn decaler_mois(t: f64, n: i64) -> f64 {
     let m = Months::new(n.unsigned_abs() as u32);
     autre_jour(t, |j| {
-        if n >= 0 {
-            j.checked_add_months(m)
+        let premier = j.with_day(1)?;
+        let premier = if n >= 0 {
+            premier.checked_add_months(m)?
         } else {
-            j.checked_sub_months(m)
-        }
+            premier.checked_sub_months(m)?
+        };
+        premier.checked_add_signed(Duration::days(i64::from(j.day0())))
     })
 }
 
@@ -476,6 +530,7 @@ pub fn decaler(t: f64, modif: &str) -> Option<f64> {
                 t = Pas {
                     n: 1.0,
                     unite: unite(&u)?,
+                    origine: (unite(&u)? == Unite::Semaine).then_some(DIMANCHE),
                 }
                 .plancher(t);
             }
@@ -493,7 +548,18 @@ pub fn decaler(t: f64, modif: &str) -> Option<f64> {
                 Unite::Fixe(u) => t + n * u,
                 Unite::Jour => en_jours(t, n),
                 Unite::Semaine => en_jours(t, n * 7.0),
-                Unite::Mois(m) => decaler_mois(t, (n * f64::from(m)) as i64),
+                Unite::Mois(m) => {
+                    // Cale ensuite sur le mois, le 30 mars moins un mois est en fevrier.
+                    let suite = r.strip_prefix('@').and_then(|s| {
+                        let fin = s.find(['+', '-', '@']).unwrap_or(s.len());
+                        unite(&s[..fin].to_lowercase())
+                    });
+                    if matches!(suite, Some(Unite::Mois(_))) {
+                        let rang = date(t).map(|d| rang_du_mois(d.date_naive()))?;
+                        t = debut_mois(rang);
+                    }
+                    decaler_mois(t, (n * f64::from(m)) as i64)
+                }
             };
         } else {
             return None;
@@ -625,6 +691,56 @@ mod tests {
         });
         a("UTC", || {
             assert_eq!(crate::time::fuseau_courant().grain(), 86_400_000);
+        });
+    }
+
+    // Releve sur Splunk 10.9 avec un compte a l'heure de Paris.
+    #[test]
+    fn les_tranches_partent_du_debut_de_la_recherche() {
+        a("Europe/Paris", || {
+            let t = le("2026-10-26 12:00");
+            let mercredi = Some(le("2026-10-07 07:00"));
+            for (pas, sans, avec) in [
+                ("1w", "2026-10-22", "2026-10-21"),
+                ("2w", "2026-10-22", "2026-10-21"),
+                ("1w@w", "2026-10-25", "2026-10-25"),
+                ("1w@w1", "2026-10-26", "2026-10-26"),
+                ("3d", "2026-10-25", "2026-10-25"),
+                ("2mon", "2026-09-01", "2026-10-01"),
+                ("1y", "2026-01-01", "2026-01-01"),
+            ] {
+                let p = Pas::lire(pas).unwrap();
+                let jour = |p: Pas| strftime(p.plancher(t), "%F").unwrap();
+                assert_eq!(jour(p.aligne(None)), sans, "{pas}");
+                assert_eq!(jour(p.aligne(Some(0.0))), sans, "{pas}");
+                assert_eq!(jour(p.aligne(mercredi)), avec, "{pas}");
+            }
+            assert!(Pas::lire("5mon").is_none());
+        });
+    }
+
+    // Releve sur Splunk 10.9.
+    #[test]
+    fn un_jour_qui_manque_deborde_sur_le_mois_suivant() {
+        for (de, modif, attendu) in [
+            ("2026-03-30", "-1mon", "2026-03-02"),
+            ("2026-03-31", "+1mon", "2026-05-01"),
+            ("2026-01-31", "+1q", "2026-05-01"),
+            ("2028-02-29", "-1y", "2027-03-01"),
+            ("2026-05-31", "-13mon", "2025-05-01"),
+            ("2026-03-31", "-1mon@mon", "2026-02-01"),
+        ] {
+            let t = strptime(de, "%F").unwrap();
+            let r = strftime(decaler(t, modif).unwrap(), "%F").unwrap();
+            assert_eq!(r, attendu, "{de} {modif}");
+        }
+    }
+
+    #[test]
+    fn une_heure_doublee_est_la_seconde() {
+        a("Europe/Paris", || {
+            assert_eq!(lu(le("2026-10-25 02:30")), "2026-10-25 02:30:00 +0100");
+            assert_eq!(strftime(0.0, "%::z").unwrap(), "+01:00:00");
         });
     }
 }

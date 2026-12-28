@@ -493,7 +493,11 @@ fn demande(args: &str) -> Result<(Demande, Vec<String>, Options)> {
 }
 
 /// `chart`.
-pub(super) fn chart<'a>(args: &str, connu: &Connu) -> Result<Prepare<'a>> {
+pub(super) fn chart<'a>(
+    args: &str,
+    connu: &Connu,
+    bornes: (Option<f64>, Option<f64>),
+) -> Result<Prepare<'a>> {
     let (mut d, axes, o) = demande(args)?;
     d.by = axes.get(1).cloned();
     if d.par_defaut {
@@ -503,7 +507,7 @@ pub(super) fn chart<'a>(args: &str, connu: &Connu) -> Result<Prepare<'a>> {
     let mut decoupe = None;
     if let Some(x) = &x {
         if o.texte("span").is_some() || o.texte("bins").is_some() {
-            decoupe = match intervalle(x, &o, true, connu)? {
+            decoupe = match intervalle(x, &o, true, connu, bornes)? {
                 Some(i) => i,
                 None => return Ok(Prepare::Etendue(x.clone())),
             };
@@ -554,14 +558,15 @@ impl Moteur<'_> {
             bail!("The argument '{c}' is invalid.");
         }
         d.by = axes.into_iter().next();
-        // Sans borne basse, la periode est celle des donnees.
-        let bornes = match (self.periode.earliest, self.periode.latest) {
-            (Some(e), l) if o.bool("fixedrange", true) => {
-                Some((e, l.unwrap_or_else(super::temps::maintenant)))
-            }
-            _ => None,
+        // Une borne absente est celle des donnees.
+        let bornes = match o.bool("fixedrange", true) {
+            true => (self.periode.earliest, self.periode.latest),
+            false => (None, None),
         };
-        let des_donnees = |e: (f64, f64)| (e.0, e.1 + 0.001);
+        let etendre = move |e: (f64, f64)| {
+            let (debut, fin) = bornes;
+            (debut.unwrap_or(e.0), fin.unwrap_or(e.1 + 0.001))
+        };
         // Le `span` d'un champ de decoupage ne vaut pas pour le temps.
         let apres_by = args
             .to_lowercase()
@@ -569,12 +574,13 @@ impl Moteur<'_> {
             .is_some_and(|(avant, apres)| apres.contains("span=") && !avant.contains("span="));
         let pas = match o.texte("span").filter(|_| !apres_by) {
             Some(s) => Pas::lire(s)
-                .ok_or_else(|| anyhow::anyhow!("The value for option span ({s}) is invalid."))?,
+                .ok_or_else(|| anyhow::anyhow!("The value for option span ({s}) is invalid."))?
+                .aligne(self.periode.earliest),
             None => {
                 let (debut, fin) = match (bornes, connu.etendue) {
-                    (Some(b), _) => b,
-                    (None, None) => return Ok(Prepare::Etendue("_time".into())),
-                    (None, Some(e)) => e.map_or((0.0, 0.0), des_donnees),
+                    ((Some(e), Some(l)), _) => (e, l),
+                    (_, None) => return Ok(Prepare::Etendue("_time".into())),
+                    (_, Some(e)) => e.map_or((0.0, 0.0), etendre),
                 };
                 Pas::automatique(fin - debut, o.nombre("bins", 100)?, minimum(&o))
             }
@@ -584,7 +590,7 @@ impl Moteur<'_> {
             let Some((premier, dernier)) = r.etendue else {
                 return Ok(Tab::default());
             };
-            let (debut, fin) = bornes.unwrap_or(des_donnees((premier, dernier)));
+            let (debut, fin) = etendre((premier, dernier));
             let secondes = pas.secondes();
             let (cols, mut cases) = d.tableau(r.groupes, secondes);
             let cont = o.bool("cont", true);
@@ -631,9 +637,15 @@ pub(super) fn intervalle(
     o: &Options,
     strict: bool,
     connu: &Connu,
+    (debut, fin): (Option<f64>, Option<f64>),
 ) -> Result<Option<Option<Intervalle>>> {
     if let Some(s) = o.texte("span") {
-        return Intervalle::lire(s, champ == "_time").map(|i| Some(Some(i)));
+        return Intervalle::lire(s, champ == "_time").map(|i| {
+            Some(Some(match i {
+                Intervalle::Temps(p) if champ == "_time" => Intervalle::Temps(p.aligne(debut)),
+                i => i,
+            }))
+        });
     }
     let Some(etendue) = connu.etendue else {
         return Ok(None);
@@ -641,6 +653,10 @@ pub(super) fn intervalle(
     let Some((mut min, mut max)) = etendue else {
         return Ok(Some(None));
     };
+    if champ == "_time" {
+        // Comme `timechart` : la periode de la recherche, si elle en a une.
+        (min, max) = (debut.unwrap_or(min), fin.unwrap_or(max));
+    }
     // `start` et `end` ne font qu'elargir l'etendue.
     for n in ["start", "end"] {
         if let Some(v) = o.texte(n).and_then(|v| v.parse::<f64>().ok()) {
@@ -658,7 +674,7 @@ pub(super) fn intervalle(
     })))
 }
 
-pub fn bin(args: &str, mut tab: Tab) -> Result<Tab> {
+pub fn bin(args: &str, mut tab: Tab, bornes: (Option<f64>, Option<f64>)) -> Result<Tab> {
     let o = Options::lire(args, OPTIONS);
     let Some(champ) = o.reste.first().map(|s| nu(s)) else {
         bail!("The field to discretize is missing.");
@@ -675,7 +691,7 @@ pub fn bin(args: &str, mut tab: Tab) -> Result<Tab> {
         ),
         colonnes: None,
     };
-    if let Some(Some(i)) = intervalle(&champ, &o, false, &connu)? {
+    if let Some(Some(i)) = intervalle(&champ, &o, false, &connu, bornes)? {
         for l in &mut tab.lignes {
             if let Some(v) = l.get(&champ).map(|v| i.placer(v)) {
                 l.insert(sortie.clone(), v);
@@ -685,7 +701,7 @@ pub fn bin(args: &str, mut tab: Tab) -> Result<Tab> {
     Ok(tab)
 }
 
-pub fn makecontinuous(args: &str, tab: Tab) -> Result<Tab> {
+pub fn makecontinuous(args: &str, tab: Tab, debut: Option<f64>) -> Result<Tab> {
     let o = Options::lire(args, OPTIONS);
     let champ = o.reste.first().map_or("_time".to_string(), |s| nu(s));
     let mut presents: BTreeMap<String, Vec<Ligne>> = BTreeMap::new();
@@ -702,7 +718,8 @@ pub fn makecontinuous(args: &str, tab: Tab) -> Result<Tab> {
     };
     let pas = match o.texte("span") {
         Some(s) => Pas::lire(s)
-            .ok_or_else(|| anyhow::anyhow!("The value for option span ({s}) is invalid."))?,
+            .ok_or_else(|| anyhow::anyhow!("The value for option span ({s}) is invalid."))?
+            .aligne(debut),
         None => Pas::automatique(max - min, o.nombre("bins", 100)?, minimum(&o)),
     };
     for l in tab.lignes {

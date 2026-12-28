@@ -110,6 +110,10 @@ pub struct Periode {
 }
 
 impl Periode {
+    fn bornes(&self) -> (Option<f64>, Option<f64>) {
+        (self.earliest, self.latest)
+    }
+
     /// Lit des bornes `-24h`, `now`, `1797724800.250`. « 0 » ou vide :
     /// aucune borne.
     pub fn lire(earliest: &str, latest: &str) -> Periode {
