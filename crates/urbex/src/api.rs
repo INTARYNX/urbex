@@ -606,6 +606,10 @@ pub fn entree_index(app: &AppState, a: &Appel, nom: &str) -> Entree {
             "coldToFrozenDir": c.frozen_dir.unwrap_or_default(),
             "maxDataSize": (c.max_data_bytes / mo).to_string(),
             "maxHotSpanSecs": c.max_hot_span_secs,
+            "maxHotBuckets": c.max_hot.to_string(),
+            "maxHotIdleSecs": c.max_hot_idle_secs,
+            "quarantinePastSecs": c.quarantine_past_secs,
+            "quarantineFutureSecs": c.quarantine_future_secs,
             "maxWarmDBCount": c.max_warm,
             "maxTotalDataSizeMB": c.max_total_bytes / mo,
             "frozenTimePeriodInSecs": c.frozen_secs,
@@ -894,6 +898,7 @@ pub async fn entretien(app: Arc<AppState>) {
         horloge.tick().await;
         let store = app.store.clone();
         let _ = tokio::task::spawn_blocking(move || {
+            store.nettoyer();
             for nom in store.index_names() {
                 if let Err(e) = store.age_buckets(&nom) {
                     tracing::warn!("retention de l'index {nom} : {e:#}");
