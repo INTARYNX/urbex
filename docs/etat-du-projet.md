@@ -64,7 +64,7 @@ identiques, sauf que `head 50` rend en plus les champs extraits des mêmes évé
 
 | Opération | urbex | Splunk |
 |---|---|---|
-| Collecte HEC des 2 millions, jusqu'à les trouver tous | 22 s | 11 s |
+| Collecte HEC des 2 millions, jusqu'à les trouver tous (1) | 21 s | 11 s |
 | Mot rare, 10 trouvés | 0,08 s | 0,13 s |
 | `champ=valeur`, 400 trouvés | 0,10 s | 0,16 s |
 | `top` des erreurs, 400 000 événements | 0,11 s | 0,16 s |
@@ -72,10 +72,13 @@ identiques, sauf que `head 50` rend en plus les champs extraits des mêmes évé
 | `timechart`, 400 000 lus | 0,9 s | 0,8 s |
 | `stats` par champ, 2 millions lus | 4,6 s | 3,5 s |
 | `head 50` | 0,19 s | 0,10 s |
-| `tstats count`, 2 millions | 1,6 s | 0,10 s |
+| `tstats count`, 2 millions (1) | 0,09 s | 0,10 s |
 
-Restent plus lents : la collecte, et `tstats`, qui parcourt les événements un par un
-là où Splunk lit un compte tout fait.
+(1) Mesuré le 2026-12-28 pour urbex, sur une machine plus chargée : la version de la
+veille y collectait en 28 s.
+
+Reste plus lente : la collecte. L'analyse des événements, avant l'index, est une suite de
+trois tâches qui ne se répartit pas entre plus de cœurs.
 
 Les calculs n'ont pas de limite de volume. Les commandes qui veulent toutes les lignes
 à la fois (`eventstats`, `transaction`, `join`, `sort 0`…) et les data models n'en
