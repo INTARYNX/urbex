@@ -9,26 +9,27 @@ use super::valeur::{captures_joker, comparer, comparer_axe, fixe, joker, Ligne, 
 use super::{
     extraire, graphes, json, mots, nu, paires, predire, recherche, regrouper, Moteur, Options, Tab,
 };
+use crate::backend::Genre;
 use crate::kvstore::KvTable;
 use anyhow::{anyhow, bail, Result};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 const CONNUES: &str = " abstract accum addcoltotals addinfo addtotals append appendcols appendpipe autoregress bin \
-bucket chart collect contingency convert correlate datamodel dbxlookup dbxquery dedup delta discretize eval eventcount \
-eventstats extract fieldformat fields fieldsummary filldown fillnull foreach format from gentimes geostats \
-head highlight iconify inputlookup iplocation join kv loadjob lookup makecontinuous makemv makeresults map \
-metadata multikv multisearch mvcombine mvexpand nomv outlier outputlookup rangemap rare regex rename replace \
-rest return reverse rex savedsearch search selfjoin set sichart sirare sistats sitimechart sitop sort spath \
-predict \
+bucket chart collect contingency convert correlate datamodel dbxlookup dbxquery dedup delta discretize eval \
+eventcount eventstats extract fieldformat fields fieldsummary filldown fillnull foreach format from gentimes \
+geostats head highlight iconify inputlookup iplocation join kv loadjob lookup makecontinuous makemv \
+makeresults map metadata multikv multisearch mvcombine mvexpand nomv outlier outputlookup rangemap rare regex \
+rename replace rest return reverse rex savedsearch search selfjoin set sichart sirare sistats sitimechart \
+sitop sort spath predict dbinspect mcatalog mstats pivot \
 stats strcat streamstats table tags tail timechart timewrap top transaction transpose trendline tstats union \
 untable where xmlkv xyseries ";
 
 /// Commandes de Splunk qu'urbex n'offre pas.
 const ABSENTES: &str = " dbxoutput analyzefields anomalies anomalousvalue anomalydetection arules associate audit \
-bucketdir cluster cofilter dbinspect diff dump erex findtypes folderize gauge geom geomfilter history input \
-kmeans localize localop mcatalog mcollect meventcollect mpreview msearch mstats nearestneighbor outputcsv \
-inputcsv outputtext overlap pivot rawstats redistribute relevancy reltime require \
+bucketdir cluster cofilter diff dump erex findtypes folderize gauge geom geomfilter history input kmeans \
+localize localop mcollect meventcollect mpreview msearch nearestneighbor outputcsv inputcsv outputtext overlap \
+rawstats redistribute relevancy reltime require \
 run script scrub searchtxn sendalert sendemail setfields \
 tscollect typeahead typelearner typer walklex x11 xpath ";
 
@@ -42,8 +43,8 @@ pub fn connue(nom: &str) -> bool {
 /// Refuse une commande qui doit ouvrir la recherche et ne l'ouvre pas.
 pub fn bien_placee(nom: &str, premiere: bool) -> Result<()> {
     match nom {
-        "savedsearch" if !premiere => bail!("Error in 'SearchParser': The savedsearch command can only be used as the first command on a search"),
-        "rest" | "loadjob" | "dbxquery" if !premiere => bail!("Error in '{nom}' command: This command must be the first command of a search."),
+        "savedsearch" | "pivot" if !premiere => bail!("Error in 'SearchParser': The {nom} command can only be used as the first command on a search"),
+        "rest" | "loadjob" | "dbxquery" | "dbinspect" | "mcatalog" if !premiere => bail!("Error in '{nom}' command: This command must be the first command of a search."),
         _ => Ok(()),
     }
 }
@@ -152,7 +153,9 @@ fn choisir(motifs: &[String], cols: &[String]) -> Vec<String> {
     for m in motifs {
         if m.contains('*') {
             for c in cols {
+                // Un champ nomme garde sa place, meme apres le joker.
                 if captures_joker(m, c).is_some()
+                    && !motifs.contains(c)
                     && (m.starts_with('_') || !c.starts_with('_'))
                     && !out.contains(c)
                 {
@@ -821,6 +824,17 @@ fn addtotals(args: &str, mut tab: Tab, colonne_seule: bool) -> Result<Tab> {
 
 /// Un agregat sur une expression doit recevoir un nom.
 pub(super) fn nommes(aggs: &[Agregat]) -> Result<()> {
+    let noms: Vec<&str> = aggs.iter().map(|a| a.nom.as_str()).collect();
+    let doubles = (0..noms.len()).filter(|i| noms[..*i].contains(&noms[*i]));
+    let doubles: Vec<&str> = doubles.map(|i| noms[i]).collect();
+    if !doubles.is_empty() {
+        bail!(
+            "{} duplicate rename field(s). Original renames: [{}]. Duplicate renames: [{}].",
+            doubles.len(),
+            noms.join(" "),
+            doubles.join(" ")
+        );
+    }
     match aggs.iter().find(|a| a.par_defaut && matches!(a.arg, Arg::Eval(_))) {
         Some(a) => bail!(
             "You must specify a rename for the aggregation specifier on the dynamically evaluated field '{}'.",
@@ -845,7 +859,9 @@ fn streamstats(args: &str, mut tab: Tab) -> Result<Tab> {
         ],
     );
     let (a, by) = agregats::aggs_by(&o.reste.join(" "));
-    let aggs = Agregat::developper(Agregat::liste_stats(&a)?, &tab.colonnes());
+    let aggs = Agregat::liste_stats(&a)?;
+    nommes(&aggs)?;
+    let aggs = Agregat::developper(aggs, &tab.colonnes());
     let fenetre = o.nombre("window", 0)?;
     let duree = o
         .texte("time_window")
@@ -1737,6 +1753,12 @@ pub(super) fn arguments_de_stats(args: &str) -> Result<(Vec<Agregat>, Vec<String
     if let Some(c) = by.iter().enumerate().find(|(i, c)| by[..*i].contains(c)) {
         bail!("Repeated group-by field '{}'.", c.1);
     }
+    if let Some(a) = aggs.iter().find(|a| by.contains(&a.nom)) {
+        bail!(
+            "The output field '{}' cannot have the same name as a group-by field.",
+            a.nom
+        );
+    }
     Ok((aggs, by))
 }
 
@@ -1790,6 +1812,11 @@ impl Moteur<'_> {
             bail!("Unknown search command '{nom}'.");
         }
         bien_placee(nom, premiere)?;
+        // Seule, avec `append`, elle peut suivre une autre commande.
+        if nom == "mstats" {
+            let r = self.mstats(args, tab, premiere);
+            return r.map_err(sur_erreur(nom));
+        }
         self.appliquer(nom, args, tab).map_err(sur_erreur(nom))
     }
 
@@ -1899,12 +1926,12 @@ impl Moteur<'_> {
                         .iter_mut()
                         .for_each(|l| l.retain(|k, _| !vises.contains(k)));
                 } else {
-                    if tab.cols.is_empty() {
-                        cols.sort();
-                    }
+                    // Un joker rend ses colonnes par ordre alphabetique.
+                    cols.sort();
                     tab.cols = choisir(&m, &cols);
                     let garde: HashSet<&String> = tab.cols.iter().collect();
-                    let interne = nom == "fields";
+                    // `*` garde aussi les champs internes, sans les nommer.
+                    let interne = nom == "fields" || m.iter().any(|x| x == "*");
                     tab.lignes.iter_mut().for_each(|l| {
                         l.retain(|k, _| garde.contains(k) || (interne && k.starts_with('_')))
                     });
@@ -1975,7 +2002,9 @@ impl Moteur<'_> {
             "eventstats" => {
                 let o = Options::lire(args, &["allnum"]);
                 let (a, by) = agregats::aggs_by(&o.reste.join(" "));
-                let aggs = Agregat::developper(Agregat::liste_stats(&a)?, &tab.colonnes());
+                let aggs = Agregat::liste_stats(&a)?;
+                nommes(&aggs)?;
+                let aggs = Agregat::developper(aggs, &tab.colonnes());
                 let g: HashMap<Vec<String>, Vec<Accu>> = agregats::stats(&tab.lignes, &aggs, &by)
                     .into_iter()
                     .collect();
@@ -2437,6 +2466,8 @@ impl Moteur<'_> {
                 }
                 return Ok(Tab::de(Vec::new(), lignes));
             }
+            "dbinspect" => return self.dbinspect(args),
+            "mcatalog" => return self.mcatalog(args),
             "rest" => return self.rest(args),
             "loadjob" => return self.charger_job(args),
             "tstats" => return self.tstats(args),
@@ -2557,6 +2588,7 @@ impl Moteur<'_> {
                 }
             }
             "datamodel" => return self.datamodel(args),
+            "pivot" => return self.pivot(args),
             "from" => return self.depuis(args),
             _ => bail!("Unknown search command '{nom}'."),
         }
@@ -2696,7 +2728,7 @@ impl Moteur<'_> {
         Ok(tab)
     }
 
-    fn ajouter(&self, tab: &mut Tab, s: Tab) {
+    pub(super) fn ajouter(&self, tab: &mut Tab, s: Tab) {
         if tab.cols.is_empty() && tab.lignes.is_empty() {
             tab.cols = s.cols;
         } else {
@@ -2896,7 +2928,7 @@ impl Moteur<'_> {
         m.periode.latest = r.latest.or(self.periode.latest);
         if o.bool("prestats", false) {
             let mut lignes = match source.transpose()? {
-                None => m.lire(&r)?,
+                None => m.lire(&r, Lecture::default())?,
                 Some(s) => m.lignes_du_modele(&s, &r, &o)?,
             };
             dater(&mut lignes, None);
@@ -2971,6 +3003,7 @@ impl Moteur<'_> {
             let lecture = Lecture {
                 // Splunk compte l'index entier, sans le filtre du role.
                 sans_filtre: true,
+                genre: Genre::Tous,
                 ..Default::default()
             };
             let a = aggs("count")?;

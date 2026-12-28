@@ -982,9 +982,12 @@ fn une_condition_se_simplifie_selon_l_origine() {
 }
 
 #[test]
-fn geostats_accepte_un_agregat_du_nom_de_la_serie() {
-    let q = "| makeresults | eval lat=1, lon=2, g=\"a\" | geostats maxzoomlevel=0 count max(x) as g by g";
-    assert_eq!(jouer(&faux(), q).len(), 1);
+fn un_agregat_ne_prend_pas_le_nom_d_un_groupe() {
+    let q = "| makeresults | eval lat=1, lon=2, g=\"a\" |";
+    for c in ["geostats maxzoomlevel=0", "stats"] {
+        let e = refus(&faux(), &format!("{q} {c} count max(x) as g by g"));
+        assert!(e.contains("same name as a group-by field"), "{e}");
+    }
 }
 
 #[test]
@@ -1069,5 +1072,244 @@ fn predict_prolonge_la_serie_et_refuse_ce_qu_il_ne_sait_pas_faire() {
     for a in ["LLB", "BiLL"] {
         let e = jouer(format!("{base}{a}")).unwrap_err().to_string();
         assert!(e.contains("is not supported by urbex"), "{e}");
+    }
+}
+
+const PIVOT: &str = r#"{"objects":[
+ {"objectName":"Acces","parentName":"BaseEvent","constraints":[{"search":"index=web"}],
+  "fields":[{"fieldName":"status","type":"number","displayName":"code"},{"fieldName":"u"},
+   {"fieldName":"host","type":"string","hidden":true}],
+  "calculations":[{"calculationType":"Eval","expression":"if(status>=500,\"true\",\"false\")",
+   "outputFields":[{"fieldName":"grave","type":"boolean"}]}]},
+ {"objectName":"Erreurs","parentName":"Acces","constraints":[{"search":"status>=400"}],"fields":[]}]}"#;
+
+// Traductions et refus releves sur Splunk avec `internal_audit_logs`.
+#[test]
+fn pivot_se_traduit_en_stats_et_en_chart() {
+    let b = sachant(&[], &[("Web", PIVOT)]);
+    let tableau = |suite: &str| {
+        let r = executer(
+            &b,
+            &format!("| pivot Web Acces {suite}"),
+            Periode::lire("", ""),
+            100,
+        );
+        let r = r.unwrap_or_else(|e| panic!("{suite} : {e}"));
+        let mut cols = r.champs.clone();
+        cols.retain(|c| c != "_span");
+        let ligne = |l: &Ligne| {
+            let v = cols.iter().map(|c| l.get(c).map(Val::texte));
+            v.map(Option::unwrap_or_default)
+                .collect::<Vec<_>>()
+                .join("|")
+        };
+        let mut out = vec![cols.join("|")];
+        out.extend(r.lignes.iter().map(ligne));
+        out
+    };
+    for (suite, attendu) in [
+        ("count(Acces)", vec!["count(Acces)", "3"]),
+        (
+            "count(Acces) AS n, sum(status) AS s count(is_Erreurs) AS e",
+            vec!["n|s|e", "3|1118|2"],
+        ),
+        // Sans cellule, les objets sont comptes ; le titre est `displayName`.
+        (
+            "SPLITROW status",
+            vec!["code|count(Acces)", "200|1", "418|1", "500|1"],
+        ),
+        (
+            "count(Acces) AS n splitrow u as qui rowsummary true sort 2 u",
+            vec!["qui|n", "a|1", "b|1", "ALL|3"],
+        ),
+        (
+            "count(Acces) AS n SPLITROW status AS s RANGE size=200 start=0",
+            vec!["s|n", "200-400|1", "400-600|2"],
+        ),
+        (
+            "count(Acces) AS n SPLITROW grave AS g TRUELABEL oui FALSELABEL non",
+            vec!["g|n", "non|2", "oui|1"],
+        ),
+        (
+            "count(Acces) AS n SPLITROW u SPLITCOL grave ROWSUMMARY 1 COLSUMMARY 1",
+            vec![
+                "u|false|true|ALL",
+                "a|1|0|1",
+                "b|0|1|1",
+                "c|1|0|1",
+                "ALL|2|1|3",
+            ],
+        ),
+        (
+            "count(Acces) AS n SPLITROW u SPLITROW status SPLITCOL grave",
+            vec!["u|code|false|true", "a|200|1|0", "b|500|0|1", "c|418|1|0"],
+        ),
+        (
+            "count(Acces) AS n SPLITCOL u NUMCOLS 1",
+            vec!["a|OTHER", "1|2"],
+        ),
+        (
+            "count(Acces) AS n SPLITROW _time PERIOD minute",
+            vec!["_time|n", "0|3"],
+        ),
+        ("count(Acces) AS n FILTER u in (a, \"b\")", vec!["n", "2"]),
+        ("count(Acces) AS n FILTER status >= 418", vec!["n", "2"]),
+        ("count(Acces) AS n FILTER grave = 1", vec!["n", "1"]),
+        // Un champ cache filtre, mais ne se compte pas.
+        (
+            "count(Acces) AS n count(host) AS h FILTER host is a",
+            vec!["n|h", "3|3"],
+        ),
+        (
+            "count(Acces) AS n SPLITROW u LIMIT u BY TOP 1 max(status)",
+            vec!["u|n", "b|1"],
+        ),
+        // `LIMIT` agit avant les calculs du modele.
+        (
+            "count(Acces) AS n LIMIT grave BY TOP 1 count(Acces)",
+            vec!["n", "0"],
+        ),
+    ] {
+        assert_eq!(tableau(suite), attendu, "{suite}");
+    }
+    // La marque du fils n'existe pas dans le fils lui-meme.
+    assert_eq!(jouer(&b, "| pivot Web Erreurs count(is_Erreurs)"), [""; 0]);
+    let mal = "Could not parse pivot search. Search appears to be malformed.";
+    for (q, attendu) in [
+        ("Web", mal),
+        ("Web Acces count(Acces) SPLITROW", mal),
+        ("Web Acces count(Acces) SPLITCOL u AS x", mal),
+        ("Web Acces count(Acces) NUMCOLS x", mal),
+        ("Web Acces count(Acces) FILTER u in ()", mal),
+        (
+            "nope Acces count(Acces)",
+            "Error in 'DataModelEvaluator': Data model 'nope' was not found.",
+        ),
+        (
+            "Web nope count(nope)",
+            "Error in 'PivotEvaluator': Cannot use Pivot because no dataset is loaded.",
+        ),
+        (
+            "Web Acces",
+            "Error in 'PivotReport': Must have non-empty cells or non-empty rows.",
+        ),
+        (
+            "Web Acces foo(u)",
+            "Error in 'PivotCell': Invalid stats function 'foo' in cell.",
+        ),
+        (
+            "Web Acces sum(u)",
+            "Error in 'PivotCell': Cannot use 'sum' on field type 'string'.",
+        ),
+        (
+            "Web Acces count(nope)",
+            "Error in 'PivotCell': The dataset 'Acces' has no field 'nope'.",
+        ),
+        (
+            "Web Acces SPLITROW is_Erreurs",
+            "Error in 'PivotRowCol': Cannot split using field of type 'childCount'.",
+        ),
+        (
+            "Web Acces count(Acces) FILTER status contains 1",
+            "Error in 'PivotUtil': Cannot filter using 'contains' on field type 'number'.",
+        ),
+    ] {
+        assert_eq!(
+            refus(&b, &format!("| pivot {q}")),
+            format!("Error in 'PivotProcessor': {attendu}"),
+            "{q}"
+        );
+    }
+    assert_eq!(
+        refus(&b, "| makeresults | pivot Web Acces count(Acces)"),
+        "Error in 'SearchParser': The pivot command can only be used as the first command on a search"
+    );
+}
+
+/// Trois releves de deux machines, une minute entre chacun.
+fn mesures() -> Faux {
+    let mut b = faux();
+    b.events.clear();
+    for (i, hote) in ["a", "b", "a", "b", "a", "b"].into_iter().enumerate() {
+        let i = i as i64;
+        let champs = [
+            (
+                "metric_name:cpu.idle",
+                crate::event::FieldValue::Str((10 * i).to_string()),
+            ),
+            (
+                "metric_name:cpu.user",
+                crate::event::FieldValue::Str(i.to_string()),
+            ),
+            ("Zone", crate::event::FieldValue::Str("Nord".into())),
+        ];
+        b.events.push(Event {
+            time: 1_200_000 + (i / 2) * 60_000 + i * 1000,
+            index: "m".into(),
+            host: hote.into(),
+            source: "s".into(),
+            sourcetype: "st".into(),
+            raw: "metric".into(),
+            fields: champs.map(|(c, v)| (c.to_string(), v)).into(),
+        });
+    }
+    b
+}
+
+#[test]
+fn mstats_calcule_sur_les_mesures() {
+    let b = mesures();
+    for (q, attendu) in [
+        ("avg(cpu.idle) max(cpu.user) as m where index=m", &["25|5.000000"][..]),
+        ("sum(_value) as s count(_value) as n where index=m metric_name=cpu.* by metric_name, host",
+            &["cpu.idle|a|60.000000|3", "cpu.idle|b|90.000000|3", "cpu.user|a|6.000000|3", "cpu.user|b|9.000000|3"]),
+        // `rate` se sert de l'heure exacte, pas du debut de la tranche.
+        ("rate(cpu.idle) as r latest(cpu.idle) as l where index=m by host span=5m | eval r=round(r,4) | table _time host r l",
+            &["1200|a|0.3226|40", "1200|b|0.3226|50"]),
+        ("sum(cpu.*) as * where index=m span=1m | table _time idle user",
+            &["1200|10.000000|1.000000", "1260|50.000000|5.000000", "1320|90.000000|9.000000"]),
+        // La casse compte, et `!=` garde les mesures sans le champ.
+        ("count(cpu.idle) as n where index=m Zone=nord", &["0"]),
+        ("count(cpu.idle) as n where index=m Zone=No*", &["6"]),
+        ("count(cpu.idle) as n where index=m Zone!=nord absent!=x", &["6"]),
+        ("count(cpu.idle) as n where index=m absent!=1", &["0"]),
+        ("avg(absent) where index=m", &[]),
+        ("prestats=t avg(cpu.idle) where index=m by host | stats avg(cpu.idle) by host", &["a|20", "b|30"]),
+        ("prestats=t avg(cpu.idle) where index=m | mstats prestats=t append=t max(cpu.user) where index=m | stats avg(cpu.idle) max(cpu.user)", &["25|5"]),
+        ("chart=t avg(cpu.*) where index=m by host", &["a|20|2", "b|30|3"]),
+        ("chart=t span=1m max(_value) where index=m metric_name=cpu.* by metric_name | fields - _span",
+            &["1200|10.000000|1.000000", "1260|30.000000|3.000000", "1320|50.000000|5.000000"]),
+    ] {
+        assert_eq!(jouer(&b, &format!("| mstats {q}")), attendu, "{q}");
+    }
+    for (q, attendu) in [
+        (
+            "values(metric_name) as m where index=m",
+            "cpu.idle cpu.user",
+        ),
+        ("values(_dims) as d where index=m", "Zone"),
+        ("values(Zone) where index=m by host | head 1", "a|Nord"),
+    ] {
+        assert_eq!(jouer(&b, &format!("| mcatalog {q}")), [attendu], "{q}");
+    }
+}
+
+#[test]
+fn mstats_refuse_comme_splunk() {
+    let b = mesures();
+    for (q, attendu) in [
+        ("| mstats avg(_value) where index=m", "You must include at least one metric_name filter."),
+        ("| mstats avg(cpu.idle) where index=m metric_name=x", "Cannot filter on 'metric_name' in normalized syntax."),
+        ("| mstats dc(cpu.idle) where index=m", "Unsupported aggregation type: dc. Please see the Search Reference for supported mstats aggregations."),
+        ("| mstats avg(cpu.idle) where index=m mot", "Metrics indexes do not support term-based search: term=mot"),
+        ("| mstats avg(cpu.idle) where index=m Zone>a", "WHERE clause is not an exact query"),
+        ("| mstats append=t avg(cpu.idle) where index=m", "The append argument is only valid for prestats mode."),
+        ("| mstats chart=t avg(cpu.idle) where index=m", "Chart mode without a span requires one or two groupby fields."),
+        ("| mstats rate_avg(cpu.idle) where index=m", "The rate_avg function is not supported by urbex."),
+        ("| makeresults | mstats avg(cpu.idle) where index=m", "This command must be the first command of a search."),
+        ("| mcatalog dc(host) where index=m", "The mcatalog command only supports aggregation on values"),
+    ] {
+        let e = refus(&b, q);
+        assert!(e.ends_with(attendu), "{q} : {e}");
     }
 }

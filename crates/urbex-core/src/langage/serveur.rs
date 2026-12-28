@@ -1,8 +1,10 @@
-//! Commandes qui lisent le serveur plutot que les index : `rest` et
-//! `loadjob`.
+//! Commandes qui lisent le serveur plutot que les evenements : `rest`,
+//! `loadjob` et `dbinspect`.
 
+use super::temps::{strftime, Pas};
+use super::valeur::fixe;
 use super::{mots, nu, Ligne, Moteur, Options, Tab, Val};
-use crate::backend::RefJob;
+use crate::backend::{InfoBucket, RefJob, SearchRequest};
 use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
 
@@ -102,6 +104,158 @@ impl Moteur<'_> {
             l
         });
         Ok(Tab::de(Vec::new(), lignes.collect()))
+    }
+
+    /// `dbinspect [index=]... [span= | timeformat=] [corruptonly=]`.
+    pub(super) fn dbinspect(&self, args: &str) -> Result<Tab> {
+        let o = Options::lire(args, &["span", "timeformat", "corruptonly"]);
+        let mut index: Vec<String> = o
+            .reste
+            .iter()
+            .filter_map(|m| m.split_once('='))
+            .filter(|(k, _)| k.eq_ignore_ascii_case("index"))
+            .map(|(_, v)| nu(v).to_lowercase())
+            .collect();
+        if index.is_empty() {
+            index.push("main".into());
+        }
+        // Ici, `*` couvre aussi les index internes.
+        let internes = index.iter().filter(|m| m.starts_with('*'));
+        let internes: Vec<String> = internes.map(|m| format!("_{m}")).collect();
+        index.extend(internes);
+        let abimes = match o.ou("corruptonly", "f").to_lowercase().as_str() {
+            "t" | "true" | "1" => true,
+            "f" | "false" | "0" => false,
+            v => bail!("Error in 'SearchProcessor': Invalid option value. Expecting a 'boolean' for option 'corruptonly'. Instead got '{v}'."),
+        };
+        let erreur = |t: String| anyhow!("Error in 'DatabaseInspectCommand': {t}");
+        let span = o.texte("span");
+        let pas = span
+            .map(|s| Pas::lire(s).ok_or_else(|| erreur(format!("Invalid value for span:{s}"))))
+            .transpose()?;
+        if abimes {
+            if pas.is_some() {
+                return Err(erreur("Cannot use the \"corruptonly\" option along with either \"cached\", \"span\" or \"bins\" or \"bucketstate\".".into()));
+            }
+            self.backend.informer("The \"corruptonly\" option will check each of the specified buckets. This search might be slow and will take time.".into());
+        }
+        let ms = |t: f64| (t * 1000.0).round() as i64;
+        let req = SearchRequest {
+            indexes: index,
+            earliest: self.periode.earliest.map(ms),
+            // Les dates d'un bucket se comparent a la seconde, bornes comprises.
+            latest: self.periode.latest.map(|t| ms(t) + 999),
+            ..Default::default()
+        };
+        let mut l = self.backend.buckets(&req, abimes)?;
+        l.sort_by(|a, b| (&a.index, a.numero, &a.serveur).cmp(&(&b.index, b.numero, &b.serveur)));
+        if let Some(pas) = pas {
+            return self.buckets_par_tranche(l, &pas);
+        }
+        l.retain(|b| b.evenements > 0 && (!abimes || b.degat.is_some()));
+        let format = o.ou("timeformat", "%m/%d/%Y:%H:%M:%S");
+        let nombre = |n: u64| Val::Txt(n.to_string());
+        let lignes = l.into_iter().map(|b| {
+            let id = [b.index.as_str(), &b.numero.to_string(), &b.guid];
+            let mut l = Ligne::from([
+                ("bucketId".to_string(), Val::Txt(id.join("~"))),
+                (
+                    "endEpoch".into(),
+                    Val::Txt(b.fin.div_euclid(1000).to_string()),
+                ),
+                ("eventCount".into(), nombre(b.evenements)),
+                ("guId".into(), Val::Txt(b.guid)),
+                ("hostCount".into(), nombre(b.distincts[0])),
+                ("id".into(), nombre(b.numero)),
+                ("index".into(), Val::Txt(b.index)),
+                ("path".into(), Val::Txt(b.chemin)),
+                (
+                    "sizeOnDiskMB".into(),
+                    Val::Txt(fixe(b.octets as f64 / 1_048_576.0, 8)),
+                ),
+                ("sourceCount".into(), nombre(b.distincts[1])),
+                ("sourceTypeCount".into(), nombre(b.distincts[2])),
+                ("splunk_server".into(), Val::Txt(b.serveur)),
+                (
+                    "startEpoch".into(),
+                    Val::Txt(b.debut.div_euclid(1000).to_string()),
+                ),
+                ("state".into(), Val::Txt(b.etat)),
+                // Un bucket d'urbex garde toujours tous ses fichiers d'index.
+                ("tsidxState".into(), Val::txt("full")),
+            ]);
+            let date = strftime(b.modifie as f64, &format);
+            l.extend(date.map(|d| ("modTime".to_string(), Val::Txt(d))));
+            l.extend(b.degat.map(|d| ("corruptReason".to_string(), Val::Txt(d))));
+            l
+        });
+        Ok(Tab::de(Vec::new(), lignes.collect()))
+    }
+
+    /// Une ligne par tranche de temps, une colonne `<etat>-<numero>` par
+    /// bucket ; sa valeur est le rang du bucket. Splunk ne montre qu'un index.
+    fn buckets_par_tranche(&self, mut l: Vec<InfoBucket>, pas: &Pas) -> Result<Tab> {
+        let Some(index) = l.first().map(|b| b.index.clone()) else {
+            return Ok(Tab::default());
+        };
+        l.retain(|b| b.index == index && b.evenements > 0);
+        // Un bucket hot peut encore recevoir des evenements : il n'a pas de fin.
+        let bornes = |b: &InfoBucket| {
+            let fin = if b.etat == "hot" {
+                f64::from(i32::MAX)
+            } else {
+                b.fin.div_euclid(1000) as f64
+            };
+            (b.debut.div_euclid(1000) as f64, fin)
+        };
+        let debut = l.iter().map(|b| bornes(b).0).reduce(f64::min);
+        let fin = l.iter().map(|b| bornes(b).1).reduce(f64::max);
+        let (Some(debut), Some(fin)) =
+            (self.periode.earliest.or(debut), self.periode.latest.or(fin))
+        else {
+            return Ok(Tab::default());
+        };
+        let mut dates = vec![pas.plancher(debut)];
+        while pas.suivant(dates[dates.len() - 1]) <= fin {
+            if dates.len() >= 50_000 {
+                bail!("The specified span would result in too many (>50000) rows.");
+            }
+            dates.push(pas.suivant(dates[dates.len() - 1]));
+        }
+        // Releve sur Splunk : une borne qui tombe dans une tranche a sa propre
+        // ligne ; celle du debut prend la place de la deuxieme tranche.
+        let seule = debut != dates[0] && dates.len() == 1;
+        if debut != dates[0] && !seule {
+            dates[1] = debut;
+        }
+        let derniere = dates[dates.len() - 1];
+        let largeur = |t: f64| pas.suivant(pas.plancher(t)) - pas.plancher(t);
+        let couvre = |b: &InfoBucket, t: f64| {
+            let (a, z) = bornes(b);
+            t <= z && t + largeur(t) > a
+        };
+        // Le rang ne compte que les buckets qui ont une colonne.
+        l.retain(|b| dates.iter().any(|t| couvre(b, *t)));
+        let nue = |t: f64| Ligne::from([("_time".to_string(), Val::nb(t))]);
+        let remplir = |t: f64| {
+            let mut ligne = nue(t);
+            ligne.insert("_span".into(), Val::nb(largeur(t)));
+            if largeur(t) >= 86400.0 {
+                ligne.insert("_spandays".into(), Val::nb((largeur(t) / 86400.0).floor()));
+            }
+            for (i, b) in l.iter().enumerate().filter(|(_, b)| couvre(b, t)) {
+                ligne.insert(format!("{}-{}", b.etat, b.numero), Val::nb(i as f64 + 1.0));
+            }
+            ligne
+        };
+        let mut lignes: Vec<Ligne> = dates.iter().copied().map(remplir).collect();
+        if seule {
+            lignes.push(nue(debut));
+        }
+        if fin != derniere {
+            lignes.push(nue(fin));
+        }
+        Ok(Tab::de(Vec::new(), lignes))
     }
 
     /// `loadjob <sid>` ou `loadjob savedsearch="compte:application:nom"`.

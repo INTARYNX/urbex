@@ -10,8 +10,8 @@ use super::graphes::Intervalle;
 use super::recherche::{self, Recherche, R};
 use super::utiles::{de_l_index, Noms};
 use super::valeur::Ligne;
-use super::{crochets, graphes, mots, Moteur, Options, Tab};
-use crate::backend::SearchRequest;
+use super::{crochets, graphes, metriques, mots, Moteur, Options, Tab};
+use crate::backend::{Genre, SearchRequest};
 use crate::connaissances::Connaissances;
 use crate::parallele::sur_les_lots;
 use anyhow::{bail, Result};
@@ -75,6 +75,7 @@ pub fn reduire_avec<'a>(
 pub struct Lecture {
     /// Ignore le filtre du role.
     pub sans_filtre: bool,
+    pub genre: Genre,
     /// Taille de la premiere page ; les suivantes grandissent.
     pub page: usize,
 }
@@ -83,6 +84,7 @@ impl Default for Lecture {
     fn default() -> Self {
         Lecture {
             sans_filtre: false,
+            genre: Genre::default(),
             page: PAGE,
         }
     }
@@ -259,11 +261,9 @@ impl Moteur<'_> {
     }
 
     /// Lignes d'une recherche, dans la limite de la memoire.
-    pub(super) fn lire(&self, r: &Recherche) -> Result<Vec<Ligne>> {
+    pub(super) fn lire(&self, r: &Recherche, lecture: Lecture) -> Result<Vec<Ligne>> {
         let traiter = |_: &mut Moteur, l| Ok(Tab::de(Vec::new(), l));
-        Ok(self
-            .garder(r, Lecture::default(), None, &Tri::Rien, traiter)?
-            .lignes)
+        Ok(self.garder(r, lecture, None, &Tri::Rien, traiter)?.lignes)
     }
 
     fn garder(
@@ -417,7 +417,9 @@ impl Moteur<'_> {
         } else {
             self.avec_filtre(r)?
         };
-        let utiles = utiles.map(|mut l| {
+        // Une mesure n'est ni enrichie, ni lue par ses seules metadonnees.
+        let mesures = lecture.genre == Genre::Metriques;
+        let utiles = utiles.filter(|_| !mesures).map(|mut l| {
             r.r.lus(&mut l);
             l
         });
@@ -435,10 +437,13 @@ impl Moteur<'_> {
             latest: self.periode.latest.map(|t| ms(t) - 1),
             limit: lecture.page,
             leger,
+            genre: lecture.genre,
             ..Default::default()
         };
         let produits = self.produits();
-        req.mots = r.r.mots(&|c| {
+        // Une mesure n'a pas de texte : seuls l'index et l'heure la bornent.
+        let indexables = if mesures { &R::Tout } else { &r.r };
+        req.mots = indexables.mots(&|c| {
             const AJOUTES: &[&str] = &["linecount", "splunk_server", "eventtype", "tag"];
             let ajoute = de_l_index(c)
                 || AJOUTES.contains(&c)
@@ -464,7 +469,11 @@ impl Moteur<'_> {
             }
             let lots = sur_les_lots(&events, LOT, |lot| -> Result<(usize, T)> {
                 let mut m = Moteur { ..*self };
-                let mut lignes = m.enrichir(&prets, lot)?;
+                let mut lignes = if mesures {
+                    lot.iter().flat_map(metriques::points).collect()
+                } else {
+                    m.enrichir(&prets, lot)?
+                };
                 lignes.retain(|l| r.accepte(l));
                 Ok((lignes.len(), traiter(&mut m, lignes)?))
             });

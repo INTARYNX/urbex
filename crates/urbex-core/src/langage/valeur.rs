@@ -252,7 +252,11 @@ pub fn comparer_axe(a: &str, b: &str) -> Ordering {
 
 /// Motif a jokers `*` compare a tout le texte, sans tenir compte de la casse.
 pub fn joker(motif: &str, texte: &str) -> bool {
-    let (m, t) = (motif.to_lowercase(), texte.to_lowercase());
+    joker_exact(&motif.to_lowercase(), &texte.to_lowercase())
+}
+
+/// Le meme, ou la casse compte.
+pub fn joker_exact(m: &str, t: &str) -> bool {
     if !m.contains('*') {
         return m == t;
     }

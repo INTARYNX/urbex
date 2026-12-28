@@ -65,6 +65,9 @@ Une macro à arguments porte leur nombre dans son nom : `erreurs(1)`.
 il hérite. `configs/conf-fields` est accepté sans effet. Les tags, eventtypes et data models se
 modifient dans leurs fichiers, pas par l'API. Les entrées portent les champs
 utiles de Splunk, pas tous : `data/indexes` en rend une quinzaine sur une centaine.
+La liste de `data/indexes` ne montre que les index d'événements ; `datatype=metric` ou
+`datatype=all` montre les autres. `datatype=metric` à la création donne un index de
+métriques.
 
 ## 4. Recherches
 
@@ -128,6 +131,12 @@ curl --cacert $CA 'https://127.0.0.1:8088/services/collector/raw?sourcetype=acce
 
 - `collector` et `collector/event` : des objets JSON à la suite. Chaque `event` est
   un événement entier, sans découpage ; `fields` porte des champs indexés.
+- Une mesure est un événement `"metric"` envoyé vers un index de métriques. Ses `fields`
+  portent `metric_name:<métrique>` et sa valeur, ou la paire `metric_name` et `_value` ;
+  les autres sont ses dimensions :
+  `{"event":"metric","index":"mesures","fields":{"metric_name:cpu.idle":10.5,"region":"eu"}}`.
+  Cette forme suit la documentation de Splunk. Un événement sans mesure y est accepté,
+  mais aucune recherche ne le rend.
 - `collector/raw` : du texte, découpé et horodaté selon `props.conf`.
 - `collector/health` : sonde.
 
@@ -150,7 +159,7 @@ sont pas pris en charge.
 
 ## 7. Échanges entre nœuds
 
-`streams/search`, `cluster/manager/generation`, `cluster/peer/buckets/…` et
-`POST cluster/manager/peers` servent aux nœuds d'urbex entre eux et exigent
+`streams/search`, `streams/buckets` (pour `dbinspect`), `cluster/manager/generation`,
+`cluster/peer/buckets/…` et `POST cluster/manager/peers` servent aux nœuds d'urbex entre eux et exigent
 `pass4SymmKey`. Leur format est propre à urbex : un nœud Splunk ne peut pas
 rejoindre un cluster urbex, ni l'inverse.

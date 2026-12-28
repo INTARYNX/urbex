@@ -133,6 +133,7 @@ L'API et la collecte sont en HTTPS. Au premier démarrage, urbex crée dans `etc
 | `maxTotalDataSizeMB` | 500000 | au-delà, les plus anciens buckets sont gelés |
 | `frozenTimePeriodInSecs` | 188697600 | âge auquel un bucket est gelé |
 | `coldToFrozenDir` | — | destination des buckets gelés ; **sans elle, ils sont supprimés** |
+| `datatype` | `event` | `metric` : index de métriques, lu par `mstats` et `mcatalog` |
 | `disabled` | 0 | ignore l'index |
 
 Un événement destiné à un index non déclaré est refusé par la collecte.

@@ -11,7 +11,9 @@ mod geo;
 mod graphes;
 mod json;
 mod macros;
+mod metriques;
 mod modeles;
+mod pivot;
 mod predire;
 mod recherche;
 mod serveur;
@@ -140,6 +142,10 @@ const TRANSFORMANTES: &[&str] = &[
     "correlate",
     "inputlookup",
     "dbxquery",
+    "dbinspect",
+    "mstats",
+    "mcatalog",
+    "pivot",
     "rest",
     "loadjob",
 ];

@@ -3,7 +3,7 @@
 
 use super::expr::{cidr, regex};
 use super::temps;
-use super::valeur::{joker, Ligne, Nb, Val};
+use super::valeur::{joker, joker_exact, Ligne, Nb, Val};
 use crate::backend::Mots;
 use crate::connaissances::Tags;
 use crate::joker::suit_joker;
@@ -27,14 +27,19 @@ pub enum R {
         op: &'static str,
         val: String,
     },
+    /// Valeur de champ dont la casse compte, `*` compris.
+    Exact {
+        nom: String,
+        motif: String,
+    },
 }
 
 impl R {
-    fn nomme(&self, champ: &str) -> bool {
+    pub(super) fn nomme(&self, champ: &str) -> bool {
         match self {
             R::Et(l) | R::Ou(l) => l.iter().any(|r| r.nomme(champ)),
             R::Non(r) => r.nomme(champ),
-            R::Champ { nom, .. } => nom == champ,
+            R::Champ { nom, .. } | R::Exact { nom, .. } => nom == champ,
             _ => false,
         }
     }
@@ -395,6 +400,10 @@ impl R {
                 regex(&motif_brut(motif, *casse))
                     .is_ok_and(|re| re.is_match(&raw.texte()).unwrap_or(false))
             }),
+            R::Exact { nom, motif } => l.get(nom).is_some_and(|v| {
+                let mut v = v.valeurs().into_iter();
+                v.any(|x| joker_exact(motif, &x))
+            }),
             // Les tags respectent la casse, et `!=` vaut `NOT`.
             R::Champ { nom, op, val } if nom == "tag" || nom.starts_with("tag::") => {
                 let porte = l.get(nom).is_some_and(|v| {
@@ -454,7 +463,7 @@ impl R {
                 }
                 Mots::Ou([vec![ecrite], autres].concat())
             }
-            R::Champ { .. } => Mots::Tout,
+            R::Champ { .. } | R::Exact { .. } => Mots::Tout,
         }
     }
 
@@ -465,7 +474,7 @@ impl R {
             R::Et(l) | R::Ou(l) => l.iter().for_each(|r| r.lus(lus)),
             R::Non(r) => r.lus(lus),
             R::Mot { .. } => drop(lus.replace("_raw".into())),
-            R::Champ { nom, .. } => drop(lus.replace(nom.clone())),
+            R::Champ { nom, .. } | R::Exact { nom, .. } => drop(lus.replace(nom.clone())),
         }
     }
 }
@@ -475,7 +484,7 @@ impl R {
     /// dans les champs `connus`, deja verifies. `None` si elle est fausse.
     pub fn sachant(&self, l: &Ligne, connus: &[&str]) -> Option<R> {
         match self {
-            R::Champ { nom, .. } if connus.contains(&nom.as_str()) => {
+            R::Champ { nom, .. } | R::Exact { nom, .. } if connus.contains(&nom.as_str()) => {
                 self.accepte(l).then_some(R::Tout)
             }
             R::Et(v) => {

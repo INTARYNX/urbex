@@ -21,8 +21,6 @@ index=splcompat sourcetype=compat:kv | sort 0 _time | transaction user maxspan=1
 | makeresults count=2 annotate=t | fields - _time | table *
 | makeresults count=3 | streamstats count as n | eval t="0".n.":30" | convert dur2sec(t) | table t
 | makeresults | eval a=1 | rename a as b, _time as t | fields b
-# `table *` y laisse aussi les champs `_geo_*` ; urbex retire les champs `_*`.
-| makeresults count=2 | eval lat=12, lon=5 | geostats maxzoomlevel=0 count | table *
 # Le meme champ pour la latitude et la longitude : Splunk perd les coordonnees.
 | makeresults count=2 | streamstats count as n | eval lat=1, lon=1 | geostats maxzoomlevel=0 latfield=lat longfield=lat outputlatfield=lat outputlongfield=lat count
 index=splcompat | timechart span=1h count | predict count algorithm=LL | tail 3 | fields _time prediction(count)
@@ -33,3 +31,7 @@ index=splcompat | timechart span=1h count | predict count algorithm=LL | tail 3 
 # n'a pas le meme : les bornes s'ecartent de 3e-5.
 index=splcompat sourcetype=compat:kv | timechart span=1h avg(duration) as d count | predict d
 index=splcompat | bin _time span=1h | stats count avg(duration) as d by _time | predict count d
+# Splunk rend deux fois un bucket que deux `index=` designent.
+| dbinspect index=SPLC* index=splcompat | stats count by index
+# Entre guillemets, Splunk compare la valeur comme un texte.
+| makeresults | eval a="10" | search a>"9"

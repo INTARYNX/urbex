@@ -10,7 +10,7 @@
 //! - un **search head** demande au manager la liste des pairs, puis les
 //!   interroge tous.
 
-use crate::backend::SearchRequest;
+use crate::backend::{InfoBucket, SearchRequest};
 use crate::config::ConfFile;
 use crate::http::HttpClient;
 use crate::tls::Confiance;
@@ -384,6 +384,11 @@ impl Reseau {
     /// Evenements d'un indexeur pour une recherche.
     pub fn chercher(&self, uri: &str, r: &SearchRequest) -> Result<Vec<crate::event::Event>> {
         self.json(uri, "/services/streams/search", r)
+    }
+
+    /// Buckets d'un indexeur, pour `dbinspect`.
+    pub fn buckets(&self, uri: &str, r: &SearchRequest, examiner: bool) -> Result<Vec<InfoBucket>> {
+        self.json(uri, "/services/streams/buckets", &(r, examiner))
     }
 
     /// Copie un bucket vers un pair.

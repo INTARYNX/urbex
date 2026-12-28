@@ -1311,3 +1311,68 @@ index=splcompat | bin _time span=1h | stats count avg(duration) as d by _time | 
 | makeresults count=4 | streamstats count as n | eval _time=1796083200+n*31*86400, x=n*n%7 | timechart span=1mon sum(x) as x | predict x algorithm=LL future_timespan=3
 | makeresults count=3 | streamstats count as n | eval _time=1797724800+n*3600, x=n*n%7, _span=if(n=3,90,120) | predict x algorithm=LL future_timespan=2
 | makeresults count=3 | streamstats count as n | eval _time=1797724800+n*3600, x=n*n%7, _span=if(n=3,90,null()) | predict x algorithm=LL future_timespan=2
+# --- dbinspect : sans les nombres et chemins propres a chaque serveur ---
+| dbinspect index=splcompat | table index tsidxState corruptReason
+| dbinspect index=splcompat | fields - rawSize | transpose 0 | table column
+| dbinspect index=SPLC* index=splcompat | stats count by index
+| dbinspect index=nexistepas
+| dbinspect index=nexistepas span=1h
+| dbinspect index=splcompat timeformat="fixe" | table modTime
+| dbinspect index=splcompat span=1h | table _time _span
+| dbinspect index=splcompat span=7h | table _time _span
+| dbinspect index=splcompat span=1d | table _time _span
+| dbinspect index=splcompat span=1w | table _time _span
+| dbinspect index=splcompat span=1mon | table _time _span
+| dbinspect index=splcompat span=xyz
+| dbinspect index=splcompat span=0
+| dbinspect index=splcompat corruptonly=xx
+| dbinspect index=splcompat corruptonly=t span=1h
+| dbinspect index=splcompat | dbinspect index=splcompat
+| dbinspect index=SPLC* | stats count by index
+# --- jokers de fields et table, noms de sortie en double, rate et remise a zero ---
+index=splcompat | chart count by user action limit=2 | fields + user, *
+index=splcompat | chart count by user action limit=2 | table user, *
+index=splcompat | stats count by user | eval z=1, b=2, Z=3 | table *
+index=splcompat | stats count by user | eval z=1, b=2, Z=3 | fields z, *
+| makeresults | stats count as n count as n
+| makeresults | stats count count
+| makeresults | eventstats count as n count as n
+| makeresults | streamstats count as n count as n
+| makeresults | eval a=1 | stats count as a by a
+| makeresults | eval a=1 | chart count as n count as n by a
+| makeresults count=5 | streamstats count as i | eval _time=1000+i*10, v=case(i=1,5,i=2,20,i=3,3,i=4,8,i=5,9) | stats rate(v) as r
+| makeresults count=5 | streamstats count as i | eval _time=1000+i*10, v=case(i=1,5,i=2,6,i=3,7,i=4,8,i=5,9) | stats rate(v) as r
+| makeresults count=3 | streamstats count as i | eval _time=1000+i*10, v=case(i=1,9,i=2,5,i=3,2) | stats rate(v) as r
+# --- pivot : sans data model commun, seuls les refus se comparent ---
+| pivot
+| pivot nexistepas
+| pivot nexistepas objet count(objet)
+| makeresults | pivot nexistepas objet count(objet)
+| makeresults count=4 | streamstats count as i | eval c=case(i<3,"x",i=3,"y",i=4,"z"), v=if(i<3,i,null()) | chart count as n avg(v) as a by i c
+| makeresults count=4 | streamstats count as i | eval c=case(i<3,"x",i=3,"y",i=4,"z"), v=if(i<3,i,null()) | chart avg(v) as a by i c
+| makeresults count=4 | streamstats count as i | eval c=case(i<3,"x",i=3,"y",i=4,"z"), v=if(i<3,i,null()) | chart limit=1 avg(v) as a by i c
+| makeresults count=4 | streamstats count as i | eval c=case(i<3,"x",i=3,"y",i=4,"z"), v=if(i<3,i,null()) | chart avg(v) as a by i c | fields i, *
+| makeresults count=4 | streamstats count as i | eval c=case(i<3,"x",i=3,"y",i=4,"z"), v=if(i<3,i,null()) | chart limit=1 avg(v) as a by i c | fields i, *
+| makeresults count=4 | streamstats count as i | eval c=case(i<3,"x",i=3,"y",i=4,"z"), v=if(i<3,i,null()) | chart count as n avg(v) as a by i c | fields i, *
+index=splcompat | eval v=if(user="bob",status,null()) | timechart span=6h limit=1 avg(v) as a by user
+| makeresults | eval a=1, b=2, c=3, d=4 | table *, b
+| makeresults | eval a=1, ab=2, ac=3, d=4 | table a*, *, ab
+| makeresults | eval a=1, ab=2, ac=3, d=4 | fields - _time | table *, a*
+| makeresults | eval a="10" | search a>"9"
+| makeresults | eval a="10" | search a>9
+| makeresults count=4 | streamstats count as i | eval v=if(i<3,i,null()) | chart avg(v) as a by i
+| makeresults count=4 | streamstats count as i | eval c="x", v=if(i<3,i,null()) | chart avg(v) as a max(v) as m by i c
+| makeresults | eval a=1, _x=2 | fields - _time | table *
+| makeresults | eval a=1, _x=2 | fields - _time | table _*, a
+| mstats count(_value) as n where index=splcompat metric_name=*
+| mstats avg(x) where index=splcompat
+| mstats avg(_value) where index=splcompat
+| mstats dc(x) where index=splcompat
+| mstats avg(x) where index=splcompat mot
+| mstats append=t avg(x) where index=splcompat
+| mstats chart=t avg(x) where index=splcompat
+| mstats avg(x) by _time where index=splcompat
+| makeresults | mstats avg(x) where index=splcompat
+| mcatalog values(metric_name) where index=splcompat
+| mcatalog values(host) where index=splcompat span=1m
+| makeresults | eval xa=1, x=2 | stats sum(x*) as *

@@ -231,6 +231,10 @@ impl Agregat {
                             for x in caps {
                                 nom = nom.replacen('*', &x, 1);
                             }
+                            // `sum(x*) as *` devant `x` : sans nom, rien.
+                            if nom.is_empty() {
+                                continue;
+                            }
                         }
                         out.push(Agregat {
                             arg: Arg::Champ(c.clone()),
@@ -425,7 +429,10 @@ impl Accu {
                 if self.tard.as_ref().is_none_or(|x| t > x.0) {
                     self.tard = Some((t, s.to_string()));
                 }
-                return;
+                // `rate` a aussi besoin du maximum.
+                if !matches!(f, F::Rate) {
+                    return;
+                }
             }
             _ => {}
         }
@@ -621,7 +628,13 @@ impl Accu {
                 .map_or(Val::Nul, |x| Val::Txt(fixe(x.0, 6))),
             F::Rate => match (&self.tot, &self.tard) {
                 (Some(a), Some(b)) if b.0 > a.0 => match (Nb::lire(&a.1), Nb::lire(&b.1)) {
-                    (Some(x), Some(y)) => Val::nb((y.v - x.v) / (b.0 - a.0)),
+                    (Some(x), Some(y)) => {
+                        // Un compteur retombe : il est reparti de zero apres
+                        // son maximum.
+                        let max = self.max.as_ref().map_or(y.v, |m| m.v);
+                        let perdu = if max > y.v { max } else { 0.0 };
+                        Val::nb((y.v - x.v + perdu) / (b.0 - a.0))
+                    }
                     _ => Val::Nul,
                 },
                 _ => Val::Nul,

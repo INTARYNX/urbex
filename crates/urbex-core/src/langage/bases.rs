@@ -87,7 +87,7 @@ fn condition(s: &Source, r: &R) -> Option<String> {
         R::Ou(l) => joindre(tous(l)?, " OR "),
         // Une comparaison a une valeur absente est fausse, pas inconnue.
         R::Non(r) => s.dialecte.non(&condition(s, r)?),
-        R::Mot { .. } => return None,
+        R::Mot { .. } | R::Exact { .. } => return None,
         R::Champ { nom, op, val } => terme(s, nom, op, val)?,
     })
 }

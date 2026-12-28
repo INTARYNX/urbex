@@ -17,6 +17,9 @@ pub const CHAMPS_DE_BASE: &[&str] = &["_time", "host", "source", "sourcetype"];
 #[derive(Debug, Clone, PartialEq)]
 pub struct Champ {
     pub nom: String,
+    /// Lignee de l'objet qui le definit : un fils peut redeclarer un champ de
+    /// son pere, pour le montrer ou le cacher.
+    pub proprietaire: String,
     pub requis: bool,
     pub cache: bool,
 }
@@ -82,15 +85,18 @@ fn liste<'a>(v: &'a mut Value, cle: &str) -> &'a mut Vec<Value> {
 }
 
 /// Un booleen JSON ; certains modeles l'ecrivent en texte.
-fn vrai(v: &Value) -> bool {
+pub(crate) fn vrai(v: &Value) -> bool {
     v.as_bool()
         .unwrap_or_else(|| matches!(v.as_str(), Some("true" | "1")))
 }
 
-fn completer_champ(c: &mut Value, proprietaire: &str) -> Champ {
+fn completer_champ(c: &mut Value, lignee: &str) -> Champ {
+    let declare = texte(c, "owner");
+    let herite = !declare.is_empty() && lignee.starts_with(&format!("{declare}."));
+    let proprietaire = if herite { declare } else { lignee.to_string() };
     let nom = texte(c, "fieldName");
     let requis = vrai(&c["required"]);
-    c["owner"] = proprietaire.into();
+    c["owner"] = proprietaire.clone().into();
     let recherche = if requis {
         format!("{nom}=*")
     } else {
@@ -113,6 +119,7 @@ fn completer_champ(c: &mut Value, proprietaire: &str) -> Champ {
     Champ {
         cache: vrai(&c["hidden"]),
         nom,
+        proprietaire,
         requis,
     }
 }
@@ -291,6 +298,16 @@ impl Modele {
                 .flat_map(|a| a.json[cle].as_array().cloned().unwrap_or_default());
             j[cle] = tout.collect();
         }
+        // Le fils a le dernier mot sur un champ redeclare.
+        let mut vus: Vec<Value> = Vec::new();
+        for c in std::mem::take(liste(&mut j, "fields")) {
+            let meme = |v: &&mut Value| ["owner", "fieldName"].iter().all(|k| v[*k] == c[*k]);
+            match vus.iter_mut().find(meme) {
+                Some(v) => *v = c,
+                None => vus.push(c),
+            }
+        }
+        j["fields"] = vus.into();
         if chaine[0].parent == "BaseEvent" {
             let champs = liste(&mut j, "fields");
             for (i, nom) in CHAMPS_DE_BASE.iter().enumerate() {
@@ -369,6 +386,26 @@ mod tests {
         assert_eq!(noms[0], ("_time", "BaseEvent"));
         assert_eq!(noms[4..], [("status", "Acces"), ("duree", "Acces.Erreurs")]);
         assert_eq!(j["constraints"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn un_fils_redeclare_un_champ_de_son_pere() {
+        let m = r#"{"objects":[
+          {"objectName":"A","parentName":"BaseEvent","fields":[{"fieldName":"x","owner":"A","hidden":true}]},
+          {"objectName":"B","parentName":"A","fields":[{"fieldName":"x","owner":"A"},{"fieldName":"y"}]}]}"#;
+        let m = Modele::lire("M", m).unwrap();
+        let j = m.objet_json(&m.objets[1]);
+        let l: Vec<_> = j["fields"].as_array().unwrap()[4..]
+            .iter()
+            .map(|c| {
+                (
+                    c["owner"].as_str().unwrap(),
+                    c["fieldName"].as_str().unwrap(),
+                    vrai(&c["hidden"]),
+                )
+            })
+            .collect();
+        assert_eq!(l, [("A", "x", false), ("A.B", "y", false)]);
     }
 
     #[test]

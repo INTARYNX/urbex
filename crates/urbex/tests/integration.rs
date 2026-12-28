@@ -169,9 +169,14 @@ impl Noeud {
         } else {
             format!("Authorization: Splunk {auth}\r\n")
         };
+        let genre = if chemin.starts_with("/services/streams/") {
+            "json"
+        } else {
+            "x-www-form-urlencoded"
+        };
         let requete = format!(
             "{methode} {chemin} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{auth}\
-             Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{corps}",
+             Content-Type: application/{genre}\r\nContent-Length: {}\r\n\r\n{corps}",
             corps.len()
         );
         flux.write_all(requete.as_bytes()).unwrap();
@@ -609,6 +614,57 @@ fn un_index_cree_par_l_api_est_dans_indexes_conf() {
 }
 
 #[test]
+fn un_index_de_metriques_ne_repond_qu_a_mstats() {
+    let mut n = Noeud::preparer("metriques", &[]).demarrer();
+    let cle = n.connecter("admin", SECRET);
+    let route = "/services/data/indexes";
+    let (code, v) = n.api(&cle, "POST", route, "name=mesures&datatype=metric");
+    assert_eq!(code, 201, "{v}");
+    assert_eq!(v["entry"][0]["content"]["datatype"], "metric");
+    let (code, _) = n.api(&cle, "POST", route, "name=autre&datatype=x");
+    assert_eq!(code, 400);
+
+    let corps = [
+        json!({ "time": 1000, "index": "mesures", "event": "metric", "host": "a",
+            "fields": { "metric_name:cpu.idle": 10.5, "metric_name:cpu.user": 2, "region": "eu" } }),
+        json!({ "time": 1001, "index": "mesures", "event": "metric", "host": "b",
+            "fields": { "metric_name": "cpu.idle", "_value": 20, "region": "us" } }),
+        json!({ "time": 1002, "index": "main", "event": "texte" }),
+    ];
+    let corps: String = corps.iter().map(Value::to_string).collect();
+    assert_eq!(n.collecter("/services/collector", &corps).0, 200);
+
+    // Le genre de l'index vient d'indexes.conf apres un redemarrage.
+    for _ in 0..2 {
+        let cle = n.connecter("admin", SECRET);
+        assert_eq!(n.compter(&cle, "search index=main"), 1);
+        assert_eq!(n.compter(&cle, "search index=*"), 1);
+        let l = n.chercher(
+            &cle,
+            "| mstats avg(cpu.idle) as idle max(cpu.user) as user where index=mesures by region",
+        );
+        assert_eq!(
+            json!(l),
+            json!([{ "region": "eu", "idle": "10.5", "user": "2.000000" },
+                { "region": "us", "idle": "20" }])
+        );
+        let l = n.chercher(&cle, "| eventcount index=mes* index=main");
+        assert_eq!(l[0]["count"], "3");
+        let noms = |t: &str| n.noms(&cle, &format!("{route}{t}"));
+        assert!(!noms("").contains(&"mesures".into()));
+        assert_eq!(noms("?datatype=metric"), ["mesures"]);
+        assert!(noms("?datatype=all").contains(&"main".into()));
+        assert_eq!(noms("/mesures"), ["mesures"]);
+        assert_eq!(
+            n.api(&cle, "GET", &format!("{route}?datatype=x"), "").0,
+            400
+        );
+        n.arreter();
+        n.relancer();
+    }
+}
+
+#[test]
 fn les_objets_d_un_compte_sont_des_fichiers_de_splunk() {
     let n = Noeud::preparer(
         "objets",
@@ -897,6 +953,11 @@ fn les_filtres_de_role_s_appliquent_partout() {
     let q = "search index=* | stats count by index | table index";
     assert_eq!(tete.chercher(&sans, q), [json!({ "index": "main" })]);
     assert_eq!(tete.compter(&sans, "search index=secret"), 0);
+    let l = tete.chercher(
+        &sans,
+        "| dbinspect index=* index=secret | stats count by index",
+    );
+    assert_eq!(l, [json!({ "index": "main", "count": "1" })]);
     let visibles = tete.noms(&sans, "/services/data/indexes");
     assert!(!visibles.contains(&"secret".into()), "{visibles:?}");
     // Un filtre illisible ferme l'acces.
@@ -1059,9 +1120,14 @@ fn un_search_head_interroge_ses_indexeurs() {
         json!(l),
         json!([{"code": "200", "count": "2"}, {"code": "500", "count": "1"}])
     );
+    let q = "| dbinspect | stats dc(guId) as noeuds sum(eventCount) as n";
+    assert_eq!(tete.chercher(&cle, q), [json!({ "noeuds": "2", "n": "3" })]);
     // Sans le secret, un indexeur ne rend rien.
-    let (code, _) = a.appel(a.port, "POST", "/services/streams/search", "faux", "{}");
-    assert_ne!(code, 200);
+    for (route, corps) in [("search", "{}"), ("buckets", "[{},false]")] {
+        let route = format!("/services/streams/{route}");
+        let (code, _) = a.appel(a.port, "POST", &route, "faux", corps);
+        assert_eq!(code, 401);
+    }
 
     b.arreter();
     let corps = "exec_mode=blocking&search=search%20index%3Dmain";
