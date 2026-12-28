@@ -17,7 +17,7 @@ use crate::backend::{Backend, Compte, DemandeDeComptes, Genre, InfoBucket, Mots,
 use crate::config::{IndexConfig, Volume};
 use crate::context::Contexte;
 use crate::event::{Event, FieldValue};
-use crate::ingest::EventSink;
+use crate::ingest::{EventSink, Refuse};
 use crate::segment;
 use anyhow::{bail, Context, Result};
 use journal::Journal;
@@ -30,7 +30,7 @@ use tantivy::collector::{Collector, SegmentCollector};
 use tantivy::indexer::UserOperation;
 use tantivy::query::{BooleanQuery, FastFieldRangeQuery, Occur, Query, RegexQuery, TermQuery};
 use tantivy::schema::{
-    IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions,
+    Field, IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions,
     Value as TantivyValue,
 };
 use tantivy::{
@@ -209,7 +209,11 @@ impl Bucket {
                 .sum::<u64>();
             let schema = self.index.schema();
             self.journal.rejouer(|e| {
-                writer.add_document(build_document(&schema, &e, docs)?)?;
+                let mut doc = build_document(&schema, &e)?;
+                if let Ok(f) = schema.get_field(F_ORDRE) {
+                    doc.add_u64(f, docs);
+                }
+                writer.add_document(doc)?;
                 docs += 1;
                 repris += 1;
                 Ok(())
@@ -231,7 +235,7 @@ impl Bucket {
     }
 
     /// Ajoute un evenement, avec reprise si le writer est tombe.
-    fn ajouter(&mut self, event: &Event, mem_budget: u64) -> Result<()> {
+    fn ajouter(&mut self, mut pret: Pret, mem_budget: u64) -> Result<()> {
         reessayer(|| {
             let ouvert = self.ouvrir_writer(mem_budget).map(|_| ());
             if ouvert.is_err() {
@@ -239,10 +243,11 @@ impl Bucket {
             }
             ouvert
         })?;
-        // Un bucket garde le schema de sa creation.
-        let doc = build_document(&self.index.schema(), event, self.docs)?;
-        self.journal.ajouter(event)?;
-        self.lot.push(doc);
+        self.journal.ajouter(&pret.entree)?;
+        if let Some(f) = pret.ordre {
+            pret.doc.add_u64(f, self.docs);
+        }
+        self.lot.push(pret.doc);
         self.docs += 1;
         self.non_commites += 1;
         // L'evenement est deja pris en charge : un echec ici sera rattrape
@@ -662,40 +667,76 @@ impl IndexStore {
     /// Ecrit un evenement dans le bucket hot de l'index ; fait rouler le
     /// bucket si les seuils sont atteints.
     pub fn write_event(&self, name: &str, event: &Event) -> Result<()> {
+        self.ecrire(name, std::slice::from_ref(event))
+            .map_err(|r| r.cause)
+    }
+
+    /// Schema du bucket hot d'un index, cree s'il n'existe pas. Un bucket garde
+    /// celui de sa creation.
+    fn schema_courant(&self, name: &str) -> Result<Schema> {
+        let courant = || {
+            let state = self.state.lock().unwrap();
+            let hot = state.get(name)?.iter().find(|b| b.kind == BucketKind::Hot);
+            hot.map(|b| b.index.schema())
+        };
+        if let Some(s) = courant() {
+            return Ok(s);
+        }
+        self.ensure_index(name)?;
+        courant().ok_or_else(|| anyhow::anyhow!("bucket hot absent"))
+    }
+
+    /// Ecrit les evenements d'un index, dans l'ordre. Ils sont convertis en
+    /// parallele, avant de prendre le verrou.
+    fn ecrire(&self, name: &str, events: &[Event]) -> std::result::Result<(), Refuse> {
+        let mut ecrits = 0;
         // Le nom vient de la collecte : il ne doit pas sortir de la racine.
         if !nom_sur(name) {
-            anyhow::bail!("nom d'index invalide : {name}");
+            let cause = anyhow::anyhow!("nom d'index invalide : {name}");
+            return Err(Refuse { ecrits, cause });
         }
-        let should_roll = {
-            let hot = |s: &HashMap<String, Vec<Bucket>>| {
-                s.get(name)?.iter().position(|b| b.kind == BucketKind::Hot)
-            };
-            let mut state = self.state.lock().unwrap();
-            if hot(&state).is_none() {
-                drop(state);
-                self.ensure_index(name)?;
-                state = self.state.lock().unwrap();
+        let (max_octets, max_duree) = match self.per_index.get(name) {
+            Some(c) => (c.max_data_bytes, c.max_hot_span_secs),
+            None => {
+                let c = self.config_for(name);
+                (c.max_data_bytes, c.max_hot_span_secs)
             }
-            let idx = hot(&state).ok_or_else(|| anyhow::anyhow!("bucket hot absent"))?;
-            let (max_octets, max_duree) = match self.per_index.get(name) {
-                Some(c) => (c.max_data_bytes, c.max_hot_span_secs),
-                None => {
-                    let c = self.config_for(name);
-                    (c.max_data_bytes, c.max_hot_span_secs)
-                }
-            };
-            let bucket = &mut state.get_mut(name).unwrap()[idx];
-            bucket.ajouter(event, self.config.mem_budget_bytes)?;
-            bucket.bytes += event.raw.len() as u64 + 64;
-            bucket.start_ms = bucket.start_ms.min(event.time);
-            bucket.end_ms = bucket.end_ms.max(event.time);
-            bucket.bytes >= max_octets
-                || bucket.end_ms - bucket.start_ms > max_duree.saturating_mul(1000)
         };
-        if should_roll {
-            // L'evenement est ecrit : rendre une erreur le ferait resoumettre.
-            if let Err(e) = self.roll(name) {
-                tracing::warn!("roulement de {name} remis a plus tard : {e:#}");
+        let mut prets = Vec::new().into_iter();
+        let mut schema = None;
+        while ecrits < events.len() {
+            let refus = |ecrits| move |cause| Refuse { ecrits, cause };
+            let courant = self.schema_courant(name).map_err(refus(ecrits))?;
+            if schema.as_ref() != Some(&courant) {
+                prets = preparer(&courant, &events[ecrits..]).into_iter();
+                schema = Some(courant);
+            }
+            let mut state = self.state.lock().unwrap();
+            let buckets = state.get_mut(name).into_iter().flatten();
+            let hot = buckets.into_iter().find(|b| b.kind == BucketKind::Hot);
+            // Un roulement, ou une suppression, vient de passer.
+            let Some(bucket) = hot.filter(|b| Some(b.index.schema()) == schema) else {
+                continue;
+            };
+            let mut plein = false;
+            while let (false, Some(pret)) = (plein, prets.next()) {
+                let event = &events[ecrits];
+                pret.and_then(|p| bucket.ajouter(p, self.config.mem_budget_bytes))
+                    .map_err(refus(ecrits))?;
+                ecrits += 1;
+                bucket.bytes += event.raw.len() as u64 + 64;
+                bucket.start_ms = bucket.start_ms.min(event.time);
+                bucket.end_ms = bucket.end_ms.max(event.time);
+                plein = bucket.bytes >= max_octets
+                    || bucket.end_ms - bucket.start_ms > max_duree.saturating_mul(1000);
+            }
+            drop(state);
+            if plein {
+                // Les evenements sont ecrits : rendre une erreur les ferait
+                // resoumettre.
+                if let Err(e) = self.roll(name) {
+                    tracing::warn!("roulement de {name} remis a plus tard : {e:#}");
+                }
             }
         }
         Ok(())
@@ -1039,9 +1080,14 @@ impl IndexStore {
 }
 
 impl EventSink for IndexStore {
-    fn write(&self, events: &[Event]) -> Result<()> {
-        for e in events {
-            self.write_event(&e.index, e)?;
+    fn write(&self, events: &[Event]) -> std::result::Result<(), Refuse> {
+        let mut avant = 0;
+        for lot in events.chunk_by(|a, b| a.index == b.index) {
+            self.ecrire(&lot[0].index, lot).map_err(|r| Refuse {
+                ecrits: avant + r.ecrits,
+                ..r
+            })?;
+            avant += lot.len();
         }
         Ok(())
     }
@@ -1085,7 +1131,33 @@ fn nom_sur(nom: &str) -> bool {
 
 /// Construit le document tantivy a partir d'un evenement ; `ordre` est son rang
 /// d'arrivee dans le bucket.
-fn build_document(schema: &Schema, event: &Event, ordre: u64) -> Result<TantivyDocument> {
+/// Un evenement converti pour l'index et pour le journal ; il ne lui manque que
+/// son rang d'arrivee dans le bucket.
+struct Pret {
+    doc: TantivyDocument,
+    entree: Vec<u8>,
+    ordre: Option<Field>,
+}
+
+/// Evenements convertis au moins par fil : moins ne vaut pas de le lancer.
+const PAR_FIL: usize = if cfg!(test) { 3 } else { 200 };
+
+fn preparer(schema: &Schema, events: &[Event]) -> Vec<Result<Pret>> {
+    let lots = crate::parallele::sur_les_lots(events, PAR_FIL, |lot| {
+        let prets = lot.iter().map(|e| {
+            Ok(Pret {
+                doc: build_document(schema, e)?,
+                entree: journal::entree(e)?,
+                ordre: schema.get_field(F_ORDRE).ok(),
+            })
+        });
+        prets.collect::<Vec<_>>()
+    });
+    lots.into_iter().flatten().collect()
+}
+
+/// Document d'un evenement, sans son rang d'arrivee.
+fn build_document(schema: &Schema, event: &Event) -> Result<TantivyDocument> {
     let time = schema.get_field(F_TIME)?;
     let host = schema.get_field(F_HOST)?;
     let source = schema.get_field(F_SOURCE)?;
@@ -1111,9 +1183,6 @@ fn build_document(schema: &Schema, event: &Event, ordre: u64) -> Result<TantivyD
         for mot in valeurs_hors_texte(event) {
             d.add_text(valeurs, mot);
         }
-    }
-    if let Ok(f) = schema.get_field(F_ORDRE) {
-        d.add_u64(f, ordre);
     }
     Ok(d)
 }
@@ -1776,7 +1845,7 @@ mod tests {
         let mut w: IndexWriter = index.writer_with_num_threads(1, 50_000_000).unwrap();
         for i in 0..5 {
             let e = event_at(&format!("n{i}"), 1_000);
-            w.add_document(build_document(&schema, &e, 0).unwrap())
+            w.add_document(build_document(&schema, &e).unwrap())
                 .unwrap();
         }
         let mut commit = w.prepare_commit().unwrap();

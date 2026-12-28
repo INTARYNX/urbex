@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use urbex_core::event::Event;
 use urbex_core::index::IndexStore;
-use urbex_core::ingest::EventSink;
+use urbex_core::ingest::{EventSink, Refuse};
 
 /// Envois sans reponse qu'un canal peut accumuler, et nombre de canaux : les
 /// valeurs de Splunk (`limits.conf`, [http_input]).
@@ -33,8 +33,6 @@ struct Etat {
     /// Temoins dans le pipeline.
     en_route: HashMap<i64, (Cle, u64)>,
     dernier: i64,
-    /// Evenement refuse, que le pipeline va retenter ou abandonner.
-    refuse: Option<(i64, String)>,
     /// Un evenement a ete abandonne depuis le dernier temoin.
     perdu: bool,
 }
@@ -115,7 +113,7 @@ impl Accuses {
 
     fn temoin_passe(&self, id: i64) {
         let mut e = self.etat.lock().unwrap();
-        let perdu = std::mem::take(&mut e.perdu) | e.refuse.take().is_some();
+        let perdu = std::mem::take(&mut e.perdu);
         let Some((cle, numero)) = e.en_route.remove(&id) else {
             return;
         };
@@ -127,24 +125,12 @@ impl Accuses {
 }
 
 impl EventSink for Accuses {
-    fn write(&self, events: &[Event]) -> Result<()> {
-        for e in events {
-            let issue = self.store.write_event(&e.index, e);
-            let mut etat = self.etat.lock().unwrap();
-            // Le pipeline retente le meme evenement ; un autre signifie qu'il a
-            // renonce au precedent.
-            let retente = etat
-                .refuse
-                .take()
-                .is_none_or(|(t, brut)| t == e.time && brut == e.raw);
-            etat.perdu |= !retente;
-            if issue.is_err() {
-                etat.refuse = Some((e.time, e.raw.clone()));
-            }
-            drop(etat);
-            issue?;
-        }
-        Ok(())
+    fn write(&self, events: &[Event]) -> Result<(), Refuse> {
+        self.store.write(events)
+    }
+
+    fn abandonner(&self) {
+        self.etat.lock().unwrap().perdu = true;
     }
 
     fn flush(&self) -> Result<()> {
@@ -214,14 +200,16 @@ mod tests {
     fn un_evenement_abandonne_prive_l_envoi_d_accuse() {
         let a = ouvrir("abandon", None);
         let cle = ("j".to_string(), "c".to_string());
-        // Refuse, puis suivi d'un evenement accepte.
+        // Refuse, retente, puis abandonne.
         let (_, t) = a.ouvrir(&cle).unwrap();
-        assert!(a.write(&[evenement("../x", 1)]).is_err());
+        let faux = [evenement("main", 1), evenement("../x", 1)];
+        assert_eq!(a.write(&faux).unwrap_err().ecrits, 1);
+        a.abandonner();
         a.write(&[evenement("main", 2)]).unwrap();
         a.temoin(t);
-        // Refuse en dernier.
+        // Abandonne en dernier.
         let (_, t) = a.ouvrir(&cle).unwrap();
-        assert!(a.write(&[evenement("../x", 1)]).is_err());
+        a.abandonner();
         a.temoin(t);
         // L'envoi suivant n'en souffre pas.
         let (_, t) = a.ouvrir(&cle).unwrap();

@@ -517,7 +517,9 @@ fn la_ligne_de_commande_suit_splunk() {
 
 #[test]
 fn les_entrees_d_inputs_conf_sont_indexees() {
-    let (tcp, udp) = (port_libre(), port_libre());
+    // Windows reserve des ports UDP que TCP laisse libres.
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0").and_then(|s| s.local_addr());
+    let (tcp, udp) = (port_libre(), udp.unwrap().port());
     let n = Noeud::preparer("entrees", &[]);
     let log = n.rep.join("log");
     std::fs::create_dir_all(log.join("lot")).unwrap();

@@ -56,6 +56,17 @@ fn controle(octets: &[u8]) -> u32 {
     crate::cluster::hash64(octets) as u32
 }
 
+/// Un evenement tel que le journal l'ecrit : taille, controle, puis JSON.
+pub(super) fn entree(e: &Event) -> Result<Vec<u8>> {
+    let mut l = Vec::with_capacity(e.raw.len() + 200);
+    l.extend_from_slice(&[0; 8]);
+    serde_json::to_writer(&mut l, e)?;
+    let (taille, c) = (u32::try_from(l.len() - 8)?, controle(&l[8..]));
+    l[..4].copy_from_slice(&taille.to_le_bytes());
+    l[4..8].copy_from_slice(&c.to_le_bytes());
+    Ok(l)
+}
+
 impl Journal {
     pub fn new(dossier: &Path) -> Journal {
         Journal {
@@ -73,27 +84,17 @@ impl Journal {
         self.dossier.join(format!("{PREFIXE}{numero}"))
     }
 
-    /// Ajoute un evenement : taille, controle, puis JSON. En cas d'erreur, il
-    /// n'y est pas.
-    pub fn ajouter(&mut self, e: &Event) -> Result<()> {
+    /// Ajoute une entree. En cas d'erreur, elle n'y est pas.
+    pub fn ajouter(&mut self, entree: &[u8]) -> Result<()> {
         let debut = self.tampon.len();
-        self.tampon.extend_from_slice(&[0; 8]);
-        let ecrit = serde_json::to_writer(&mut self.tampon, e)
-            .map_err(anyhow::Error::from)
-            .and_then(|_| {
-                let corps = &self.tampon[debut + 8..];
-                let (taille, c) = (u32::try_from(corps.len())?, controle(corps));
-                self.tampon[debut..debut + 4].copy_from_slice(&taille.to_le_bytes());
-                self.tampon[debut + 4..debut + 8].copy_from_slice(&c.to_le_bytes());
-                if self.tampon.len() >= TAMPON {
-                    self.vider()?;
-                }
-                Ok(())
-            });
-        if ecrit.is_err() {
-            self.tampon.truncate(debut);
+        self.tampon.extend_from_slice(entree);
+        if self.tampon.len() >= TAMPON {
+            if let Err(e) = self.vider() {
+                self.tampon.truncate(debut);
+                return Err(e);
+            }
         }
-        ecrit
+        Ok(())
     }
 
     /// Confie le tampon au systeme : un arret du processus ne le perd plus.
