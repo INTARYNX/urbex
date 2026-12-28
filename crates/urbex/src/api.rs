@@ -1,6 +1,7 @@
 //! Serveur de gestion : comptes, index, connaissances du search head, dans
 //! les routes et les formes de Splunk.
 
+use crate::administration::{reste_gouvernable, SANS_ADMINISTRATEUR};
 use crate::alertes::Alertes;
 use crate::jobs::JobManager;
 use crate::noeud::Noeud;
@@ -17,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use urbex_core::audit::{self, AuditEvent};
-use urbex_core::auth::{hacher, Compte, Comptes, Droits, Identity};
+use urbex_core::auth::{hacher, Compte, Comptes, Identity};
 use urbex_core::cluster::Mode;
 use urbex_core::config::ecrire_stanza;
 use urbex_core::context::Contexte;
@@ -156,14 +157,14 @@ pub fn router(app: Arc<AppState>) -> Router {
             "/services/authentication/users/{nom}",
             get(compte).post(modifier_compte).delete(supprimer_compte),
         )
-        .route("/services/authorization/roles", get(roles))
-        .route("/services/authorization/roles/{nom}", get(role))
         .route("/services/server/info", get(info))
         .route("/services/server/info/server-info", get(info))
         .route("/services/data/indexes", get(index).post(creer_index))
         .route(
             "/services/data/indexes/{nom}",
-            get(un_index).delete(supprimer_index),
+            get(un_index)
+                .post(crate::administration::modifier_index)
+                .delete(supprimer_index),
         )
         .route(
             "/services/data/indexes/{nom}/roll-hot-buckets",
@@ -184,6 +185,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         // Tout champ de la collecte est interrogeable sans etre declare :
         // `fields.conf` est accepte sans effet.
         .route("/services/configs/conf-fields", post(declarer_champ))
+        .merge(crate::administration::router())
         .merge(crate::objets::router())
         .merge(crate::bases::router())
         .merge(crate::vues::router())
@@ -477,15 +479,18 @@ async fn modifier_compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel)
     let actuel = app.comptes.read().unwrap().comptes.get(&nom).cloned();
     let mut c = actuel.ok_or_else(|| a.inconnu(&nom))?;
     remplir(&app, &a, &mut c)?;
+    {
+        let mut suivants = app.comptes.write().unwrap();
+        let avant = suivants.comptes.insert(nom.clone(), c.clone());
+        if !reste_gouvernable(&suivants) {
+            suivants.comptes.extend(avant.map(|c| (nom.clone(), c)));
+            return Err(a.erreur(StatusCode::BAD_REQUEST, SANS_ADMINISTRATEUR));
+        }
+    }
     if a.params.contains_key("password") {
         // Les autres sessions du compte ne survivent pas a son mot de passe.
         app.sessions.lock().unwrap().retain(|_, s| s.compte != nom);
     }
-    app.comptes
-        .write()
-        .unwrap()
-        .comptes
-        .insert(nom.clone(), c.clone());
     enregistrer(&app, &a, "edit_user", &nom)?;
     Ok(a.objet(StatusCode::OK, COMPTES, entree_compte(&app, &c)))
 }
@@ -504,50 +509,8 @@ async fn supprimer_compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel
     Ok(a.liste(COMPTES, Vec::new()))
 }
 
-fn entrees_roles(app: &AppState) -> Vec<Entree> {
-    let filtre = |d: &Droits| {
-        let l: Vec<&str> = d.filtres.iter().map(|(_, f)| f.as_str()).collect();
-        l.join(" OR ")
-    };
-    let c = app.comptes.read().unwrap();
-    c.roles
-        .values()
-        .map(|r| {
-            Entree::systeme(
-                r.nom.clone(),
-                json!({
-                    "capabilities": r.propres.capacites,
-                    "srchFilter": filtre(&r.propres),
-                    "srchIndexesAllowed": r.propres.index_permis,
-                    "srchIndexesDisallowed": r.propres.index_interdits,
-                    "srchIndexesDefault": r.propres.index_defaut,
-                    "imported_roles": r.herites,
-                    "imported_capabilities": r.importes.capacites,
-                    "imported_srchFilter": filtre(&r.importes),
-                    "imported_srchIndexesAllowed": r.importes.index_permis,
-                    "imported_srchIndexesDisallowed": r.importes.index_interdits,
-                    "imported_srchIndexesDefault": r.importes.index_defaut,
-                }),
-            )
-        })
-        .collect()
-}
-
-async fn roles(State(app): App, a: Appel) -> Reponse {
-    Ok(a.liste("/services/authorization/roles", entrees_roles(&app)))
-}
-
-async fn role(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
-    un(
-        &a,
-        "/services/authorization/roles",
-        entrees_roles(&app),
-        &nom,
-    )
-}
-
 /// Un objet parmi d'autres, ou 404.
-fn un(a: &Appel, chemin: &str, entrees: Vec<Entree>, nom: &str) -> Reponse {
+pub fn un(a: &Appel, chemin: &str, entrees: Vec<Entree>, nom: &str) -> Reponse {
     let e = entrees
         .into_iter()
         .find(|e| e.nom == nom)
@@ -587,14 +550,20 @@ async fn declarer_champ(State(app): App, a: Appel) -> Reponse {
 
 // ---------------------------------------------------------------- index
 
-const INDEX: &str = "/services/data/indexes";
+pub const INDEX: &str = "/services/data/indexes";
 
 fn iso(ms: i64) -> String {
     let d = urbex_core::time::locale(ms);
     d.format("%Y-%m-%dT%H:%M:%S%z").to_string()
 }
 
-fn entree_index(app: &AppState, nom: &str) -> Entree {
+/// Index qui ne se supprime pas.
+fn protege(nom: &str) -> bool {
+    nom.starts_with('_') || nom == "main"
+}
+
+pub fn entree_index(app: &AppState, a: &Appel, nom: &str) -> Entree {
+    let ecrit = a.id.can("indexes_edit");
     let c = app.store.config_for(nom);
     let buckets = app.store.bucket_summary(nom);
     let pleins = || buckets.iter().filter(|b| b.4 > 0);
@@ -623,6 +592,16 @@ fn entree_index(app: &AppState, nom: &str) -> Entree {
             "maxWarmDBCount": c.max_warm,
             "maxTotalDataSizeMB": c.max_total_bytes / mo,
             "frozenTimePeriodInSecs": c.frozen_secs,
+            "eai:acl": {
+                "app": if protege(nom) { "system" } else { "search" },
+                "owner": crate::objets::PERSONNE,
+                "sharing": if protege(nom) { "system" } else { "app" },
+                "can_list": true,
+                "can_write": ecrit,
+                "modifiable": ecrit,
+                "removable": ecrit && !protege(nom),
+                "perms": null,
+            },
         }),
     )
 }
@@ -631,7 +610,7 @@ fn entree_index(app: &AppState, nom: &str) -> Entree {
 fn index_visibles(app: &AppState, a: &Appel) -> Vec<Entree> {
     let mut noms = app.store.index_names();
     noms.retain(|n| a.id.droits.lit(n));
-    noms.iter().map(|n| entree_index(app, n)).collect()
+    noms.iter().map(|n| entree_index(app, a, n)).collect()
 }
 
 /// Comme Splunk, la liste ne montre que les index d'evenements, sauf avec
@@ -691,6 +670,7 @@ async fn creer_index(State(app): App, a: Appel) -> Reponse {
             )));
         }
     };
+    let limites = crate::administration::limites(&a)?;
     let panne = |e: anyhow::Error| a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"));
     let mut cles = BTreeMap::from(
         [
@@ -700,19 +680,21 @@ async fn creer_index(State(app): App, a: Appel) -> Reponse {
         ]
         .map(|(k, dir)| (k.to_string(), format!("$SPLUNK_DB/{nom}/{dir}"))),
     );
+    cles.extend(limites.clone());
     if metriques {
         cles.insert("datatype".into(), "metric".into());
     }
     ecrire_stanza(&conf_index(&app), &nom, Some(&cles)).map_err(panne)?;
-    app.store.fixer_metriques(&nom, metriques);
+    app.store.regler(&nom, |c| c.metriques = metriques);
+    crate::administration::regler(&app, &nom, &limites);
     app.store.ensure_index(&nom).map_err(panne)?;
     app.audit(AuditEvent::new(&a.id.username, "indexes_edit", "granted").avec("object", &nom));
-    Ok(a.objet(StatusCode::CREATED, INDEX, entree_index(&app, &nom)))
+    Ok(a.objet(StatusCode::CREATED, INDEX, entree_index(&app, &a, &nom)))
 }
 
 async fn supprimer_index(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
     a.exiger(&app, "indexes_edit")?;
-    if nom.starts_with('_') || nom == "main" {
+    if protege(&nom) {
         return Err(a.erreur(
             StatusCode::NOT_FOUND,
             &format!("cannot remove idx={nom}, is internal"),
@@ -747,7 +729,7 @@ async fn rouler(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Repon
     })
     .await;
     match issue {
-        Ok(Ok(())) => Ok(a.objet(StatusCode::OK, INDEX, entree_index(&app, &nom))),
+        Ok(Ok(())) => Ok(a.objet(StatusCode::OK, INDEX, entree_index(&app, &a, &nom))),
         Ok(Err(e)) => Err(a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"))),
         Err(e) => Err(a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string())),
     }

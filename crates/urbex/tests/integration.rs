@@ -1561,6 +1561,120 @@ fn les_filtres_de_role_s_appliquent_partout() {
 }
 
 #[test]
+fn les_roles_et_les_limites_des_index_se_reglent_par_l_api() {
+    let mut n = Noeud::preparer("administration", &[]).demarrer();
+    let admin = n.connecter("admin", SECRET);
+    let (roles, users) = (
+        "/services/authorization/roles",
+        "/services/authentication/users",
+    );
+    let dit = |v: &Value| v["messages"][0]["text"].as_str().unwrap().to_string();
+    let creer =
+        "name=compta&imported_roles=&capabilities=schedule_search&capabilities=indexes_edit\
+                 &srchIndexesAllowed=main&srchIndexesAllowed=ventes&srchFilter=host%3Da";
+    let (code, v) = n.api(&admin, "POST", roles, creer);
+    assert_eq!(code, 201, "{v}");
+    let c = &v["entry"][0]["content"];
+    assert_eq!(
+        c["capabilities"],
+        json!(["indexes_edit", "schedule_search"])
+    );
+    assert_eq!(c["srchIndexesAllowed"], json!(["main", "ventes"]));
+    for (chemin, corps, code, raison) in [
+        ("", creer, 409, "already exists"),
+        ("", "name=A%20b", 400, "Invalid role name"),
+        ("", "name=x&imported_roles=non", 400, "Role=non"),
+        ("", "name=x&capabilities=voler", 400, "'voler'"),
+        ("", "name=x&srchFilter=(a", 400, "srchFilter"),
+        ("", "name=x&srchFilter=a)%20OR%20(b", 400, "srchFilter"),
+        ("", "name=x&srchFilter=earliest%3D0", 400, "time operators"),
+        ("", "name=x&srchJobsQuota=3", 400, "not supported"),
+        ("/user", "imported_roles=power", 400, "cannot inherit"),
+        ("/admin", "capabilities=search", 400, "no account"),
+        ("/nul", "srchFilter=", 404, "nul"),
+    ] {
+        let (x, v) = n.api(&admin, "POST", &format!("{roles}{chemin}"), corps);
+        assert_eq!(x, code, "{chemin} {corps} : {v}");
+        assert!(dit(&v).contains(raison), "{v}");
+    }
+    let (code, v) = n.api(&admin, "POST", &format!("{users}/admin"), "roles=user");
+    assert!(code == 400 && dit(&v).contains("no account"), "{v}");
+
+    // Un changement vaut pour les sessions ouvertes.
+    let corps = "name=eve&password=motdepasse&roles=compta";
+    assert_eq!(n.api(&admin, "POST", users, corps).0, 201);
+    let eve = n.connecter("eve", "motdepasse");
+    let index = "/services/data/indexes";
+    let corps = "name=ventes&frozenTimePeriodInSecs=86400&maxTotalDataSizeMB=10";
+    let (code, v) = n.api(&eve, "POST", index, corps);
+    assert_eq!(code, 201, "{v}");
+    let limites = |v: &Value| {
+        let c = &v["entry"][0]["content"];
+        json!([c["frozenTimePeriodInSecs"], c["maxTotalDataSizeMB"]])
+    };
+    assert_eq!(limites(&v), json!([86400, 10]));
+    assert_eq!(n.api(&eve, "POST", roles, "name=x").0, 403);
+    let un = format!("{roles}/compta");
+    let (code, v) = n.api(&admin, "POST", &un, "capabilities=&srchIndexesAllowed=main");
+    assert_eq!(code, 200, "{v}");
+    let ventes = format!("{index}/ventes");
+    assert_eq!(n.api(&eve, "POST", &ventes, "maxTotalDataSizeMB=1").0, 403);
+    assert!(!n.noms(&eve, index).contains(&"ventes".into()));
+
+    for faux in [
+        "frozenTimePeriodInSecs=0",
+        "maxTotalDataSizeMB=x",
+        "homePath=x",
+    ] {
+        assert_eq!(n.api(&admin, "POST", &ventes, faux).0, 400, "{faux}");
+    }
+    let corps = "frozenTimePeriodInSecs=172800";
+    let (_, v) = n.api(&admin, "POST", &ventes, corps);
+    assert_eq!(limites(&v), json!([172800, 10]));
+    let main = format!("{index}/main");
+    assert_eq!(n.api(&admin, "POST", &main, corps).0, 200);
+    let (_, v) = n.api(&admin, "GET", &ventes, "");
+    assert_eq!(v["entry"][0]["acl"]["removable"], true);
+    let disques = "/services/server/status/partitions-space";
+    let (code, v) = n.api(&admin, "GET", disques, "");
+    let libre = v["entry"][0]["content"]["free"]
+        .as_str()
+        .unwrap()
+        .parse::<f64>();
+    assert!(code == 200 && libre.unwrap() > 0.0, "{v}");
+    assert_eq!(n.api(&eve, "GET", disques, "").0, 403);
+
+    // Un role livre ou qui sert reste.
+    for (nom, raison) in [
+        ("compta", "'eve'"),
+        ("user", "inherited"),
+        ("db_connect_admin", "comes with"),
+    ] {
+        let (code, v) = n.api(&admin, "DELETE", &format!("{roles}/{nom}"), "");
+        assert!(code == 400 && dit(&v).contains(raison), "{v}");
+    }
+    n.arreter();
+    n.relancer();
+    let admin = n.connecter("admin", SECRET);
+    for (nom, attendu) in [
+        ("ventes", json!([172800, 10])),
+        ("main", json!([172800, 500000])),
+    ] {
+        let (_, v) = n.api(&admin, "GET", &format!("{index}/{nom}"), "");
+        assert_eq!(limites(&v), attendu, "{nom}");
+    }
+    let (_, v) = n.api(&admin, "GET", &un, "");
+    let c = &v["entry"][0]["content"];
+    assert_eq!(
+        (&c["capabilities"], &c["srchFilter"]),
+        (&json!([]), &json!("host=a"))
+    );
+    assert_eq!(n.api(&admin, "DELETE", &format!("{users}/eve"), "").0, 200);
+    assert_eq!(n.api(&admin, "DELETE", &un, "").0, 200);
+    assert_eq!(n.api(&admin, "GET", &un, "").0, 404);
+}
+
+#[test]
 fn macros_et_recherches_sauvegardees_se_reutilisent() {
     let n = Noeud::preparer("macros", &[INDEX_SECRET]).demarrer();
     semer(&n);

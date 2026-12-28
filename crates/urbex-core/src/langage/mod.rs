@@ -787,5 +787,14 @@ impl Options {
     }
 }
 
+/// Refuse un `srchFilter` qui ferait echouer toutes les recherches d'un role.
+pub fn verifier_filtre(filtre: &str) -> Result<()> {
+    let r = recherche::analyser(filtre)?;
+    if r.earliest.is_some() || r.latest.is_some() {
+        bail!("time operators are not allowed.");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;

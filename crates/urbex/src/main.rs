@@ -5,6 +5,7 @@
 //! s'ecrivent avec un ou deux tirets.
 
 mod accuses;
+mod administration;
 mod alertes;
 mod api;
 mod bases;

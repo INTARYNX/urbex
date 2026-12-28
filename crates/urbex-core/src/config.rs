@@ -206,6 +206,11 @@ impl ConfTree {
         }
     }
 
+    /// Retire un fichier de l'arbre lu.
+    pub fn oublier(&mut self, relative: &Path) {
+        self.files.remove(relative);
+    }
+
     pub fn get(&self, relative: &Path, stanza: &str, key: &str) -> Option<&str> {
         self.files.get(relative)?.get(stanza, key)
     }

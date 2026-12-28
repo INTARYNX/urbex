@@ -12,6 +12,7 @@ axum-server.workspace = true
 chrono.workspace = true
 clap.workspace = true
 flate2.workspace = true
+fs4.workspace = true
 getrandom.workspace = true
 regex.workspace = true
 serde.workspace = true

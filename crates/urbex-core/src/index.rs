@@ -487,8 +487,8 @@ pub struct IndexStore {
     config: BucketConfig,
     /// Configuration propre a chaque index (indexes.conf).
     per_index: HashMap<String, IndexConfig>,
-    /// Index crees depuis le demarrage : de metriques ou non.
-    metriques: Mutex<HashMap<String, bool>>,
+    /// Reglages que l'API a changes depuis le demarrage.
+    regles: Mutex<HashMap<String, IndexConfig>>,
     /// Identifiant du pair, ajoute au nom des buckets d'un cluster.
     guid: Option<String>,
     /// Copies dont une autre est primaire : elles ne sont pas cherchees.
@@ -519,7 +519,7 @@ impl IndexStore {
             root,
             config,
             per_index,
-            metriques: Mutex::new(HashMap::new()),
+            regles: Mutex::new(HashMap::new()),
             guid: None,
             secondaires: Mutex::new(HashSet::new()),
             context: None,
@@ -556,21 +556,37 @@ impl IndexStore {
 
     /// Configuration d'un index, declare ou non.
     pub fn config_for(&self, name: &str) -> IndexConfig {
-        let mut c = self
-            .per_index
+        let regles = self.regles.lock().unwrap();
+        regles
             .get(name)
+            .or_else(|| self.per_index.get(name))
             .cloned()
-            .unwrap_or_else(|| IndexConfig::defaut(name, &self.root));
-        if let Some(m) = self.metriques.lock().unwrap().get(name) {
-            c.metriques = *m;
-        }
-        c
+            .unwrap_or_else(|| IndexConfig::defaut(name, &self.root))
     }
 
-    /// Fixe le `datatype` d'un index que l'API vient de creer.
-    pub fn fixer_metriques(&self, name: &str, metriques: bool) {
-        let mut m = self.metriques.lock().unwrap();
-        m.insert(name.to_string(), metriques);
+    /// Change des reglages d'un index en marche. Ceux des buckets hot
+    /// attendent le redemarrage.
+    pub fn regler(&self, name: &str, changer: impl FnOnce(&mut IndexConfig)) {
+        let mut c = self.config_for(name);
+        changer(&mut c);
+        self.regles.lock().unwrap().insert(name.to_string(), c);
+    }
+
+    /// Dossiers qui portent des index : la racine, puis les volumes et les
+    /// index places ailleurs.
+    pub fn emplacements(&self) -> Vec<PathBuf> {
+        let mut l = vec![self.root.clone()];
+        let ailleurs = self.per_index.values().flat_map(|c| {
+            let volumes = [&c.home_volume, &c.cold_volume].into_iter().flatten();
+            let dossiers = [&c.home_path, &c.cold_path].into_iter();
+            volumes.map(|v| &v.path).chain(dossiers)
+        });
+        for d in ailleurs {
+            if !l.iter().any(|x| d.starts_with(x)) {
+                l.push(d.clone());
+            }
+        }
+        l
     }
 
     /// Relit l'arborescence et reconstruit la liste des buckets.
@@ -679,6 +695,8 @@ impl IndexStore {
                     .with_context(|| format!("suppression de {}", dir.display()))?;
             }
         }
+        // Un index recree sous ce nom repart des valeurs par defaut.
+        self.regles.lock().unwrap().remove(name);
         // Le repertoire de l'index ne part que s'il est vide.
         if let Some(parent) = cfg.home_path.parent() {
             let _ = std::fs::remove_dir(parent);
