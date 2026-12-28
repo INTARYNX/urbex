@@ -16,7 +16,7 @@ Le dossier `compat/` contient :
 | Fichier | Contenu |
 |---|---|
 | `donnees.jsonl` | 240 événements synthétiques, sur une journée |
-| `corpus.txt` | 2 193 recherches |
+| `corpus.txt` | 2 217 recherches |
 | `reference.json` | la réponse de Splunk 10.9.0.3 à chacune ; **hors du dépôt**, à produire localement |
 | `ecarts.txt` | les 17 recherches dont l'écart est connu, avec la raison |
 | `enregistrer.mjs` | rejoue le corpus sur un Splunk et met `reference.json` à jour |
@@ -26,7 +26,7 @@ Splunk, à partir de `reference.json`. Si ce fichier manque, le test passe sans
 rien comparer. Sinon il échoue si une recherche hors de `ecarts.txt` diffère, ou si un écart
 listé a disparu. `COMPAT_RAPPORT=rapport.txt` écrit le détail.
 
-2 176 réponses sur 2 193 sont identiques. Ce score est obtenu après correction :
+2 200 réponses sur 2 217 sont identiques. Ce score est obtenu après correction :
 sur des recherches que le moteur n'avait jamais vues, le premier passage a
 donné 283 sur 316, puis 135 sur 141 après une première série de corrections.
 Une recherche courante a donc de bonnes chances d'être exacte, sans garantie.
@@ -82,6 +82,8 @@ Particularités :
   `LLB` et `BiLL` sont refusés : leur calcul n'a pas pu être retrouvé. La recherche du
   paramètre dépend du dernier chiffre des nombres : sur 180 séries tirées au hasard, 174
   sont identiques sous Windows, et les autres s'écartent de 10⁻⁷ à 10⁻⁴ en relatif.
+- Dans une fonction, les guillemets d'un champ ne vont pas dans le nom de la colonne :
+  `dc("mon champ")` et `dc(mon champ)` donnent `dc(mon champ)`. Des apostrophes font partie du nom.
 - `highlight`, `iconify` et `abstract` ne changent rien aux données.
 - `datamodel`, `from datamodel:` et `tstats … from datamodel=` lisent les modèles de
   Splunk et nomment les champs `Racine.Fils.champ`. Leur comportement a été relevé

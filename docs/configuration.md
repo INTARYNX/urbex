@@ -546,6 +546,47 @@ output_column_map = [{"name":"nom","alias":"nom_client"}]   # colonne, champ
 - `scheduled`, `interval` et `search` sont sans effet : une sortie planifiée est une recherche
   planifiée qui finit par `dbxoutput`.
 
+#### Lire une base à heures fixes
+
+Une entrée de `db_inputs.conf` joue une requête et range chaque ligne dans un index :
+
+```
+# db_inputs.conf
+[commandes]
+connection = boutique
+mode = rising                 # ou batch : toute la requête à chaque fois
+query = SELECT * FROM commandes WHERE id > ? ORDER BY id
+tail_rising_column_name = id
+tail_rising_column_init_ckpt_value = {"value": "0"}
+interval = 60                 # secondes, ou une expression cron
+index = ventes
+sourcetype = boutique:commandes
+index_time_mode = dbColumn    # current par défaut : l'heure de lecture
+input_timestamp_column_name = cree_le
+```
+
+- En mode `rising`, `?` reçoit la dernière valeur lue. La requête doit la comparer avec `>` et
+  trier la colonne en croissant. **Choisir une colonne qui ne fait que croître, comme un
+  identifiant** : une ligne validée après coup avec une valeur plus petite, ou une date égale à
+  la dernière lue, ne serait jamais prise.
+- La position est notée au plus tous les 10 000 lignes, une fois les événements à l'abri. Un
+  arrêt brutal peut faire relire ces lignes, jamais en sauter. Elle est dans
+  `modinputs/server/splunk_app_db_connect/<entrée>`, sous le dossier des données ; supprimer ce
+  fichier, urbex arrêté, relit tout.
+- Un événement s'écrit `2026-12-28 10:00:00.000, id="1", client="Léa"`. Une valeur nulle est omise.
+- Une date sans fuseau est lue en UTC. Une colonne de texte demande `input_timestamp_format`, écrit
+  comme en Java (`yyyy-MM-dd HH:mm:ss`). Une date illisible vaut l'heure de lecture.
+- `max_rows` borne chaque exécution, `query_timeout` vaut 30 s. En mode `batch`, tout le résultat
+  passe en mémoire. Au redémarrage, une entrée attend la fin de son intervalle.
+- Une requête ne peut rien écrire dans la base. Une erreur est écrite dans le journal du serveur, et
+  l'entrée réessaie au tour suivant.
+- `input_type = metric` et `mode = advanced` sont refusés.
+- Le forwarder lit aussi ce fichier. Dans un cluster de recherche, ne le placer que sur un nœud :
+  chacun lirait les mêmes lignes.
+- Les clés suivent la documentation de DB Connect 4.4. Nous n'y avons trouvé ni la forme des événements,
+  ni celle du fichier de position : urbex suit ses propres règles, non comparées à DB Connect.
+- Essayé sur PostgreSQL 16 et SQL Server 2022.
+
 ### Adresses IP : `limits.conf`
 
 `iplocation` lit une base de géolocalisation au format MMDB. Urbex n'en livre aucune : en

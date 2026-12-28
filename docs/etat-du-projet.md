@@ -5,14 +5,14 @@
 Urbex vise le comportement de Splunk Enterprise 10 : mêmes fichiers, mêmes routes,
 langage compatible. Ce qui était propre à urbex a été retiré ou converti.
 
-**285 tests** : 202 dans `urbex-core` et 1 de comparaison à Splunk, 33 unitaires et 19
+**289 tests** : 206 dans `urbex-core` et 1 de comparaison à Splunk, 33 unitaires et 19
 d'intégration dans `urbex`, 7 pour le forwarder, 23 pour le serveur MCP. La CI
 (`.github/workflows/ci.yml`) rejoue tests, `clippy` et `fmt`.
 
 | Domaine | État |
 |---|---|
-| Langage UPL | 2 176 recherches identiques à Splunk sur 2 193 ([langage.md](langage.md)) |
-| Bases de données | `dbxquery` traduit en SQL, `dbxlookup`, `dbxoutput` ; PostgreSQL, SQL Server ([langage.md](langage.md)) |
+| Langage UPL | 2 200 recherches identiques à Splunk sur 2 217 ([langage.md](langage.md)) |
+| Bases de données | `dbxquery` traduit en SQL, `dbxlookup`, `dbxoutput`, entrées planifiées ; PostgreSQL, SQL Server ([langage.md](langage.md)) |
 | Fichiers `.conf`, tags, eventtypes, data models | formats de Splunk |
 | API REST, HEC, jobs, alertes | routes et réponses de Splunk, sous-ensemble ([api.md](api.md)) |
 | Entrées `inputs.conf` | fichiers, `batch`, TCP, UDP, scripts, HEC ([configuration.md](configuration.md)) |
@@ -47,7 +47,7 @@ Par rôle :
 - **Indexeur** : copie des buckets hot, SmartStore.
 - **Search head** : objets `BaseTransaction`, accélération, tags et eventtypes propres à un compte, pièces PDF des
   messages d'alerte, export au fil de l'eau, `rest` sur les indexeurs, commandes listées dans [langage.md](langage.md).
-- **Bases de données** : Oracle, écran de configuration, entrées planifiées.
+- **Bases de données** : Oracle, écran de configuration.
 - **Partout** : clé privée chiffrée (`sslPassword`), jetons JWT, LDAP et SAML,
   rechargement sans redémarrage.
 

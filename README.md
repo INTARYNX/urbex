@@ -20,7 +20,7 @@ puis testes (285 tests).
 
 | Domaine | Etat |
 |---|---|
-| Langage UPL | 2 176 recherches identiques a Splunk sur 2 193 |
+| Langage UPL | 2 200 recherches identiques a Splunk sur 2 217 |
 | Bases de donnees externes | `dbxquery`, traduit en SQL, `dbxlookup` et `dbxoutput` ; PostgreSQL, SQL Server |
 | Fichiers `.conf`, tags, eventtypes, data models | formats de Splunk |
 | API REST, jobs, alertes, collecte HEC | routes et reponses de Splunk, sous-ensemble |
@@ -97,8 +97,8 @@ de la lecture, sur tous les coeurs.
 ## Langage UPL
 
 UPL (Urbex Pipeline Language) enchaine des commandes separees par `|`. Il est
-compatible avec le SPL de Splunk : sur un corpus de 2 193 recherches
-jouees sur un vrai Splunk 10.9, 2 176 reponses sont identiques. Les commandes, les ecarts connus et la methode de mesure sont dans
+compatible avec le SPL de Splunk : sur un corpus de 2 217 recherches
+jouees sur un vrai Splunk 10.9, 2 200 reponses sont identiques. Les commandes, les ecarts connus et la methode de mesure sont dans
 [docs/langage.md](docs/langage.md).
 
 ## Demarrer
