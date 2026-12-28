@@ -342,7 +342,10 @@ impl KvStore {
 /// Écrit une table dans le répertoire du magasin (nom de table plus .csv).
 fn ecrire_table(dir: &Path, nom: &str, table: &KvTable) -> Result<()> {
     let fichier = dir.join(nom_fichier(nom));
-    fs::write(&fichier, table.to_csv())
+    // Un arret pendant l'ecriture laisse l'ancien fichier entier.
+    let provisoire = fichier.with_extension("tmp");
+    fs::write(&provisoire, table.to_csv())
+        .and_then(|()| fs::rename(&provisoire, &fichier))
         .with_context(|| format!("impossible d'écrire le fichier « {} »", fichier.display()))
 }
 

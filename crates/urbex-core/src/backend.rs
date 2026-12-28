@@ -159,6 +159,12 @@ pub trait Backend: Sync {
         None
     }
 
+    /// Vrai si le compte a cette capacite ; hors serveur, rien ne la limite.
+    fn peut(&self, capacite: &str) -> bool {
+        let _ = capacite;
+        true
+    }
+
     /// Index cherches quand la requete n'en nomme aucun
     /// (`srchIndexesDefault`) ; tous si la liste est vide.
     fn index_defaut(&self) -> Vec<String> {

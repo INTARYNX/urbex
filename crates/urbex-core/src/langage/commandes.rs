@@ -2540,32 +2540,39 @@ impl Moteur<'_> {
                     .reste
                     .first()
                     .ok_or_else(|| anyhow!("The lookup table name is missing."))?);
+                if !self.backend.peut("output_file") {
+                    bail!("You do not have permission to write to '{nom}' (requires capability: output_file).");
+                }
+                if tab.lignes.is_empty() && !o.bool("override_if_empty", true) {
+                    return Ok(tab);
+                }
                 let c = self.contexte()?;
-                let mut t = match self.table(&nom) {
-                    Ok(t) if o.bool("append", false) => t,
-                    _ => KvTable::new(nom.trim_end_matches(".csv")),
-                };
+                let nom = nom.trim_end_matches(".csv");
                 let cols: Vec<String> = tab
                     .colonnes()
                     .into_iter()
                     .filter(|c| !c.starts_with('_'))
                     .collect();
-                cols.iter()
-                    .filter(|c| t.index_of(c).is_none())
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .for_each(|c| t.add_column(c));
-                for l in &tab.lignes {
-                    t.add_row(
-                        t.columns
-                            .clone()
-                            .iter()
-                            .map(|c| l.get(c).map(Val::texte).unwrap_or_default())
-                            .collect(),
-                    )?;
+                let remplir = |t: &mut KvTable| -> Result<()> {
+                    for c in &cols {
+                        if t.index_of(c).is_none() {
+                            t.add_column(c.clone());
+                        }
+                    }
+                    let colonnes = t.columns.clone();
+                    for l in &tab.lignes {
+                        let texte = |c| l.get(c).map(Val::texte).unwrap_or_default();
+                        t.add_row(colonnes.iter().map(texte).collect())?;
+                    }
+                    Ok(())
+                };
+                if o.bool("append", false) {
+                    c.completer_table(nom, remplir)?;
+                } else {
+                    let mut t = KvTable::new(nom);
+                    remplir(&mut t)?;
+                    c.write_table(t)?;
                 }
-                c.write_table(t)?;
             }
             "collect" | "summaryindex" => {
                 let o = Options::lire(

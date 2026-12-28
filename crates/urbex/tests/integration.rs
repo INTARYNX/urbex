@@ -286,7 +286,11 @@ fn la_connexion_a_les_formes_de_splunk() {
 
 #[test]
 fn un_role_limite_les_capacites_et_les_index() {
-    let n = Noeud::preparer("roles", &[]).demarrer();
+    let lecteur = (
+        "system/local/authorize.conf",
+        "[role_lecteur]\nsearch = enabled\n",
+    );
+    let n = Noeud::preparer("roles", &[lecteur]).demarrer();
     let admin = n.connecter("admin", SECRET);
     let users = "/services/authentication/users";
     for (corps, attendu) in [
@@ -320,6 +324,23 @@ fn un_role_limite_les_capacites_et_les_index() {
     assert!(n
         .noms(&admin, "/services/data/indexes")
         .contains(&"_audit".into()));
+
+    // Ecrire une table demande `output_file`, que `user` a et qu'un role peut perdre.
+    let ecrire = "| makeresults | eval a=1 | table a | outputlookup append=true notes.csv";
+    n.chercher(&bob, ecrire);
+    assert_eq!(n.compter(&bob, "| inputlookup notes.csv"), 1);
+    let (code, v) = n.api(
+        &admin,
+        "POST",
+        users,
+        "name=lea&password=motdepasse&roles=lecteur",
+    );
+    assert_eq!(code, 201, "{v}");
+    let lea = n.connecter("lea", "motdepasse");
+    let corps = format!("exec_mode=oneshot&search={}", encoder(ecrire));
+    let (_, v) = n.api(&lea, "POST", "/services/search/jobs", &corps);
+    assert!(v.to_string().contains("output_file"), "{v}");
+    assert_eq!(n.compter(&admin, "| inputlookup notes.csv"), 1);
 
     // Un job n'est visible que de son compte et de l'administrateur.
     let (_, v) = n.api(
