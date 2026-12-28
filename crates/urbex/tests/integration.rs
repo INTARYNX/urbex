@@ -1924,6 +1924,34 @@ fn les_roles_et_les_limites_des_index_se_reglent_par_l_api() {
     assert!(code == 200 && libre.unwrap() > 0.0, "{v}");
     assert_eq!(n.api(&eve, "GET", disques, "").0, 403);
 
+    // Scripts des tableaux : tous lisent l'autorisation, un administrateur la donne.
+    let conf = "/servicesNS/nobody/system/configs/conf-app";
+    let oui = "name=urbex%3Anmon&dashboard_scripts=1";
+    assert_eq!(n.api(&eve, "POST", conf, oui).0, 403);
+    assert_eq!(n.noms(&eve, conf), [""; 0]);
+    for faux in [
+        "name=ui&dashboard_scripts=1",
+        "name=urbex%3A..&dashboard_scripts=1",
+        "name=urbex%3Aa&x=1",
+    ] {
+        assert_eq!(n.api(&admin, "POST", conf, faux).0, 400, "{faux}");
+    }
+    assert_eq!(n.api(&admin, "POST", conf, oui).0, 200);
+    let (_, v) = n.api(&eve, "GET", conf, "");
+    let e = &v["entry"][0];
+    assert_eq!(
+        json!([
+            e["name"],
+            e["acl"]["app"],
+            e["content"]["dashboard_scripts"]
+        ]),
+        json!(["urbex:nmon", "system", "1"])
+    );
+    let un_script = format!("{conf}/urbex%3Anmon");
+    assert_eq!(n.api(&eve, "DELETE", &un_script, "").0, 403);
+    assert_eq!(n.api(&admin, "DELETE", &un_script, "").0, 200);
+    assert_eq!(n.api(&admin, "DELETE", &un_script, "").0, 404);
+
     // Un role livre ou qui sert reste.
     for (nom, raison) in [
         ("compta", "'eve'"),

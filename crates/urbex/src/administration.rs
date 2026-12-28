@@ -69,6 +69,11 @@ pub fn router() -> Router<Arc<AppState>> {
         )
         .route("/services/authorization/capabilities", get(capacites))
         .route("/services/server/status/partitions-space", get(disques))
+        .route(SCRIPTS, get(scripts).post(autoriser))
+        .route(
+            &format!("{SCRIPTS}/{{nom}}"),
+            get(script).post(autoriser_un).delete(retirer),
+        )
 }
 
 // ---------------------------------------------------------------- roles
@@ -426,6 +431,78 @@ pub async fn modifier_index(State(app): App, AxPath(nom): AxPath<String>, a: App
         app.audit(AuditEvent::new(&a.id.username, "indexes_edit", "granted").avec("object", &nom));
     }
     Ok(a.objet(StatusCode::OK, INDEX, entree_index(&app, &a, &nom)))
+}
+
+// --------------------------------------------------------------- scripts
+
+/// Applications dont les tableaux executent leur JavaScript : une stanza
+/// `[urbex:<application>]` du `app.conf` de `system/local`. Une application ne
+/// peut pas s'autoriser elle-meme dans le sien.
+const SCRIPTS: &str = "/services/configs/conf-app";
+const AUTORISE: &str = "dashboard_scripts";
+
+fn autorisations(app: &AppState, a: &Appel) -> Result<Vec<Entree>, Response> {
+    let f = app.objets.etc().join("system/local/app.conf");
+    if !f.is_file() {
+        return Ok(Vec::new());
+    }
+    let conf = load_conf(&f).map_err(|e| panne(a, format!("{e:#}")))?;
+    let l = conf
+        .stanzas
+        .into_iter()
+        .filter(|(nom, _)| nom.starts_with("urbex:"));
+    Ok(l.map(|(nom, cles)| Entree::systeme(nom, json!(cles)))
+        .collect())
+}
+
+async fn scripts(State(app): App, a: Appel) -> Reponse {
+    Ok(a.liste(SCRIPTS, autorisations(&app, &a)?))
+}
+
+async fn script(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    un(&a, SCRIPTS, autorisations(&app, &a)?, &nom)
+}
+
+fn ecrire_autorisation(
+    app: &AppState,
+    a: &Appel,
+    nom: &str,
+    cles: Option<&Cles>,
+) -> Result<(), Response> {
+    a.exiger(app, "admin_all_objects")?;
+    let _verrou = app.objets.ecriture.lock().unwrap();
+    let existe = autorisations(app, a)?.iter().any(|e| e.nom == nom);
+    if cles.is_none() && !existe {
+        return Err(a.inconnu(nom));
+    }
+    let f = app.objets.etc().join("system/local/app.conf");
+    ecrire_stanza(&f, nom, cles).map_err(|e| panne(a, format!("{e:#}")))?;
+    auditer(app, a, "edit_dashboard_scripts", nom);
+    Ok(())
+}
+
+async fn autoriser(state: App, a: Appel) -> Reponse {
+    let nom = a.param("name").to_string();
+    autoriser_un(state, AxPath(nom), a).await
+}
+
+async fn autoriser_un(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    let refus = |t: &str| Err(a.erreur(StatusCode::BAD_REQUEST, t));
+    if !nom.strip_prefix("urbex:").is_some_and(nom_de_fichier) {
+        return refus("Only stanzas named 'urbex:<app>' are supported here.");
+    }
+    let connu = |k: &str| matches!(k, "name" | "output_mode") || k == AUTORISE;
+    if a.params.keys().any(|k| !connu(k)) || !matches!(a.param(AUTORISE), "0" | "1") {
+        return refus("The only supported argument is 'dashboard_scripts', with the value 0 or 1.");
+    }
+    let cles = Cles::from([(AUTORISE.into(), a.param(AUTORISE).into())]);
+    ecrire_autorisation(&app, &a, &nom, Some(&cles))?;
+    un(&a, SCRIPTS, autorisations(&app, &a)?, &nom)
+}
+
+async fn retirer(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    ecrire_autorisation(&app, &a, &nom, None)?;
+    Ok(a.liste(SCRIPTS, autorisations(&app, &a)?))
 }
 
 // --------------------------------------------------------------- disques
