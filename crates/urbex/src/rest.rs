@@ -316,13 +316,34 @@ impl Entree {
         pareil == egal
     }
 
+    /// Droits lus par la route elle-meme, sous la cle `eai:acl` du contenu.
+    fn droits(&self) -> Option<&Value> {
+        self.contenu.as_ref()?.get("eai:acl")
+    }
+
     fn lien(&self, chemin: &str) -> String {
         let fin = format!("/{}", self.nom);
         let base = chemin.strip_suffix(&fin).unwrap_or(chemin);
+        let mut base = base.to_string();
+        if let (Some(d), Some(suite)) = (self.droits(), base.strip_prefix("/services/")) {
+            // Une vue partagee s'adresse chez `nobody`, quel que soit son proprietaire.
+            let compte = match d["sharing"] == "user" {
+                true => &self.proprietaire,
+                false => crate::objets::PERSONNE,
+            };
+            base = format!(
+                "/servicesNS/{}/{}/{suite}",
+                encoder(compte),
+                encoder(&self.app)
+            );
+        }
         format!("{base}/{}", encoder(&self.nom))
     }
 
     fn acl(&self) -> Value {
+        if let Some(d) = self.droits() {
+            return d.clone();
+        }
         let partage = match self.proprietaire.as_str() {
             "system" => "system",
             "nobody" => "app",
@@ -350,7 +371,11 @@ impl Entree {
             o.insert("links".into(), json!({ "alternate": lien, "list": lien }));
             o.insert("author".into(), self.proprietaire.clone().into());
             o.insert("acl".into(), self.acl());
-            o.insert("content".into(), c.clone());
+            let mut c = c.clone();
+            if self.droits().is_some() {
+                c["eai:acl"] = Value::Null;
+            }
+            o.insert("content".into(), c);
         }
         o.into()
     }
@@ -410,7 +435,7 @@ pub fn xml(t: &str) -> String {
 }
 
 /// Encode un nom pour le chemin d'une URL.
-fn encoder(nom: &str) -> String {
+pub fn encoder(nom: &str) -> String {
     nom.bytes()
         .map(|b| match b {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {

@@ -181,6 +181,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         // `fields.conf` est accepte sans effet.
         .route("/services/configs/conf-fields", post(declarer_champ))
         .merge(crate::objets::router())
+        .merge(crate::vues::router())
         .merge(crate::alertes::router())
         .merge(crate::recherche::router())
         .merge(crate::noeud::router())

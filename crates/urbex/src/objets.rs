@@ -1,5 +1,5 @@
 //! Objets des comptes et des applications, dans les fichiers de Splunk :
-//! `savedsearches.conf`, `macros.conf` et `data/ui/views/*.xml`, sous
+//! `savedsearches.conf` et `macros.conf`, sous
 //! `etc/users/<compte>/<application>/local` ou `etc/apps/<application>`.
 
 use crate::api::AppState;
@@ -21,7 +21,6 @@ use urbex_core::langage as moteur;
 
 pub const RECHERCHES: &str = "savedsearches.conf";
 pub const MACROS: &str = "macros.conf";
-const VUES: &str = "data/ui/views";
 
 /// Proprietaire des objets partages d'une application.
 pub const PERSONNE: &str = "nobody";
@@ -80,7 +79,7 @@ impl Recherche {
 }
 
 /// Un nom qui devient un nom de fichier ou de repertoire.
-fn nom_de_fichier(s: &str) -> bool {
+pub fn nom_de_fichier(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 200
         && !s.starts_with('.')
@@ -89,10 +88,10 @@ fn nom_de_fichier(s: &str) -> bool {
 }
 
 /// Un repertoire de configuration : proprietaire, application, chemin.
-struct Couche {
-    proprietaire: String,
-    app: String,
-    dir: PathBuf,
+pub struct Couche {
+    pub proprietaire: String,
+    pub app: String,
+    pub dir: PathBuf,
 }
 
 fn sous_dossiers(dir: &Path) -> Vec<String> {
@@ -108,7 +107,7 @@ fn sous_dossiers(dir: &Path) -> Vec<String> {
 
 pub struct Objets {
     etc: PathBuf,
-    ecriture: Mutex<()>,
+    pub ecriture: Mutex<()>,
 }
 
 impl Objets {
@@ -121,6 +120,11 @@ impl Objets {
 
     pub fn etc(&self) -> &Path {
         &self.etc
+    }
+
+    /// Repertoire d'une application.
+    pub fn dossier(&self, app: &str) -> PathBuf {
+        self.etc.join("apps").join(app)
     }
 
     /// Repertoires d'un compte, puis ceux des applications.
@@ -281,6 +285,10 @@ impl Objets {
 
     /// Couches visibles d'un appel.
     fn visibles(&self, a: &Appel) -> Result<Vec<Couche>, Response> {
+        self.visibles_de(a, a.espace.app.as_deref())
+    }
+
+    pub fn visibles_de(&self, a: &Appel, app: Option<&str>) -> Result<Vec<Couche>, Response> {
         let moi = &a.id.username;
         let comptes = match a.espace.compte.as_deref() {
             Some(PERSONNE) => Vec::new(),
@@ -290,11 +298,11 @@ impl Objets {
             Some(c) => vec![c.to_string()],
             None => vec![moi.clone()],
         };
-        Ok(self.couches(&comptes, a.espace.app.as_deref()))
+        Ok(self.couches(&comptes, app))
     }
 
     /// Repertoire ou un appel ecrit ses objets.
-    fn cible(&self, a: &Appel) -> Result<Couche, Response> {
+    pub fn cible(&self, a: &Appel) -> Result<Couche, Response> {
         let moi = a.id.username.clone();
         let compte = a.espace.compte.clone().unwrap_or_else(|| moi.clone());
         let app = a.espace.app.clone().unwrap_or_else(|| "search".into());
@@ -332,7 +340,7 @@ pub fn interdit(a: &Appel) -> Response {
     )
 }
 
-fn panne(a: &Appel, e: impl std::fmt::Display) -> Response {
+pub fn panne(a: &Appel, e: impl std::fmt::Display) -> Response {
     a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string())
 }
 
@@ -349,139 +357,12 @@ pub fn router() -> Router<Arc<AppState>> {
             );
     }
     routes
-        .route("/services/data/ui/views", get(lister_vues).post(creer_vue))
-        .route(
-            "/services/data/ui/views/{name}",
-            get(lire_vue).post(modifier_vue).delete(supprimer_vue),
-        )
         .route("/services/saved/searches", get(lister).post(creer))
         .route(
             "/services/saved/searches/{name}",
             get(lire).post(modifier).delete(supprimer),
         )
         .route("/services/saved/searches/{name}/dispatch", post(lancer))
-}
-
-// ----------------------------------------------------------------- vues
-
-fn balise_label(xml: &str) -> Option<String> {
-    let debut = xml.find("<label>")? + "<label>".len();
-    let fin = debut + xml[debut..].find("</label>")?;
-    Some(
-        xml[debut..fin]
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&amp;", "&"),
-    )
-}
-
-fn vues(app: &AppState, a: &Appel) -> Result<Vec<Entree>, Response> {
-    let mut out: Vec<Entree> = Vec::new();
-    for c in app.objets.visibles(a)? {
-        let dir = c.dir.join(VUES);
-        let mut noms: Vec<String> = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter_map(|n| n.strip_suffix(".xml").map(str::to_string))
-            .collect();
-        noms.sort();
-        for nom in noms {
-            if out.iter().any(|e| e.nom == nom && e.app == c.app) {
-                continue;
-            }
-            let Ok(xml) = std::fs::read_to_string(dir.join(format!("{nom}.xml"))) else {
-                continue;
-            };
-            let label = balise_label(&xml).unwrap_or_else(|| nom.clone());
-            out.push(Entree {
-                nom,
-                proprietaire: c.proprietaire.clone(),
-                app: c.app.clone(),
-                contenu: Some(json!({
-                    "label": label,
-                    "isDashboard": true,
-                    "isVisible": true,
-                    "disabled": false,
-                    "eai:data": xml,
-                })),
-            });
-        }
-    }
-    Ok(out)
-}
-
-fn trouver_vue(app: &AppState, a: &Appel, nom: &str) -> Result<Entree, Response> {
-    let mut l = vues(app, a)?.into_iter();
-    l.find(|e| e.nom == nom).ok_or_else(|| a.inconnu(nom))
-}
-
-async fn lister_vues(State(app): App, a: Appel) -> Reponse {
-    Ok(a.liste("/services/data/ui/views", vues(&app, &a)?))
-}
-
-async fn lire_vue(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
-    let e = trouver_vue(&app, &a, &nom)?;
-    Ok(a.objet(StatusCode::OK, "/services/data/ui/views", e))
-}
-
-fn ecrire_vue(app: &AppState, a: &Appel, nom: &str, code: StatusCode) -> Reponse {
-    let Some(xml) = a.params.get("eai:data") else {
-        return Err(a.erreur(
-            StatusCode::BAD_REQUEST,
-            "The following required arguments are missing: eai:data.",
-        ));
-    };
-    let dir = app.objets.cible(a)?.dir.join(VUES);
-    let _verrou = app.objets.ecriture.lock().unwrap();
-    let temporaire = dir.join(format!("{nom}.tmp"));
-    std::fs::create_dir_all(&dir)
-        .and_then(|_| std::fs::write(&temporaire, xml))
-        .and_then(|_| std::fs::rename(&temporaire, dir.join(format!("{nom}.xml"))))
-        .map_err(|e| panne(a, e))?;
-    let e = trouver_vue(app, a, nom)?;
-    Ok(a.objet(code, "/services/data/ui/views", e))
-}
-
-async fn creer_vue(State(app): App, a: Appel) -> Reponse {
-    let nom = a.param("name").to_string();
-    if !nom_de_fichier(&nom) {
-        return Err(a.erreur(
-            StatusCode::BAD_REQUEST,
-            "The view name must contain only letters, digits, '_', '-' or '.'.",
-        ));
-    }
-    let cible = app.objets.cible(&a)?.dir;
-    if cible.join(VUES).join(format!("{nom}.xml")).exists() {
-        return Err(a.erreur(
-            StatusCode::CONFLICT,
-            &format!(
-                "Unable to create view with name '{nom}'. A view with that name already exists."
-            ),
-        ));
-    }
-    ecrire_vue(&app, &a, &nom, StatusCode::CREATED)
-}
-
-async fn modifier_vue(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
-    trouver_vue(&app, &a, &nom)?;
-    ecrire_vue(&app, &a, &nom, StatusCode::OK)
-}
-
-async fn supprimer_vue(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
-    let fichier = app
-        .objets
-        .cible(&a)?
-        .dir
-        .join(VUES)
-        .join(format!("{nom}.xml"));
-    if !nom_de_fichier(&nom) || !fichier.is_file() {
-        return Err(a.inconnu(&nom));
-    }
-    std::fs::remove_file(fichier).map_err(|e| panne(&a, e))?;
-    Ok(a.liste("/services/data/ui/views", Vec::new()))
 }
 
 // ------------------------------------------------ recherches sauvegardees

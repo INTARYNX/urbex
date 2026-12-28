@@ -59,9 +59,15 @@ Splunk (`authorization/tokens`) n'existent pas.
 | GET | `saved/searches/{nom}/suppress` | — |
 | POST | `saved/searches/{nom}/acknowledge` | — |
 | GET, POST, DELETE | `data/ui/views[/{nom}]` | — |
+| GET, POST | `data/ui/views/{nom}/acl` | droits d'écriture sur la vue |
 | | `search/jobs…`, `search/v2/jobs…` | `search` |
 | GET | `cluster/manager/peers` | `list_indexer_cluster` |
 | GET | `search/distributed/peers` | `edit_search_server` |
+
+`acl` partage une vue comme chez Splunk : `owner` et `sharing` (`user`, `app`, `global`) sont
+obligatoires, `perms.read` et `perms.write` sont des listes de rôles séparés par des virgules.
+Une vue partagée se modifie et se supprime dans `/servicesNS/nobody/{app}/…` ; l'écrire dans
+l'espace d'un compte lui en fait une version privée. Seules les vues ont cette route.
 
 Une macro à arguments porte leur nombre dans son nom : `erreurs(1)`.
 `authorization/roles` donne les droits propres au rôle et, sous `imported_*`, ceux dont

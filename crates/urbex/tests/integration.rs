@@ -915,6 +915,133 @@ fn les_objets_d_un_compte_sont_des_fichiers_de_splunk() {
     assert!(n.lire_etc(fichier).is_empty());
 }
 
+#[test]
+fn une_vue_se_partage_avec_ses_droits() {
+    let n = Noeud::preparer("partage", &[]).demarrer();
+    let admin = n.connecter("admin", SECRET);
+    let compte = |nom: &str, role: &str| {
+        let corps = format!("name={nom}&password={SECRET}&roles={role}");
+        let users = "/services/authentication/users";
+        assert_eq!(n.api(&admin, "POST", users, &corps).0, 201);
+        n.connecter(nom, SECRET)
+    };
+    let (ana, bob, eve) = (
+        compte("ana", "power"),
+        compte("bob", "user"),
+        compte("eve", "user"),
+    );
+    let xml = |t: &str| {
+        format!(
+            "eai%3Adata={}",
+            encoder(&format!("<dashboard><label>{t}</label></dashboard>"))
+        )
+    };
+    let vue = |c: &str| format!("/servicesNS/{c}/search/data/ui/views");
+    let une = |c: &str| format!("{}/v", vue(c));
+    let creer = |cle: &str, c: &str| {
+        n.api(cle, "POST", &vue(c), &format!("name=v&{}", xml("un")))
+            .0
+    };
+    let acl = |cle: &str, chemin: &str, corps: &str| {
+        let (code, v) = n.api(cle, "POST", &format!("{chemin}/acl"), corps);
+        (code, v["entry"][0]["acl"].clone())
+    };
+    assert_eq!(creer(&ana, "ana"), 201);
+    let (_, v) = n.api(&ana, "GET", &une("ana"), "");
+    let e = &v["entry"][0];
+    assert_eq!(e["links"]["alternate"], une("ana"));
+    assert_eq!(
+        (&e["acl"]["sharing"], &e["acl"]["perms"]),
+        (&json!("user"), &Value::Null)
+    );
+    assert_eq!(n.api(&bob, "GET", &une("bob"), "").0, 404);
+    assert_eq!(n.api(&bob, "GET", &une("ana"), "").0, 403);
+
+    // Partagee : visible de tous, modifiable par son proprietaire et `power`.
+    for (corps, attendu) in [
+        ("sharing=app", 400),
+        ("owner=ana&sharing=tous", 400),
+        ("owner=bob&sharing=app", 403),
+        ("owner=ana&sharing=app&perms.read=nul", 400),
+        ("owner=ana&sharing=app&perms.read=a%5D%0A%5Bviews%5D", 400),
+        ("owner=ana&sharing=user&perms.read=user", 400),
+    ] {
+        assert_eq!(acl(&ana, &une("ana"), corps).0, attendu, "{corps}");
+    }
+    let (code, d) = acl(&ana, &une("ana"), "owner=ana&sharing=app");
+    assert_eq!(
+        (code, &d["sharing"], &d["owner"]),
+        (200, &json!("app"), &json!("ana"))
+    );
+    assert_eq!(
+        d["perms"],
+        json!({ "read": ["*"], "write": ["admin", "power"] })
+    );
+    assert!(n
+        .lire_etc("users/ana/search/local/data/ui/views/v.xml")
+        .is_empty());
+    let meta = n.lire_etc("apps/search/metadata/local.meta");
+    assert!(
+        meta.contains("[views/v]") && meta.contains("owner = ana"),
+        "{meta}"
+    );
+    let (_, v) = n.api(&bob, "GET", &une("bob"), "");
+    let e = &v["entry"][0];
+    assert_eq!(e["links"]["alternate"], une("nobody"));
+    for droit in ["can_write", "can_share_app", "removable"] {
+        assert_eq!(e["acl"][droit], json!(false), "{droit}");
+    }
+    let partagee = une("nobody");
+    assert_eq!(n.api(&bob, "POST", &partagee, &xml("deux")).0, 403);
+    assert_eq!(n.api(&bob, "DELETE", &partagee, "").0, 403);
+    assert_eq!(acl(&bob, &partagee, "owner=ana&sharing=global").0, 403);
+    assert_eq!(n.api(&ana, "POST", &partagee, &xml("deux")).0, 200);
+    let label =
+        |cle: &str| n.api(cle, "GET", &partagee, "").1["entry"][0]["content"]["label"].clone();
+    assert_eq!(label(&bob), "deux");
+
+    // Droits par role ; le proprietaire garde les siens.
+    let corps = "owner=ana&sharing=app&perms.read=power&perms.write=admin";
+    let (_, d) = acl(&ana, &partagee, corps);
+    assert_eq!(d["perms"], json!({ "read": ["power"], "write": ["admin"] }));
+    assert_eq!(n.api(&eve, "GET", &partagee, "").0, 404);
+    assert!(n.noms(&eve, "/servicesNS/-/-/data/ui/views").is_empty());
+    assert_eq!(n.api(&ana, "POST", &partagee, &xml("trois")).0, 200);
+
+    // Globale : vue depuis une autre application.
+    std::fs::create_dir_all(n.rep.join("etc/apps/autre/default")).unwrap();
+    let ailleurs = "/servicesNS/bob/autre/data/ui/views";
+    let corps = "owner=ana&sharing=app&perms.read=*";
+    assert_eq!(acl(&ana, &partagee, corps).0, 200);
+    assert!(n.noms(&bob, ailleurs).is_empty());
+    assert_eq!(
+        acl(&ana, &partagee, "owner=ana&sharing=global").1["sharing"],
+        "global"
+    );
+    assert_eq!(n.noms(&bob, ailleurs), ["v"]);
+
+    // Un simple compte ne partage pas ; redevenue privee, la vue disparait.
+    assert_eq!(creer(&eve, "eve"), 201);
+    assert_eq!(acl(&eve, &une("eve"), "owner=eve&sharing=app").0, 403);
+    assert_eq!(acl(&admin, &une("eve"), "owner=eve&sharing=app").0, 409);
+    assert_eq!(
+        acl(&ana, &partagee, "owner=ana&sharing=user").1["sharing"],
+        "user"
+    );
+    assert_eq!(n.api(&bob, "GET", &partagee, "").0, 404);
+    assert!(!n
+        .lire_etc("apps/search/metadata/local.meta")
+        .contains("views/v"));
+    assert_eq!(acl(&admin, &une("eve"), "owner=eve&sharing=app").0, 200);
+    assert_eq!(n.api(&eve, "DELETE", &partagee, "").0, 200);
+    assert!(n
+        .lire_etc("apps/search/local/data/ui/views/v.xml")
+        .is_empty());
+    assert!(!n
+        .lire_etc("apps/search/metadata/local.meta")
+        .contains("views/v"));
+}
+
 /// Ecoute sur un port libre et garde ce que `servir` rend de chaque connexion.
 fn ecouter(
     servir: impl Fn(TcpStream) -> String + Send + 'static,
