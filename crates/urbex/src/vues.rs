@@ -36,6 +36,8 @@ struct Vue {
     proprietaire: String,
     /// `None` : privee.
     partage: Option<Partage>,
+    /// Privee, elle garde les droits de son dernier partage.
+    gardes: Option<Acces>,
     /// Fichier d'ou elle est lue.
     fichier: PathBuf,
 }
@@ -70,7 +72,22 @@ fn admin(a: &Appel) -> bool {
     a.id.can("admin_all_objects")
 }
 
+/// Splunk rend une liste vide sous la forme `[""]`.
+fn liste(roles: &BTreeSet<String>) -> Vec<&str> {
+    match roles.is_empty() {
+        true => vec![""],
+        false => roles.iter().map(String::as_str).collect(),
+    }
+}
+
 impl Vue {
+    /// Droits du partage, ou ceux qu'une vue privee a gardes.
+    fn acces(&self) -> Option<&Acces> {
+        self.partage
+            .as_ref()
+            .map_or(self.gardes.as_ref(), |p| Some(&p.acces))
+    }
+
     /// Le compte modifie cette vue. Une vue privee visible est la sienne, ou
     /// celle d'un autre pour un administrateur.
     fn modifiable(&self, a: &Appel) -> bool {
@@ -108,9 +125,9 @@ impl Vue {
             "can_write": modifiable,
             "modifiable": modifiable,
             "owner": self.proprietaire,
-            "perms": self.partage.as_ref().map(|p| json!({
-                "read": p.acces.lire,
-                "write": p.acces.ecrire,
+            "perms": self.acces().map(|x| json!({
+                "read": liste(&x.lire),
+                "write": liste(&x.ecrire),
             })),
             "removable": modifiable && retirable,
             "sharing": match &self.partage {
@@ -145,6 +162,7 @@ impl Vue {
 fn vues(objets: &Objets, a: &Appel) -> Result<Vec<Vue>, Response> {
     let demandee = a.espace.app.as_deref();
     let mut metas: BTreeMap<String, Metadata> = BTreeMap::new();
+    let mut privees: BTreeMap<(String, String), Metadata> = BTreeMap::new();
     let mut out: Vec<Vue> = Vec::new();
     for c in objets.visibles_de(a, None)? {
         let dir = c.dir.join(DOSSIER);
@@ -168,7 +186,13 @@ fn vues(objets: &Objets, a: &Appel) -> Result<Vec<Vue>, Response> {
             let fichier = dir.join(format!("{nom}.xml"));
             if c.proprietaire != PERSONNE {
                 if ici {
+                    let meta = privees
+                        .entry((c.proprietaire.clone(), c.app.clone()))
+                        .or_insert_with(|| {
+                            Metadata::charger(&dossier_prive(objets, &c.proprietaire, &c.app))
+                        });
                     out.push(Vue {
+                        gardes: meta.acces_propre(&stanza(&nom)),
                         nom,
                         app: c.app.clone(),
                         proprietaire: c.proprietaire.clone(),
@@ -198,6 +222,7 @@ fn vues(objets: &Objets, a: &Appel) -> Result<Vec<Vue>, Response> {
                     app: c.app.clone(),
                     proprietaire,
                     partage: Some(p),
+                    gardes: None,
                     fichier,
                 });
             }
@@ -309,18 +334,23 @@ async fn supprimer(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Re
     }
     let _verrou = app.objets.ecriture.lock().unwrap();
     std::fs::remove_file(&v.fichier).map_err(|e| panne(&a, e))?;
-    if v.partage.is_some() {
-        oublier(&app.objets, &v).map_err(|e| panne(&a, e))?;
-    }
+    oublier(&app.objets, &v).map_err(|e| panne(&a, e))?;
     Ok(a.liste(CHEMIN, Vec::new()))
 }
 
-fn droits_locaux(objets: &Objets, app: &str) -> PathBuf {
-    objets.dossier(app).join("metadata/local.meta")
+fn dossier_prive(objets: &Objets, compte: &str, app: &str) -> PathBuf {
+    objets.etc().join("users").join(compte).join(app)
+}
+
+fn droits_locaux(dossier: &Path) -> PathBuf {
+    dossier.join("metadata/local.meta")
 }
 
 fn oublier(objets: &Objets, v: &Vue) -> anyhow::Result<()> {
-    let f = droits_locaux(objets, &v.app);
+    let f = droits_locaux(&match v.partage {
+        Some(_) => objets.dossier(&v.app),
+        None => dossier_prive(objets, &v.proprietaire, &v.app),
+    });
     if f.is_file() {
         ecrire_stanza(&f, &stanza(&v.nom), None)?;
     }
@@ -369,7 +399,7 @@ async fn partager(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Rep
             return Err(refus(format!("User '{proprietaire}' does not exist.")));
         }
     }
-    let mut acces = v.partage.as_ref().map(|p| p.acces.clone());
+    let mut acces = v.acces().cloned();
     let recus = ["perms.read", "perms.write"].map(|k| a.params.get(k));
     if recus.iter().any(Option::is_some) {
         if partage == "user" {
@@ -403,7 +433,7 @@ async fn partager(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Rep
             if proprietaire == PERSONNE || v.partage.as_ref().is_some_and(|p| p.livree) {
                 return Err(refus(format!("The view '{nom}' cannot be private.")));
             }
-            objets.etc().join("users").join(&proprietaire).join(&v.app)
+            dossier_prive(objets, &proprietaire, &v.app)
         }
         _ => {
             // Deja partagee, elle ne change pas de place.
@@ -427,7 +457,7 @@ async fn partager(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Rep
         }
         let faire = || -> anyhow::Result<()> {
             // Les droits d'abord : la vue n'est jamais ouverte plus largement.
-            if partage != "user" {
+            if partage != "user" || acces.is_some() {
                 let mut cles = BTreeMap::from([
                     ("owner".to_string(), proprietaire.clone()),
                     (
@@ -440,14 +470,14 @@ async fn partager(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Rep
                         .to_string(),
                     ),
                 ]);
-                cles.extend(acces.map(|x| ("access".to_string(), x.texte())));
-                ecrire_stanza(&droits_locaux(objets, &v.app), &stanza(&nom), Some(&cles))?;
+                cles.extend(acces.as_ref().map(|x| ("access".to_string(), x.texte())));
+                ecrire_stanza(&droits_locaux(&dossier), &stanza(&nom), Some(&cles))?;
             }
             if bouge && fichier != v.fichier {
                 std::fs::create_dir_all(&dir)?;
                 std::fs::rename(&v.fichier, &fichier)?;
             }
-            if partage == "user" && v.partage.is_some() {
+            if fichier != v.fichier && bouge {
                 oublier(objets, &v)?;
             }
             Ok(())
@@ -470,6 +500,7 @@ async fn partager(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Rep
             livree: v.partage.as_ref().is_some_and(|p| p.livree),
             ecrivains: meta.acces("").ecrire,
         }),
+        gardes: acces.filter(|_| partage == "user"),
         fichier: if bouge { fichier } else { v.fichier.clone() },
         ..v
     };

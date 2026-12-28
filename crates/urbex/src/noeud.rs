@@ -635,7 +635,7 @@ pub fn suivre_manager(store: Arc<IndexStore>, noeud: Arc<Noeud>) {
                     tracing::info!("manager {manager} de nouveau joignable");
                 }
                 joignable = true;
-                store.set_secondaires(c.secondaires);
+                store.set_secondaires(&b.buckets, c.secondaires);
                 for copie in c.copies {
                     copier(&store, &noeud, &copie.bucket, &copie.vers);
                 }

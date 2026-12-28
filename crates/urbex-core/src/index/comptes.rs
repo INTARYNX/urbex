@@ -402,12 +402,12 @@ mod tests {
         }
         // Une copie secondaire ne compte pas.
         let copie = store.bucket_ids()[0].clone();
-        store.set_secondaires([copie]);
+        store.set_secondaires(&[], [copie]);
         for q in QUESTIONS {
             assert!(comparer(&store, None, q));
         }
         // Apres une reouverture, les memes comptes.
-        store.set_secondaires([]);
+        store.set_secondaires(&store.bucket_ids(), []);
         let avant = store.compter(&DemandeDeComptes::default()).unwrap();
         store.commit_et_liberer().unwrap();
         let racine = store.root.clone();

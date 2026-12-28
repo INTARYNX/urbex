@@ -1024,10 +1024,18 @@ fn une_vue_se_partage_avec_ses_droits() {
     assert_eq!(creer(&eve, "eve"), 201);
     assert_eq!(acl(&eve, &une("eve"), "owner=eve&sharing=app").0, 403);
     assert_eq!(acl(&admin, &une("eve"), "owner=eve&sharing=app").0, 409);
-    assert_eq!(
-        acl(&ana, &partagee, "owner=ana&sharing=user").1["sharing"],
-        "user"
-    );
+    // Ses droits l'attendent pour le partage suivant.
+    let corps = "owner=ana&sharing=app&perms.read=user&perms.write=";
+    assert_eq!(acl(&ana, &partagee, corps).0, 200);
+    let gardes = json!({ "read": ["user"], "write": [""] });
+    let (_, d) = acl(&ana, &partagee, "owner=ana&sharing=user");
+    assert_eq!((&d["sharing"], &d["perms"]), (&json!("user"), &gardes));
+    let (_, d) = acl(&ana, &une("ana"), "owner=ana&sharing=app");
+    assert_eq!((&d["sharing"], &d["perms"]), (&json!("app"), &gardes));
+    let meta_privee = "users/ana/search/metadata/local.meta";
+    assert!(!n.lire_etc(meta_privee).contains("views/v"));
+    assert_eq!(acl(&ana, &partagee, "owner=ana&sharing=user").0, 200);
+    assert!(n.lire_etc(meta_privee).contains("views/v"));
     assert_eq!(n.api(&bob, "GET", &partagee, "").0, 404);
     assert!(!n
         .lire_etc("apps/search/metadata/local.meta")

@@ -487,6 +487,8 @@ owner = alice
 `local.meta` passe avant `default.meta`, et une vue sans réglage suit `[views]`, puis `[]`.
 Sans rien, tous les rôles lisent et `admin` écrit, avec `power` dans l'application `search`.
 Le propriétaire garde l'écriture. Partager demande d'écrire dans l'application (`[]`).
+Redevenue privée, une vue garde ses droits dans `etc/users/<compte>/<app>/metadata/local.meta`
+pour le partage suivant.
 
 ### 10.1 Actions des alertes
 
