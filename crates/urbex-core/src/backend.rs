@@ -1,5 +1,6 @@
 //! Ce que le moteur de recherche attend d'un magasin d'evenements.
 
+use crate::bases::objets::{Consultation, Sortie};
 use crate::bases::Base;
 use crate::connaissances::Cles;
 use crate::context::Contexte;
@@ -202,6 +203,20 @@ pub trait Backend: Sync {
         c.map(|c| c.bases.clone())
             .unwrap_or_default()
             .ouvrir(nom, None, delai)
+    }
+
+    /// Une sortie de `db_outputs.conf` et sa base, avec les droits du compte.
+    fn sortie_de_base(&self, nom: &str) -> Result<(Sortie, Box<dyn Base>)> {
+        let c = self.context();
+        let bases = c.map(|c| c.bases.clone()).unwrap_or_default();
+        bases.sortie(nom, None)
+    }
+
+    /// Une correspondance de `db_lookups.conf`, avec les droits du compte.
+    fn consultation(&self, nom: &str) -> Result<Consultation> {
+        let c = self.context();
+        let bases = c.map(|c| c.bases.clone()).unwrap_or_default();
+        bases.consultation(nom, None)
     }
 
     /// Information a joindre aux resultats.

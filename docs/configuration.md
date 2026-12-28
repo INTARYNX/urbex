@@ -403,8 +403,10 @@ password = secret
 - SQL Server : compte SQL seulement, pas de compte Windows ni d'instance nommée ; donner le
   port de l'instance.
 - `disabled = 1` ferme une connexion.
-- urbex ne lit qu'en lecture seule. Donner quand même au compte de la base les seuls
-  droits de lecture utiles : c'est lui qui limite ce que les recherches peuvent voir.
+- `dbxquery` et `dbxlookup` ne peuvent rien écrire. Seul `dbxoutput` écrit, dans la table
+  que désigne une sortie ; `readonly = true` l'interdit sur une connexion.
+- Donner au compte de la base les seuls droits utiles : c'est lui qui limite ce que les
+  recherches peuvent voir et changer.
 - Sous Windows, écrire `127.0.0.1` plutôt que `localhost`, qui coûte 2 s par connexion.
 
 Les rôles `admin`, `db_connect_admin` et `db_connect_user` se servent de toutes les
@@ -417,6 +419,35 @@ access = read : [ compta ], write : [ admin ]
 [identities/lecteur]
 access = read : [ compta ], write : [ admin ]
 ```
+
+Une sortie sert à `dbxoutput`, une correspondance à `dbxlookup lookup=` :
+
+```
+# db_outputs.conf
+[commandes]
+connection = boutique
+table_name = "public"."commandes"
+customized_mappings = client:client_id:4,total:montant:3    # champ:colonne:type
+using_upsert = true           # remplace la ligne de même clé
+unique_key = client_id        # une colonne
+batch_size = 1000             # lignes par transaction ; 0 par défaut : toutes
+query_timeout = 30            # secondes ; 0 : sans limite
+
+# db_lookups.conf
+[clients]
+connection = boutique
+lookupSQL = SELECT * FROM clients
+input_column_map = [{"name":"client","alias":"id"}]         # champ, colonne
+output_column_map = [{"name":"nom","alias":"nom_client"}]   # colonne, champ
+```
+
+- `table_name` s'écrit comme dans la base, guillemets compris. Le type est sans effet : urbex
+  le demande à la base.
+- **Qui peut lire une sortie peut écrire dans sa table.** Par défaut, ce sont les trois rôles
+  ci-dessus, comme dans DB Connect. `[db_outputs/commandes]` et `[db_lookups/clients]` de
+  `local.meta` le restreignent.
+- `scheduled`, `interval` et `search` sont sans effet : une sortie planifiée est une recherche
+  planifiée qui finit par `dbxoutput`.
 
 ### Adresses IP : `limits.conf`
 

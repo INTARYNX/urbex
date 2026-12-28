@@ -1,5 +1,5 @@
-//! SQL Server. Il n'a pas de transaction en lecture seule : chaque requete
-//! passe par un curseur d'API, qui n'accepte qu'un seul `SELECT`, dans une
+//! SQL Server. Il n'a pas de transaction en lecture seule : une requete de
+//! l'utilisateur passe par un curseur d'API, qui n'accepte qu'un seul `SELECT`, dans une
 //! transaction toujours annulee.
 
 use super::dialecte::{Dialecte, SqlServer as Langue};
@@ -125,6 +125,7 @@ impl SqlServer {
         mot_de_passe: &str,
         autorite: Option<&Path>,
         delai: u64,
+        ecriture: bool,
     ) -> Result<SqlServer> {
         crate::tls::installer_fournisseur();
         let mut config = Config::new();
@@ -133,7 +134,8 @@ impl SqlServer {
         config.database(&c.base);
         config.application_name("urbex");
         config.authentication(AuthMethod::sql_server(&c.utilisateur, mot_de_passe));
-        config.readonly(true);
+        // Un groupe de disponibilite envoie les lectures a une copie.
+        config.readonly(!ecriture);
         config.command_timeout((delai > 0).then(|| Delai::from_secs(delai)));
         if c.ssl {
             config.encryption(EncryptionLevel::Required);
@@ -271,6 +273,17 @@ impl Base for SqlServer {
         let out = out?;
         fin?;
         Ok(out)
+    }
+
+    fn ecrire(&mut self, textes: &[String]) -> Result<()> {
+        self.lot("BEGIN TRANSACTION")?;
+        let r = textes.iter().try_for_each(|t| self.lot(t));
+        let r = r.and_then(|_| self.lot("COMMIT"));
+        if r.is_err() {
+            // Liaison rompue : le serveur annule de lui-meme.
+            let _ = self.lot("IF @@TRANCOUNT > 0 ROLLBACK");
+        }
+        r
     }
 }
 

@@ -7,9 +7,11 @@
 use super::*;
 use crate::backend::{Backend, SearchRequest};
 use crate::bases::dialecte::{Dialecte, Postgres as LanguePostgres, SqlServer as LangueSqlServer};
+use crate::bases::objets::{Consultation, Sortie};
 use crate::bases::postgres::Postgres;
 use crate::bases::sqlserver::SqlServer;
 use crate::bases::{Colonne, Connexion};
+use crate::config::parse_conf;
 use crate::event::Event;
 use crate::langage::{executer, Periode, Resultat};
 use std::sync::Mutex;
@@ -49,6 +51,11 @@ impl Base for Notes {
         self.demandes.lock().unwrap().push(sql.into());
         Ok(self.rangees.iter().take(max).cloned().collect())
     }
+
+    fn ecrire(&mut self, textes: &[String]) -> Result<()> {
+        self.demandes.lock().unwrap().push(textes.join("|"));
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -59,6 +66,8 @@ struct Serveur {
     rangees: Vec<Rangee>,
     demandes: std::sync::Arc<Mutex<Vec<String>>>,
     avis: Mutex<Vec<String>>,
+    /// `db_outputs.conf` et `db_lookups.conf`.
+    objets: String,
 }
 
 /// Une vraie base, dont la traduction peut etre coupee.
@@ -76,6 +85,9 @@ impl Base for Reelle {
     fn lire(&mut self, sql: &str, max: usize) -> Result<Vec<Rangee>> {
         self.0.lock().unwrap().lire(sql, max)
     }
+    fn ecrire(&mut self, textes: &[String]) -> Result<()> {
+        self.0.lock().unwrap().ecrire(textes)
+    }
     fn traduit(&self) -> bool {
         self.1
     }
@@ -89,7 +101,7 @@ fn joindre_base(p: &[String], sql_server: bool, delai: u64) -> Result<Box<dyn Ba
     c.utilisateur = p[2].clone();
     c.base = p[4].clone();
     Ok(if sql_server {
-        Box::new(SqlServer::ouvrir(&c, &p[3], None, delai)?)
+        Box::new(SqlServer::ouvrir(&c, &p[3], None, delai, true)?)
     } else {
         Box::new(Postgres::ouvrir(&c, &p[3], None, delai)?)
     })
@@ -108,6 +120,13 @@ impl Backend for Serveur {
                 sql_server: self.sql_server,
             }),
         })
+    }
+    fn sortie_de_base(&self, nom: &str) -> Result<(Sortie, Box<dyn Base>)> {
+        let s = Sortie::lire(&parse_conf(&self.objets), nom)?;
+        Ok((s, self.base(nom, 1)?))
+    }
+    fn consultation(&self, nom: &str) -> Result<Consultation> {
+        Consultation::lire(&parse_conf(&self.objets), nom)
     }
     fn informer(&self, texte: String) {
         if self.reelle.is_some() {
@@ -150,6 +169,64 @@ fn sql_de(suite: &str, sql_server: bool) -> Vec<String> {
     let l = s.demandes.lock().unwrap().clone();
     let source = "(SELECT * FROM ventes\n) AS q";
     l.iter().map(|l| l.replace(source, "ventes")).collect()
+}
+
+fn ecrit(q: &str, sql_server: bool) -> (Result<Resultat>, Serveur) {
+    let s = Serveur {
+        sql_server,
+        objets: "[s]\nconnection = c\ntable_name = ventes\n\
+                 customized_mappings = v:ville:12,m:montant:3,_time:jour:91\n\
+                 [k]\nconnection = c\ntable_name = ventes\nusing_upsert = 1\nunique_key = ville\n\
+                 customized_mappings = v:ville:12,m:montant:3,d:jour:91\n"
+            .into(),
+        ..Default::default()
+    };
+    (executer(&s, q, TOUJOURS, 1000), s)
+}
+
+#[test]
+fn dbxoutput_ecrit_les_champs_de_sa_sortie() {
+    let q = "| makeresults count=3 | streamstats count as n | eval _time=if(n=3,null(),86400), \
+             v=if(n=1,\"L'Isle\",null()), m=if(n=2,1.5,null())";
+    let (r, s) = ecrit(&format!("{q} | dbxoutput output=\"s\""), false);
+    assert_eq!(r.unwrap().lignes.len(), 3);
+    assert_eq!(
+        *s.demandes.lock().unwrap(),
+        [concat!(
+            r#"INSERT INTO ventes ("ville", "montant", "jour") VALUES "#,
+            "('L''Isle', NULL, '1970-01-02'), (NULL, '1.5', '1970-01-02')"
+        )]
+    );
+    assert!(s.avis.lock().unwrap()[0].contains("1 rows have none"));
+
+    let (_, s) = ecrit(
+        "| makeresults | eval v=\"a\", m=1 | dbxoutput output=k",
+        true,
+    );
+    assert_eq!(
+        *s.demandes.lock().unwrap(),
+        [concat!(
+            "UPDATE ventes SET [montant] = '1', [jour] = NULL WHERE [ville] = 'a';\n",
+            "INSERT INTO ventes ([ville], [montant], [jour]) SELECT 'a', '1', NULL WHERE NOT EXISTS ",
+            "(SELECT 1 FROM ventes WITH (UPDLOCK, HOLDLOCK) WHERE [ville] = 'a');\n"
+        )]
+    );
+
+    // Rien a ecrire : la base n'est pas sollicitee.
+    let (r, s) = ecrit("| makeresults | where 1=2 | dbxoutput output=s", false);
+    r.unwrap();
+    assert!(s.demandes.lock().unwrap().is_empty());
+    for (q, dit) in [
+        ("dbxoutput", "'output' argument is required"),
+        ("dbxoutput output=s ventes", "Invalid argument"),
+        ("dbxlookup lookup=k id", "only the 'chunksize'"),
+    ] {
+        let e = format!(
+            "{:#}",
+            ecrit(&format!("| makeresults | {q}"), false).0.unwrap_err()
+        );
+        assert!(e.contains(dit), "{e}");
+    }
 }
 
 #[test]
@@ -325,6 +402,133 @@ SELECT i,
 FROM (SELECT TOP 700 ROW_NUMBER() OVER (ORDER BY (SELECT 1)) AS i FROM sys.all_columns) AS s;
 "#;
 
+const SORTIES: &str = "
+[ajout]
+connection = c
+table_name = TABLE
+customized_mappings = id:id:4,nom:nom:12,montant:montant:3,_time:quand:93,_time:jour:91,ok:ok:16,Le Champ:Le Nom:12
+[lots]
+connection = c
+table_name = TABLE
+batch_size = 2
+customized_mappings = id:id:4,montant:montant:3
+[cle]
+connection = c
+table_name = TABLE
+using_upsert = 1
+unique_key = id
+customized_mappings = id:id:4,nom:nom:12,montant:montant:3
+[noms]
+connection = c
+lookupSQL = SELECT * FROM TABLE
+input_column_map = [{\"name\":\"client\",\"alias\":\"id\"}]
+output_column_map = [{\"name\":\"nom\",\"alias\":\"nom_client\"}]
+";
+
+/// `dbxoutput` et `dbxlookup lookup=` sur une vraie base.
+fn ecrire_et_relire(ici: &[String], table: &str, sql_server: bool) {
+    let base = std::sync::Arc::new(Mutex::new(joindre_base(ici, sql_server, 60).unwrap()));
+    let genres = match sql_server {
+        true => "nvarchar(100), montant decimal(10,2), quand datetime, jour date, ok bit",
+        false => "text, montant numeric(10,2), quand timestamptz, jour date, ok boolean",
+    };
+    let creer = format!(
+        "CREATE TABLE {table} (id int NOT NULL, nom {genres}, \"Le Nom\" varchar(20), CHECK (montant < 5000))"
+    );
+    base.lock().unwrap().ecrire(&[creer]).unwrap();
+    let s = Serveur {
+        reelle: Some(base.clone()),
+        traduit: true,
+        objets: SORTIES.replace("TABLE", table),
+        ..Default::default()
+    };
+    let jouer = |q: &str| executer(&s, q, TOUJOURS, 1_000_000);
+    let lire = |colonnes: &str| {
+        let q = format!("SELECT {colonnes} FROM {table} ORDER BY id, montant");
+        let l = base.lock().unwrap().lire(&q, 1_000_000).unwrap();
+        let l = l.into_iter().map(|l| {
+            let l: Vec<String> = l.into_iter().map(|v| v.unwrap_or("-".into())).collect();
+            l.join(",")
+        });
+        l.collect::<Vec<_>>()
+    };
+    let vider = || {
+        let q = format!("DELETE FROM {table}");
+        base.lock().unwrap().ecrire(&[q]).unwrap()
+    };
+
+    // Les valeurs restent des valeurs, et les lignes continuent.
+    let r = jouer(
+        "| makeresults count=2 | streamstats count as id | eval _time=1766188800.5+id, \
+         nom=if(id=1, \"L'Isle'); DELETE FROM x; -- é中\\\\\", null()), montant=id*1.25, \
+         ok=if(id=1,\"true\",\"false\"), \"Le Champ\"=\"x\" | dbxoutput output=ajout | stats count",
+    )
+    .unwrap();
+    assert_eq!(lignes(&r), [[("count".to_string(), "2".to_string())]]);
+    let quand = match sql_server {
+        true => ["2025-12-20 00:00:01.5", "2025-12-20 00:00:02.5"],
+        false => ["2025-12-20 00:00:01.5+00", "2025-12-20 00:00:02.5+00"],
+    };
+    assert_eq!(
+        lire("id, nom, montant, quand, jour, ok, \"Le Nom\""),
+        [
+            format!(
+                "1,L'Isle'); DELETE FROM x; -- é中\\,1.25,{},2025-12-20,true,x",
+                quand[0]
+            ),
+            format!("2,-,2.50,{},2025-12-20,false,x", quand[1]),
+        ]
+    );
+
+    // La derniere valeur d'une cle l'emporte ; une cle absente s'ajoute.
+    let suite = "| makeresults count=4 | streamstats count as n | eval id=if(n>2, n, 2), \
+                 nom=\"n\".n, montant=n | dbxoutput output=cle";
+    jouer(suite).unwrap();
+    let attendu = ["2,n2,2.00", "3,n3,3.00", "4,n4,4.00"];
+    assert_eq!(lire("id, nom, montant")[1..], attendu);
+    jouer(suite).unwrap();
+    assert_eq!(lire("id, nom, montant")[1..], attendu);
+
+    let r = jouer(
+        "| makeresults count=3 | streamstats count as n | eval client=n+2 \
+         | dbxlookup lookup=noms | table client nom_client nom",
+    )
+    .unwrap();
+    let noms: Vec<_> = lignes(&r).into_iter().flatten().collect();
+    let noms: Vec<_> = noms.iter().filter(|p| p.0 != "client").collect();
+    assert_eq!(noms.len(), 2, "{noms:?}");
+    assert!(noms.iter().all(|p| p.0 == "nom_client"));
+
+    // Une ligne refusee annule sa transaction, pas les precedentes.
+    vider();
+    let faux = "| makeresults count=5 | streamstats count as id | eval montant=if(id=4, 9999, id)";
+    let e = jouer(&format!("{faux} | dbxoutput output=ajout")).unwrap_err();
+    assert!(format!("{e:#}").contains("Nothing was written"), "{e:#}");
+    assert!(lire("id").is_empty());
+    let e = jouer(&format!("{faux} | dbxoutput output=lots")).unwrap_err();
+    assert!(format!("{e:#}").contains("Only the first 2 rows"), "{e:#}");
+    assert_eq!(lire("id"), ["1", "2"]);
+
+    // Beaucoup de lignes.
+    vider();
+    let q = "| makeresults count=20000 | streamstats count as id | eval montant=1, nom=\"abc\"";
+    for sortie in ["ajout", "cle"] {
+        let t = std::time::Instant::now();
+        jouer(&format!("{q} | dbxoutput output={sortie}")).unwrap();
+        println!("{sortie} : 20 000 lignes en {:?}", t.elapsed());
+        assert_eq!(lire("id").len(), 20_000);
+        let sql = match sql_server {
+            true => format!("CREATE INDEX i_{table} ON {table} (id)"),
+            false => format!("CREATE INDEX ON {table} (id)"),
+        };
+        if sortie == "ajout" {
+            base.lock().unwrap().ecrire(&[sql]).unwrap();
+        }
+    }
+    let q = format!("DROP TABLE {table}");
+    base.lock().unwrap().ecrire(&[q]).unwrap();
+}
+
 /// Serveur d'essai donne par une variable d'environnement.
 fn acces(variable: &str) -> Option<Vec<String>> {
     let v = std::env::var(variable).ok()?;
@@ -354,6 +558,7 @@ fn postgres_rend_ce_que_rendent_ses_lignes() {
     let mut ici = p.clone();
     ici[4] = base.clone();
     let faux = comparer(&ici, "ventes", false);
+    ecrire_et_relire(&ici, "sorties", false);
     let n: i64 = c
         .query_one("SELECT count(*) FROM ventes", &[])
         .unwrap()
@@ -379,12 +584,13 @@ fn sql_server_rend_ce_que_rendent_ses_lignes() {
         c.port = p[1].parse().ok();
         c.utilisateur = p[2].clone();
         c.base = p[4].clone();
-        SqlServer::ouvrir(&c, &p[3], None, 60).unwrap()
+        SqlServer::ouvrir(&c, &p[3], None, 60, true).unwrap()
     };
     let mut c = joindre();
     c.lot(&DONNEES_SQL_SERVER.replace("ventes", &table))
         .unwrap();
     let faux = comparer(&p, &table, true);
+    ecrire_et_relire(&p, &format!("{table}_sorties"), true);
     let n = c.lire(&format!("SELECT count(*) FROM {table}"), 1).unwrap();
     c.lot(&format!("DROP TABLE {table}")).unwrap();
     assert_eq!(n[0][0].as_deref(), Some("700"));

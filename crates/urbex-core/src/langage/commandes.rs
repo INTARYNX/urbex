@@ -18,7 +18,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 const CONNUES: &str = " abstract accum addcoltotals addinfo addtotals anomalydetection append appendcols appendpipe autoregress bin \
-bucket chart cluster collect contingency convert correlate datamodel dbinspect dbxlookup dbxquery dedup \
+bucket chart cluster collect contingency convert correlate datamodel dbinspect dbxlookup dbxoutput dbxquery dedup \
 delta discretize eval eventcount eventstats extract fieldformat fields fieldsummary filldown fillnull \
 foreach format from gentimes geostats head highlight iconify inputlookup iplocation join kmeans kv loadjob \
 lookup makecontinuous makemv makeresults map mcatalog metadata mstats multikv multisearch mvcombine mvexpand \
@@ -28,7 +28,7 @@ table tags tail timechart timewrap top transaction transpose trendline tstats un
 xpath xyseries ";
 
 /// Commandes de Splunk qu'urbex n'offre pas.
-const ABSENTES: &str = " analyzefields anomalies anomalousvalue arules associate audit bucketdir cofilter dbxoutput diff dump erex \
+const ABSENTES: &str = " analyzefields anomalies anomalousvalue arules associate audit bucketdir cofilter diff dump erex \
 findtypes folderize gauge geom geomfilter history input inputcsv localize localop mcollect meventcollect \
 mpreview msearch nearestneighbor outputcsv outputtext overlap rawstats redistribute relevancy reltime \
 require run script scrub searchtxn sendalert sendemail setfields tscollect typeahead typelearner typer \
@@ -2522,6 +2522,7 @@ impl Moteur<'_> {
             "lookup" => return self.lookup(args, tab),
             "iplocation" => return self.iplocation(args, tab),
             "dbxlookup" => return self.dbxlookup(args, tab),
+            "dbxoutput" => self.dbxoutput(args, &tab)?,
             "inputlookup" => return self.inputlookup(args, tab),
             "outputlookup" => {
                 let o = Options::lire(

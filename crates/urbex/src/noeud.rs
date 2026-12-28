@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use urbex_core::auth::Identity;
 use urbex_core::backend::{Backend, Compte, DemandeDeComptes, InfoBucket, RefJob, SearchRequest};
+use urbex_core::bases::objets::{Consultation, Sortie};
 use urbex_core::bases::Base;
 use urbex_core::cluster::{pack_dir, Battement, ClusterConfig, Mode, Registre, Reseau};
 use urbex_core::config::ServerSettings;
@@ -332,6 +333,20 @@ impl Backend for Grappe {
             .ok_or_else(|| anyhow::anyhow!("No database connection is available."))?;
         let roles = self.id.as_ref().map(|id| &id.tous_les_roles);
         contexte.bases.ouvrir(nom, roles, delai)
+    }
+
+    fn sortie_de_base(&self, nom: &str) -> anyhow::Result<(Sortie, Box<dyn Base>)> {
+        let roles = self.id.as_ref().map(|id| &id.tous_les_roles);
+        let c = self.context();
+        let bases = c.map(|c| c.bases.clone()).unwrap_or_default();
+        bases.sortie(nom, roles)
+    }
+
+    fn consultation(&self, nom: &str) -> anyhow::Result<Consultation> {
+        let roles = self.id.as_ref().map(|id| &id.tous_les_roles);
+        let c = self.context();
+        let bases = c.map(|c| c.bases.clone()).unwrap_or_default();
+        bases.consultation(nom, roles)
     }
 
     fn informer(&self, texte: String) {
