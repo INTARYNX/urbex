@@ -818,3 +818,27 @@ fn l_index_ne_verifie_que_les_valeurs_ecrites_dans_l_evenement() {
         assert_eq!(mots(q), Mots::Tout, "{q}");
     }
 }
+
+#[test]
+fn predict_prolonge_la_serie_et_refuse_ce_qu_il_ne_sait_pas_faire() {
+    let f = faux();
+    let base =
+        "| makeresults count=5 | streamstats count as n | eval _time=n*60, x=if(n=3,null(),n) \
+                | table _time x | predict x as p future_timespan=2 algorithm=";
+    let jouer = |q: String| executer(&f, &q, Periode::lire("", ""), 100);
+    let r = jouer(format!("{base}LLT")).unwrap();
+    let col = |c: &str| -> Vec<String> {
+        r.lignes
+            .iter()
+            .map(|l| l.get(c).map(Val::texte).unwrap_or_default())
+            .collect()
+    };
+    // Une droite se prolonge sans incertitude.
+    assert_eq!(col("p"), ["1.0", "2.0", "3.0", "4.0", "5.0", "6.0", "7.0"]);
+    assert_eq!(col("upper95(p)"), col("p"));
+    assert_eq!(col("_time")[5..], ["360", "420"]);
+    for a in ["LLB", "BiLL"] {
+        let e = jouer(format!("{base}{a}")).unwrap_err().to_string();
+        assert!(e.contains("is not supported by urbex"), "{e}");
+    }
+}

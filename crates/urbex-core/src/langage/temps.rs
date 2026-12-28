@@ -375,7 +375,7 @@ fn debut_mois(rang: i32) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn decaler_mois(t: f64, n: i64) -> f64 {
+pub fn decaler_mois(t: f64, n: i64) -> f64 {
     let Some(d) = date(t) else { return t };
     let m = Months::new(n.unsigned_abs() as u32);
     let r = if n >= 0 {
