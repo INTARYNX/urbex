@@ -150,6 +150,12 @@ Un calcul qui dépend de l'étendue des données (`timechart` sans période, `bi
 leurs champs (`avg(*)`) lit les données deux fois. Un calcul qui ne porte que sur
 `_time`, `index`, `host`, `source` et `sourcetype` ne lit pas le texte des événements.
 
+`tstats`, `metadata` et `eventcount` demandent à l'index des comptes tout faits, par
+index, `host`, `source`, `sourcetype` et tranche de temps (`index/comptes.rs`,
+`langage/comptes.rs`). Un indexeur rend les siens par `/services/streams/count`. La
+lecture des événements reprend la main au moindre doute : autre fonction ou champ, règle
+de `props.conf` qui change une métadonnée à la recherche, indexeur muet.
+
 Splunk calcule une partie des statistiques sur les indexeurs. Urbex y transporte les
 événements : le résultat est le même, le coût réseau plus élevé.
 

@@ -10,7 +10,7 @@
 //! - un **search head** demande au manager la liste des pairs, puis les
 //!   interroge tous.
 
-use crate::backend::SearchRequest;
+use crate::backend::{Compte, DemandeDeComptes, SearchRequest};
 use crate::config::ConfFile;
 use crate::http::HttpClient;
 use crate::tls::Confiance;
@@ -384,6 +384,11 @@ impl Reseau {
     /// Evenements d'un indexeur pour une recherche.
     pub fn chercher(&self, uri: &str, r: &SearchRequest) -> Result<Vec<crate::event::Event>> {
         self.json(uri, "/services/streams/search", r)
+    }
+
+    /// Comptes d'un indexeur ; `None` s'il ne sait pas les donner.
+    pub fn compter(&self, uri: &str, d: &DemandeDeComptes) -> Result<Option<Vec<Compte>>> {
+        self.json(uri, "/services/streams/count", d)
     }
 
     /// Copie un bucket vers un pair.

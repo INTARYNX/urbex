@@ -16,7 +16,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use urbex_core::auth::Identity;
-use urbex_core::backend::{Backend, RefJob, SearchRequest};
+use urbex_core::backend::{Backend, Compte, DemandeDeComptes, RefJob, SearchRequest};
 use urbex_core::bases::Base;
 use urbex_core::cluster::{pack_dir, Battement, ClusterConfig, Mode, Registre, Reseau};
 use urbex_core::config::ServerSettings;
@@ -158,6 +158,19 @@ impl Grappe {
         }
     }
 
+    /// La recherche, limitee aux index du compte ; `None` s'il n'en a aucun.
+    fn permise(&self, req: &SearchRequest) -> Option<SearchRequest> {
+        let mut req = req.clone();
+        if let Some(id) = &self.id {
+            if id.droits.index_permis.is_empty() {
+                return None;
+            }
+            req.permis = id.droits.index_permis.iter().cloned().collect();
+            req.interdits = id.droits.index_interdits.iter().cloned().collect();
+        }
+        Some(req)
+    }
+
     /// Objet d'un `.conf` : celui du compte, sinon celui d'une application.
     fn objet(&self, fichier: &str, nom: &str) -> Option<Cles> {
         let compte = self.id.as_ref().map(|id| id.username.as_str());
@@ -185,6 +198,24 @@ async fn lire_api(
     }
     let corps = axum::body::to_bytes(reponse.into_body(), usize::MAX).await?;
     Ok(Ok(serde_json::from_slice(&corps).unwrap_or_default()))
+}
+
+/// Pose la meme question a tous les indexeurs, en parallele.
+fn interroger<T: Send>(
+    uris: &BTreeSet<String>,
+    question: impl Fn(&str) -> anyhow::Result<T> + Sync,
+) -> Vec<(&String, anyhow::Result<T>)> {
+    std::thread::scope(|s| {
+        let question = &question;
+        let fils: Vec<_> = uris
+            .iter()
+            .map(|uri| (uri, s.spawn(move || question(uri))))
+            .collect();
+        let interrompue = |_| Err(anyhow::anyhow!("recherche interrompue"));
+        fils.into_iter()
+            .map(|(uri, f)| (uri, f.join().unwrap_or_else(interrompue)))
+            .collect()
+    })
 }
 
 impl Backend for Grappe {
@@ -274,32 +305,18 @@ impl Backend for Grappe {
     }
 
     fn search(&self, req: &SearchRequest) -> anyhow::Result<Vec<Event>> {
-        let mut req = req.clone();
-        if let Some(id) = &self.id {
-            if id.droits.index_permis.is_empty() {
-                return Ok(Vec::new());
-            }
-            req.permis = id.droits.index_permis.iter().cloned().collect();
-            req.interdits = id.droits.index_interdits.iter().cloned().collect();
-        }
+        let Some(req) = self.permise(req) else {
+            return Ok(Vec::new());
+        };
         let (uris, avis) = self.noeud.indexeurs();
         self.avis.lock().unwrap().extend(avis);
         let events = self.store.search(&req)?;
         if uris.is_empty() {
             return Ok(events);
         }
-        let recus = std::thread::scope(|s| {
-            let fils: Vec<_> = uris
-                .iter()
-                .map(|uri| (uri, s.spawn(|| self.noeud.reseau.chercher(uri, &req))))
-                .collect();
-            fils.into_iter()
-                .map(|(uri, f)| (uri, f.join()))
-                .collect::<Vec<_>>()
-        });
+        let recus = interroger(&uris, |uri| self.noeud.reseau.chercher(uri, &req));
         let mut pages = vec![events];
         for (uri, recu) in recus {
-            let recu = recu.unwrap_or_else(|_| Err(anyhow::anyhow!("recherche interrompue")));
             let mut etats = self.noeud.etats.lock().unwrap();
             etats.insert(uri.clone(), recu.is_ok());
             match recu {
@@ -325,6 +342,36 @@ impl Backend for Grappe {
         events.sort_by_key(|e| std::cmp::Reverse(e.time));
         Ok(events)
     }
+
+    fn compter(&self, d: &DemandeDeComptes) -> anyhow::Result<Option<Vec<Compte>>> {
+        let Some(recherche) = self.permise(&d.recherche) else {
+            return Ok(Some(Vec::new()));
+        };
+        let d = DemandeDeComptes {
+            recherche,
+            ..d.clone()
+        };
+        // Un indexeur muet, ou qui ne sait pas compter : la lecture des
+        // evenements prend le relais, avec ses avertissements.
+        let (uris, avis) = self.noeud.indexeurs();
+        if avis.is_some() {
+            return Ok(None);
+        }
+        let Some(mut comptes) = self.store.compter(&d)? else {
+            return Ok(None);
+        };
+        for (uri, recu) in interroger(&uris, |uri| self.noeud.reseau.compter(uri, &d)) {
+            match recu {
+                Ok(Some(l)) => {
+                    let mut etats = self.noeud.etats.lock().unwrap();
+                    etats.insert(uri.clone(), true);
+                    comptes.extend(l);
+                }
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(comptes))
+    }
 }
 
 // --------------------------------------------------------------- routes
@@ -334,6 +381,7 @@ type App = State<Arc<AppState>>;
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/services/streams/search", post(chercher))
+        .route("/services/streams/count", post(compter))
         .route(
             "/services/cluster/manager/peers",
             get(lister_pairs).post(battre),
@@ -369,6 +417,19 @@ async fn chercher(State(app): App, h: HeaderMap, Json(req): Json<SearchRequest>)
         .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?
         .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(events).into_response())
+}
+
+/// Un indexeur rend ses comptes au search head ; `null` s'il ne le peut pas.
+async fn compter(State(app): App, h: HeaderMap, Json(d): Json<DemandeDeComptes>) -> Reponse {
+    if !app.noeud.reconnait(&h) {
+        return Err(refuse());
+    }
+    let store = app.store.clone();
+    let comptes = tokio::task::spawn_blocking(move || store.compter(&d))
+        .await
+        .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(comptes).into_response())
 }
 
 fn manager(app: &AppState, h: &HeaderMap) -> Result<(), Response> {

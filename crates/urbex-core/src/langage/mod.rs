@@ -4,6 +4,7 @@
 mod agregats;
 mod bases;
 mod commandes;
+mod comptes;
 mod enrichir;
 mod expr;
 mod flux;

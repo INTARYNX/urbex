@@ -71,7 +71,8 @@ Particularités :
 - `sistats`, `sichart`, `sitimechart`, `sitop`, `sirare` et `tstats
   prestats=t` laissent passer les événements. La commande finale donne le bon
   résultat, mais les champs intermédiaires `psrsvd_*` n'existent pas.
-- `tstats` et `metadata` lisent les événements au lieu de résumés.
+- `tstats` et `metadata` lisent des comptes dans l'index quand le résultat ne dépend que
+  des métadonnées et du temps, sinon les événements ; jamais de résumés.
 - `highlight`, `iconify` et `abstract` ne changent rien aux données.
 - `datamodel`, `from datamodel:` et `tstats … from datamodel=` lisent les modèles de
   Splunk et nomment les champs `Racine.Fils.champ`. Leur comportement a été relevé

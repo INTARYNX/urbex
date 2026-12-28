@@ -10,9 +10,10 @@
 //! index par repertoire, ce qui permet de router, comprimer ou deplacer les
 //! buckets independamment l'un de l'autre.
 
+mod comptes;
 mod journal;
 
-use crate::backend::{Backend, Mots, SearchRequest};
+use crate::backend::{Backend, Compte, DemandeDeComptes, Mots, SearchRequest};
 use crate::config::IndexConfig;
 use crate::context::Contexte;
 use crate::event::{Event, FieldValue};
@@ -1406,6 +1407,10 @@ impl Backend for IndexStore {
             out.append(&mut lot?);
         }
         Ok(out)
+    }
+
+    fn compter(&self, d: &DemandeDeComptes) -> Result<Option<Vec<Compte>>> {
+        self.comptes(d)
     }
 
     /// Ajoute des evenements a un index de resume (commande collect).
