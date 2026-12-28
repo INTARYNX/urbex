@@ -41,7 +41,8 @@ impl Config {
             tracing::error!("certificat des ports chiffres : {e:#}");
         }
 
-        let entrees = Entrees::lire(&arbre, etc, &serveur.nom);
+        let mut entrees = Entrees::lire(&arbre, etc, &serveur.nom);
+        entrees.ajouter_bases(&arbre, &serveur.nom, &serveur.bases);
 
         let outputs = arbre.merged("outputs.conf");
         let v = |cle: &str| outputs.get("httpout", cle).filter(|v| !v.is_empty());

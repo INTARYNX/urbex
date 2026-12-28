@@ -1,19 +1,22 @@
 //! Entrees de `inputs.conf` : fichiers, ports TCP (en clair ou chiffres) et
 //! UDP, scripts,
-//! journaux de Windows.
+//! journaux de Windows ; et celles de `db_inputs.conf`, lues dans des bases.
 //!
 //! Le serveur et le forwarder lisent les memes : seule leur `Sortie`
 //! differe, le pipeline local pour l'un, les indexeurs pour l'autre.
 
+mod bases;
 pub mod evenements;
 pub mod fichiers;
 mod file_disque;
 pub mod reseau;
 pub mod scripts;
 
+use crate::bases::Bases;
 use crate::config::{booleen, duree, parse_conf, ConfFile, ConfTree};
 use crate::ingest::{Analyse, EventMeta, Regles};
 use anyhow::{anyhow, bail, Context, Result};
+use bases::Releve;
 use evenements::Journal;
 use fichiers::{Guetteur, Moniteur};
 use reseau::{Genre, Reseau};
@@ -142,8 +145,9 @@ fn sourcetype_du_nom(fichier: &Path) -> String {
         .to_string()
 }
 
-/// Une stanza de `inputs.conf`, valeurs vides ecartees.
+/// Une stanza de `inputs.conf` ou `db_inputs.conf`, valeurs vides ecartees.
 struct Stanza<'a> {
+    fichier: &'a str,
     conf: &'a ConfFile,
     nom: &'a str,
 }
@@ -162,7 +166,7 @@ impl Stanza<'_> {
 
     fn lire<T>(&self, cle: &str, f: impl Fn(&str) -> Option<T>) -> Result<Option<T>> {
         self.v(cle)
-            .map(|v| f(v).ok_or_else(|| anyhow!("inputs.conf [{}] : {cle} = {v}", self.nom)))
+            .map(|v| f(v).ok_or_else(|| anyhow!("{} [{}] : {cle} = {v}", self.fichier, self.nom)))
             .transpose()
     }
 
@@ -170,7 +174,7 @@ impl Stanza<'_> {
         self.v(cle)
             .map(fancy_regex::Regex::new)
             .transpose()
-            .with_context(|| format!("inputs.conf [{}] : {cle}", self.nom))
+            .with_context(|| format!("{} [{}] : {cle}", self.fichier, self.nom))
     }
 
     fn commun(&self, serveur: &str) -> Commun {
@@ -214,7 +218,8 @@ impl Stanza<'_> {
         for cle in self.conf.stanzas[self.nom].keys() {
             if !communes.contains(&cle.as_str()) && !connues.contains(&cle.as_str()) {
                 tracing::warn!(
-                    "inputs.conf [{}] : {cle} n'est pas pris en charge",
+                    "{} [{}] : {cle} n'est pas pris en charge",
+                    self.fichier,
                     self.nom
                 );
             }
@@ -229,6 +234,7 @@ pub struct Entrees {
     pub reseaux: Vec<Reseau>,
     pub scripts: Vec<Script>,
     pub journaux: Vec<Journal>,
+    pub releves: Vec<Releve>,
 }
 
 impl Entrees {
@@ -251,7 +257,11 @@ impl Entrees {
         let mut e = Entrees::default();
         let liaison = adresse_d_ecoute(etc);
         for nom in conf.noms() {
-            let s = Stanza { conf: &conf, nom };
+            let s = Stanza {
+                fichier: "inputs.conf",
+                conf: &conf,
+                nom,
+            };
             if s.vrai("disabled", false) {
                 continue;
             }
@@ -263,6 +273,25 @@ impl Entrees {
         e.moniteurs
             .sort_by_key(|m| std::cmp::Reverse(m.base().len()));
         e
+    }
+
+    /// Ajoute les entrees actives de `db_inputs.conf`.
+    pub fn ajouter_bases(&mut self, arbre: &ConfTree, serveur: &str, bases: &Bases) {
+        let conf = arbre.merged("db_inputs.conf");
+        for nom in conf.noms() {
+            let s = Stanza {
+                fichier: "db_inputs.conf",
+                conf: &conf,
+                nom,
+            };
+            if s.vrai("disabled", false) {
+                continue;
+            }
+            match Releve::lire(&s, s.commun(serveur), bases) {
+                Ok(r) => self.releves.push(r),
+                Err(e) => tracing::error!("entree ecartee : {e:#}"),
+            }
+        }
     }
 
     fn ajouter(
@@ -327,6 +356,7 @@ impl Entrees {
             && self.reseaux.is_empty()
             && self.scripts.is_empty()
             && self.journaux.is_empty()
+            && self.releves.is_empty()
     }
 
     /// Demarre toutes les entrees. Un port deja pris est signale sans
@@ -358,6 +388,12 @@ impl Entrees {
             let (sortie, data, arret) = (sortie.clone(), data.to_path_buf(), arret.clone());
             fils.push(std::thread::spawn(move || {
                 j.suivre(&*sortie, &data, &arret)
+            }));
+        }
+        for r in self.releves {
+            let (sortie, data, arret) = (sortie.clone(), data.to_path_buf(), arret.clone());
+            fils.push(std::thread::spawn(move || {
+                r.suivre(&*sortie, &data, &arret)
             }));
         }
         for s in self.scripts {

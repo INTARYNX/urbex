@@ -271,7 +271,9 @@ fn demarrer_entrees(
     etc: &Path,
     data: &Path,
 ) -> Result<Option<EnMarche>> {
-    let entrees = Entrees::lire(&ConfTree::load_etc(etc)?, etc, &settings.nom);
+    let arbre = ConfTree::load_etc(etc)?;
+    let mut entrees = Entrees::lire(&arbre, etc, &settings.nom);
+    entrees.ajouter_bases(&arbre, &settings.nom, &settings.bases);
     if entrees.vide() {
         return Ok(None);
     }
