@@ -1890,13 +1890,28 @@ fn les_roles_et_les_limites_des_index_se_reglent_par_l_api() {
         "frozenTimePeriodInSecs=0",
         "maxTotalDataSizeMB=x",
         "homePath=x",
+        "coldToFrozenDir=gel",
+        "coldToFrozenDir=volume:v/gel",
+        "coldToFrozenDir=%24SPLUNK_DB/../gel",
+        "coldToFrozenDir=%24SPLUNK_DB/main/db/gel",
+        "coldToFrozenDir=%24SPLUNK_HOME/etc/gel",
     ] {
         assert_eq!(n.api(&admin, "POST", &ventes, faux).0, 400, "{faux}");
     }
+    // Gel vers une archive, puis sans archive.
+    let gel = "coldToFrozenDir=%24SPLUNK_HOME/gel/%24_index_name";
+    let (code, v) = n.api(&admin, "POST", &ventes, gel);
+    assert_eq!(code, 200, "{v}");
+    let archive = |v: &Value| v["entry"][0]["content"]["coldToFrozenDir"].clone();
+    let dossier = PathBuf::from(archive(&v).as_str().unwrap());
+    assert!(dossier.is_dir() && dossier.ends_with("ventes"), "{v}");
+    let main = format!("{index}/main");
+    assert_eq!(n.api(&admin, "POST", &main, gel).0, 200);
+    let (code, v) = n.api(&admin, "POST", &main, "coldToFrozenDir=");
+    assert_eq!((code, archive(&v)), (200, json!("")));
     let corps = "frozenTimePeriodInSecs=172800";
     let (_, v) = n.api(&admin, "POST", &ventes, corps);
     assert_eq!(limites(&v), json!([172800, 10]));
-    let main = format!("{index}/main");
     assert_eq!(n.api(&admin, "POST", &main, corps).0, 200);
     let (_, v) = n.api(&admin, "GET", &ventes, "");
     assert_eq!(v["entry"][0]["acl"]["removable"], true);
@@ -1927,6 +1942,7 @@ fn les_roles_et_les_limites_des_index_se_reglent_par_l_api() {
     ] {
         let (_, v) = n.api(&admin, "GET", &format!("{index}/{nom}"), "");
         assert_eq!(limites(&v), attendu, "{nom}");
+        assert_eq!(archive(&v) == json!(dossier), nom == "ventes", "{v}");
     }
     let (_, v) = n.api(&admin, "GET", &un, "");
     let c = &v["entry"][0]["content"];

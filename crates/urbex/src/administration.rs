@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use urbex_core::audit::AuditEvent;
 use urbex_core::auth::{Comptes, Droits};
-use urbex_core::config::{ecrire_stanza, load_conf, ConfFile, ConfTree};
+use urbex_core::config::{dossier_d_archive, ecrire_stanza, load_conf, ConfFile, ConfTree};
 use urbex_core::langage::verifier_filtre;
 
 type App = State<Arc<AppState>>;
@@ -56,6 +56,9 @@ const LISTES: [(&str, &str); 4] = [
 
 /// Limites d'un index que l'API change.
 pub const LIMITES: [&str; 2] = ["frozenTimePeriodInSecs", "maxTotalDataSizeMB"];
+
+/// Dossier ou vont les buckets geles ; vide, ils sont supprimes.
+const ARCHIVE: &str = "coldToFrozenDir";
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
@@ -319,8 +322,8 @@ async fn supprimer_role(State(app): App, AxPath(nom): AxPath<String>, a: Appel) 
 
 // ---------------------------------------------------------------- index
 
-/// Limites recues, verifiees.
-pub fn limites(a: &Appel) -> Result<Cles, Response> {
+/// Limites et archive recues, verifiees. Le dossier d'archive est cree.
+pub fn limites(app: &AppState, a: &Appel, nom: &str) -> Result<Cles, Response> {
     let mut cles = Cles::new();
     for k in LIMITES {
         let v = a.param(k);
@@ -337,7 +340,48 @@ pub fn limites(a: &Appel) -> Result<Cles, Response> {
         }
         cles.insert(k.into(), v.into());
     }
+    if a.params.contains_key(ARCHIVE) {
+        // Vide, la cle s'ecrit quand meme : elle couvre celle d'un autre fichier.
+        let v = a.param(ARCHIVE);
+        if !v.is_empty() {
+            preparer_archive(app, nom, v).map_err(|e| {
+                let t = format!("Invalid value for '{ARCHIVE}': {e}.");
+                a.erreur(StatusCode::BAD_REQUEST, &t)
+            })?;
+        }
+        cles.insert(ARCHIVE.into(), v.into());
+    }
     Ok(cles)
+}
+
+fn archive(app: &AppState, nom: &str, v: &str) -> Result<PathBuf, String> {
+    let etc = app.objets.etc();
+    let home = etc.parent().unwrap_or(Path::new("."));
+    dossier_d_archive(v, nom, home, app.store.racine())
+}
+
+/// Cree le dossier d'archive : une faute se voit maintenant, pas au premier gel.
+fn preparer_archive(app: &AppState, nom: &str, v: &str) -> Result<(), String> {
+    let dir = archive(app, nom, v)?;
+    // Windows ne distingue pas les majuscules.
+    let bas = |p: &Path| {
+        let p = std::path::absolute(p).unwrap_or_else(|_| p.into());
+        PathBuf::from(p.to_string_lossy().to_lowercase())
+    };
+    if bas(&dir).starts_with(bas(app.objets.etc())) {
+        return Err("this folder holds the configuration".into());
+    }
+    let mut noms = app.store.index_names();
+    noms.push(nom.into());
+    for n in noms {
+        let c = app.store.config_for(&n);
+        for p in [&c.home_path, &c.cold_path, &c.thawed_path] {
+            if bas(&dir).starts_with(bas(p)) {
+                return Err("this folder belongs to an index".into());
+            }
+        }
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))
 }
 
 /// Applique des limites deja verifiees a l'index en marche.
@@ -350,6 +394,9 @@ pub fn regler(app: &AppState, nom: &str, cles: &Cles) {
         if let Some(mo) = n(LIMITES[1]) {
             c.max_total_bytes = mo * 1024 * 1024;
         }
+        if let Some(v) = cles.get(ARCHIVE) {
+            c.frozen_dir = archive(app, nom, v).ok().filter(|_| !v.is_empty());
+        }
     });
 }
 
@@ -358,12 +405,12 @@ pub async fn modifier_index(State(app): App, AxPath(nom): AxPath<String>, a: App
     if !app.store.index_names().contains(&nom) || !a.id.droits.lit(&nom) {
         return Err(a.inconnu(&nom));
     }
-    let connu = |k: &str| LIMITES.contains(&k) || matches!(k, "name" | "output_mode");
+    let connu = |k: &str| LIMITES.contains(&k) || matches!(k, ARCHIVE | "name" | "output_mode");
     if let Some(k) = a.params.keys().find(|k| !connu(k)) {
         let t = format!("Argument \"{k}\" is not supported by this handler.");
         return Err(a.erreur(StatusCode::BAD_REQUEST, &t));
     }
-    let cles = limites(&a)?;
+    let cles = limites(&app, &a, &nom)?;
     if !cles.is_empty() {
         let _verrou = app.objets.ecriture.lock().unwrap();
         let echec = |e: anyhow::Error| panne(&a, format!("{e:#}"));

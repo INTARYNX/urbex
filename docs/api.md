@@ -78,9 +78,10 @@ Une vue partagée se modifie et se supprime dans `/servicesNS/nobody/{app}/…` 
 l'espace d'un compte lui en fait une version privée. Seules les vues ont cette route.
 
 Une macro à arguments porte leur nombre dans son nom : `erreurs(1)`.
-Sur `data/indexes`, l'API règle `frozenTimePeriodInSecs` et `maxTotalDataSizeMB`, à la création comme
-ensuite. **Une limite plus basse supprime les plus anciens buckets dans la minute** (ou les archive, avec
-`coldToFrozenDir`). Les autres clés se règlent dans `indexes.conf`.
+Sur `data/indexes`, l'API règle `frozenTimePeriodInSecs`, `maxTotalDataSizeMB` et `coldToFrozenDir`, à la
+création comme ensuite. **Une limite plus basse supprime les plus anciens buckets dans la minute** (ou les archive, avec
+`coldToFrozenDir`). Le dossier d'archive est un chemin absolu, hors des dossiers des index ; il est créé
+aussitôt. Vide, les données gelées sont de nouveau supprimées. Les autres clés se règlent dans `indexes.conf`.
 
 Une entrée changée par l'API va dans `inputs.conf`, dans l'application qui la déclare (`search`, ou
 `splunk_httpinput` pour un jeton), et vaut aussitôt. Seule l'entrée touchée redémarre ; tous les fichiers
