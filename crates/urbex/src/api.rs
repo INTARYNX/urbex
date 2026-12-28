@@ -692,7 +692,7 @@ async fn creer_index(State(app): App, a: Appel) -> Reponse {
             )));
         }
     };
-    let limites = crate::administration::limites(&a)?;
+    let limites = crate::administration::limites(&app, &a, &nom)?;
     let panne = |e: anyhow::Error| a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"));
     let mut cles = BTreeMap::from(
         [

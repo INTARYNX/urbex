@@ -600,6 +600,11 @@ impl IndexStore {
         self.regles.lock().unwrap().insert(name.to_string(), c);
     }
 
+    /// Dossier des index sans emplacement declare (`$SPLUNK_DB`).
+    pub fn racine(&self) -> &Path {
+        &self.root
+    }
+
     /// Dossiers qui portent des index : la racine, puis les volumes et les
     /// index places ailleurs.
     pub fn emplacements(&self) -> Vec<PathBuf> {

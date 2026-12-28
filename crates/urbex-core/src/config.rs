@@ -11,7 +11,7 @@ use crate::ingest::Analyse;
 use crate::tls::{creer_certificat, refuser_cle_chiffree, Confiance};
 use anyhow::Context;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
 pub struct ConfFile {
@@ -628,6 +628,21 @@ fn machine() -> String {
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "urbex".into())
+}
+
+/// Dossier d'archive designe par `coldToFrozenDir`, ou la raison d'un refus.
+pub fn dossier_d_archive(v: &str, index: &str, home: &Path, db: &Path) -> Result<PathBuf, String> {
+    if v.starts_with("volume:") {
+        return Err("it cannot be on a volume".into());
+    }
+    let ecrit = Path::new(v);
+    let remonte = ecrit.components().any(|c| c == Component::ParentDir);
+    let absolu =
+        ecrit.is_absolute() || ecrit.starts_with("$SPLUNK_HOME") || ecrit.starts_with("$SPLUNK_DB");
+    if !absolu || remonte || v.chars().any(char::is_control) {
+        return Err("use an absolute path, without '..'".into());
+    }
+    Ok(resolve_path(&v.replace("$_index_name", index), home, db))
 }
 
 /// Résout les variables d'environnement Splunk d'un chemin configuré.

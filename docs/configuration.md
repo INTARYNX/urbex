@@ -144,7 +144,7 @@ L'API et la collecte sont en HTTPS. Au premier démarrage, urbex crée dans `etc
 | `maxWarmDBCount` | 300 | au-delà, le plus ancien bucket warm passe en cold |
 | `maxTotalDataSizeMB` | 500000 | au-delà, les plus anciens buckets sont gelés |
 | `frozenTimePeriodInSecs` | 188697600 | âge auquel un bucket est gelé |
-| `coldToFrozenDir` | — | destination des buckets gelés ; **sans elle, ils sont supprimés** |
+| `coldToFrozenDir` | — | destination des buckets gelés, réglable dans « Administration » ; **sans elle, ils sont supprimés** |
 | `datatype` | `event` | `metric` : index de métriques, lu par `mstats` et `mcatalog` |
 | `disabled` | 0 | ignore l'index |
 
