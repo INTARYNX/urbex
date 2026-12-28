@@ -2499,3 +2499,218 @@ fn chaque_compte_cherche_dans_son_fuseau() {
         json!([{"z": "GMT"}])
     );
 }
+
+/// Une archive `.tgz` d'application.
+fn archive(fichiers: &[(&str, &str)]) -> Vec<u8> {
+    let mut brut = Vec::new();
+    for (nom, texte) in fichiers {
+        let mut h = [0u8; 512];
+        h[..nom.len()].copy_from_slice(nom.as_bytes());
+        h[100..107].copy_from_slice(b"0000644");
+        h[124..135].copy_from_slice(format!("{:011o}", texte.len()).as_bytes());
+        h[136..147].copy_from_slice(b"00000000000");
+        h[156] = b'0';
+        h[257..265].copy_from_slice(b"ustar\x0000");
+        h[148..156].copy_from_slice(b"        ");
+        let somme: u32 = h.iter().map(|o| u32::from(*o)).sum();
+        h[148..155].copy_from_slice(format!("{somme:06o}\0").as_bytes());
+        brut.extend(h);
+        brut.extend(texte.as_bytes());
+        brut.resize(brut.len().div_ceil(512) * 512, 0);
+    }
+    brut.resize(brut.len() + 1024, 0);
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+    e.write_all(&brut).unwrap();
+    e.finish().unwrap()
+}
+
+#[test]
+fn une_application_s_installe_se_coupe_et_se_retire() {
+    let mut n = Noeud::preparer(
+        "applications",
+        &[(
+            "system/local/app.conf",
+            "[urbex:visites]\ndashboard_scripts = 1\n",
+        )],
+    )
+    .demarrer();
+    let admin = n.connecter("admin", SECRET);
+    let (envoi, apps) = ("/services/apps/upload", "/services/apps/local");
+    let envoyer = |cle: &str, suite: &str, octets: &[u8]| -> (u16, Value) {
+        let mut flux = TcpStream::connect(("127.0.0.1", n.port)).unwrap();
+        let tete = format!(
+            "POST {envoi}?output_mode=json{suite} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+             Authorization: Splunk {cle}\r\nContent-Type: application/octet-stream\r\n\
+             Content-Length: {}\r\n\r\n",
+            octets.len()
+        );
+        flux.write_all(tete.as_bytes()).unwrap();
+        flux.write_all(octets).unwrap();
+        let mut brut = Vec::new();
+        flux.read_to_end(&mut brut).unwrap();
+        let texte = String::from_utf8_lossy(&brut).into_owned();
+        let (tete, corps) = texte.split_once("\r\n\r\n").unwrap();
+        let code = tete.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (code, json_de(corps))
+    };
+    let dit = |v: &Value| v["messages"][0]["text"].as_str().unwrap().to_string();
+    let v1 = [
+        (
+            "visites/default/app.conf",
+            "[ui]\nlabel = Visites\n[launcher]\nversion = 1.0.0\n",
+        ),
+        (
+            "visites/default/props.conf",
+            "[visite]\nEXTRACT-p = page=(?<page>\\w+)\n",
+        ),
+        (
+            "visites/default/macros.conf",
+            "[vues]\ndefinition = index=main sourcetype=visite\n",
+        ),
+        ("visites/default/commands.conf", "[x]\n"),
+        (
+            "visites/default/data/ui/views/vue.xml",
+            "<dashboard><label>Vue</label></dashboard>",
+        ),
+        ("visites/appserver/static/extensions/carte.html", "<p></p>"),
+        ("visites/appserver/static/a.js", "1"),
+        ("visites/lookups/pages.csv", "page,nom\na,Accueil\n"),
+    ];
+    let archive_1 = archive(&v1);
+    let ligne = "{\"sourcetype\": \"visite\", \"event\": \"page=a\"}";
+    assert_eq!(n.collecter("/services/collector/event", ligne).0, 200);
+    assert!(attendre(20, || n.compter(&admin, "search index=main") == 1));
+
+    // Un apercu ne change rien.
+    let (code, v) = envoyer(&admin, "&preview=1", &archive_1);
+    assert_eq!(code, 200, "{v}");
+    let c = &v["entry"][0]["content"];
+    assert_eq!(v["entry"][0]["name"], "visites");
+    assert_eq!(
+        (&c["version"], &c["installed"]),
+        (&json!("1.0.0"), &json!(false))
+    );
+    assert_eq!(c["views"], json!(["vue"]));
+    assert_eq!(c["extensions"], json!(["visites.carte"]));
+    assert_eq!(c["dashboard_scripts"], json!(["a.js"]));
+    assert_eq!(c["ignored_configuration"], json!(["commands"]));
+    assert_eq!(c["state_change_requires_restart"], false);
+    assert!(!n.noms(&admin, apps).contains(&"visites".to_string()));
+
+    // Ce que l'application apporte sert aussitot.
+    let q = "search `vues` | lookup pages.csv page OUTPUT nom | table page nom";
+    let sert = |cle: &str| {
+        let corps = format!("exec_mode=oneshot&search={}", encoder(q));
+        let (code, v) = n.api(cle, "POST", "/services/search/jobs", &corps);
+        code == 200 && v["results"] == json!([{ "page": "a", "nom": "Accueil" }])
+    };
+    let (code, v) = envoyer(&admin, "", &archive_1);
+    assert_eq!(code, 201, "{v}");
+    assert_eq!(
+        v["entry"][0]["links"]["disable"],
+        "/servicesNS/nobody/system/apps/local/visites/disable"
+    );
+    assert!(sert(&admin));
+    let statique = "/static/app/visites/a.js";
+    assert_eq!(n.appel(n.port, "GET", statique, "", "").0, 200);
+
+    // Une mise a jour garde les reglages d'ici.
+    let (code, v) = envoyer(&admin, "", &archive_1);
+    assert!(code == 409 && dit(&v).contains("already exists"), "{v}");
+    let macros = "/servicesNS/nobody/visites/data/macros";
+    let corps = "name=mienne&definition=index%3Dmain";
+    assert_eq!(n.api(&admin, "POST", macros, corps).0, 201);
+    n.ecrire("apps/visites/lookups/moi.csv", "a\n1\n");
+    let mut v2 = v1.to_vec();
+    v2[0].1 = "[ui]\nlabel = Visites\n[launcher]\nversion = 2.0.0\n";
+    v2.remove(6);
+    v2.push(("visites/local/macros.conf", "[autre]\ndefinition = x\n"));
+    let (code, v) = envoyer(&admin, "&update=1", &archive(&v2));
+    assert_eq!(
+        (code, &v["entry"][0]["content"]["version"]),
+        (200, &json!("2.0.0"))
+    );
+    let locales = n.lire_etc("apps/visites/local/macros.conf");
+    assert!(locales.contains("[mienne]") && !locales.contains("[autre]"));
+    assert_eq!(n.lire_etc("apps/visites/lookups/moi.csv"), "a\n1\n");
+    assert_eq!(n.appel(n.port, "GET", statique, "", "").0, 404);
+
+    // Coupee, elle n'apporte plus rien ; remise, elle sert encore.
+    let une = format!("{apps}/visites");
+    let (code, v) = n.api(&admin, "POST", &format!("{une}/disable"), "");
+    assert_eq!(
+        (code, &v["entry"][0]["content"]["disabled"]),
+        (200, &json!(true))
+    );
+    assert!(!sert(&admin));
+    let vues = "/servicesNS/-/-/data/ui/views?count=0";
+    assert!(!n.noms(&admin, vues).contains(&"vue".to_string()));
+    assert_eq!(n.api(&admin, "POST", &format!("{une}/enable"), "").0, 200);
+    assert!(sert(&admin));
+
+    // Une configuration qui bloquerait le serveur est rendue a l'ancienne.
+    for (fichier, texte, raison) in [
+        (
+            "indexes.conf",
+            "[a]\nhomePath = volume:nul/a\n",
+            "cannot be loaded",
+        ),
+        (
+            "authorize.conf",
+            "[role_admin]\nedit_user = disabled\n",
+            "no account",
+        ),
+    ] {
+        let chemin = format!("visites/default/{fichier}");
+        let mut v3 = v1.to_vec();
+        v3.push((&chemin, texte));
+        let (code, v) = envoyer(&admin, "&update=1", &archive(&v3));
+        assert!(code == 400 && dit(&v).contains(raison), "{v}");
+        assert!(n
+            .lire_etc("apps/visites/default/app.conf")
+            .contains("2.0.0"));
+        assert!(sert(&admin));
+    }
+
+    // Ni les applications d'urbex, ni un compte sans droit.
+    let (code, v) = envoyer(&admin, "", &archive(&[("Search/default/app.conf", "")]));
+    assert!(code == 400 && dit(&v).contains("belongs to urbex"), "{v}");
+    assert_eq!(
+        n.api(&admin, "DELETE", &format!("{apps}/user-prefs"), "").0,
+        404
+    );
+    let corps = "name=eve&password=motdepasse&roles=power";
+    let users = "/services/authentication/users";
+    assert_eq!(n.api(&admin, "POST", users, corps).0, 201);
+    let eve = n.connecter("eve", "motdepasse");
+    assert_eq!(envoyer(&eve, "&update=1", &archive_1).0, 403);
+    assert_eq!(n.api(&eve, "DELETE", &une, "").0, 403);
+    assert!(n.noms(&eve, apps).contains(&"visites".to_string()));
+
+    // Les formes de Splunk : une archive du serveur, une application neuve.
+    let f = n.rep.join("autre.spl");
+    std::fs::write(&f, archive(&[("autre/default/app.conf", "[ui]\n")])).unwrap();
+    let corps = format!("filename=1&name={}", encoder(&f.to_string_lossy()));
+    assert_eq!(n.api(&admin, "POST", apps, &corps).0, 201);
+    let (code, v) = n.api(&admin, "POST", apps, "name=neuve&label=Neuve&version=0.1");
+    assert_eq!(
+        (code, &v["entry"][0]["content"]["label"]),
+        (201, &json!("Neuve"))
+    );
+    let (code, v) = n.api(&admin, "POST", &format!("{apps}/neuve"), "label=Autre");
+    assert_eq!(
+        (code, &v["entry"][0]["content"]["label"]),
+        (200, &json!("Autre"))
+    );
+
+    // Retiree, elle emporte l'accord donne a ses scripts.
+    assert_eq!(n.api(&admin, "DELETE", &une, "").0, 200);
+    assert!(!n.rep.join("etc/apps/visites").exists());
+    assert!(!n.rep.join("etc/.install").exists());
+    assert!(!n.lire_etc("system/local/app.conf").contains("visites"));
+    assert!(!sert(&admin));
+    n.arreter();
+    n.relancer();
+    let admin = n.connecter("admin", SECRET);
+    assert!(n.noms(&admin, apps).contains(&"neuve".to_string()));
+}

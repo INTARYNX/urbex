@@ -178,7 +178,7 @@ pub trait Backend: Sync {
 
     /// Stanza de `macros.conf` : `nom`, ou `nom(2)` pour deux arguments.
     fn macro_de(&self, stanza: &str) -> Option<Cles> {
-        self.context()?.connaissances.macros.get(stanza).cloned()
+        self.context()?.connaissances().macros.get(stanza).cloned()
     }
 
     /// Parametres d'une recherche de `savedsearches.conf`.

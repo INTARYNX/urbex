@@ -8,6 +8,7 @@ mod accuses;
 mod administration;
 mod alertes;
 mod api;
+mod apps;
 mod bases;
 mod entrees;
 mod hec;

@@ -33,6 +33,7 @@ rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tantivy = "0.27"
+tar = { version = "0.4.47", default-features = false }
 thiserror = "2"
 tower = { version = "0.5", default-features = false, features = ["util"] }
 tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls-webpki-roots"] }
@@ -43,6 +44,7 @@ x509-parser = "0.18"
 windows-sys = "0.61"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 
 [profile.release]
 opt-level = 3

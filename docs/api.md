@@ -55,6 +55,9 @@ Splunk (`authorization/tokens`) n'existent pas.
 | POST | `data/inputs/…/{nom}/enable`, `…/disable` | celle qui écrit |
 | GET, POST, DELETE | `data/indexes[/{nom}]` | `indexes_edit` pour écrire |
 | POST | `data/indexes/{nom}/roll-hot-buckets` | `indexes_edit` |
+| GET, POST, DELETE | `apps/local[/{nom}]` | `install_apps` pour écrire |
+| POST | `apps/local/{nom}/enable`, `/disable` | `install_apps` |
+| POST | `apps/upload` | `install_apps` ; propre à urbex |
 | GET, POST, DELETE | `configs/conf-app`, `configs/conf-app/urbex:{app}` | lecture : tous ; écriture : `admin_all_objects` |
 | GET, DELETE | `data/lookup-table-files[/{nom}]` | `upload_lookup_files` pour supprimer |
 | GET | `datamodel/model[/{nom}]` | — |
@@ -87,6 +90,27 @@ aussitôt. Vide, les données gelées sont de nouveau supprimées. Les autres cl
 `configs/conf-app` ne montre que les autorisations de scripts : une stanza `[urbex:<app>]` avec
 `dashboard_scripts = 1`, dans `etc/system/local/app.conf`, permet aux tableaux classiques d'exécuter le
 JavaScript de cette application. Une application ne peut pas s'autoriser dans son propre `app.conf`.
+
+### Applications
+
+`POST apps/local` avec `name=<chemin sur le serveur>` et `filename=1` installe une archive, comme sur
+Splunk ; sans `filename`, il crée une application vide (`label`, `version`, `author`, `description`,
+`visible`). `POST apps/upload` reçoit l'archive dans le corps de l'appel ; `preview=1` rend ce qu'elle
+contient sans rien installer. `update=1` remplace une application en place, sinon la réponse est 409.
+
+- Formats : `.tgz`, `.spl`, `.tar`, `.zip` ; un seul dossier, au plus 128 Mo, 512 Mo et 20 000 fichiers
+  déballée. Un chemin qui sort du dossier, un lien, ou un nom interdit par Windows font refuser
+  l'archive. Les fichiers cachés sont laissés de côté.
+- Une mise à jour garde `local/`, `metadata/local.meta` et les tables absentes de l'archive.
+- Vues, recherches, macros, tags, extractions, tables, bases, rôles et entrées suivent aussitôt.
+  `state_change_requires_restart` dit qu'un redémarrage est nécessaire : `indexes.conf`, `server.conf`,
+  `web.conf`, `limits.conf`, `distsearch.conf`, ou la découpe et la date dans `props.conf`.
+- Si le serveur ne pouvait plus démarrer, ou si aucun compte ne gardait `edit_user`, tout revient comme
+  avant et la réponse est 400.
+- `search`, `splunk_httpinput`, `splunk_app_db_connect` et `user-prefs` ne se remplacent ni ne se retirent.
+- Retirer une application retire aussi l'accord donné à ses scripts. Les objets privés des comptes
+  restent dans `etc/users`.
+- **`install_apps` vaut un accès au serveur** : une application peut apporter des programmes qu'il lance.
 
 Une entrée changée par l'API va dans `inputs.conf`, dans l'application qui la déclare (`search`, ou
 `splunk_httpinput` pour un jeton), et vaut aussitôt. Seule l'entrée touchée redémarre ; tous les fichiers

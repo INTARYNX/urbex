@@ -199,9 +199,8 @@ const ECRIVAINS: &[&str] = &["admin", "db_connect_admin"];
 fn lire_droits(etc: &Path) -> Result<(Roles, Roles)> {
     let (mut lecteurs, mut ecrivains) = (Roles::new(), Roles::new());
     let mut dirs = vec![etc.join("system/metadata")];
-    if let Ok(l) = std::fs::read_dir(etc.join("apps")) {
-        dirs.extend(l.filter_map(|e| Some(e.ok()?.path().join("metadata"))));
-    }
+    let apps = crate::config::applications(etc).into_iter();
+    dirs.extend(apps.map(|a| etc.join("apps").join(a).join("metadata")));
     dirs.sort();
     for fichier in ["default.meta", "local.meta"] {
         for f in dirs.iter().map(|d| d.join(fichier)).filter(|f| f.exists()) {

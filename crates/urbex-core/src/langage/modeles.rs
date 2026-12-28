@@ -23,7 +23,7 @@ impl Moteur<'_> {
     pub(super) fn modeles(&self) -> Modeles {
         self.backend
             .context()
-            .map(|c| c.connaissances.modeles.clone())
+            .map(|c| c.connaissances().modeles.clone())
             .unwrap_or_default()
     }
 

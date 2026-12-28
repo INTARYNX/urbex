@@ -218,12 +218,8 @@ impl KvStore {
     /// vont dans l'application `search`.
     pub fn des_applications(etc: &Path) -> Result<KvStore> {
         let apps = etc.join("apps");
-        let mut dossiers: Vec<PathBuf> = match fs::read_dir(&apps) {
-            Ok(l) => l
-                .filter_map(|e| Some(e.ok()?.path().join("lookups")))
-                .collect(),
-            Err(_) => Vec::new(),
-        };
+        let actives = crate::config::applications(etc).into_iter();
+        let mut dossiers: Vec<PathBuf> = actives.map(|a| apps.join(a).join("lookups")).collect();
         dossiers.push(etc.join("system/lookups"));
         dossiers.retain(|d| d.is_dir());
         dossiers.sort();

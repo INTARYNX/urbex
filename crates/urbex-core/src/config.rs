@@ -176,6 +176,28 @@ fn fichiers(dir: &Path, extension: &str) -> anyhow::Result<Vec<String>> {
     Ok(noms)
 }
 
+/// Applications en service, par ordre alphabetique : `[install] state` ne
+/// ferme pas, dans leur `app.conf`, celles que l'administrateur a coupees.
+pub fn applications(etc: &Path) -> Vec<String> {
+    let mut noms: Vec<String> = std::fs::read_dir(etc.join("apps"))
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| application_active(&etc.join("apps").join(n)))
+        .collect();
+    noms.sort();
+    noms
+}
+
+/// Vrai si une application, ou une qui n'existe pas encore, est en service.
+pub fn application_active(dossier: &Path) -> bool {
+    let etat = ["local", "default"].iter().find_map(|c| {
+        let conf = load_conf(&dossier.join(c).join("app.conf")).ok()?;
+        conf.get("install", "state").map(str::to_string)
+    });
+    etat.is_none_or(|e| !e.trim().eq_ignore_ascii_case("disabled"))
+}
+
 /// Rang de précédence d'un fichier : plus il est élevé, plus ses valeurs
 /// l'emportent sur celles des autres fichiers de même nom.
 fn precedence_rank(path: &Path) -> u8 {
@@ -209,6 +231,12 @@ impl ConfTree {
     /// Retire un fichier de l'arbre lu.
     pub fn oublier(&mut self, relative: &Path) {
         self.files.remove(relative);
+    }
+
+    /// Retire tous les fichiers d'une application.
+    pub fn oublier_application(&mut self, nom: &str) {
+        let dossier = Path::new("apps").join(nom);
+        self.files.retain(|f, _| !f.starts_with(&dossier));
     }
 
     pub fn get(&self, relative: &Path, stanza: &str, key: &str) -> Option<&str> {
@@ -282,12 +310,8 @@ impl ConfTree {
     pub fn load_etc(root: &Path) -> anyhow::Result<ConfTree> {
         let mut tree = ConfTree::default();
         let mut dossiers = vec![PathBuf::from("system/default")];
-        let mut apps: Vec<_> = match std::fs::read_dir(root.join("apps")) {
-            Ok(l) => l.filter_map(|e| Some(e.ok()?.file_name())).collect(),
-            Err(_) => Vec::new(),
-        };
         // Entre deux applications, la premiere par ordre alphabetique gagne.
-        apps.sort();
+        let mut apps = applications(root);
         apps.reverse();
         for couche in ["default", "local"] {
             for app in &apps {

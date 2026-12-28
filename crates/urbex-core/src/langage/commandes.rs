@@ -2631,8 +2631,9 @@ impl Moteur<'_> {
                     avec_valeur: o.bool("inclvalue", false),
                 };
                 if let Some(c) = self.backend.context() {
+                    let c = c.connaissances();
                     for l in &mut tab.lignes {
-                        super::enrichir::taguer(&c.connaissances.tags, l, &options);
+                        super::enrichir::taguer(&c.tags, l, &options);
                     }
                 }
             }

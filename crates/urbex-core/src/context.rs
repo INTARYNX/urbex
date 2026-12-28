@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, RwLock};
 #[derive(Debug)]
 pub struct Contexte {
     /// Extractions, eventtypes, tags et data models.
-    pub connaissances: Connaissances,
+    connaissances: RwLock<Arc<Connaissances>>,
     /// Tables de correspondance.
     pub kvstore: Mutex<KvStore>,
     /// Bases de donnees externes.
@@ -29,7 +29,7 @@ impl Contexte {
     /// Construit un contexte sans aucune ressource.
     pub fn empty() -> Arc<Contexte> {
         Arc::new(Contexte {
-            connaissances: Connaissances::default(),
+            connaissances: RwLock::default(),
             kvstore: Mutex::new(KvStore::new()),
             bases: Partagees::default(),
             geoip: Geoip::default(),
@@ -44,11 +44,20 @@ impl Contexte {
         geoip: Geoip,
     ) -> Arc<Contexte> {
         Arc::new(Contexte {
-            connaissances,
+            connaissances: RwLock::new(Arc::new(connaissances)),
             kvstore: Mutex::new(kvstore),
             bases: Arc::new(RwLock::new(bases)),
             geoip,
         })
+    }
+
+    /// Les connaissances de cet instant : une recherche garde les siennes.
+    pub fn connaissances(&self) -> Arc<Connaissances> {
+        self.connaissances.read().unwrap().clone()
+    }
+
+    pub fn changer_connaissances(&self, c: Connaissances) {
+        *self.connaissances.write().unwrap() = Arc::new(c);
     }
 
     /// Les bases, telles qu'elles sont configurees a cet instant.
