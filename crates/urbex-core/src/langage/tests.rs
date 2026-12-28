@@ -141,6 +141,15 @@ fn inputlookup_filtre_et_outputlookup_ecrit() {
     });
     let somme = "| inputlookup totaux | stats sum(count) as n";
     assert_eq!(jouer(&b, somme), ["168"]);
+    // Les colonnes internes restent, dont la date.
+    jouer(
+        &b,
+        "| makeresults | eval _time=1500, _n=2 | outputlookup dates.csv",
+    );
+    assert_eq!(
+        jouer(&b, "| inputlookup dates.csv | eval t=_time+0 | table t _n"),
+        ["1500|2"]
+    );
     // Sans resultat, la table reste si la commande le demande.
     let vide = "| makeresults | where 1=2 | outputlookup totaux override_if_empty";
     jouer(&b, &format!("{vide}=false"));

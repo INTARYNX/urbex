@@ -2548,11 +2548,8 @@ impl Moteur<'_> {
                 }
                 let c = self.contexte()?;
                 let nom = nom.trim_end_matches(".csv");
-                let cols: Vec<String> = tab
-                    .colonnes()
-                    .into_iter()
-                    .filter(|c| !c.starts_with('_'))
-                    .collect();
+                // Splunk garde aussi les colonnes internes, dont `_time`.
+                let cols = tab.colonnes();
                 let remplir = |t: &mut KvTable| -> Result<()> {
                     for c in &cols {
                         if t.index_of(c).is_none() {
@@ -2592,6 +2589,9 @@ impl Moteur<'_> {
                     ],
                 );
                 let essai = o.bool("testmode", false);
+                if !self.backend.peut("run_collect") {
+                    bail!("You do not have permission to run '{nom}' (requires capability: run_collect).");
+                }
                 let index = match o.texte("index") {
                     Some(i) => i,
                     None if essai => "",
