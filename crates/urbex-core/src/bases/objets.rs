@@ -1,8 +1,9 @@
 //! Sorties (`db_outputs.conf`) et correspondances (`db_lookups.conf`) de DB
 //! Connect, et le SQL qui ecrit des lignes dans une table.
 
-use super::{Base, Classe, Colonne};
+use super::{Base, Colonne};
 use crate::config::{booleen, ConfFile};
+use crate::time::Fuseau;
 use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
 
@@ -26,6 +27,8 @@ pub struct Sortie {
     pub lot: usize,
     /// Secondes ; 0 : sans limite.
     pub delai: u64,
+    /// Fuseau des dates de sa connexion ; `None` : celui du serveur.
+    pub fuseau: Option<Fuseau>,
 }
 
 /// Une stanza de `db_lookups.conf`.
@@ -106,6 +109,7 @@ impl Sortie {
             },
             lot: nombre("batch_size", 0)?.max(0) as usize,
             delai: nombre("query_timeout", 30)?.max(0) as u64,
+            fuseau: None,
         };
         if let Some(c) = s.cle.iter().find(|c| s.colonnes.iter().all(|x| x.1 != **c)) {
             bail!("The unique_key '{c}' of the output '{nom}' is not in its customized_mappings.");
@@ -169,15 +173,10 @@ impl Sortie {
     }
 }
 
-/// `1766188800.5` devient une date UTC, a la milliseconde.
-pub fn date(v: &str, c: &Colonne) -> Option<String> {
+/// `1766188800.5` devient une date de la base, a la milliseconde.
+pub fn date(v: &str, c: &Colonne, fuseau: Option<Fuseau>) -> Option<String> {
     let ms = (v.parse::<f64>().ok()? * 1000.0).round();
-    let t = chrono::DateTime::from_timestamp_millis(ms as i64)?;
-    match c.classe {
-        Classe::Date => Some(t.format("%Y-%m-%d").to_string()),
-        Classe::Instant => Some(t.format("%Y-%m-%d %H:%M:%S%.3f").to_string()),
-        _ => None,
-    }
+    super::dates::ecrite(ms as i64, c, fuseau)
 }
 
 impl Consultation {

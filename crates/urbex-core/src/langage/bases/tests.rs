@@ -10,10 +10,11 @@ use crate::bases::dialecte::{Dialecte, Postgres as LanguePostgres, SqlServer as 
 use crate::bases::objets::{Consultation, Sortie};
 use crate::bases::postgres::Postgres;
 use crate::bases::sqlserver::SqlServer;
-use crate::bases::{Colonne, Connexion};
+use crate::bases::{Colonne, Connexion, Convertie};
 use crate::config::parse_conf;
 use crate::event::Event;
 use crate::langage::{executer, Periode, Resultat};
+use crate::time::Fuseau;
 use std::sync::Mutex;
 
 const TOUJOURS: Periode = Periode {
@@ -68,6 +69,8 @@ struct Serveur {
     avis: Mutex<Vec<String>>,
     /// `db_outputs.conf` et `db_lookups.conf`.
     objets: String,
+    /// Fuseau de la base, dont les dates sont alors converties.
+    fuseau: Option<Fuseau>,
 }
 
 /// Une vraie base, dont la traduction peut etre coupee.
@@ -113,7 +116,13 @@ impl Backend for Serveur {
     }
     fn base(&self, _: &str, _: u64) -> Result<Box<dyn Base>> {
         Ok(match &self.reelle {
-            Some(p) => Box::new(Reelle(p.clone(), self.traduit)),
+            Some(p) => {
+                let base = Box::new(Reelle(p.clone(), self.traduit));
+                match self.fuseau {
+                    Some(f) => Box::new(Convertie::new(base, f)),
+                    None => base,
+                }
+            }
             None => Box::new(Notes {
                 rangees: self.rangees.clone(),
                 demandes: self.demandes.clone(),
@@ -122,8 +131,14 @@ impl Backend for Serveur {
         })
     }
     fn sortie_de_base(&self, nom: &str) -> Result<(Sortie, Box<dyn Base>)> {
-        let s = Sortie::lire(&parse_conf(&self.objets), nom)?;
-        Ok((s, self.base(nom, 1)?))
+        let mut s = Sortie::lire(&parse_conf(&self.objets), nom)?;
+        s.fuseau = self.fuseau;
+        // On ecrit dans la base elle-meme, sans conversion.
+        let base = match &self.reelle {
+            Some(p) => Box::new(Reelle(p.clone(), self.traduit)),
+            None => self.base(nom, 1)?,
+        };
+        Ok((s, base))
     }
     fn consultation(&self, nom: &str) -> Result<Consultation> {
         Consultation::lire(&parse_conf(&self.objets), nom)
@@ -406,7 +421,7 @@ const SORTIES: &str = "
 [ajout]
 connection = c
 table_name = TABLE
-customized_mappings = id:id:4,nom:nom:12,montant:montant:3,_time:quand:93,_time:jour:91,ok:ok:16,Le Champ:Le Nom:12
+customized_mappings = id:id:4,nom:nom:12,montant:montant:3,_time:quand:93,_time:mur:93,_time:jour:91,ok:ok:16,Le Champ:Le Nom:12
 [lots]
 connection = c
 table_name = TABLE
@@ -429,8 +444,12 @@ output_column_map = [{\"name\":\"nom\",\"alias\":\"nom_client\"}]
 fn ecrire_et_relire(ici: &[String], table: &str, sql_server: bool) {
     let base = std::sync::Arc::new(Mutex::new(joindre_base(ici, sql_server, 60).unwrap()));
     let genres = match sql_server {
-        true => "nvarchar(100), montant decimal(10,2), quand datetime, jour date, ok bit",
-        false => "text, montant numeric(10,2), quand timestamptz, jour date, ok boolean",
+        true => {
+            "nvarchar(100), montant decimal(10,2), quand datetime, mur datetime, jour date, ok bit"
+        }
+        false => {
+            "text, montant numeric(10,2), quand timestamptz, mur timestamp, jour date, ok boolean"
+        }
     };
     let creer = format!(
         "CREATE TABLE {table} (id int NOT NULL, nom {genres}, \"Le Nom\" varchar(20), CHECK (montant < 5000))"
@@ -479,6 +498,32 @@ fn ecrire_et_relire(ici: &[String], table: &str, sql_server: bool) {
             format!("2,-,2.50,{},2025-12-20,false,x", quand[1]),
         ]
     );
+
+    // A l'heure de la base, et de retour a celle du serveur.
+    vider();
+    let paris = Serveur {
+        reelle: Some(base.clone()),
+        traduit: true,
+        objets: SORTIES.replace("TABLE", table),
+        fuseau: Fuseau::lire("Europe/Paris"),
+        ..Default::default()
+    };
+    let jouer_a_paris = |q: &str| executer(&paris, q, TOUJOURS, 1000).unwrap();
+    jouer_a_paris("| makeresults | eval id=1, _time=1766185200.5 | dbxoutput output=ajout");
+    assert_eq!(lire("mur, jour"), ["2025-12-20 00:00:00.5,2025-12-20"]);
+    let r = jouer_a_paris(&format!(
+        "| dbxquery connection=c query=\"SELECT mur, jour FROM {table}\" | search mur=\"2025-12-19 23*\""
+    ));
+    let paire = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(
+        lignes(&r),
+        [[
+            paire("jour", "2025-12-20"),
+            paire("mur", "2025-12-19 23:00:00.5")
+        ]]
+    );
+    vider();
+    jouer("| makeresults | eval id=1, montant=1 | dbxoutput output=cle").unwrap();
 
     // La derniere valeur d'une cle l'emporte ; une cle absente s'ajoute.
     let suite = "| makeresults count=4 | streamstats count as n | eval id=if(n>2, n, 2), \
@@ -609,7 +654,8 @@ fn juger((faux, total): (Vec<String>, usize)) {
 /// Joue chaque recherche traduite, puis calculee ici. Rend celles qui
 /// different, et le nombre de recherches.
 fn comparer(ici: &[String], table: &str, sql_server: bool) -> (Vec<String>, usize) {
-    let serveur = |traduit| Serveur {
+    let serveur = |traduit, fuseau| Serveur {
+        fuseau,
         reelle: Some(std::sync::Arc::new(Mutex::new(
             joindre_base(ici, sql_server, 60).unwrap(),
         ))),
@@ -722,8 +768,8 @@ fn comparer(ici: &[String], table: &str, sql_server: bool) -> (Vec<String>, usiz
     ] {
         suites.push(format!("ENTIERE {q}"));
     }
-    let faire = |suites: &[String]| -> Vec<String> {
-        let (a, b) = (serveur(true), serveur(false));
+    let faire = |suites: &[String], fuseau| -> Vec<String> {
+        let (a, b) = (serveur(true, fuseau), serveur(false, fuseau));
         let mut faux = Vec::new();
         for s in suites {
             let rendu = |x: &Serveur| match jouer_sur(x, s, table) {
@@ -741,9 +787,20 @@ fn comparer(ici: &[String], table: &str, sql_server: bool) -> (Vec<String>, usiz
     let faux: Vec<String> = std::thread::scope(|t| {
         let fils: Vec<_> = suites
             .chunks(suites.len().div_ceil(8))
-            .map(|l| t.spawn(|| faire(l)))
+            .map(|l| t.spawn(|| faire(l, None)))
             .collect();
-        fils.into_iter().flat_map(|f| f.join().unwrap()).collect()
+        // Des dates converties ne se comparent plus dans la base.
+        let dates: Vec<String> = suites
+            .iter()
+            .filter(|s| s.contains("heure"))
+            .cloned()
+            .collect();
+        let dates = t.spawn(|| {
+            let dates = dates;
+            faire(&dates, Fuseau::lire("Europe/Paris"))
+        });
+        let fils = fils.into_iter().chain([dates]);
+        fils.flat_map(|f| f.join().unwrap()).collect()
     });
 
     // Rien ne s'ecrit, meme par une fonction ou plusieurs instructions.

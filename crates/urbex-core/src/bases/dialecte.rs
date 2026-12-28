@@ -150,7 +150,7 @@ fn texte(c: &Colonne) -> Option<String> {
     let nom = Postgres.nom(&c.nom);
     Some(match c.classe {
         Classe::Texte => format!("nullif({nom}::text, '')"),
-        Classe::Autre => return None,
+        Classe::Autre | Classe::Convertie => return None,
         _ => format!("{nom}::text"),
     })
 }
@@ -188,7 +188,7 @@ impl Dialecte for Postgres {
     }
 
     fn en_texte(&self, c: &Colonne) -> Option<String> {
-        Some(format!("{}::text", self.nom(&c.nom)))
+        (c.classe != Classe::Convertie).then(|| format!("{}::text", self.nom(&c.nom)))
     }
 
     fn vrai(&self) -> &'static str {
@@ -382,7 +382,11 @@ impl Dialecte for SqlServer {
         match c.classe {
             Classe::Texte => Some(nom),
             // La base les ecrit autrement qu'urbex.
-            Classe::Double | Classe::Simple | Classe::Instant | Classe::Booleen => None,
+            Classe::Double
+            | Classe::Simple
+            | Classe::Instant
+            | Classe::Convertie
+            | Classe::Booleen => None,
             _ => Some(format!("CAST({nom} AS nvarchar(max))")),
         }
     }
@@ -461,7 +465,7 @@ impl Dialecte for SqlServer {
 
     fn cle(&self, c: &Colonne) -> Option<String> {
         match c.classe {
-            Classe::Autre => None,
+            Classe::Autre | Classe::Convertie => None,
             Classe::Texte => self.pointe(c),
             _ => Some(self.nom(&c.nom)),
         }

@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use urbex_core::audit::AuditEvent;
-use urbex_core::bases::Bases;
+use urbex_core::bases::{fuseau_de_java, Bases};
 use urbex_core::config::{booleen, ecrire_stanza, load_conf, ConfFile, ConfTree};
 use urbex_core::secrets;
 
@@ -297,6 +297,10 @@ fn valider(
             voulu("host")?;
             if !v("port").is_empty() && !v("port").parse::<u16>().is_ok_and(|p| p > 0) {
                 return Err(format!("Invalid port: {}", v("port")));
+            }
+            let tz = v("timezone");
+            if !tz.is_empty() && fuseau_de_java(tz).is_none() {
+                return Err(format!("Unknown time zone: {tz}"));
             }
             let i = voulu("identity")?;
             let identites = ConfTree::load_etc(app.objets.etc()).map_err(|e| e.to_string())?;

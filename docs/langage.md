@@ -241,7 +241,8 @@ dans un message `INFO`.
 
 - Une ligne sans aucun des champs de la sortie n'est pas écrite, et le job le signale. Un
   champ absent ou vide devient `NULL` ; les valeurs multiples sont jointes par un saut de ligne.
-- `_time` et `_indextime` deviennent des dates UTC si la colonne est une date.
+- `_time` et `_indextime` deviennent des dates si la colonne en est une, à l'heure de la connexion
+  (`timezone`), sinon du serveur.
 - Tout est écrit, ou rien. Avec `batch_size`, chaque lot a sa transaction : en cas d'erreur,
   les lots précédents restent, et le message dit combien de lignes.
 - Avec `using_upsert`, urbex remplace les lignes dont la colonne `unique_key` a la même
