@@ -27,6 +27,14 @@ pub fn permis(droit: &BTreeSet<String>, roles: &BTreeSet<String>) -> bool {
 }
 
 impl Acces {
+    /// Un droit illisible n'ouvre rien.
+    fn lire_ligne(l: &str) -> Acces {
+        Acces {
+            lire: roles(l, "read").unwrap_or_default(),
+            ecrire: roles(l, "write").unwrap_or_default(),
+        }
+    }
+
     pub fn texte(&self) -> String {
         let l = |r: &BTreeSet<String>| r.iter().cloned().collect::<Vec<_>>().join(", ");
         format!(
@@ -84,14 +92,19 @@ impl Metadata {
     }
 
     pub fn acces(&self, objet: &str) -> Acces {
-        match self.valeur(objet, "access") {
-            // Un droit illisible n'ouvre rien.
-            Some(l) => Acces {
-                lire: roles(l, "read").unwrap_or_default(),
-                ecrire: roles(l, "write").unwrap_or_default(),
-            },
-            None => self.defaut.clone(),
-        }
+        let l = self.valeur(objet, "access").map(Acces::lire_ligne);
+        l.unwrap_or_else(|| self.defaut.clone())
+    }
+
+    /// Droits ecrits pour cet objet meme.
+    pub fn acces_propre(&self, objet: &str) -> Option<Acces> {
+        self.propre(objet, "access").map(Acces::lire_ligne)
+    }
+
+    fn propre(&self, objet: &str, cle: &str) -> Option<&str> {
+        let mut l = self.fichiers.iter();
+        l.find_map(|f| f.stanzas.get(objet)?.get(cle))
+            .map(String::as_str)
     }
 
     /// Vu des autres applications.
@@ -101,9 +114,7 @@ impl Metadata {
 
     /// Proprietaire ecrit pour cet objet meme.
     pub fn proprietaire(&self, objet: &str) -> Option<&str> {
-        let mut l = self.fichiers.iter();
-        l.find_map(|f| f.stanzas.get(objet)?.get("owner"))
-            .map(String::as_str)
+        self.propre(objet, "owner")
     }
 }
 
@@ -133,6 +144,8 @@ mod tests {
         assert_eq!((x.exporte("views/a"), x.exporte("views/b")), (true, false));
         assert_eq!(x.proprietaire("views/a"), Some("zoe"));
         assert_eq!(x.proprietaire("views/b"), None);
+        assert_eq!(x.acces_propre("views/a"), None);
+        assert_eq!(x.acces_propre("views/b"), Some(Acces::default()));
         std::fs::remove_dir_all(&dir).unwrap();
         let x = Metadata::charger(&dir.join("search"));
         assert_eq!(

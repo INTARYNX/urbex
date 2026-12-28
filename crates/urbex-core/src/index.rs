@@ -540,9 +540,18 @@ impl IndexStore {
         self.guid = Some(guid);
     }
 
-    /// Fixe les copies que ce pair ne doit pas chercher.
-    pub fn set_secondaires(&self, cles: impl IntoIterator<Item = (String, String)>) {
-        *self.secondaires.lock().unwrap() = cles.into_iter().collect();
+    /// Fixe, parmi les buckets annonces au manager, ceux que ce pair ne doit
+    /// pas chercher. Une copie arrivee depuis l'annonce attend la suivante.
+    pub fn set_secondaires(
+        &self,
+        annonces: &[(String, String)],
+        cles: impl IntoIterator<Item = (String, String)>,
+    ) {
+        let mut secondaires = self.secondaires.lock().unwrap();
+        for c in annonces {
+            secondaires.remove(c);
+        }
+        secondaires.extend(cles);
     }
 
     /// Configuration d'un index, declare ou non.
@@ -2507,7 +2516,10 @@ mod tests {
         dest.receive_bucket(index, id, &archive).unwrap();
         // Une copie n'est cherchee que si le manager la dit primaire.
         assert_eq!(compter(&dest), 0);
-        dest.set_secondaires([]);
+        // Le manager ne savait rien d'elle : elle attend toujours.
+        dest.set_secondaires(&[], []);
+        assert_eq!(compter(&dest), 0);
+        dest.set_secondaires(&dest.bucket_ids(), []);
         assert_eq!(compter(&dest), 1);
         drop(dest);
         let dest = IndexStore::open(dir.join("dest"), BucketConfig::default()).unwrap();
