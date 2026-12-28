@@ -65,7 +65,7 @@ impl Alea {
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         // Les bits de poids fort sont les mieux repartis.
-        ((self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) * n as u64 >> 32) as usize
+        (((self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) * n as u64) >> 32) as usize
     }
 }
 

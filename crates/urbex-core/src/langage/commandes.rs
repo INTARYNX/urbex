@@ -3,6 +3,7 @@
 use super::agregats::{self, Accu, Agregat, Arg, Plan, Reduit, F};
 use super::expr::{self, E, T};
 use super::flux::{Connu, Lecture, Prepare};
+use super::geo::{booleen, option};
 use super::graphes::Intervalle;
 use super::temps::{self, Pas};
 use super::valeur::{captures_joker, comparer, comparer_axe, fixe, joker, Ligne, Nb, Val};
@@ -14,7 +15,7 @@ use anyhow::{anyhow, bail, Result};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-const CONNUES: &str = " abstract accum addcoltotals addinfo addtotals append appendcols appendpipe autoregress bin \
+const CONNUES: &str = " abstract accum addcoltotals addinfo addtotals anomalydetection append appendcols appendpipe autoregress bin \
 bucket chart cluster collect contingency convert correlate datamodel dbxlookup dbxquery dedup delta discretize eval eventcount \
 eventstats extract fieldformat fields fieldsummary filldown fillnull foreach format from gentimes geostats head highlight iconify \
 inputlookup iplocation join kmeans kv loadjob lookup makecontinuous makemv makeresults map metadata multikv multisearch mvcombine mvexpand \
@@ -23,7 +24,7 @@ stats strcat streamstats table tags tail timechart timewrap top transaction tran
 untable where xmlkv xpath xyseries ";
 
 /// Commandes de Splunk qu'urbex n'offre pas.
-const ABSENTES: &str = " dbxoutput analyzefields anomalies anomalousvalue anomalydetection arules associate audit \
+const ABSENTES: &str = " dbxoutput analyzefields anomalies anomalousvalue arules associate audit \
 bucketdir cofilter dbinspect diff dump erex findtypes folderize gauge geom geomfilter \
 history input localize localop mcatalog mcollect meventcollect mpreview msearch mstats \
 nearestneighbor outputcsv inputcsv outputtext overlap pivot predict rawstats redistribute relevancy reltime require \
@@ -1640,44 +1641,80 @@ fn multikv(tab: &mut Tab) {
 }
 
 /// Ramene a la limite les valeurs trop eloignees de la mediane.
-fn outlier(args: &str, tab: &mut Tab) -> Result<()> {
-    let o = Options::lire(args, &["action", "param", "uselower", "mark", "type"]);
-    let param: f64 = o.ou("param", "2.5").parse()?;
-    let retire = matches!(o.ou("action", "transform").as_str(), "rm" | "remove");
-    let cols = tab.colonnes();
-    let vises = if o.reste.is_empty() {
-        cols
-    } else {
-        choisir(&noms(&o.reste), &cols)
+/// Ramene les valeurs trop eloignees des quartiles a la borne, ou les retire.
+pub(super) fn outlier(args: &str, tab: &mut Tab) -> Result<()> {
+    let o = Options::lire(args, &["action", "param", "uselower", "mark"]);
+    let retire = match o.ou("action", "tf").to_lowercase().as_str() {
+        "tf" | "transform" => false,
+        "rm" | "remove" => true,
+        _ => bail!("The 'action' option value is invalid for this method. It must be 'tf' (default), 'transform', 'rm', or 'remove'."),
     };
-    for c in vises.iter().filter(|c| !c.starts_with('_')) {
-        let mut v: Vec<f64> = tab.lignes.iter().filter_map(|l| l.get(c)?.f64()).collect();
-        if v.is_empty() {
+    let nombre = |v: &str| Nb::lire(v).map(|n| n.v);
+    let param = option(&o, "param", "numerical", nombre)?.unwrap_or(2.5);
+    if param < 0.0 {
+        bail!("The 'param' option value is invalid. It must be >= 0.0.");
+    }
+    let (basses, marque) = (booleen(&o, "uselower", false)?, booleen(&o, "mark", false)?);
+    if let Some(x) = o.reste.iter().find(|x| x.contains('=')) {
+        bail!("Invalid argument: '{x}'");
+    }
+    let mut vises = noms(&o.reste);
+    if let Some(x) = vises
+        .iter()
+        .enumerate()
+        .find(|(i, c)| vises[..*i].contains(c))
+    {
+        bail!("Field '{}' should not be specified more than once.", x.1);
+    }
+    if vises.is_empty() {
+        vises = tab.colonnes();
+        vises.retain(|c| !c.starts_with('_'));
+    }
+    let nombre = |l: &Ligne, c: &str| l.get(c).filter(|v| !matches!(v, Val::Mv(_)))?.f64();
+    vises.retain(|c| tab.lignes.iter().any(|l| nombre(l, c).is_some()));
+    if vises.is_empty() {
+        *tab = Tab::default();
+    }
+    for c in &vises {
+        let mut v: Vec<f64> = tab.lignes.iter().filter_map(|l| nombre(l, c)).collect();
+        v.sort_by(f64::total_cmp);
+        // Splunk interpole entre les deux valeurs voisines en echangeant
+        // leurs poids.
+        let quartile = |p: f64| {
+            let place = (v.len() - 1) as f64 * p;
+            let (i, reste) = (place.floor() as usize, place.fract());
+            match reste > 0.0 {
+                true => v[i] * reste + v[i + 1] * (1.0 - reste),
+                false => v[i],
+            }
+        };
+        let (q1, q3) = (quartile(0.25), quartile(0.75));
+        if v.len() < 10 || q1 == q3 {
             continue;
         }
-        v.sort_by(f64::total_cmp);
-        let q = |p: f64| v[((v.len() - 1) as f64 * p).round() as usize];
-        let ecart = param * (q(0.75) - q(0.25));
-        let (bas, haut) = (q(0.5) - ecart, q(0.5) + ecart);
+        let (bas, haut) = (q1 - param * (q3 - q1), q3 + param * (q3 - q1));
         for l in &mut tab.lignes {
-            let Some(x) = l.get(c).and_then(Val::f64) else {
-                continue;
-            };
-            let borne = match () {
-                _ if x > haut => haut,
-                _ if x < bas && o.bool("uselower", false) => bas,
+            let borne = match nombre(l, c) {
+                Some(x) if x > haut => haut,
+                Some(x) if x < bas && basses => bas,
                 _ => continue,
             };
-            let marque = if o.bool("mark", false) { "000" } else { "" };
-            poser(
-                l,
-                c.clone(),
-                if retire {
-                    Val::Nul
-                } else {
-                    Val::Txt(format!("{marque}{}", Val::nb(borne).texte()))
-                },
-            );
+            // La borne prend les decimales de la valeur remplacee.
+            let texte = l[c].texte();
+            let decimales = texte.split_once('.').map_or(0, |p| p.1.len());
+            let borne = Nb::avec(borne, decimales as i32);
+            let valeur = match (retire, marque) {
+                (true, _) => Val::Nul,
+                (_, false) => Val::Num(borne),
+                (_, true) => {
+                    let t = borne.texte();
+                    Val::Txt(match t.strip_prefix('-') {
+                        Some(t) => format!("-000{t}"),
+                        None => format!("000{t}"),
+                    })
+                }
+            };
+            poser(l, c.clone(), valeur);
         }
     }
     Ok(())
@@ -1835,6 +1872,7 @@ impl Moteur<'_> {
             "xpath" => return super::xpath::commande(args, tab),
             "cluster" => return super::cluster::commande(args, tab),
             "kmeans" => return super::kmeans::commande(args, tab),
+            "anomalydetection" => return super::anomalies::commande(args, tab),
             "extract" | "kv" => {
                 let o = Options::lire(
                     args,

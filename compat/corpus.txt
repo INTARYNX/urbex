@@ -1704,3 +1704,335 @@ index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=2-4 reps=300 dura
 index=splcompat sourcetype=compat:kv | sort 0 _time | kmeans k=2 reps=300 | table _time duration status centroid_duration centroid_status | sort 0 _time
 index=splcompat | spath | sort 0 _time | kmeans k=3 reps=300 ms | stats count by centroid_ms
 | kmeans
+
+# --- anomalydetection
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection b pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection b
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection b action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection c pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection c
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection c action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection d pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection d
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection d action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection e pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection e
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection e action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection f pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection f
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection f action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a b pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a b
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a b action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection b a pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection b a
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection b a action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a c pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a c
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a c action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection c d pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection c d
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection c d action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a rien pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a rien
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a rien action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection rien pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection rien
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection rien action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection n pthresh=1 action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection n
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection n action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a a
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a*
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a method=zz
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a action=zz
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a zz=1
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a pthresh=a
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a pthresh=2
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a pthresh=-1
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a cutoff=zz
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a action=remove
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a method=zscore cutoff=t
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a method=zscore action=rm
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a method=iqr pthresh=0.1
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a method=iqr action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a method=iqr action=annotate
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a method=iqr cutoff=t
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a param=2
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection a pthresh=0 action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | anomalydetection A METHOD=HISTOGRAM ACTION=Summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | where n>99 | anomalydetection
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | table n a b | anomalydetection b pthresh=1
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | table n a b | anomalydetection b action=summary
+| makeresults count=12 | streamstats count as n | eval a=if(n=5,"z","k"), b=if(n=9,50,n%3), c=if(n<3,null(),n), d=if(n=4,"x",n%2), e="  7", f=if(n=12,"","g") | fields - _time | anomalydetection pthresh=1 action=annotate
+| anomalydetection
+| makeresults count=10 | streamstats count as n | eval v=if(n=5,null(),"g") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n=1,"","g") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,"",null()) | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,"",n) | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n=4,null(),n) | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=case(n<3,"",n<5,null(),1=1,"g") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4," a","a") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4," 5","5") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,"5.0","5") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,"05","5") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<7,"5.00","5.0") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,"1e1","5") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,"0x10","5") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,"A","a") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,"-3","+5") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=split("a,b",",") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n<4,split("a,b",","),"a") | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=n*1000000000000 | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=n/1000000 | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=n." " | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n=3," 3",n) | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=n.".0" | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=1 | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v="a" | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=if(n=1,100,n) | anomalydetection v pthresh=1 action=annotate
+| makeresults count=10 | streamstats count as n | eval v=n*n*n | anomalydetection v pthresh=1 action=annotate
+| makeresults count=100 | streamstats count as n | eval v=case(n<=80,"v1",n<=92,"v2",n<=100,"v3") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=80,"v1",n<=92,"v2",n<=100,"v3") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=80,"v1",n<=88,"v2",n<=94,"v3",n<=98,"v4",n<=100,"v5") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=80,"v1",n<=88,"v2",n<=94,"v3",n<=98,"v4",n<=100,"v5") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=40,"v1",n<=78,"v2",n<=88,"v3",n<=94,"v4",n<=98,"v5",n<=100,"v6") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=40,"v1",n<=78,"v2",n<=88,"v3",n<=94,"v4",n<=98,"v5",n<=100,"v6") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=50,"v1",n<=80,"v2",n<=92,"v3",n<=97,"v4",n<=100,"v5") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=50,"v1",n<=80,"v2",n<=92,"v3",n<=97,"v4",n<=100,"v5") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=85,"v2",n<=95,"v3",n<=100,"v4") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=85,"v2",n<=95,"v3",n<=100,"v4") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=80,"v1",n<=85,"v2",n<=90,"v3",n<=95,"v4",n<=100,"v5") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=80,"v1",n<=85,"v2",n<=90,"v3",n<=95,"v4",n<=100,"v5") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=97,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=97,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=100,"v1") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=100,"v1") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=50,"v1",n<=76,"v2",n<=90,"v3",n<=100,"v4") | anomalydetection v action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=50,"v1",n<=76,"v2",n<=90,"v3",n<=100,"v4") | anomalydetection v action=summary cutoff=f
+| makeresults count=7 | streamstats count as n | eval v=case(n<=7,"v1") | anomalydetection v action=summary
+| makeresults count=7 | streamstats count as n | eval v=case(n<=7,"v1") | anomalydetection v action=summary cutoff=f
+| makeresults count=1 | streamstats count as n | eval v=case(n<=1,"v1") | anomalydetection v action=summary
+| makeresults count=1 | streamstats count as n | eval v=case(n<=1,"v1") | anomalydetection v action=summary cutoff=f
+| makeresults count=2 | streamstats count as n | eval v=case(n<=1,"v1",n<=2,"v2") | anomalydetection v action=summary
+| makeresults count=2 | streamstats count as n | eval v=case(n<=1,"v1",n<=2,"v2") | anomalydetection v action=summary cutoff=f
+| makeresults count=3 | streamstats count as n | eval v=case(n<=2,"v1",n<=3,"v2") | anomalydetection v action=summary
+| makeresults count=3 | streamstats count as n | eval v=case(n<=2,"v1",n<=3,"v2") | anomalydetection v action=summary cutoff=f
+| makeresults count=6 | streamstats count as n | eval v=case(n<=5,"v1",n<=6,"v2") | anomalydetection v action=summary
+| makeresults count=6 | streamstats count as n | eval v=case(n<=5,"v1",n<=6,"v2") | anomalydetection v action=summary cutoff=f
+| makeresults count=9 | streamstats count as n | eval v=case(n<=6,"v1",n<=8,"v2",n<=9,"v3") | anomalydetection v action=summary
+| makeresults count=9 | streamstats count as n | eval v=case(n<=6,"v1",n<=8,"v2",n<=9,"v3") | anomalydetection v action=summary cutoff=f
+| makeresults count=100 | streamstats count as n | eval v=case(n<=80,"v1",n<=88,"v2",n<=94,"v3",n<=98,"v4",n<=100,"v5") | anomalydetection v
+| makeresults count=100 | streamstats count as n | eval v=case(n<=80,"v1",n<=88,"v2",n<=94,"v3",n<=98,"v4",n<=100,"v5") | anomalydetection v pthresh=0.03
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=97,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=97,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v pthresh=0.03
+| makeresults count=6 | streamstats count as n | eval v=case(n<=5,"v1",n<=6,"v2") | anomalydetection v
+| makeresults count=6 | streamstats count as n | eval v=case(n<=5,"v1",n<=6,"v2") | anomalydetection v pthresh=0.03
+| makeresults count=1000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary
+| makeresults count=1000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary
+| makeresults count=1000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary cutoff=f
+| makeresults count=1000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary cutoff=f
+| makeresults count=5000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary
+| makeresults count=5000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary
+| makeresults count=5000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary cutoff=f
+| makeresults count=5000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary cutoff=f
+| makeresults count=9990 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary
+| makeresults count=9990 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary
+| makeresults count=9990 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary cutoff=f
+| makeresults count=9990 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary cutoff=f
+| makeresults count=10000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary
+| makeresults count=10000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary
+| makeresults count=10000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary cutoff=f
+| makeresults count=10000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary cutoff=f
+| makeresults count=12000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary
+| makeresults count=12000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary
+| makeresults count=12000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=n%13 | anomalydetection v action=summary cutoff=f
+| makeresults count=12000 | streamstats count as n | eval k=ceiling((sqrt(8*n+1)-1)/2) | eval v=if(k<=20,"t".k,"a"), w=(n*n)%23 | anomalydetection v w action=summary cutoff=f
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore action=summary pthresh=0.05
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore pthresh=0.05
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore action=summary pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore action=summary pthresh=0.5
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore pthresh=0.5
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore action=summary pthresh=0
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore pthresh=0
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection method=zscore action=summary pthresh=1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection i b a method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection i b a method=zscore pthresh=0.05 action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection a rien method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection a rien method=zscore pthresh=0.05 action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection rien method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection rien method=zscore pthresh=0.05 action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection b method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection b method=zscore pthresh=0.05 action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection d method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection d method=zscore pthresh=0.05 action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection n method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection n method=zscore pthresh=0.05 action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection a a method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection a a method=zscore pthresh=0.05 action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | anomalydetection b method=zscore pthresh=0.1 action=annotate | where n>45 AND n<72
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table a n | anomalydetection a method=zscore action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table a n | anomalydetection a method=zscore pthresh=0.1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | eval b=" ".n | anomalydetection b method=zscore pthresh=0.045
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | head 100 | anomalydetection method=zscore pthresh=0.05 action=summary
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | head 99 | anomalydetection method=zscore pthresh=0.05 action=summary
+| makeresults count=100 | streamstats count as n | eval v=case(n<=99,"v1",n<=100,"v2") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=99,"v1",n<=100,"v2") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=99,"v1",n<=100,"v2") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=99,"v1",n<=100,"v2") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=98,"v1",n<=100,"v2") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=98,"v1",n<=100,"v2") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=98,"v1",n<=100,"v2") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=98,"v1",n<=100,"v2") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=100,"v2") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=100,"v2") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=100,"v2") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=100,"v2") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=97,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=80,"v2",n<=90,"v3",n<=95,"v4",n<=98,"v5",n<=99,"v6",n<=100,"v7") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=80,"v2",n<=90,"v3",n<=95,"v4",n<=98,"v5",n<=99,"v6",n<=100,"v7") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=80,"v2",n<=90,"v3",n<=95,"v4",n<=98,"v5",n<=99,"v6",n<=100,"v7") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=60,"v1",n<=80,"v2",n<=90,"v3",n<=95,"v4",n<=98,"v5",n<=99,"v6",n<=100,"v7") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=50,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=50,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=50,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=50,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=96,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=96,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=96,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=96,"v1",n<=99,"v2",n<=100,"v3") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=95,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=95,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=95,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=95,"v1",n<=98,"v2",n<=99,"v3",n<=100,"v4") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=94,"v1",n<=97,"v2",n<=100,"v3") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=100 | streamstats count as n | eval v=case(n<=94,"v1",n<=97,"v2",n<=100,"v3") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=100 | streamstats count as n | eval v=case(n<=94,"v1",n<=97,"v2",n<=100,"v3") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=100 | streamstats count as n | eval v=case(n<=94,"v1",n<=97,"v2",n<=100,"v3") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=823 | streamstats count as n | eval v=case(n<=500,"v1",n<=800,"v2",n<=810,"v3",n<=815,"v4",n<=820,"v5",n<=823,"v6") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=823 | streamstats count as n | eval v=case(n<=500,"v1",n<=800,"v2",n<=810,"v3",n<=815,"v4",n<=820,"v5",n<=823,"v6") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=823 | streamstats count as n | eval v=case(n<=500,"v1",n<=800,"v2",n<=810,"v3",n<=815,"v4",n<=820,"v5",n<=823,"v6") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=823 | streamstats count as n | eval v=case(n<=500,"v1",n<=800,"v2",n<=810,"v3",n<=815,"v4",n<=820,"v5",n<=823,"v6") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=201 | streamstats count as n | eval v=case(n<=150,"v1",n<=190,"v2",n<=193,"v3",n<=196,"v4",n<=198,"v5",n<=200,"v6",n<=201,"v7") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=201 | streamstats count as n | eval v=case(n<=150,"v1",n<=190,"v2",n<=193,"v3",n<=196,"v4",n<=198,"v5",n<=200,"v6",n<=201,"v7") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=201 | streamstats count as n | eval v=case(n<=150,"v1",n<=190,"v2",n<=193,"v3",n<=196,"v4",n<=198,"v5",n<=200,"v6",n<=201,"v7") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=201 | streamstats count as n | eval v=case(n<=150,"v1",n<=190,"v2",n<=193,"v3",n<=196,"v4",n<=198,"v5",n<=200,"v6",n<=201,"v7") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=1105 | streamstats count as n | eval v=case(n<=1000,"v1",n<=1040,"v2",n<=1070,"v3",n<=1090,"v4",n<=1100,"v5",n<=1105,"v6") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=1105 | streamstats count as n | eval v=case(n<=1000,"v1",n<=1040,"v2",n<=1070,"v3",n<=1090,"v4",n<=1100,"v5",n<=1105,"v6") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=1105 | streamstats count as n | eval v=case(n<=1000,"v1",n<=1040,"v2",n<=1070,"v3",n<=1090,"v4",n<=1100,"v5",n<=1105,"v6") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=1105 | streamstats count as n | eval v=case(n<=1000,"v1",n<=1040,"v2",n<=1070,"v3",n<=1090,"v4",n<=1100,"v5",n<=1105,"v6") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=400 | streamstats count as n | eval v=case(n<=200,"v1",n<=300,"v2",n<=350,"v3",n<=375,"v4",n<=385,"v5",n<=390,"v6",n<=394,"v7",n<=397,"v8",n<=399,"v9",n<=400,"v10") | anomalydetection v method=zscore action=summary pthresh=0.05
+| makeresults count=400 | streamstats count as n | eval v=case(n<=200,"v1",n<=300,"v2",n<=350,"v3",n<=375,"v4",n<=385,"v5",n<=390,"v6",n<=394,"v7",n<=397,"v8",n<=399,"v9",n<=400,"v10") | anomalydetection v method=zscore pthresh=0.05 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=400 | streamstats count as n | eval v=case(n<=200,"v1",n<=300,"v2",n<=350,"v3",n<=375,"v4",n<=385,"v5",n<=390,"v6",n<=394,"v7",n<=397,"v8",n<=399,"v9",n<=400,"v10") | anomalydetection v method=zscore action=summary pthresh=0.2
+| makeresults count=400 | streamstats count as n | eval v=case(n<=200,"v1",n<=300,"v2",n<=350,"v3",n<=375,"v4",n<=385,"v5",n<=390,"v6",n<=394,"v7",n<=397,"v8",n<=399,"v9",n<=400,"v10") | anomalydetection v method=zscore pthresh=0.2 | stats count by v "Anomaly_Score_Cat(v)"
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table n b i | anomalydetection b method=iqr
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table n b i | anomalydetection b method=iqr param=1
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table n b i | anomalydetection b method=iqr param=2 uselower=t mark=t
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table n b i | anomalydetection b method=iqr action=rm
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table n b i | anomalydetection b method=iqr action=remove param=0.5
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table n b i | anomalydetection method=iqr action=transform
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), d=if(n=4,"",n%2), e=7, f=if(n=9,8,7), g="x", h=if(n<=3,null(),if(n=5,"z","w")), i=n%2, j=if(n<90,null(),n), k=if(n<150,null(),n) | table n b i | anomalydetection b method=iqr action=filter
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection pthresh=0.05
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection pthresh=1
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration pthresh=0.05
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration pthresh=1
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection status
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection status action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection status pthresh=0.05
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection status pthresh=1
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection user
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection user action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection user pthresh=0.05
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection user pthresh=1
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration status
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration status action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration status pthresh=0.05
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration status pthresh=1
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection user action level
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection user action level action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection user action level pthresh=0.05
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection user action level pthresh=1
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection path duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection path duration action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection path duration pthresh=0.05
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection path duration pthresh=1
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection method=zscore
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection method=zscore action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection method=zscore pthresh=0.05
+index=splcompat | sort 0 _time | table _time host sourcetype source | anomalydetection
+index=splcompat | sort 0 _time | table _time host sourcetype source | anomalydetection method=zscore pthresh=0.3
+index=splcompat | sort 0 _time | table _time host sourcetype source | anomalydetection method=zscore action=summary
+index=splcompat | spath | sort 0 _time | table _time ms ok note level user.id | anomalydetection
+index=splcompat | spath | sort 0 _time | table _time ms ok note level user.id | anomalydetection action=summary
+index=splcompat sourcetype=compat:kv | sort 0 _time | table _time user status duration level action path | anomalydetection duration method=iqr param=0.5
+
+# --- outlier
+| makeresults count=9 | streamstats count as n | eval v=if(n<9,n,n*100) | outlier v | table v
+| makeresults count=10 | streamstats count as n | eval v=if(n<10,n,n*100) | outlier v | table v
+| makeresults count=12 | streamstats count as n | eval v=if(n<12,n,n*100), v=if(n<4,null(),v) | outlier v | table v
+| makeresults count=13 | streamstats count as n | eval v=if(n<13,n,n*100), v=if(n<4,null(),v) | outlier v | table v
+| makeresults count=13 | streamstats count as n | eval v=if(n<13,n,n*100), v=if(n<4,"abc",v) | outlier v | table v
+| makeresults count=13 | streamstats count as n | eval v=if(n<13,n,n*100), v=if(n<4,"",v) | outlier v | table v
+| makeresults count=15 | streamstats count as n | eval v=if(n<13,n,n*100), v=if(n<4,"abc",v) | outlier v | table v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v param=1.1 | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v action=rm | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v action=remove param=0.1 uselower=t | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v mark=t | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v mark=t uselower=t param=0.1 | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v mark=t action=rm uselower=t param=0.1 | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v uselower=f param=0 | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v param=-0.1 | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v param=abc | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v action=foo | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v uselower=foo | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier param=1 | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | eval w=v*2, t="abc" | outlier param=1 action=rm | table n v w t
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | eval w=v*2 | outlier w v param=1 | table n v w
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | eval w=v*2 | outlier w, v param=1 | table n v w
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | eval w=v*2 | outlier w param=1 | table n v w
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | eval w=v*2 | outlier w* param=1 | table n v w
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | eval w=v*2 | outlier absent param=1 | table n v w
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v type=iqr param=0.5 | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v type=foo | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v foo=1 | table n v
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | eval v=mvappend(v,"3") | outlier v param=0.5 | table n v
+| makeresults count=30 | streamstats count as n | eval v=if(n>28,n,5) | outlier v | table n v
+| makeresults count=30 | streamstats count as n | eval v=if(n>28,n,5) | outlier v mark=t action=rm | table n v
+| makeresults count=30 | streamstats count as n | eval _w=if(n>28,n*100,n) | outlier param=0.1 | eval w=_w | table n w
+| makeresults count=30 | streamstats count as n | eval w=if(n>28,n*100,n)/3 | outlier w param=0.1 | table n w
+index=splcompat sourcetype=compat:kv | sort 0 _time | outlier duration param=0.3 | table duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | outlier duration param=0.5 uselower=t mark=t | table duration
+index=splcompat sourcetype=compat:kv | sort 0 _time | outlier | table _time user status duration
+| makeresults count=20 | eval t="abc" | outlier t
+| makeresults count=20 | outlier
+| makeresults count=20 | streamstats count as n | eval n=n*n, t="abc" | outlier absent n param=0 | table n t
+| makeresults count=20 | streamstats count as n | outlier n n param=0
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5) | outlier v param=1.1 | eval x=round(v,2) | table n x
+| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5), v=-v | outlier v param=1.1 mark=t uselower=t | table n v
+
+# --- anomalydetection : seuils eleves et arrondis
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), h=if(n<=3,null(),if(n=5,"z","w")), j=if(n<90,null(),n), k=if(n<150,null(),n), l=if(n<50,null(),n%3) | anomalydetection method=zscore action=summary pthresh=0.9
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), h=if(n<=3,null(),if(n=5,"z","w")), j=if(n<90,null(),n), k=if(n<150,null(),n), l=if(n<50,null(),n%3) | anomalydetection method=zscore action=summary pthresh=0.99
+| makeresults count=200 | streamstats count as n | eval a=if(n>198,"r".n,"k".(n%3)), b=case(n=50,45,n=60,46,n=70,5000,n<100,40,1=1,50), c=if(n<3,null(),n%4), h=if(n<=3,null(),if(n=5,"z","w")), j=if(n<90,null(),n), k=if(n<150,null(),n), l=if(n<50,null(),n%3) | anomalydetection method=zscore action=summary pthresh=0.999999
+| makeresults count=3200 | streamstats count as n | eval a=if(n<=9,null(),n%2), b=if(n<=9,"z","w") | anomalydetection a b method=zscore action=summary

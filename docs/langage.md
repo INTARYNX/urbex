@@ -50,7 +50,7 @@ Les différences suivantes ne sont pas comptées comme des écarts :
 ## Commandes
 
 Prises en charge : `abstract` `accum` `addcoltotals` `addinfo` `addtotals`
-`append` `appendcols` `appendpipe` `autoregress` `bin` (`bucket`,
+`anomalydetection` `append` `appendcols` `appendpipe` `autoregress` `bin` (`bucket`,
 `discretize`) `chart` `cluster` `collect` `contingency` `convert` `correlate` `datamodel` `dbxlookup` `dbxquery` `dedup`
 `delta` `eval` `eventcount` `eventstats` `extract` (`kv`) `fieldformat`
 `fields` `fieldsummary` `filldown` `fillnull` `foreach` `format` `gentimes` `geostats`
@@ -60,7 +60,7 @@ Prises en charge : `abstract` `accum` `addcoltotals` `addinfo` `addtotals`
 `replace` `rest` `return` `reverse` `rex` `savedsearch` `search` `selfjoin` `set` `sort` `spath`
 `stats` `strcat` `streamstats` `table` `tags` `tail` `timechart` `timewrap`
 `top` `transaction` `transpose` `trendline` `tstats` `union` `untable` `where`
-`xmlkv` `xyseries`.
+`xmlkv` `xpath` `xyseries`.
 
 Vérifiées par des tests locaux, et non contre Splunk : `lookup`,
 `inputlookup`, `outputlookup`, `collect`. Écrites d'après la documentation,
@@ -88,8 +88,14 @@ Particularités :
   `OTHER` contient la valeur de la dernière série écartée, pas leur total. Avec `by`, un
   alias qui n'est pas un nom de fonction peut être refusé (`count as total by x`). Les clés
   `[geostats]` de `limits.conf` ne sont pas lues.
+- `kmeans` tire ses centres de départ au hasard, comme Splunk, mais toujours les mêmes :
+  le numéro des groupes ne correspond donc pas à celui de Splunk, et sans `reps` élevé la
+  partition peut différer aussi. La comparaison porte sur les groupes, pas sur leur numéro.
+- `xpath` refuse l'axe `namespace`.
+- `anomalydetection` traite toutes les lignes reçues, alors que Splunk s'arrête aux
+  50 000 premières.
 
-Absentes, avec une erreur explicite : `anomalydetection`, `kmeans`,
+Absentes, avec une erreur explicite :
 `predict`, `erex`, `sendemail`, `dbinspect`,
 `mstats`, et les autres commandes rares.
 

@@ -1047,3 +1047,33 @@ fn iplocation_situe_les_adresses() {
     assert!(refus(&b, "| makeresults | iplocation allfields=x ip").contains("boolean"));
     assert!(refus(&faux(), "| makeresults | iplocation ip").contains("db_path"));
 }
+
+#[test]
+fn les_commandes_d_analyse_rendent_les_valeurs_de_splunk() {
+    let xml = "| makeresults | eval x=\"<a><b n='1'>un</b><b n='2'>deux</b></a>\" | xpath outfield=y field=x";
+    let bornes = "| makeresults count=20 | streamstats count as n | eval v=if(n<18,n,n*100.5)";
+    let rares = "| makeresults count=200 | streamstats count as n | eval a=if(n>198,\"r\".n,\"k\".(n%3)) | anomalydetection a";
+    for (q, attendu) in [
+        (format!("{xml} \"//b[@n='2']\" | table y"), vec!["deux"]),
+        (
+            "| makeresults count=4 | streamstats count as n | eval m=case(n=1,\"a b c d\",n=2,\"a b c e\",n=3,\"x y z\",n=4,\"a b c d\") | cluster field=m t=0.5 showcount=t | table m cluster_count cluster_label".into(),
+            vec!["a b c d|3|1", "x y z|1|2"],
+        ),
+        (
+            "| makeresults count=6 | streamstats count as n | eval x=if(n<4,n,n+100) | kmeans k=2 reps=20 x | stats count by centroid_x".into(),
+            vec!["105.000000|3", "2.000000|3"],
+        ),
+        (format!("{bornes} | outlier v param=1.1 | eval r=round(v,2) | table v r | tail 1"), vec!["27|27.30"]),
+        (format!("{bornes} | anomalydetection v method=iqr | table v | tail 1"), vec!["42"]),
+        (
+            format!("{rares} | table a log_event_prob probable_cause"),
+            vec!["r199|-5.2055|a", "r200|-5.2055|a"],
+        ),
+        (
+            format!("{rares} method=zscore pthresh=0.1 | table a \"Anomaly_Score_Cat(a)\""),
+            vec!["r199|0.015152", "r200|0.015152"],
+        ),
+    ] {
+        assert_eq!(jouer(&faux(), &q), attendu, "{q}");
+    }
+}

@@ -2,6 +2,7 @@
 //! vrai Splunk.
 
 mod agregats;
+mod anomalies;
 mod bases;
 mod cluster;
 mod commandes;

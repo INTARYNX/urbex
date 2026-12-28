@@ -2,8 +2,6 @@
 # Le test comparaison_splunk echoue si une autre recherche differe, ou si l'une
 # de celles-ci devient identique. Une recherche par ligne.
 
-# Commandes absentes d'urbex.
-index=splcompat sourcetype=compat:kv | anomalydetection duration | stats count
 # `stats` sans agregat : Splunk calcule toutes les fonctions sur tous les champs.
 index=splcompat | stats
 # Splunk perd une milliseconde en rendant une date qui sort d'un calcul.
