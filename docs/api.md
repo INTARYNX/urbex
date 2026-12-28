@@ -43,8 +43,10 @@ Splunk (`authorization/tokens`) n'existent pas.
 | POST | `auth/login` | — |
 | GET | `authentication/current-context` | — |
 | GET, POST, DELETE | `authentication/users[/{nom}]` | `edit_user` pour écrire ou voir les autres |
-| GET | `authorization/roles[/{nom}]` | — |
+| GET, POST, DELETE | `authorization/roles[/{nom}]` | `edit_roles` pour écrire |
+| GET | `authorization/capabilities` | — |
 | GET | `server/info` | — |
+| GET | `server/status/partitions-space` | `list_introspection` |
 | GET, POST, DELETE | `data/indexes[/{nom}]` | `indexes_edit` pour écrire |
 | POST | `data/indexes/{nom}/roll-hot-buckets` | `indexes_edit` |
 | GET, DELETE | `data/lookup-table-files[/{nom}]` | `upload_lookup_files` pour supprimer |
@@ -70,6 +72,17 @@ Une vue partagée se modifie et se supprime dans `/servicesNS/nobody/{app}/…` 
 l'espace d'un compte lui en fait une version privée. Seules les vues ont cette route.
 
 Une macro à arguments porte leur nombre dans son nom : `erreurs(1)`.
+Sur `data/indexes`, l'API règle `frozenTimePeriodInSecs` et `maxTotalDataSizeMB`, à la création comme
+ensuite. **Une limite plus basse supprime les plus anciens buckets dans la minute** (ou les archive, avec
+`coldToFrozenDir`). Les autres clés se règlent dans `indexes.conf`.
+
+Un rôle accepte `imported_roles`, `capabilities`, `srchIndexesAllowed`, `srchIndexesDisallowed`,
+`srchIndexesDefault` (répétés, ou séparés par `;`) et `srchFilter`. Une liste envoyée remplace la
+précédente ; vide, elle l'efface. Le changement va dans `etc/system/local/authorize.conf` et vaut aussitôt,
+même pour les sessions ouvertes. Un rôle livré, porté par un compte ou hérité par un autre ne se supprime
+pas. urbex refuse un changement qui ne laisserait aucun compte avec `edit_user`. Ces refus sont les règles
+d'urbex, non comparées à Splunk. Les quotas de recherche des rôles n'existent pas.
+
 `authorization/roles` donne les droits propres au rôle et, sous `imported_*`, ceux dont
 il hérite. `configs/conf-fields` est accepté sans effet. Les tags, eventtypes et data models se
 modifient dans leurs fichiers, pas par l'API. Les entrées portent les champs

@@ -81,8 +81,11 @@ list_indexer_cluster = enabled
   plus des autres. Ce cas suit la documentation de Splunk, il n'a pas été relevé.
 - Un filtre illisible fait refuser la recherche. `eventcount` n'est pas filtré.
 
-Capacités vérifiées : `search`, `schedule_search`, `edit_user`, `indexes_edit`,
-`upload_lookup_files`, `list_indexer_cluster`, `edit_search_server`.
+Capacités vérifiées : `search`, `schedule_search`, `edit_user`, `edit_roles`, `indexes_edit`,
+`upload_lookup_files`, `list_indexer_cluster`, `list_introspection`, `edit_search_server`,
+`output_file`, `run_collect`, `admin_all_objects`.
+
+Comptes, rôles et limites des index se règlent aussi dans l'onglet « Administration » d'urbex-front.
 
 ## 4. `web.conf` et `server.conf`
 

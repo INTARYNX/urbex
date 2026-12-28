@@ -179,8 +179,10 @@ impl FromRequest<Arc<AppState>> for Appel {
                 .await
                 .map_err(IntoResponse::into_response)?;
             for (nom, v) in paires {
-                // `roles=a&roles=b` : le seul parametre qui se repete.
-                match params.get_mut(&nom).filter(|_| nom == "roles") {
+                match params
+                    .get_mut(&nom)
+                    .filter(|_| REPETES.contains(&nom.as_str()))
+                {
                     Some(deja) => *deja = format!("{deja};{v}"),
                     None => drop(params.insert(nom, v)),
                 }
@@ -189,6 +191,16 @@ impl FromRequest<Arc<AppState>> for Appel {
         Ok(Appel { id, espace, params })
     }
 }
+
+/// Parametres qui se repetent : `roles=a&roles=b`.
+const REPETES: &[&str] = &[
+    "roles",
+    "capabilities",
+    "imported_roles",
+    "srchIndexesAllowed",
+    "srchIndexesDisallowed",
+    "srchIndexesDefault",
+];
 
 fn est_formulaire(en_tetes: &HeaderMap) -> bool {
     en_tetes
