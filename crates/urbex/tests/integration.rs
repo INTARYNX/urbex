@@ -1790,3 +1790,157 @@ fn le_cluster_copie_ses_buckets_et_survit_a_un_pair() {
     }));
     assert!(attendre(20, || tete.compter(&cle, "search index=main") == 5));
 }
+
+#[test]
+fn les_bases_se_configurent_sans_redemarrage() {
+    let n = Noeud::preparer(
+        "bases",
+        &[
+            (
+                "apps/essai/default/identities.conf",
+                "[livree]\nusername = u\npassword = p\n",
+            ),
+            (
+                "apps/essai/metadata/local.meta",
+                "[identities/livree]\naccess = read : [ admin ], write : [ admin ]\n",
+            ),
+        ],
+    )
+    .demarrer();
+    let cle = n.connecter("admin", SECRET);
+    let conf = |g: &str| format!("/servicesNS/nobody/splunk_app_db_connect/configs/conf-{g}");
+    let (ids, cnx, entrees) = (
+        conf("identities"),
+        conf("db_connections"),
+        conf("db_inputs"),
+    );
+    let local = |g: &str| n.lire_etc(&format!("apps/splunk_app_db_connect/local/{g}.conf"));
+    let dit = |v: &Value| v["messages"][0]["text"].as_str().unwrap().to_string();
+
+    // Le mot de passe est chiffre sur le disque et ne ressort pas.
+    let (code, v) = n.api(
+        &cle,
+        "POST",
+        &ids,
+        "name=lecteur&username=bob&password=tres-secret",
+    );
+    let contenu = &v["entry"][0]["content"];
+    assert_eq!((code, &contenu["password"]), (201, &json!("********")));
+    assert!(local("identities").contains("password = $7$"));
+    let avant = local("identities");
+    let un = format!("{ids}/lecteur");
+    let corps = "username=eve&password=********";
+    assert_eq!(n.api(&cle, "POST", &un, corps).0, 200);
+    assert_eq!(local("identities"), avant.replace("bob", "eve"));
+
+    let port = port_libre();
+    let bonne = format!("connection_type=postgres&host=127.0.0.1&port={port}&database=d");
+    for (corps, code, raison) in [
+        (
+            format!("name=a%2Fb&{bonne}&identity=lecteur"),
+            400,
+            "Invalid name",
+        ),
+        (format!("name=x&{bonne}"), 400, "identity"),
+        (
+            format!("name=x&{bonne}&identity=non"),
+            400,
+            "'non' does not",
+        ),
+        (
+            "name=x&connection_type=oracle&host=h&identity=lecteur".into(),
+            400,
+            "oracle",
+        ),
+        (
+            format!("name=x&{bonne}&identity=lecteur&%5Bx%5D=1"),
+            400,
+            "not supported",
+        ),
+        (format!("name=ventes&{bonne}&identity=lecteur"), 201, ""),
+        (
+            format!("name=ventes&{bonne}&identity=lecteur"),
+            409,
+            "already exists",
+        ),
+    ] {
+        let (c, v) = n.api(&cle, "POST", &cnx, &corps);
+        assert_eq!(c, code, "{corps} : {v}");
+        assert!(raison.is_empty() || dit(&v).contains(raison), "{v}");
+    }
+    let etat = |quoi: &str| format!("/services/db_connect/dbxproxy/{quoi}/status");
+    let (code, v) = n.api(&cle, "GET", &etat("connections/ventes"), "");
+    assert!(
+        code == 400 && dit(&v).contains("Cannot connect to 'ventes'"),
+        "{v}"
+    );
+
+    // Une entree se verifie, tourne aussitot, et dit ce qui ne va pas.
+    let lue = "connection=ventes&sourcetype=s&interval=3600&mode=batch&query=SELECT%201";
+    for (corps, raison) in [
+        (lue.replace("ventes", "non"), "'non' does not exist"),
+        (format!("{lue}&index=absent"), "'absent' does not exist"),
+        (format!("{lue}&index=_audit"), "'_audit' does not exist"),
+        (lue.replace("batch", "rising"), "tail_rising_column_name"),
+    ] {
+        let (code, v) = n.api(&cle, "POST", &entrees, &format!("name=e&{corps}"));
+        assert!(code == 400 && dit(&v).contains(raison), "{v}");
+    }
+    assert_eq!(
+        n.api(&cle, "POST", &entrees, &format!("name=e&{lue}")).0,
+        201
+    );
+    let bilan = || n.api(&cle, "GET", &etat("inputs/e"), "").1["entry"][0]["content"].clone();
+    let erreur = || bilan()["error"].as_str().unwrap_or_default().to_string();
+    assert!(
+        attendre(20, || erreur().contains("Cannot connect")),
+        "{}",
+        bilan()
+    );
+    assert_eq!(
+        n.api(&cle, "POST", &format!("{entrees}/e"), "disabled=1").0,
+        200
+    );
+    assert_eq!(bilan()["error"], Value::Null);
+    let (_, v) = n.api(&cle, "GET", &format!("{entrees}/e"), "");
+    assert_eq!(v["entry"][0]["content"]["disabled"], json!(true));
+
+    // Ce qui sert ne se supprime pas ; ce qui est livre non plus.
+    for (chemin, raison) in [
+        (un.clone(), "[ventes] in db_connections.conf"),
+        (format!("{cnx}/ventes"), "[e] in db_inputs.conf"),
+        (format!("{ids}/livree"), "disable it"),
+    ] {
+        let (code, v) = n.api(&cle, "DELETE", &chemin, "");
+        assert!(code == 409 && dit(&v).contains(raison), "{v}");
+    }
+
+    // Un lecteur se sert des bases sans les changer ; un compte simple ne voit rien.
+    for (nom, role) in [("lea", "db_connect_user"), ("max", "user")] {
+        let role = format!("name={nom}&password=motdepasse&roles={role}");
+        let (code, v) = n.api(&cle, "POST", "/services/authentication/users", &role);
+        assert_eq!(code, 201, "{v}");
+    }
+    let lea = n.connecter("lea", "motdepasse");
+    assert_eq!(n.noms(&lea, &cnx), ["ventes"]);
+    // Les droits de l'application l'emportent sur ceux par defaut.
+    assert_eq!(n.noms(&lea, &ids), ["lecteur"]);
+    assert_eq!(
+        n.api(&lea, "POST", &format!("{cnx}/ventes"), "host=h").0,
+        403
+    );
+    assert_eq!(
+        n.api(&lea, "POST", &entrees, &format!("name=f&{lue}")).0,
+        403
+    );
+    assert_eq!(n.api(&lea, "DELETE", &format!("{entrees}/e"), "").0, 403);
+    let max = n.connecter("max", "motdepasse");
+    assert!(n.noms(&max, &cnx).is_empty());
+    assert_eq!(n.api(&max, "GET", &format!("{cnx}/ventes"), "").0, 404);
+    assert_eq!(n.api(&max, "GET", &etat("inputs/e"), "").0, 404);
+
+    for chemin in [format!("{entrees}/e"), format!("{cnx}/ventes"), un] {
+        assert_eq!(n.api(&cle, "DELETE", &chemin, "").0, 200, "{chemin}");
+    }
+    assert!(!local("db_connections").contains("ventes"));
+}

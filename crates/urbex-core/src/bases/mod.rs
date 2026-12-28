@@ -14,6 +14,7 @@ use anyhow::{anyhow, bail, Result};
 use objets::{Consultation, Sortie};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 /// Lignes rendues par une base : un texte par colonne, `None` si elle est nulle.
 pub type Rangee = Vec<Option<String>>;
@@ -110,6 +111,10 @@ impl std::fmt::Debug for Connexion {
     }
 }
 
+/// Les bases du serveur : l'API les change, les recherches et les entrees
+/// voient la suite.
+pub type Partagees = Arc<RwLock<Bases>>;
+
 /// Connexions declarees, et qui peut s'en servir.
 #[derive(Clone, Default)]
 pub struct Bases {
@@ -117,12 +122,16 @@ pub struct Bases {
     sorties: ConfFile,
     consultations: ConfFile,
     /// Roles lecteurs, par objet : `db_connections/<nom>`, `identities/<nom>`,
-    /// `db_outputs/<nom>`, `db_lookups/<nom>`.
-    lecteurs: BTreeMap<String, BTreeSet<String>>,
+    /// `db_outputs/<nom>`, `db_lookups/<nom>`, `db_inputs/<nom>`.
+    lecteurs: Roles,
+    ecrivains: Roles,
     secret: String,
     /// Autorite des certificats, `[sslConfig] sslRootCAPath`.
     pub autorite: Option<PathBuf>,
 }
+
+/// Roles qui ont un droit, par objet.
+type Roles = BTreeMap<String, BTreeSet<String>>;
 
 /// Sans le secret.
 impl std::fmt::Debug for Bases {
@@ -131,12 +140,19 @@ impl std::fmt::Debug for Bases {
     }
 }
 
-const OBJETS: &[&str] = &["db_connections", "identities", "db_outputs", "db_lookups"];
+const OBJETS: &[&str] = &[
+    "db_connections",
+    "identities",
+    "db_outputs",
+    "db_lookups",
+    "db_inputs",
+];
 const LECTEURS: &[&str] = &["admin", "db_connect_admin", "db_connect_user"];
+const ECRIVAINS: &[&str] = &["admin", "db_connect_admin"];
 
-/// Droits des objets, `local.meta` passant apres `default.meta`.
-fn lire_droits(etc: &Path) -> Result<BTreeMap<String, BTreeSet<String>>> {
-    let mut out = BTreeMap::new();
+/// Lecteurs et ecrivains des objets, `local.meta` passant apres `default.meta`.
+fn lire_droits(etc: &Path) -> Result<(Roles, Roles)> {
+    let (mut lecteurs, mut ecrivains) = (Roles::new(), Roles::new());
     let mut dirs = vec![etc.join("system/metadata")];
     if let Ok(l) = std::fs::read_dir(etc.join("apps")) {
         dirs.extend(l.filter_map(|e| Some(e.ok()?.path().join("metadata"))));
@@ -149,12 +165,13 @@ fn lire_droits(etc: &Path) -> Result<BTreeMap<String, BTreeSet<String>>> {
                 let concerne = OBJETS.contains(&genre);
                 if let Some(l) = cles.get("access").filter(|_| concerne) {
                     // Un droit illisible n'ouvre rien.
-                    out.insert(objet, roles(l, "read").unwrap_or_default());
+                    ecrivains.insert(objet.clone(), roles(l, "write").unwrap_or_default());
+                    lecteurs.insert(objet, roles(l, "read").unwrap_or_default());
                 }
             }
         }
     }
-    Ok(out)
+    Ok((lecteurs, ecrivains))
 }
 
 impl Bases {
@@ -162,8 +179,13 @@ impl Bases {
     pub fn charger(etc: &Path, arbre: &ConfTree) -> Result<Bases> {
         let conf = arbre.merged("db_connections.conf");
         let identites = arbre.merged("identities.conf");
-        if conf.noms().next().is_none() {
-            return Ok(Bases::default());
+        let (lecteurs, ecrivains) = lire_droits(etc)?;
+        if conf.noms().next().is_none() && identites.noms().next().is_none() {
+            return Ok(Bases {
+                lecteurs,
+                ecrivains,
+                ..Default::default()
+            });
         }
         let secret = secrets::secret(etc)?;
         let mut dirs = vec![etc.join("system/local")];
@@ -177,22 +199,35 @@ impl Bases {
             connexions: lire_connexions(&conf, &identites),
             sorties: arbre.merged("db_outputs.conf"),
             consultations: arbre.merged("db_lookups.conf"),
-            lecteurs: lire_droits(etc)?,
+            lecteurs,
+            ecrivains,
             secret,
             autorite: None,
         })
     }
 
+    /// Vrai si l'un de ces roles peut creer, changer ou retirer cet objet.
+    pub fn modifiable(&self, genre: &str, nom: &str, roles: &BTreeSet<String>) -> bool {
+        droit(&self.ecrivains, ECRIVAINS, genre, nom, roles)
+    }
+
     /// `roles` : ceux du compte, herites compris ; `None` pour le systeme.
-    fn permis(&self, genre: &str, nom: &str, roles: Option<&BTreeSet<String>>) -> bool {
-        let Some(roles) = roles else {
-            return true;
-        };
-        let droits = [format!("{genre}/{nom}"), genre.to_string()];
-        match droits.iter().find_map(|o| self.lecteurs.get(o)) {
-            Some(l) => l.contains("*") || !l.is_disjoint(roles),
-            None => LECTEURS.iter().any(|r| roles.contains(*r)),
-        }
+    pub fn permis(&self, genre: &str, nom: &str, roles: Option<&BTreeSet<String>>) -> bool {
+        roles.is_none_or(|r| droit(&self.lecteurs, LECTEURS, genre, nom, r))
+    }
+
+    /// Une connexion, si ce compte peut la lire, elle et son identite.
+    pub fn connexion(&self, nom: &str, roles: Option<&BTreeSet<String>>) -> Result<&Connexion> {
+        // Le meme message pour une connexion absente ou interdite.
+        self.connexions
+            .get(nom)
+            .filter(|c| {
+                self.permis("db_connections", nom, roles)
+                    && self.permis("identities", &c.identite, roles)
+            })
+            .ok_or_else(|| {
+                anyhow!("The connection '{nom}' does not exist or you do not have permission to use it.")
+            })
     }
 
     /// Refuse un objet absent ou interdit, avec le meme message.
@@ -249,17 +284,7 @@ impl Bases {
         delai: u64,
         ecriture: bool,
     ) -> Result<Box<dyn Base>> {
-        // Le meme message pour une connexion absente ou interdite.
-        let c = self
-            .connexions
-            .get(nom)
-            .filter(|c| {
-                self.permis("db_connections", nom, roles)
-                    && self.permis("identities", &c.identite, roles)
-            })
-            .ok_or_else(|| {
-                anyhow!("The connection '{nom}' does not exist or you do not have permission to use it.")
-            })?;
+        let c = self.connexion(nom, roles)?;
         if !c.active {
             bail!("The connection '{nom}' is disabled.");
         }
@@ -283,6 +308,21 @@ impl Bases {
             ),
         };
         base.map_err(|e| anyhow!("Cannot connect to '{nom}': {e:#}"))
+    }
+}
+
+/// Droit de l'objet, sinon de son genre, sinon les roles par defaut.
+fn droit(
+    ecrits: &Roles,
+    defaut: &[&str],
+    genre: &str,
+    nom: &str,
+    roles: &BTreeSet<String>,
+) -> bool {
+    let objets = [format!("{genre}/{nom}"), genre.to_string()];
+    match objets.iter().find_map(|o| ecrits.get(o)) {
+        Some(l) => l.contains("*") || !l.is_disjoint(roles),
+        None => defaut.iter().any(|r| roles.contains(*r)),
     }
 }
 

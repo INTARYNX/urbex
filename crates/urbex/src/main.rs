@@ -7,6 +7,7 @@
 mod accuses;
 mod alertes;
 mod api;
+mod bases;
 mod hec;
 mod jobs;
 mod noeud;
@@ -22,12 +23,13 @@ use clap::{Parser, Subcommand};
 use noeud::{Grappe, Noeud};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tracing_subscriber::EnvFilter;
 use urbex_core::auth::{Comptes, Identity};
 use urbex_core::cluster::Mode;
 use urbex_core::config::{load_conf, ConfTree, ServerSettings};
 use urbex_core::context::Contexte;
+use urbex_core::entrees::releveurs::Releveurs;
 use urbex_core::entrees::{fichiers::Refus, Arret, Donnees, Entrees, Sortie};
 use urbex_core::geoip::Geoip;
 use urbex_core::index::{BucketConfig, IndexStore};
@@ -258,8 +260,9 @@ impl Sortie for Locale {
     }
 }
 
-/// Les entrees de `inputs.conf` en marche.
+/// Les entrees de `inputs.conf` et `db_inputs.conf` en marche.
 struct EnMarche {
+    releveurs: Arc<Mutex<Releveurs>>,
     arret: Arret,
     fils: Vec<std::thread::JoinHandle<()>>,
     sortie: Arc<Locale>,
@@ -268,15 +271,12 @@ struct EnMarche {
 fn demarrer_entrees(
     settings: &ServerSettings,
     store: &Arc<IndexStore>,
+    contexte: &Contexte,
     etc: &Path,
     data: &Path,
-) -> Result<Option<EnMarche>> {
+) -> Result<EnMarche> {
     let arbre = ConfTree::load_etc(etc)?;
-    let mut entrees = Entrees::lire(&arbre, etc, &settings.nom);
-    entrees.ajouter_bases(&arbre, &settings.nom, &settings.bases);
-    if entrees.vide() {
-        return Ok(None);
-    }
+    let entrees = Entrees::lire(&arbre, etc, &settings.nom);
     let sortie = Arc::new(Locale {
         pipeline: pipeline(settings, store.clone()),
         store: store.clone(),
@@ -284,19 +284,28 @@ fn demarrer_entrees(
     });
     let arret = Arret::default();
     let fils = entrees.demarrer(sortie.clone(), settings.analyse.clone(), data, &arret)?;
-    Ok(Some(EnMarche {
+    let mut releveurs = Releveurs::new(
+        data.to_path_buf(),
+        settings.nom.clone(),
+        contexte.bases.clone(),
+        sortie.clone(),
+    );
+    releveurs.appliquer(&arbre.merged("db_inputs.conf"));
+    Ok(EnMarche {
+        releveurs: Arc::new(Mutex::new(releveurs)),
         arret,
         fils,
         sortie,
-    }))
+    })
 }
 
 impl EnMarche {
     /// Arrete les entrees, puis attend que tout ce qu'elles ont lu soit ecrit.
     async fn arreter(self) {
         self.arret.demander();
-        let fils = self.fils;
+        let (fils, releveurs) = (self.fils, self.releveurs);
         let _ = tokio::task::spawn_blocking(move || {
+            releveurs.lock().unwrap().arreter();
             for f in fils {
                 let _ = f.join();
             }
@@ -364,7 +373,7 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
         .rsplit_once(':')
         .ok_or_else(|| anyhow!("web.conf : mgmtHostPort invalide : {}", settings.bind))?;
     let hote = hote.to_string();
-    let entrees = demarrer_entrees(&settings, &store, &etc, &data)?;
+    let entrees = demarrer_entrees(&settings, &store, &contexte, &etc, &data)?;
     let schema = if settings.tls { "https" } else { "http" };
     let app = api::AppState::new(
         store.clone(),
@@ -372,6 +381,7 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
         noeud,
         comptes,
         api::Options {
+            releveurs: entrees.releveurs.clone(),
             etc,
             data,
             adresse: format!("{schema}://{}", settings.bind),
@@ -424,9 +434,7 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
             tracing::info!("arret demande");
         }
     }
-    if let Some(e) = entrees {
-        e.arreter().await;
-    }
+    entrees.arreter().await;
     store.commit_et_liberer()
 }
 

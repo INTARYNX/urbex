@@ -491,6 +491,8 @@ username = lecteur
 password = secret
 ```
 
+- Tout se règle aussi dans l'onglet « Bases » d'urbex-front, ou par l'API (plus bas). Un fichier
+  modifié à la main n'est relu qu'au démarrage, ou au prochain changement fait par l'API.
 - Au démarrage suivant, urbex remplace le mot de passe par sa forme chiffrée `$7$…`. La
   clé est `etc/auth/splunk.secret`, créé s'il manque. Un mot de passe chiffré par un autre
   serveur est à ressaisir, sauf si ce fichier est copié avec lui.
@@ -586,6 +588,31 @@ input_timestamp_column_name = cree_le
 - Les clés suivent la documentation de DB Connect 4.4. Nous n'y avons trouvé ni la forme des événements,
   ni celle du fichier de position : urbex suit ses propres règles, non comparées à DB Connect.
 - Essayé sur PostgreSQL 16 et SQL Server 2022.
+
+#### Configurer les bases par l'API
+
+Les routes `configs/conf-*` de Splunk servent pour trois fichiers : `conf-db_connections`,
+`conf-identities` et `conf-db_inputs`. Un changement vaut aussitôt, sans redémarrage.
+
+```
+A=https://localhost:8089/servicesNS/nobody/splunk_app_db_connect
+curl -k -u admin $A/configs/conf-identities -d name=lecteur -d username=bob -d password=secret
+curl -k -u admin $A/configs/conf-db_connections/boutique -d disabled=1
+curl -k -u admin -X DELETE $A/configs/conf-db_inputs/commandes
+curl -k -u admin $A/db_connect/dbxproxy/connections/boutique/status    # ouvre la connexion
+curl -k -u admin $A/db_connect/dbxproxy/inputs/commandes/status        # dernière exécution
+```
+
+- Un nouvel objet va dans `etc/apps/splunk_app_db_connect/local`, un objet existant reste dans son
+  application.
+- Créer et modifier demande `admin` ou `db_connect_admin`, sinon le droit `write` de
+  `metadata/*.meta`. Il faut aussi pouvoir lire l'identité ou la connexion que l'on nomme.
+- Le mot de passe est chiffré avant d'être écrit, et l'API ne rend que `********`.
+- Une identité ou une connexion qui sert encore ne se supprime pas.
+- Changer la connexion, le mode, la colonne croissante ou sa valeur de départ efface la position :
+  la lecture repart de la valeur de départ. Supprimer l'entrée l'efface aussi.
+- Ce n'est pas l'API de DB Connect, qui a ses propres routes et du JSON. Seul le chemin
+  `…/connections/<nom>/status` lui ressemble ; la réponse est celle d'urbex.
 
 ### Adresses IP : `limits.conf`
 

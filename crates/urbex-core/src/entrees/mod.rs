@@ -9,10 +9,11 @@ mod bases;
 pub mod evenements;
 pub mod fichiers;
 mod file_disque;
+pub mod releveurs;
 pub mod reseau;
 pub mod scripts;
 
-use crate::bases::Bases;
+use crate::bases::{Bases, Partagees};
 use crate::config::{booleen, duree, parse_conf, ConfFile, ConfTree};
 use crate::ingest::{Analyse, EventMeta, Regles};
 use anyhow::{anyhow, bail, Context, Result};
@@ -24,7 +25,7 @@ use scripts::Script;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 /// Du texte lu par une entree, en UTF-8 et en evenements entiers.
@@ -278,6 +279,7 @@ impl Entrees {
     /// Ajoute les entrees actives de `db_inputs.conf`.
     pub fn ajouter_bases(&mut self, arbre: &ConfTree, serveur: &str, bases: &Bases) {
         let conf = arbre.merged("db_inputs.conf");
+        let bases: Partagees = Arc::new(RwLock::new(bases.clone()));
         for nom in conf.noms() {
             let s = Stanza {
                 fichier: "db_inputs.conf",
@@ -287,7 +289,7 @@ impl Entrees {
             if s.vrai("disabled", false) {
                 continue;
             }
-            match Releve::lire(&s, s.commun(serveur), bases) {
+            match Releve::lire(&s, s.commun(serveur), &bases) {
                 Ok(r) => self.releves.push(r),
                 Err(e) => tracing::error!("entree ecartee : {e:#}"),
             }
@@ -393,7 +395,7 @@ impl Entrees {
         for r in self.releves {
             let (sortie, data, arret) = (sortie.clone(), data.to_path_buf(), arret.clone());
             fils.push(std::thread::spawn(move || {
-                r.suivre(&*sortie, &data, &arret)
+                r.suivre(&*sortie, &data, &arret, &Default::default())
             }));
         }
         for s in self.scripts {

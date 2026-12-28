@@ -5,12 +5,12 @@
 //! correspondance (KV store), un data model, des tags. Le contexte les
 //! reunit et est transmis au moteur.
 
-use crate::bases::Bases;
+use crate::bases::{Bases, Partagees};
 use crate::connaissances::Connaissances;
 use crate::geoip::Geoip;
 use crate::kvstore::{KvStore, KvTable};
 use anyhow::Result;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// Ressources annexes disponibles pendant l'execution d'un pipeline.
 #[derive(Debug)]
@@ -20,7 +20,7 @@ pub struct Contexte {
     /// Tables de correspondance.
     pub kvstore: Mutex<KvStore>,
     /// Bases de donnees externes.
-    pub bases: Bases,
+    pub bases: Partagees,
     /// Lieux des adresses IP, pour `iplocation`.
     pub geoip: Geoip,
 }
@@ -31,7 +31,7 @@ impl Contexte {
         Arc::new(Contexte {
             connaissances: Connaissances::default(),
             kvstore: Mutex::new(KvStore::new()),
-            bases: Bases::default(),
+            bases: Partagees::default(),
             geoip: Geoip::default(),
         })
     }
@@ -46,9 +46,14 @@ impl Contexte {
         Arc::new(Contexte {
             connaissances,
             kvstore: Mutex::new(kvstore),
-            bases,
+            bases: Arc::new(RwLock::new(bases)),
             geoip,
         })
+    }
+
+    /// Les bases, telles qu'elles sont configurees a cet instant.
+    pub fn bases(&self) -> Bases {
+        self.bases.read().unwrap().clone()
     }
 
     /// Une copie d'une table de correspondance.
