@@ -16,9 +16,9 @@ Le dossier `compat/` contient :
 | Fichier | Contenu |
 |---|---|
 | `donnees.jsonl` | 240 événements synthétiques, sur une journée |
-| `corpus.txt` | 1 211 recherches |
+| `corpus.txt` | 2 033 recherches |
 | `reference.json` | la réponse de Splunk 10.9.0.3 à chacune ; **hors du dépôt**, à produire localement |
-| `ecarts.txt` | les 13 recherches dont l'écart est connu, avec la raison |
+| `ecarts.txt` | les 11 recherches dont l'écart est connu, avec la raison |
 | `enregistrer.mjs` | rejoue le corpus sur un Splunk et met `reference.json` à jour |
 
 `cargo test -p urbex-core --test comparaison_splunk` rejoue le corpus sans
@@ -26,7 +26,7 @@ Splunk, à partir de `reference.json`. Si ce fichier manque, le test passe sans
 rien comparer. Sinon il échoue si une recherche hors de `ecarts.txt` diffère, ou si un écart
 listé a disparu. `COMPAT_RAPPORT=rapport.txt` écrit le détail.
 
-1 198 réponses sur 1 211 sont identiques. Ce score est obtenu après correction :
+2 022 réponses sur 2 033 sont identiques. Ce score est obtenu après correction :
 sur des recherches que le moteur n'avait jamais vues, le premier passage a
 donné 283 sur 316, puis 135 sur 141 après une première série de corrections.
 Une recherche courante a donc de bonnes chances d'être exacte, sans garantie.
@@ -95,9 +95,13 @@ Particularités :
 - `anomalydetection` traite toutes les lignes reçues, alors que Splunk s'arrête aux
   50 000 premières.
 
-Absentes, avec une erreur explicite :
-`predict`, `erex`, `sendemail`, `dbinspect`,
+Absentes, avec une erreur explicite : `predict`, `erex`, `sendemail`, `dbinspect`,
 `mstats`, et les autres commandes rares.
+
+`erex` reste absente à dessein. Splunk choisit l'expression parmi des candidates selon des
+règles qu'il ne documente pas, et celle qu'il retient n'extrait pas toujours l'exemple
+donné : une expression différente rendrait d'autres valeurs sans prévenir. `rex` la
+remplace.
 
 ## Macros et recherches réutilisées
 
@@ -117,6 +121,8 @@ demandent le serveur, et `savedsearch` n'existe pas dans le serveur MCP.
 
 ## À savoir
 
+- Un commentaire entre triples accents graves peut se placer partout, sauf dans une chaîne,
+  où les accents graves restent du texte. Un commentaire non fermé est refusé.
 - Sans `index=`, la recherche se limite aux index par défaut du rôle
   (`srchIndexesDefault`). `index=*` exclut les index internes.
 - `srchFilter` restreint toutes les lectures du rôle, sauf `eventcount`, comme chez
