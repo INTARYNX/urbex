@@ -277,6 +277,41 @@ impl ConfTree {
     }
 }
 
+/// Un volume d'indexes.conf (`[volume:<nom>]`) : un emplacement que plusieurs
+/// index partagent, et sa taille maximale.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Volume {
+    pub nom: String,
+    pub path: PathBuf,
+    /// `maxVolumeDataSizeMB` ; sans limite si la cle manque.
+    pub max_bytes: Option<u64>,
+}
+
+impl Volume {
+    fn lire(conf: &ConfFile, nom: &str, home: &Path, db: &Path) -> anyhow::Result<Volume> {
+        let stanza = format!("volume:{nom}");
+        let v = |cle: &str| conf.get(&stanza, cle).filter(|v| !v.is_empty());
+        if !conf.stanzas.contains_key(&stanza) {
+            anyhow::bail!("indexes.conf : le volume '{nom}' n'est pas defini");
+        }
+        if v("storageType").is_some_and(|t| t != "local") {
+            anyhow::bail!("indexes.conf [{stanza}] : seul storageType = local est pris en charge");
+        }
+        let path = v("path")
+            .map(|p| resolve_path(p, home, db))
+            .with_context(|| format!("indexes.conf [{stanza}] : path est obligatoire"))?;
+        let mo = v("maxVolumeDataSizeMB")
+            .map(|n| n.parse::<u64>())
+            .transpose()
+            .with_context(|| format!("indexes.conf [{stanza}] : maxVolumeDataSizeMB invalide"))?;
+        Ok(Volume {
+            nom: nom.to_string(),
+            path,
+            max_bytes: mo.filter(|n| *n > 0).map(|n| n.saturating_mul(MO)),
+        })
+    }
+}
+
 /// Configuration d'un index, lue dans indexes.conf.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndexConfig {
@@ -285,6 +320,9 @@ pub struct IndexConfig {
     pub home_path: PathBuf,
     /// Repertoire des buckets cold (`coldPath`).
     pub cold_path: PathBuf,
+    /// Volumes de `homePath` et de `coldPath`, s'ils en citent un.
+    pub home_volume: Option<Volume>,
+    pub cold_volume: Option<Volume>,
     /// Repertoire des buckets restaures (`thawedPath`).
     pub thawed_path: PathBuf,
     /// Taille d'un bucket hot avant roulement (`maxDataSize`).
@@ -311,6 +349,8 @@ impl IndexConfig {
             name: name.to_string(),
             home_path: base.join("db"),
             cold_path: base.join("colddb"),
+            home_volume: None,
+            cold_volume: None,
             thawed_path: base.join("thaweddb"),
             max_data_bytes: 750 * MO,
             max_hot_span_secs: 7_776_000,
@@ -321,7 +361,7 @@ impl IndexConfig {
         }
     }
 
-    fn lire(conf: &ConfFile, name: &str, home: &Path, db: &Path) -> IndexConfig {
+    fn lire(conf: &ConfFile, name: &str, home: &Path, db: &Path) -> anyhow::Result<IndexConfig> {
         let mut c = IndexConfig::defaut(name, db);
         let v = |cle: &str| {
             conf.valeur(name, cle)
@@ -338,8 +378,26 @@ impl IndexConfig {
             }
             None => defaut,
         };
-        c.home_path = chemin("homePath").unwrap_or(c.home_path);
-        c.cold_path = chemin("coldPath").unwrap_or(c.cold_path);
+        // `volume:<nom>/<chemin>` ; sans chemin, le nom de l'index.
+        let place = |cle: &str, defaut: PathBuf| -> anyhow::Result<(PathBuf, Option<Volume>)> {
+            let Some(reference) = v(cle).and_then(|p| p.strip_prefix("volume:")) else {
+                return Ok((chemin(cle).unwrap_or(defaut), None));
+            };
+            let (nom, suite) = reference.split_once(['/', '\\']).unwrap_or((reference, ""));
+            let volume = Volume::lire(conf, nom, home, db)?;
+            let suite = match suite.trim_matches(['/', '\\']) {
+                "" => name.to_string(),
+                s => s.replace("$_index_name", name),
+            };
+            Ok((volume.path.join(suite), Some(volume)))
+        };
+        (c.home_path, c.home_volume) = place("homePath", c.home_path)?;
+        (c.cold_path, c.cold_volume) = place("coldPath", c.cold_path)?;
+        for cle in ["thawedPath", "coldToFrozenDir"] {
+            if v(cle).is_some_and(|p| p.starts_with("volume:")) {
+                anyhow::bail!("indexes.conf [{name}] : {cle} ne peut pas citer un volume");
+            }
+        }
         c.thawed_path = chemin("thawedPath").unwrap_or(c.thawed_path);
         c.frozen_dir = chemin("coldToFrozenDir");
         c.max_data_bytes = match v("maxDataSize") {
@@ -351,7 +409,7 @@ impl IndexConfig {
         c.max_warm = nombre("maxWarmDBCount", c.max_warm as u64) as usize;
         c.frozen_secs = nombre("frozenTimePeriodInSecs", c.frozen_secs as u64) as i64;
         c.max_total_bytes = nombre("maxTotalDataSizeMB", c.max_total_bytes / MO) * MO;
-        c
+        Ok(c)
     }
 }
 
@@ -603,7 +661,7 @@ impl ServerSettings {
             .filter(|n| !n.contains(':'))
             .filter(|n| !indexes.valeur(n, "disabled").is_some_and(booleen))
             .map(|n| IndexConfig::lire(&indexes, n, home, db_root))
-            .collect();
+            .collect::<anyhow::Result<_>>()?;
         if !settings.indexes.iter().any(|i| i.name == "main") {
             settings.indexes.push(IndexConfig::defaut("main", db_root));
         }
@@ -757,6 +815,38 @@ mod tests {
             (10_240 * MO, 2, 86_400)
         );
         assert_eq!(web.home_path, Path::new("/db/web/db"));
+    }
+
+    #[test]
+    fn un_index_se_range_dans_des_volumes() {
+        let conf = |t: &str| charger("volumes", &[("system/local/indexes.conf", t)]);
+        let volumes = "[volume:vif]\npath = $SPLUNK_DB/vif\nmaxVolumeDataSizeMB = 10\n[volume:lent]\npath = /lent\n";
+        let s = conf(&format!(
+            "{volumes}[web]\nhomePath = volume:vif/web/db\ncoldPath = volume:lent/$_index_name/colddb\n[nu]\nhomePath = volume:vif\n"
+        ))
+        .unwrap();
+        let (nu, web) = (&s.indexes[0], &s.indexes[1]);
+        assert_eq!(web.home_path, Path::new("/db/vif/web/db"));
+        assert_eq!(web.cold_path, Path::new("/lent/web/colddb"));
+        assert_eq!(web.home_volume.as_ref().unwrap().max_bytes, Some(10 * MO));
+        assert_eq!(web.cold_volume.as_ref().unwrap().max_bytes, None);
+        assert_eq!(nu.home_path, Path::new("/db/vif/nu"));
+        assert_eq!(
+            (&nu.cold_path, &nu.cold_volume),
+            (&PathBuf::from("/db/nu/colddb"), &None)
+        );
+        for faux in [
+            "homePath = volume:absent/x",
+            "thawedPath = volume:vif/x",
+            "coldToFrozenDir = volume:vif/x",
+            "homePath = volume:loin/x\n[volume:loin]\nstorageType = remote\npath = s3://b",
+            "homePath = volume:vide/x\n[volume:vide]\n",
+        ] {
+            assert!(
+                conf(&format!("{volumes}[web]\n{faux}\n")).is_err(),
+                "{faux}"
+            );
+        }
     }
 
     #[test]

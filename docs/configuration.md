@@ -137,6 +137,30 @@ L'API et la collecte sont en HTTPS. Au premier démarrage, urbex crée dans `etc
 
 Un événement destiné à un index non déclaré est refusé par la collecte.
 
+Un volume est un emplacement que plusieurs index partagent, avec une taille totale :
+
+```
+[volume:rapide]
+path = /ssd/urbex
+maxVolumeDataSizeMB = 200000
+
+[volume:lent]
+path = /disque/urbex
+
+[web]
+homePath = volume:rapide/web/db
+coldPath = volume:lent/web/colddb
+thawedPath = $SPLUNK_DB/web/thaweddb
+```
+
+- Un volume plein écarte ses buckets les plus anciens, tous index confondus, une fois par
+  minute : un bucket warm passe en cold si `coldPath` est sur un autre volume, sinon il
+  est gelé. Les buckets hot comptent dans la taille, mais restent.
+- Sans `maxVolumeDataSizeMB`, pas de limite.
+- `thawedPath` et `coldToFrozenDir` ne peuvent pas citer un volume. Un volume absent ou
+  sans `path` empêche le démarrage.
+- `storageType = remote` (SmartStore) n'est pas pris en charge.
+
 ## 6. Collecte HTTP : `inputs.conf`
 
 La collecte a son propre port. Elle est fermée tant que `disabled = 0` n'est pas

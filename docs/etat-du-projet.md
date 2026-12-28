@@ -43,7 +43,7 @@ Par rôle :
 
 - **Forwarder** : `[tcpout]` (protocole S2S), entrées `tcp`, `udp`, `script`,
   événements Windows.
-- **Indexeur** : copie des buckets hot, `useACK`, volumes, SmartStore.
+- **Indexeur** : copie des buckets hot, `useACK`, SmartStore.
 - **Search head** : objets `BaseTransaction`, accélération, tags et eventtypes propres à un compte, actions
   d'alerte autres que `webhook`, condition `custom`, `alert.suppress`, export au fil
   de l'eau, `rest` sur les indexeurs, commandes listées dans [langage.md](langage.md).

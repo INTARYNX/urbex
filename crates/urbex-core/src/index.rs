@@ -14,7 +14,7 @@ mod comptes;
 mod journal;
 
 use crate::backend::{Backend, Compte, DemandeDeComptes, Mots, SearchRequest};
-use crate::config::IndexConfig;
+use crate::config::{IndexConfig, Volume};
 use crate::context::Contexte;
 use crate::event::{Event, FieldValue};
 use crate::ingest::EventSink;
@@ -780,6 +780,55 @@ impl IndexStore {
         }
         for from in to_freeze {
             self.geler(name, &from);
+        }
+        Ok(())
+    }
+
+    /// Ramene chaque volume sous sa taille maximale, tous index confondus : le
+    /// bucket dont le dernier evenement est le plus ancien part d'abord. De
+    /// warm, il passe en cold si `coldPath` est ailleurs ; sinon il est gele.
+    pub fn age_volumes(&self) -> Result<()> {
+        let mut limites: BTreeMap<&str, u64> = BTreeMap::new();
+        for c in self.per_index.values() {
+            for v in [&c.home_volume, &c.cold_volume].into_iter().flatten() {
+                limites.extend(v.max_bytes.map(|max| (v.nom.as_str(), max)));
+            }
+        }
+        for (volume, max) in limites {
+            let mut total = 0;
+            let mut candidats = Vec::new();
+            for (nom, buckets) in self.state.lock().unwrap().iter() {
+                let Some(c) = self.per_index.get(nom) else {
+                    continue;
+                };
+                let dans = |v: &Option<Volume>| v.as_ref().is_some_and(|v| v.nom == volume);
+                for b in buckets {
+                    let ici = match b.kind {
+                        BucketKind::Hot | BucketKind::Warm => dans(&c.home_volume),
+                        BucketKind::Cold => dans(&c.cold_volume),
+                        BucketKind::Thawed => false,
+                    };
+                    if ici {
+                        total += b.bytes;
+                    }
+                    if ici && b.kind != BucketKind::Hot {
+                        let en_cold = b.kind == BucketKind::Warm && !dans(&c.cold_volume);
+                        candidats.push((b.end_ms, nom.clone(), b.path.clone(), b.bytes, en_cold));
+                    }
+                }
+            }
+            candidats.sort();
+            for (_, nom, chemin, octets, en_cold) in candidats {
+                if total <= max {
+                    break;
+                }
+                total -= octets;
+                if en_cold {
+                    self.passer_en_cold(&nom, &chemin)?;
+                } else {
+                    self.geler(&nom, &chemin);
+                }
+            }
         }
         Ok(())
     }
@@ -2138,6 +2187,68 @@ mod tests {
         drop(store);
         let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
         assert_eq!(compter(&store), 4);
+    }
+
+    #[test]
+    fn un_volume_plein_ecarte_ses_plus_vieux_buckets() {
+        let dir = test_dir("volumes");
+        let _ = std::fs::remove_dir_all(&dir);
+        let volume = |nom: &str, max: Option<u64>| {
+            Some(Volume {
+                nom: nom.into(),
+                path: dir.join(nom),
+                max_bytes: max,
+            })
+        };
+        let ranger = |vif: Option<u64>, lent: Option<u64>| {
+            let index = |nom: &str, cold: &str, max: Option<u64>| IndexConfig {
+                home_path: dir.join("vif").join(nom).join("db"),
+                home_volume: volume("vif", vif),
+                cold_path: dir.join(cold).join(nom).join("colddb"),
+                cold_volume: volume(cold, max),
+                ..IndexConfig::defaut(nom, &dir)
+            };
+            // `a` a son cold ailleurs, `b` sur le meme volume.
+            let l = [index("a", "lent", lent), index("b", "vif", vif)];
+            let l = l.map(|c| (c.name.clone(), c));
+            IndexStore::open_with(&dir, BucketConfig::default(), l.into()).unwrap()
+        };
+        let etats = |store: &IndexStore| {
+            let mut l = Vec::new();
+            for nom in ["a", "b"] {
+                for b in store.bucket_summary(nom).iter().filter(|b| b.1 != "hot") {
+                    l.push((nom, b.2, b.1));
+                }
+            }
+            l.sort();
+            l
+        };
+        let store = ranger(None, None);
+        for (i, nom) in [(1, "a"), (2, "b"), (3, "a"), (4, "b")] {
+            store.write_event(nom, &event_at("x", i * 1000)).unwrap();
+            store.roll(nom).unwrap();
+        }
+        store.age_volumes().unwrap();
+        assert!(etats(&store).iter().all(|b| b.2 == "warm"), "sans limite");
+        let gros: u64 = ["a", "b"].iter().map(|n| store.taille(n)).sum();
+        drop(store);
+        // Il manque la place de deux buckets : les deux plus vieux partent.
+        let store = ranger(Some(gros - gros / 4 - 1), Some(1 << 30));
+        store.age_volumes().unwrap();
+        assert_eq!(
+            etats(&store),
+            [
+                ("a", 1000, "cold"),
+                ("a", 3000, "warm"),
+                ("b", 4000, "warm")
+            ]
+        );
+        assert!(dir.join("lent/a/colddb/db_1_1_1").is_dir());
+        drop(store);
+        // Le volume du cold se vide a son tour, sans toucher au premier.
+        let store = ranger(None, Some(1));
+        store.age_volumes().unwrap();
+        assert_eq!(etats(&store), [("a", 3000, "warm"), ("b", 4000, "warm")]);
     }
 
     #[test]

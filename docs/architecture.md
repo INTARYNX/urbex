@@ -50,8 +50,8 @@ porte aussi l'identifiant du pair d'origine.
 | État | Passage à la suite |
 |---|---|
 | `hot` | `maxDataSize` ou `maxHotSpanSecs` atteint, ou `roll-hot-buckets` |
-| `warm` | plus de `maxWarmDBCount` buckets : le plus ancien passe en `cold` |
-| `cold` | `frozenTimePeriodInSecs` ou `maxTotalDataSizeMB` dépassé : gelé |
+| `warm` | plus de `maxWarmDBCount` buckets, ou volume plein : le plus ancien passe en `cold` |
+| `cold` | `frozenTimePeriodInSecs` ou `maxTotalDataSizeMB` dépassé, ou volume plein : gelé |
 | `frozen` | copié dans `coldToFrozenDir`, **supprimé** sans cette clé |
 | `thawed` | reconnu dans `thaweddb` à l'ouverture ; ne vieillit pas |
 
