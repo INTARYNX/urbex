@@ -413,6 +413,65 @@ fn la_collecte_repond_comme_splunk() {
 }
 
 #[test]
+fn la_collecte_accuse_reception() {
+    let inputs = "[http://suivi]\ntoken = suivi\nuseACK = true\n";
+    let conf = [("apps/essai/local/inputs.conf", inputs)];
+    let mut n = Noeud::preparer("accuses", &conf).demarrer();
+    let r = |texte: &str, code: u32| (400, json!({ "text": texte, "code": code }));
+    let canal = "FE0ECFAD-13D5-401B-847D-77833BD77131";
+    let appel = |n: &Noeud, auth: &str, chemin: &str, corps: &str| {
+        let (code, corps) = n.appel(n.hec, "POST", chemin, auth, corps);
+        (code, json_de(&corps))
+    };
+    let (evt, ack) = ("/services/collector/event", "/services/collector/ack");
+    let avec = |chemin: &str| format!("{chemin}?channel={canal}");
+    for chemin in [evt, ack, "/services/collector/raw"] {
+        assert_eq!(
+            appel(&n, "suivi", chemin, "x"),
+            r("Data channel is missing", 10)
+        );
+        let faux = format!("{chemin}?channel=x");
+        assert_eq!(
+            appel(&n, "suivi", &faux, "x"),
+            r("Invalid data channel", 11)
+        );
+    }
+    let demande = |l: &[u64]| json!({ "acks": l }).to_string();
+    let sans = appel(&n, JETON, &avec(ack), &demande(&[0]));
+    assert_eq!(sans, r("ACK is disabled", 14));
+    assert_eq!(
+        appel(&n, "suivi", &avec(ack), "{}"),
+        r("Invalid data format", 6)
+    );
+
+    // Trois envois numerotes par canal ; un envoi refuse n'a pas de numero.
+    for i in 0..3 {
+        let corps = format!("{{\"event\":\"envoi {i}\"}}").repeat(50);
+        let attendu = json!({ "text": "Success", "code": 0, "ackId": i });
+        assert_eq!(appel(&n, "suivi", &avec(evt), &corps), (200, attendu));
+        assert_eq!(appel(&n, "suivi", &avec(evt), "{").0, 400);
+    }
+    let mut recus = [false; 3];
+    assert!(attendre(20, || {
+        let (code, v) = appel(&n, "suivi", &avec(ack), &demande(&[0, 1, 2, 9]));
+        assert_eq!((code, &v["acks"]["9"]), (200, &json!(false)));
+        for (i, recu) in recus.iter_mut().enumerate() {
+            *recu |= v["acks"][i.to_string()] == json!(true);
+        }
+        recus == [true; 3]
+    }));
+    // Un accuse ne se rend qu'une fois.
+    let v = appel(&n, "suivi", &avec(ack), &demande(&[0])).1;
+    assert_eq!(v, json!({ "acks": { "0": false } }));
+
+    // Ce qui est confirme survit a un arret brutal, sans doublon.
+    n.arreter();
+    n.relancer();
+    let cle = n.connecter("admin", SECRET);
+    assert_eq!(n.compter(&cle, "search index=main envoi"), 150);
+}
+
+#[test]
 fn la_ligne_de_commande_suit_splunk() {
     let n = Noeud::preparer("cli", &[]);
     let hash = n.cli(&["hash-passwd", "secret"]);

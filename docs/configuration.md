@@ -181,6 +181,10 @@ sourcetype = app
 `indexes` limite les index permis. `source` et `host` sont aussi acceptés, ainsi
 que `disabled` par jeton.
 
+`useACK = true` sur un jeton active les accusés de réception, décrits dans
+[api.md](api.md). Dans `[http]`, `ackIdleCleanup = true` oublie les canaux muets depuis
+`maxIdleTime` secondes (600) ; par défaut ils restent.
+
 ## 7. `props.conf` et `transforms.conf`
 
 Les stanzas sont `[<sourcetype>]`, `[host::<motif>]` et `[source::<motif>]` ; en

@@ -4,6 +4,7 @@
 //! `add oneshot`, `list index`, `btool`, `hash-passwd`. Les options
 //! s'ecrivent avec un ou deux tirets.
 
+mod accuses;
 mod alertes;
 mod api;
 mod hec;
@@ -200,9 +201,9 @@ fn ouvrir(settings: &ServerSettings, etc: &Path, data: &Path) -> Result<Ouvert> 
     })
 }
 
-fn pipeline(settings: &ServerSettings, store: &Arc<IndexStore>) -> IngestPipeline {
+fn pipeline(settings: &ServerSettings, sortie: Arc<dyn EventSink>) -> IngestPipeline {
     IngestPipeline::start(
-        store.clone() as Arc<dyn EventSink>,
+        sortie,
         IngestConfig {
             analyse: settings.analyse.clone(),
             default_host: settings.nom.clone(),
@@ -285,10 +286,18 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
 
     let collecte = settings.hec.clone().map(|h| {
         let certificat = h.tls.then(|| settings.certificat.clone());
+        let accuses = Arc::new(accuses::Accuses::new(store.clone(), h.oubli_canal));
+        // Sans jeton a accuses, rien a suivre : l'index recoit directement.
+        let sortie: Arc<dyn EventSink> = if h.jetons.iter().any(|j| j.accuses) {
+            accuses.clone()
+        } else {
+            store.clone()
+        };
         let c = Arc::new(hec::Collecte {
             store: store.clone(),
-            pipeline: Arc::new(pipeline(&settings, &store)),
+            pipeline: Arc::new(pipeline(&settings, sortie)),
             jetons: h.jetons,
+            accuses,
         });
         servir(
             format!("{hote}:{}", h.port),
@@ -484,7 +493,7 @@ async fn main() -> Result<()> {
                 source: rename_source.unwrap_or_else(|| fichier.to_string_lossy().into_owned()),
                 sourcetype: sourcetype.unwrap_or_else(|| "unknown".into()),
             };
-            let p = pipeline(&settings, &store);
+            let p = pipeline(&settings, store.clone());
             p.submit(RawLine::new(String::from_utf8_lossy(&octets), meta))
                 .await?;
             p.drain().await;

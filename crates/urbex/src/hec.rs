@@ -1,6 +1,7 @@
 //! HTTP Event Collector : la collecte de Splunk, sur son propre port, avec
 //! les jetons de `inputs.conf`.
 
+use crate::accuses::{Accuses, Cle};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -25,6 +26,7 @@ pub struct Collecte {
     pub store: Arc<IndexStore>,
     pub pipeline: Arc<IngestPipeline>,
     pub jetons: Vec<JetonHec>,
+    pub accuses: Arc<Accuses>,
 }
 
 pub fn router(c: Arc<Collecte>) -> Router {
@@ -113,13 +115,54 @@ impl Collecte {
         })
     }
 
-    async fn soumettre(&self, lignes: Vec<RawLine>) -> Response {
+    /// Canal d'un jeton a accuses : l'en-tete `X-Splunk-Request-Channel`, ou le
+    /// parametre `channel`. `None` si le jeton n'en veut pas.
+    fn canal(
+        &self,
+        j: &JetonHec,
+        h: &HeaderMap,
+        params: &HashMap<String, String>,
+    ) -> Result<Option<Cle>, Response> {
+        if !j.accuses {
+            return Ok(None);
+        }
+        let entete = h.get("x-splunk-request-channel");
+        let canal = match entete {
+            Some(v) => v.to_str().unwrap_or("?").to_string(),
+            None => params.get("channel").cloned().unwrap_or_default(),
+        };
+        if canal.is_empty() {
+            return Err(reponse(
+                StatusCode::BAD_REQUEST,
+                10,
+                "Data channel is missing",
+            ));
+        }
+        if !est_un_guid(&canal) {
+            return Err(reponse(StatusCode::BAD_REQUEST, 11, "Invalid data channel"));
+        }
+        Ok(Some((j.token.clone(), canal.to_lowercase())))
+    }
+
+    async fn soumettre(&self, mut lignes: Vec<RawLine>, canal: Option<Cle>) -> Response {
+        let occupe = || reponse(StatusCode::SERVICE_UNAVAILABLE, 9, "Server is busy");
+        let mut accuse = None;
+        if let Some(cle) = canal {
+            let Some((numero, temoin)) = self.accuses.ouvrir(&cle) else {
+                return occupe();
+            };
+            accuse = Some(numero);
+            lignes.push(temoin);
+        }
         for l in lignes {
             if self.pipeline.submit(l).await.is_err() {
-                return reponse(StatusCode::SERVICE_UNAVAILABLE, 9, "Server is busy");
+                return occupe();
             }
         }
-        succes()
+        match accuse {
+            Some(n) => Json(json!({ "text": "Success", "code": 0, "ackId": n })).into_response(),
+            None => succes(),
+        }
     }
 }
 
@@ -135,6 +178,13 @@ struct Evenement {
     fields: Option<BTreeMap<String, Value>>,
 }
 
+/// Un canal est un GUID : 8-4-4-4-12 chiffres hexadecimaux.
+fn est_un_guid(v: &str) -> bool {
+    let groupes: Vec<&str> = v.split('-').collect();
+    groupes.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12])
+        && groupes.concat().chars().all(|c| c.is_ascii_hexdigit())
+}
+
 /// Instant en secondes, nombre ou texte ; en millisecondes s'il est trop
 /// grand pour des secondes.
 fn instant(v: &Value) -> Option<i64> {
@@ -144,9 +194,18 @@ fn instant(v: &Value) -> Option<i64> {
 
 /// `/services/collector/event` : des objets JSON a la suite. Tout est lu
 /// avant d'indexer : un envoi refuse n'est pas a moitie pris.
-async fn evenements(State(c): State<Arc<Collecte>>, h: HeaderMap, corps: Bytes) -> Response {
+async fn evenements(
+    State(c): State<Arc<Collecte>>,
+    Query(params): Query<HashMap<String, String>>,
+    h: HeaderMap,
+    corps: Bytes,
+) -> Response {
     let jeton = match c.jeton(&h) {
         Ok(j) => j,
+        Err(r) => return r,
+    };
+    let canal = match c.canal(jeton, &h, &params) {
+        Ok(canal) => canal,
         Err(r) => return r,
     };
     let texte = String::from_utf8_lossy(&corps);
@@ -191,7 +250,7 @@ async fn evenements(State(c): State<Arc<Collecte>>, h: HeaderMap, corps: Bytes) 
             ..RawLine::new(brut, meta)
         });
     }
-    c.soumettre(lignes).await
+    c.soumettre(lignes, canal).await
 }
 
 /// `/services/collector/raw` : le texte suit les regles de `props.conf`.
@@ -205,6 +264,10 @@ async fn brut(
         Ok(j) => j,
         Err(r) => return r,
     };
+    let canal = match c.canal(jeton, &h, &params) {
+        Ok(canal) => canal,
+        Err(r) => return r,
+    };
     let texte = String::from_utf8_lossy(&corps);
     if texte.trim().is_empty() {
         return reponse(StatusCode::BAD_REQUEST, 5, "No data");
@@ -214,18 +277,51 @@ async fn brut(
     }) else {
         return refus(7, "Incorrect index", 1);
     };
-    c.soumettre(vec![RawLine::new(texte, meta)]).await
+    c.soumettre(vec![RawLine::new(texte, meta)], canal).await
 }
 
 async fn sante() -> Response {
     reponse(StatusCode::OK, 17, "HEC is healthy")
 }
 
-/// Les accuses de reception (`useACK`) ne sont pas proposes.
-async fn accuse(State(c): State<Arc<Collecte>>, h: HeaderMap) -> Response {
-    match c.jeton(&h) {
-        Ok(_) => reponse(StatusCode::BAD_REQUEST, 14, "ACK is disabled"),
-        Err(r) => r,
+#[derive(Deserialize)]
+struct Demande {
+    acks: Vec<u64>,
+}
+
+/// `/services/collector/ack` : quels envois du canal sont sur le disque.
+async fn accuse(
+    State(c): State<Arc<Collecte>>,
+    Query(params): Query<HashMap<String, String>>,
+    h: HeaderMap,
+    corps: Bytes,
+) -> Response {
+    let jeton = match c.jeton(&h) {
+        Ok(j) => j,
+        Err(r) => return r,
+    };
+    let cle = match c.canal(jeton, &h, &params) {
+        Ok(Some(cle)) => cle,
+        Ok(None) => return reponse(StatusCode::BAD_REQUEST, 14, "ACK is disabled"),
+        Err(r) => return r,
+    };
+    if corps.trim_ascii().is_empty() {
+        return reponse(StatusCode::BAD_REQUEST, 5, "No data");
+    }
+    let demande = match serde_json::from_slice::<Demande>(&corps) {
+        Ok(d) if !d.acks.is_empty() => d,
+        _ => return reponse(StatusCode::BAD_REQUEST, 6, "Invalid data format"),
+    };
+    let accuses = c.accuses.clone();
+    // La reponse attend le disque.
+    let etats = tokio::task::spawn_blocking(move || accuses.interroger(&cle, &demande.acks)).await;
+    match etats {
+        Ok(acks) => Json(json!({ "acks": acks })).into_response(),
+        Err(_) => reponse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            8,
+            "Internal server error",
+        ),
     }
 }
 
@@ -242,5 +338,18 @@ mod tests {
             Some(1_700_000_000_250)
         );
         assert_eq!(instant(&json!("hier")), None);
+    }
+
+    #[test]
+    fn un_canal_est_un_guid() {
+        assert!(est_un_guid("FE0ECFAD-13D5-401B-847D-77833BD77131"));
+        for faux in [
+            "",
+            "x",
+            "fe0ecfad13d5401b847d77833bd77131",
+            "ge0ecfad-13d5-401b-847d-77833bd77131",
+        ] {
+            assert!(!est_un_guid(faux), "{faux}");
+        }
     }
 }

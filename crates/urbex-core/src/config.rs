@@ -424,6 +424,8 @@ pub struct JetonHec {
     pub sourcetype: String,
     pub source: String,
     pub host: String,
+    /// Accuses de reception (`useACK`).
+    pub accuses: bool,
 }
 
 /// Collecte HTTP (inputs.conf, [http]), sur son propre port.
@@ -432,6 +434,9 @@ pub struct HecConfig {
     pub port: u16,
     pub tls: bool,
     pub jetons: Vec<JetonHec>,
+    /// Silence apres lequel un canal d'accuses s'oublie (`ackIdleCleanup`,
+    /// `maxIdleTime`) ; jamais par defaut.
+    pub oubli_canal: Option<std::time::Duration>,
 }
 
 impl HecConfig {
@@ -459,9 +464,14 @@ impl HecConfig {
                 sourcetype: v("sourcetype"),
                 source: v("source"),
                 host: v("host"),
+                accuses: booleen(&v("useACK")),
             })
         });
+        let muet = g("maxIdleTime").and_then(|v| v.parse().ok()).unwrap_or(600);
         Some(HecConfig {
+            oubli_canal: g("ackIdleCleanup")
+                .is_some_and(booleen)
+                .then(|| std::time::Duration::from_secs(muet)),
             port: g("port").and_then(|p| p.parse().ok()).unwrap_or(8088),
             tls: g("enableSSL").is_none_or(booleen),
             jetons: jetons.collect(),
