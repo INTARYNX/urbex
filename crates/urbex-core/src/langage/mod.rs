@@ -6,6 +6,7 @@ mod anomalies;
 mod bases;
 mod cluster;
 mod commandes;
+mod comptes;
 mod enrichir;
 mod expr;
 mod flux;

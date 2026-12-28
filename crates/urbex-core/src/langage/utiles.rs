@@ -270,6 +270,16 @@ impl<'a> Travail<'a> {
         self.champs.as_ref().is_none_or(|l| l.contains(champ))
     }
 
+    /// Vrai si les champs utiles sont tels que l'index les donne.
+    pub fn rien(&self) -> bool {
+        self.sans_texte()
+            && self.extractions.is_empty()
+            && !self.automatique
+            && self.alias.is_empty()
+            && self.calculs.is_empty()
+            && self.lookups.is_empty()
+    }
+
     /// Vrai si l'index repond sans relire le texte des evenements.
     pub fn sans_texte(&self) -> bool {
         self.champs

@@ -794,6 +794,30 @@ impl Plan {
         }
     }
 
+    /// Pas de l'axe du temps.
+    pub fn pas(&self) -> Option<&Pas> {
+        match &self.cle {
+            Cle::Case {
+                x: Axe::Temps(p), ..
+            } => Some(p),
+            Cle::Case {
+                x: Axe::Decoupe(c, Intervalle::Temps(p)),
+                ..
+            } if c == "_time" => Some(p),
+            _ => None,
+        }
+    }
+
+    /// Vrai si chaque valeur de ce champ a son groupe.
+    pub fn groupe_par(&self, champ: &str) -> bool {
+        match &self.cle {
+            Cle::Champs(by) | Cle::Carte(_, by) => by.iter().any(|c| c == champ),
+            Cle::Case { x, serie } => {
+                matches!(x, Axe::Champ(c) if c == champ) || serie.champ.as_deref() == Some(champ)
+            }
+        }
+    }
+
     /// Ajoute a `lus` les champs lus. Faux s'il les lui faut tous.
     pub fn lus(&self, lus: &mut HashSet<String>) -> bool {
         match &self.cle {

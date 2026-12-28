@@ -216,11 +216,18 @@ impl Moteur<'_> {
                         ))
                     },
                     |plan, _| {
+                        let lecture = Lecture::default();
+                        if suite.is_empty() {
+                            if let Some(total) = self.compter(&r, lecture, plan, None, None)? {
+                                lus = total.lignes;
+                                return Ok(total);
+                            }
+                        }
                         let utiles = self.utiles_au_plan(&suite, plan);
                         let mut total = Reduit::default();
                         lus = self.parcourir(
                             &r,
-                            Lecture::default(),
+                            lecture,
                             utiles,
                             |m, lignes| Ok(plan.reduire(&appliquer(m, lignes)?.lignes)),
                             |x| {
@@ -382,7 +389,7 @@ impl Moteur<'_> {
     }
 
     /// Joint a la recherche le filtre des roles du compte.
-    fn avec_filtre(&self, r: &Recherche) -> Result<Recherche> {
+    pub(super) fn avec_filtre(&self, r: &Recherche) -> Result<Recherche> {
         let Some(filtre) = self.backend.filtre() else {
             return Ok(r.clone());
         };

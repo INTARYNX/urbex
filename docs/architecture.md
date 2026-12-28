@@ -50,8 +50,8 @@ porte aussi l'identifiant du pair d'origine.
 | État | Passage à la suite |
 |---|---|
 | `hot` | `maxDataSize` ou `maxHotSpanSecs` atteint, ou `roll-hot-buckets` |
-| `warm` | plus de `maxWarmDBCount` buckets : le plus ancien passe en `cold` |
-| `cold` | `frozenTimePeriodInSecs` ou `maxTotalDataSizeMB` dépassé : gelé |
+| `warm` | plus de `maxWarmDBCount` buckets, ou volume plein : le plus ancien passe en `cold` |
+| `cold` | `frozenTimePeriodInSecs` ou `maxTotalDataSizeMB` dépassé, ou volume plein : gelé |
 | `frozen` | copié dans `coldToFrozenDir`, **supprimé** sans cette clé |
 | `thawed` | reconnu dans `thaweddb` à l'ouverture ; ne vieillit pas |
 
@@ -82,6 +82,29 @@ compte pas dessus.
 L'index ne sert qu'à écarter vite : la recherche rejoue toujours ses conditions sur
 l'événement lu.
 
+### 3.2 L'écriture et le journal
+
+Un événement va à la fois à Tantivy et dans le journal de son bucket hot,
+`journal.<n>` : taille (u32), contrôle (u32), puis l'événement en JSON. Tantivy ne garde
+que ce qui est commité ; le journal rend le reste.
+
+- Un commit a lieu avant chaque recherche, toutes les 60 secondes, et tous les 500 000
+  événements. Il note dans l'index le numéro du journal suivant, puis efface l'ancien.
+- À l'ouverture, un journal que l'index n'a pas encore pris est rejoué. Le numéro et le
+  commit s'écrivent ensemble : rien n'est perdu ni pris deux fois.
+- Le journal passe au système par blocs de 256 Ko, et sur le disque tous les
+  25 000 événements, dans un fil à part.
+
+Ce qui peut se perdre, une fois la réponse `200` rendue :
+
+| Arrêt | Perdu au plus |
+|---|---|
+| du processus | le dernier bloc de 256 Ko, et ce que la chaîne n'a pas encore écrit |
+| de la machine | 50 000 événements ou 60 secondes, et ce que la chaîne n'a pas encore écrit |
+
+Tantivy indexe avec un fil. Au-delà de 50 000 événements sans commit, il passe à la moitié
+des cœurs, quatre au plus, jusqu'à la prochaine pause.
+
 ## 4. Le schéma Tantivy
 
 | Champ | Type Tantivy | Rôle |
@@ -92,13 +115,14 @@ l'événement lu.
 | `_raw` | texte `stored` | l'événement |
 | `_fields` | texte `stored` (JSON) | champs indexés (HEC, `WRITE_META`) |
 | `_valeurs` | texte entier, indexé | les valeurs que le texte n'écrit pas ainsi |
+| `_ordre` | `u64`, `fast` | rang d'arrivée dans le bucket : départage les dates égales |
 
 `_valeurs` rend `champ=valeur` cherchable par l'index sans rien manquer : mots des champs
 indexés, valeurs d'un JSON échappé (`caf\u00e9`), forme courte des nombres. Comme chez
 Splunk, `a=200` trouve `200.0` et `2e2`.
 
 Un bucket garde le schéma de sa création. Ceux d'avant `_valeurs` se lisent toujours,
-plus lentement.
+plus lentement ; ceux d'avant `_ordre` gardent l'ordre de leurs segments.
 
 ## 5. La recherche
 
@@ -125,6 +149,12 @@ plus lentement.
 Un calcul qui dépend de l'étendue des données (`timechart` sans période, `bins`) ou de
 leurs champs (`avg(*)`) lit les données deux fois. Un calcul qui ne porte que sur
 `_time`, `index`, `host`, `source` et `sourcetype` ne lit pas le texte des événements.
+
+`tstats`, `metadata` et `eventcount` demandent à l'index des comptes tout faits, par
+index, `host`, `source`, `sourcetype` et tranche de temps (`index/comptes.rs`,
+`langage/comptes.rs`). Un indexeur rend les siens par `/services/streams/count`. La
+lecture des événements reprend la main au moindre doute : autre fonction ou champ, règle
+de `props.conf` qui change une métadonnée à la recherche, indexeur muet.
 
 Splunk calcule une partie des statistiques sur les indexeurs. Urbex y transporte les
 événements : le résultat est le même, le coût réseau plus élevé.

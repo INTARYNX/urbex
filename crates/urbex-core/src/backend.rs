@@ -89,6 +89,32 @@ pub struct InfoBucket {
     pub degat: Option<String>,
 }
 
+/// Comptes demandes au magasin, sans lire les evenements.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DemandeDeComptes {
+    /// Index, droits et periode ; les mots et les metadonnees n'y servent pas.
+    pub recherche: SearchRequest,
+    /// Metadonnees a distinguer, parmi host, source et sourcetype.
+    pub par: Vec<String>,
+    /// Largeur des tranches de temps a distinguer, en millisecondes.
+    pub tranche: Option<i64>,
+    /// Dates du premier et du dernier evenement de chaque groupe.
+    pub dates: bool,
+}
+
+/// Evenements qui partagent les metadonnees et la tranche demandees. Une
+/// metadonnee non demandee est vide ; une date non demandee vaut 0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Compte {
+    pub index: String,
+    pub host: String,
+    pub source: String,
+    pub sourcetype: String,
+    pub n: u64,
+    pub min: i64,
+    pub max: i64,
+}
+
 /// Job dont `loadjob` relit les resultats.
 #[derive(Debug, Clone, Copy)]
 pub enum RefJob<'a> {
@@ -116,6 +142,13 @@ pub trait Backend: Sync {
     fn buckets(&self, req: &SearchRequest, examiner: bool) -> Result<Vec<InfoBucket>> {
         let _ = (req, examiner);
         Ok(Vec::new())
+    }
+
+    /// Comptes exacts des evenements ; `None` si le magasin ne sait pas les
+    /// donner : l'appelant lit alors les evenements.
+    fn compter(&self, demande: &DemandeDeComptes) -> Result<Option<Vec<Compte>>> {
+        let _ = demande;
+        Ok(None)
     }
 
     /// Ressources annexes : tables de correspondance, data models, tags.

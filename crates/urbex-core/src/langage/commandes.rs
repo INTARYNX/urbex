@@ -2988,7 +2988,7 @@ impl Moteur<'_> {
             Ok((p, i))
         };
         match du_modele {
-            None => m.reduire_la_lecture(&r, Lecture::default(), preparer, dater),
+            None => m.reduire_les_comptes(&r, Lecture::default(), preparer, dater),
             Some(lignes) => super::flux::reduire_avec(preparer, |plan, i| {
                 let mut lignes = lignes.clone();
                 dater(&mut lignes, i);
@@ -3047,7 +3047,7 @@ impl Moteur<'_> {
                 ..Default::default()
             };
             let a = aggs("count")?;
-            let mut tab = m.reduire_la_lecture(
+            let mut tab = m.reduire_les_comptes(
                 &r,
                 lecture,
                 |connu| {
@@ -3073,7 +3073,7 @@ impl Moteur<'_> {
             ),
         };
         let a = aggs("min(_time) as firstTime max(_time) as lastTime max(_time) as recentTime count as totalCount")?;
-        let mut t = self.reduire_la_lecture(
+        let mut t = self.reduire_les_comptes(
             &r,
             Lecture::default(),
             |connu| {

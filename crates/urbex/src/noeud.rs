@@ -16,7 +16,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use urbex_core::auth::Identity;
-use urbex_core::backend::{Backend, InfoBucket, RefJob, SearchRequest};
+use urbex_core::backend::{Backend, Compte, DemandeDeComptes, InfoBucket, RefJob, SearchRequest};
 use urbex_core::bases::Base;
 use urbex_core::cluster::{pack_dir, Battement, ClusterConfig, Mode, Registre, Reseau};
 use urbex_core::config::ServerSettings;
@@ -185,19 +185,8 @@ impl Grappe {
     fn distribuer<T: Send>(&self, appel: impl Fn(&str) -> anyhow::Result<T> + Sync) -> Vec<T> {
         let (uris, avis) = self.noeud.indexeurs();
         self.avis.lock().unwrap().extend(avis);
-        let recus = std::thread::scope(|s| {
-            let appel = &appel;
-            let fils: Vec<_> = uris
-                .iter()
-                .map(|uri| (uri, s.spawn(move || appel(uri))))
-                .collect();
-            fils.into_iter()
-                .map(|(uri, f)| (uri, f.join()))
-                .collect::<Vec<_>>()
-        });
         let mut out = Vec::new();
-        for (uri, recu) in recus {
-            let recu = recu.unwrap_or_else(|_| Err(anyhow::anyhow!("recherche interrompue")));
+        for (uri, recu) in interroger(&uris, appel) {
             let mut etats = self.noeud.etats.lock().unwrap();
             etats.insert(uri.clone(), recu.is_ok());
             match recu {
@@ -251,6 +240,24 @@ async fn lire_api(
     }
     let corps = axum::body::to_bytes(reponse.into_body(), usize::MAX).await?;
     Ok(Ok(serde_json::from_slice(&corps).unwrap_or_default()))
+}
+
+/// Pose la meme question a tous les indexeurs, en parallele.
+fn interroger<T: Send>(
+    uris: &BTreeSet<String>,
+    question: impl Fn(&str) -> anyhow::Result<T> + Sync,
+) -> Vec<(&String, anyhow::Result<T>)> {
+    std::thread::scope(|s| {
+        let question = &question;
+        let fils: Vec<_> = uris
+            .iter()
+            .map(|uri| (uri, s.spawn(move || question(uri))))
+            .collect();
+        let interrompue = |_| Err(anyhow::anyhow!("recherche interrompue"));
+        fils.into_iter()
+            .map(|(uri, f)| (uri, f.join().unwrap_or_else(interrompue)))
+            .collect()
+    })
 }
 
 impl Backend for Grappe {
@@ -371,6 +378,36 @@ impl Backend for Grappe {
         out.extend(recus.into_iter().flatten());
         Ok(out)
     }
+
+    fn compter(&self, d: &DemandeDeComptes) -> anyhow::Result<Option<Vec<Compte>>> {
+        let Some(recherche) = self.restreindre(&d.recherche) else {
+            return Ok(Some(Vec::new()));
+        };
+        let d = DemandeDeComptes {
+            recherche,
+            ..d.clone()
+        };
+        // Un indexeur muet, ou qui ne sait pas compter : la lecture des
+        // evenements prend le relais, avec ses avertissements.
+        let (uris, avis) = self.noeud.indexeurs();
+        if avis.is_some() {
+            return Ok(None);
+        }
+        let Some(mut comptes) = self.store.compter(&d)? else {
+            return Ok(None);
+        };
+        for (uri, recu) in interroger(&uris, |uri| self.noeud.reseau.compter(uri, &d)) {
+            match recu {
+                Ok(Some(l)) => {
+                    let mut etats = self.noeud.etats.lock().unwrap();
+                    etats.insert(uri.clone(), true);
+                    comptes.extend(l);
+                }
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(comptes))
+    }
 }
 
 // --------------------------------------------------------------- routes
@@ -381,6 +418,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/services/streams/search", post(chercher))
         .route("/services/streams/buckets", post(inspecter))
+        .route("/services/streams/count", post(compter))
         .route(
             "/services/cluster/manager/peers",
             get(lister_pairs).post(battre),
@@ -434,6 +472,19 @@ async fn inspecter(
     .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?
     .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(l).into_response())
+}
+
+/// Un indexeur rend ses comptes au search head ; `null` s'il ne le peut pas.
+async fn compter(State(app): App, h: HeaderMap, Json(d): Json<DemandeDeComptes>) -> Reponse {
+    if !app.noeud.reconnait(&h) {
+        return Err(refuse());
+    }
+    let store = app.store.clone();
+    let comptes = tokio::task::spawn_blocking(move || store.compter(&d))
+        .await
+        .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(comptes).into_response())
 }
 
 fn manager(app: &AppState, h: &HeaderMap) -> Result<(), Response> {

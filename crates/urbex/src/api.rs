@@ -879,6 +879,9 @@ pub async fn entretien(app: Arc<AppState>) {
                     tracing::warn!("retention de l'index {nom} : {e:#}");
                 }
             }
+            if let Err(e) = store.age_volumes() {
+                tracing::warn!("taille des volumes : {e:#}");
+            }
             if let Err(e) = store.commit_et_liberer() {
                 tracing::warn!("enregistrement periodique en echec : {e:#}");
             }

@@ -25,11 +25,22 @@ pub fn jetons(texte: &str) -> impl Iterator<Item = String> + '_ {
 pub fn nombres(texte: &str) -> impl Iterator<Item = String> + '_ {
     texte
         .split(|c: char| !(c.is_ascii_alphanumeric() || "+-.".contains(c)))
-        .filter(|s| s.bytes().any(|c| c.is_ascii_digit()))
+        .filter(|s| peut_changer(s))
         .filter_map(|s| {
             let court = Nb::lire(s)?.court();
             (court != s).then_some(court)
         })
+}
+
+/// Ecarte vite ce qui n'est pas un nombre, ou s'ecrit deja au plus court.
+fn peut_changer(s: &str) -> bool {
+    let corps = s.strip_prefix(['-', '+']).unwrap_or(s).as_bytes();
+    if !matches!(corps.first(), Some(b'0'..=b'9' | b'.')) {
+        return false;
+    }
+    // Un entier de moins de seize chiffres est exact en virgule flottante.
+    let court = !s.starts_with('+') && corps[0] != b'0' && corps.len() < 16;
+    !court || corps.iter().any(|c| !c.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -50,5 +61,12 @@ mod tests {
     fn les_nombres_ont_une_forme_courte() {
         let l = nombres("a=200.0 b=200 c=1e3 d=-007 e=1.2.3.4 f=x1 t=12:30.50");
         assert_eq!(l.collect::<Vec<_>>(), ["200", "1000", "-7", "30.5"]);
+        // Le tri rapide n'ecarte que ce qui ne donnerait rien.
+        for t in "0 -0 00 7 -7 +7 .5 5. -.5 . - + 1e2 1e x e5 inf nan NaN 1x 0x1 12345678901234567 123456789012345 1.0"
+            .split(' ')
+        {
+            let lent = Nb::lire(t).map(|n| n.court()).filter(|c| c != t);
+            assert_eq!(nombres(t).next(), lent, "{t}");
+        }
     }
 }

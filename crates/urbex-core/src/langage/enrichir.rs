@@ -200,6 +200,19 @@ impl<'a> Prets<'a> {
         })
     }
 
+    /// Vrai si aucune regle ne touche aux champs utiles.
+    pub fn origines_intactes(&self) -> bool {
+        let regles = self.c.props.0.iter();
+        regles
+            .map(|(_, r)| Travail::new(&[r], self.utiles.as_ref()))
+            .all(|t| t.rien())
+    }
+
+    /// Vrai si aucune regle ne touche aux champs utiles, pour cette origine.
+    pub fn intacte(&self, sourcetype: &str, host: &str, source: &str) -> bool {
+        self.travail(sourcetype, host, source).rien()
+    }
+
     fn ligne(&self, e: &Event, t: &Travail) -> Ligne {
         // Les champs internes ne coutent rien et `fields` les garde.
         let interne = |c: &str| c.starts_with('_') && c != "_raw";
