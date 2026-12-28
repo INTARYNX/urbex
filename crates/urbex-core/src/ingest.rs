@@ -7,7 +7,8 @@
 //!
 //! Un envoi est complet : aucun evenement ne continue dans le suivant. Les
 //! files sont bornees : une ecriture lente ralentit l'emetteur au lieu de
-//! perdre des evenements.
+//! perdre des evenements. Les lots s'analysent en parallele et s'ecrivent dans
+//! leur ordre d'arrivee.
 
 mod regles;
 mod structure;
@@ -21,7 +22,7 @@ use regles::Heure;
 pub use regles::{texte_utf8, Regles};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use transforms::EnCours;
 
 /// Metadonnees d'un evenement, renseignees a l'entree.
@@ -124,7 +125,7 @@ impl Analyse {
 
 /// Une source en cours d'indexation.
 struct Canal {
-    regles: Regles,
+    regles: Arc<Regles>,
     etat: Etat,
 }
 
@@ -148,12 +149,17 @@ struct Fusion {
     date: Option<Trouve>,
 }
 
-impl Canal {
-    /// Evenements d'un envoi.
-    fn evenements(&mut self, raw: &RawLine, analyse: &Analyse, cfg: &IngestConfig) -> Vec<Event> {
+impl RawLine {
+    /// Seul un fichier se suit d'un envoi a l'autre.
+    fn suivi(&self) -> bool {
+        !self.entier && self.modifie.is_some()
+    }
+
+    /// Evenements d'un envoi. `etat` : celui de sa source.
+    fn evenements(&self, regles: &Regles, etat: &mut Etat, cfg: &IngestConfig) -> Vec<Event> {
+        let (raw, analyse) = (self, &cfg.analyse);
         let maintenant = time::now_millis();
         let mut out = Vec::new();
-        let regles = &self.regles;
         let modele = |texte: &str, time: i64| {
             let ou = |v: &str, defaut: &str| if v.is_empty() { defaut } else { v }.to_string();
             Event {
@@ -171,11 +177,6 @@ impl Canal {
             terminer(e, regles, analyse, &mut out);
             return out;
         }
-        // Seul un fichier se suit d'un envoi a l'autre.
-        if raw.modifie.is_none() {
-            self.etat = Etat::default();
-        }
-        let etat = &mut self.etat;
         let reference = match regles.heure {
             Heure::Courante => maintenant,
             _ => raw.modifie.unwrap_or(maintenant),
@@ -297,9 +298,12 @@ const COPIES: usize = 16;
 
 /// Destination des evenements indexes.
 pub trait EventSink: Send + Sync + 'static {
-    /// Ecrit un lot d'evenements. Le pipeline reessaie les erreurs de
-    /// fichiers et ecarte, en le journalisant, un evenement invalide.
-    fn write(&self, events: &[Event]) -> Result<()>;
+    /// Ecrit des evenements, dans l'ordre, jusqu'au premier refuse. Le pipeline
+    /// reprend a celui-ci apres une erreur de fichiers ; invalide, il l'ecarte.
+    fn write(&self, events: &[Event]) -> std::result::Result<(), Refuse>;
+
+    /// Le pipeline renonce a un evenement refuse.
+    fn abandonner(&self) {}
 
     /// Vidage final (commit de l'index).
     fn flush(&self) -> Result<()> {
@@ -315,6 +319,14 @@ pub trait EventSink: Send + Sync + 'static {
     fn temoin(&self, _id: i64) {}
 }
 
+/// Ecriture interrompue.
+#[derive(Debug)]
+pub struct Refuse {
+    /// Evenements ecrits avant celui qui est refuse.
+    pub ecrits: usize,
+    pub cause: anyhow::Error,
+}
+
 /// Destination de test : conserve les evenements en memoire.
 #[derive(Default)]
 pub struct MemorySink {
@@ -322,7 +334,7 @@ pub struct MemorySink {
 }
 
 impl EventSink for MemorySink {
-    fn write(&self, events: &[Event]) -> Result<()> {
+    fn write(&self, events: &[Event]) -> std::result::Result<(), Refuse> {
         let mut guard = self.events.lock().unwrap();
         guard.extend_from_slice(events);
         Ok(())
@@ -353,93 +365,157 @@ impl Default for IngestConfig {
 
 /// Ce qui circule dans les files.
 enum Message<T> {
-    Donnee(T),
+    /// La place que le lot occupe est rendue une fois qu'il est ecrit.
+    Lot(T, OwnedSemaphorePermit),
     /// Repond une fois tout ce qui precede ecrit sur le disque.
     Repere(oneshot::Sender<()>),
     /// Suit les donnees dans l'ordre, sans que l'analyse le voie.
     Temoin(i64),
 }
 
+/// Evenements d'un lot, prets ou en cours d'analyse dans un autre fil.
+enum Analyses {
+    Faites(Vec<Event>),
+    EnCours(tokio::task::JoinHandle<Vec<Event>>),
+}
+
+/// Lignes d'un lot au plus : au-dela, un envoi est coupe.
+const LIGNES: usize = 5_000;
+
+/// En dessous, en octets, un lot ne vaut pas un changement de fil.
+const PETIT: usize = 16 * 1024;
+
+/// Texte en attente au plus dans le pipeline, en Kio.
+const EN_ATTENTE: u32 = 64 * 1024;
+
 /// Pipeline d'ingestion : submit applique la contre-pression.
 pub struct IngestPipeline {
-    input_tx: mpsc::Sender<Message<RawLine>>,
+    input_tx: mpsc::Sender<Message<Vec<RawLine>>>,
+    place: Arc<Semaphore>,
     handles: Vec<tokio::task::JoinHandle<()>>,
+}
+
+/// Analyse des lots, dans l'ordre d'arrivee.
+struct Analyseur {
+    cfg: Arc<IngestConfig>,
+    canaux: HashMap<EventMeta, Canal>,
+}
+
+impl Analyseur {
+    fn canal(&mut self, meta: &EventMeta) -> &mut Canal {
+        // Une source peut varier sans fin : leur nombre reste borne.
+        if self.canaux.len() > 1000 && !self.canaux.contains_key(meta) {
+            self.canaux.clear();
+        }
+        self.canaux.entry(meta.clone()).or_insert_with(|| Canal {
+            regles: Arc::new(self.cfg.analyse.pour(meta)),
+            etat: Etat::default(),
+        })
+    }
+
+    fn lot(&mut self, lignes: Vec<RawLine>) -> Analyses {
+        let octets: usize = lignes.iter().map(|l| l.text.len()).sum();
+        if octets < PETIT || lignes.iter().any(RawLine::suivi) {
+            let cfg = self.cfg.clone();
+            let evenements = lignes.iter().flat_map(|l| {
+                let canal = self.canal(&l.meta);
+                if !l.suivi() {
+                    canal.etat = Etat::default();
+                }
+                l.evenements(&canal.regles, &mut canal.etat, &cfg)
+            });
+            return Analyses::Faites(evenements.collect());
+        }
+        let mut regles: Vec<Arc<Regles>> = Vec::with_capacity(lignes.len());
+        for (i, l) in lignes.iter().enumerate() {
+            let memes = i > 0 && lignes[i - 1].meta == l.meta;
+            regles.push(if memes {
+                regles[i - 1].clone()
+            } else {
+                self.canal(&l.meta).regles.clone()
+            });
+        }
+        let cfg = self.cfg.clone();
+        Analyses::EnCours(tokio::task::spawn_blocking(move || {
+            let l = lignes.iter().zip(&regles);
+            l.flat_map(|(l, r)| l.evenements(r, &mut Etat::default(), &cfg))
+                .collect()
+        }))
+    }
+}
+
+/// Ecrit un lot. Une panne du disque suspend l'ingestion : les files se
+/// remplissent et la collecte attend, sans rien perdre. Une erreur propre a un
+/// evenement ne bloque pas les suivants.
+async fn ecrire(sink: &dyn EventSink, mut events: &[Event]) {
+    const ATTENTE: std::time::Duration = std::time::Duration::from_millis(200);
+    let mut panne: Option<std::time::Instant> = None;
+    let mut attente = ATTENTE;
+    while let Err(Refuse { ecrits, cause }) = sink.write(events) {
+        if ecrits > 0 {
+            events = &events[ecrits..];
+            (panne, attente) = (None, ATTENTE);
+        }
+        let Some((premier, suivants)) = events.split_first() else {
+            return;
+        };
+        let debut = *panne.get_or_insert_with(std::time::Instant::now);
+        if !est_passagere(&cause) || debut.elapsed() > ABANDON {
+            tracing::error!(
+                index = %premier.index,
+                "evenement perdu, indexation impossible : {cause:#}"
+            );
+            sink.abandonner();
+            events = suivants;
+            (panne, attente) = (None, ATTENTE);
+            continue;
+        }
+        tracing::warn!("indexation en echec, nouvel essai : {cause:#}");
+        tokio::time::sleep(attente).await;
+        attente = (attente * 2).min(std::time::Duration::from_secs(10));
+    }
 }
 
 impl IngestPipeline {
     /// Demarre les deux etapes : analyse et ecriture.
     pub fn start(sink: Arc<dyn EventSink>, cfg: IngestConfig) -> Self {
-        let (tx_input, mut rx_input) = mpsc::channel::<Message<RawLine>>(cfg.queue_capacity);
-        let (tx_event, mut rx_event) = mpsc::channel::<Message<Event>>(cfg.queue_capacity);
+        let (tx_input, mut rx_input) = mpsc::channel::<Message<Vec<RawLine>>>(cfg.queue_capacity);
+        let (tx_event, mut rx_event) = mpsc::channel::<Message<Analyses>>(cfg.queue_capacity);
 
+        let mut analyseur = Analyseur {
+            cfg: Arc::new(cfg),
+            canaux: HashMap::new(),
+        };
         let h1 = tokio::spawn(async move {
-            let mut canaux: HashMap<EventMeta, Canal> = HashMap::new();
             while let Some(m) = rx_input.recv().await {
-                let raw = match m {
-                    Message::Donnee(raw) => raw,
-                    Message::Repere(r) => {
-                        if tx_event.send(Message::Repere(r)).await.is_err() {
-                            return;
-                        }
-                        continue;
-                    }
-                    Message::Temoin(id) => {
-                        if tx_event.send(Message::Temoin(id)).await.is_err() {
-                            return;
-                        }
-                        continue;
-                    }
+                let m = match m {
+                    Message::Lot(l, place) => Message::Lot(analyseur.lot(l), place),
+                    Message::Repere(r) => Message::Repere(r),
+                    Message::Temoin(id) => Message::Temoin(id),
                 };
-                // Une source peut varier sans fin : leur nombre reste borne.
-                if canaux.len() > 1000 {
-                    canaux.clear();
-                }
-                let canal = canaux.entry(raw.meta.clone()).or_insert_with(|| Canal {
-                    regles: cfg.analyse.pour(&raw.meta),
-                    etat: Etat::default(),
-                });
-                for e in canal.evenements(&raw, &cfg.analyse, &cfg) {
-                    if tx_event.send(Message::Donnee(e)).await.is_err() {
-                        return;
-                    }
+                if tx_event.send(m).await.is_err() {
+                    return;
                 }
             }
         });
 
         let h2 = tokio::spawn(async move {
             while let Some(m) = rx_event.recv().await {
-                let event = match m {
-                    Message::Donnee(e) => e,
-                    Message::Temoin(id) => {
-                        sink.temoin(id);
-                        continue;
-                    }
-                    Message::Repere(r) => {
-                        // Sans reponse, l'appelant sait que rien n'est sur.
-                        match sink.mettre_a_l_abri() {
-                            Ok(()) => drop(r.send(())),
-                            Err(e) => tracing::warn!("evenements non enregistres : {e:#}"),
+                match m {
+                    Message::Lot(Analyses::Faites(l), _place) => ecrire(&*sink, &l).await,
+                    Message::Lot(Analyses::EnCours(l), _place) => match l.await {
+                        Ok(l) => ecrire(&*sink, &l).await,
+                        Err(e) => {
+                            tracing::error!("lot perdu, analyse interrompue : {e}");
+                            sink.abandonner();
                         }
-                        continue;
-                    }
-                };
-                let event = [event];
-                let mut attente = std::time::Duration::from_millis(200);
-                let debut = std::time::Instant::now();
-                // Une panne du disque suspend l'ingestion : les files se
-                // remplissent et la collecte attend, sans rien perdre. Une
-                // erreur propre a l'evenement ne bloque pas les suivants.
-                while let Err(e) = sink.write(&event) {
-                    if !est_passagere(&e) || debut.elapsed() > ABANDON {
-                        tracing::error!(
-                            index = %event[0].index,
-                            "evenement perdu, indexation impossible : {e:#}"
-                        );
-                        break;
-                    }
-                    tracing::warn!("indexation en echec, nouvel essai : {e:#}");
-                    tokio::time::sleep(attente).await;
-                    attente = (attente * 2).min(std::time::Duration::from_secs(10));
+                    },
+                    Message::Temoin(id) => sink.temoin(id),
+                    // Sans reponse, l'appelant sait que rien n'est sur.
+                    Message::Repere(r) => match sink.mettre_a_l_abri() {
+                        Ok(()) => drop(r.send(())),
+                        Err(e) => tracing::warn!("evenements non enregistres : {e:#}"),
+                    },
                 }
             }
             if let Err(e) = sink.flush() {
@@ -449,16 +525,32 @@ impl IngestPipeline {
 
         IngestPipeline {
             input_tx: tx_input,
+            place: Arc::new(Semaphore::new(EN_ATTENTE as usize)),
             handles: vec![h1, h2],
         }
     }
 
     /// Soumet une ligne ; la future attend que la file ait de la place.
     pub async fn submit(&self, raw: RawLine) -> Result<()> {
-        self.input_tx
-            .send(Message::Donnee(raw))
-            .await
-            .map_err(|e| anyhow::anyhow!("pipeline d'ingestion arrete : {e}"))
+        self.soumettre(vec![raw]).await
+    }
+
+    /// Soumet des lignes, dans l'ordre.
+    pub async fn soumettre(&self, mut lignes: Vec<RawLine>) -> Result<()> {
+        while !lignes.is_empty() {
+            let suite = lignes.split_off(lignes.len().min(LIGNES));
+            let octets: usize = lignes.iter().map(|l| l.text.len() + 256).sum();
+            // Un lot plus gros que toute la place l'occupe seul.
+            let kio = u32::try_from(octets / 1024 + 1).unwrap_or(EN_ATTENTE);
+            let place = self.place.clone();
+            let place = place.acquire_many_owned(kio.min(EN_ATTENTE)).await?;
+            self.input_tx
+                .send(Message::Lot(lignes, place))
+                .await
+                .map_err(|_| anyhow::anyhow!("pipeline d'ingestion arrete"))?;
+            lignes = suite;
+        }
+        Ok(())
     }
 
     /// Soumet un temoin apres ce qui l'a deja ete ; voir `EventSink::temoin`.
@@ -511,19 +603,26 @@ mod tests {
     }
 
     impl EventSink for Capricieux {
-        fn write(&self, events: &[Event]) -> Result<()> {
-            if events[0].raw == "invalide" {
-                anyhow::bail!("evenement refuse");
+        fn write(&self, events: &[Event]) -> std::result::Result<(), Refuse> {
+            for (ecrits, e) in events.iter().enumerate() {
+                let refus = |cause| Err(Refuse { ecrits, cause });
+                if e.raw == "invalide" {
+                    return refus(anyhow::anyhow!("evenement refuse"));
+                }
+                let n = self
+                    .essais
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n < 2 {
+                    let e = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+                    return refus(e.into());
+                }
+                self.recus.lock().unwrap().push(e.raw.clone());
             }
-            if self
-                .essais
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                < 2
-            {
-                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
-            }
-            self.recus.lock().unwrap().push(events[0].raw.clone());
             Ok(())
+        }
+
+        fn abandonner(&self) {
+            self.recus.lock().unwrap().push("-".into());
         }
     }
 
@@ -531,15 +630,43 @@ mod tests {
     async fn une_erreur_d_ecriture_n_arrete_pas_le_pipeline() {
         let sink = Arc::new(Capricieux::default());
         let pipeline = IngestPipeline::start(sink.clone(), IngestConfig::default());
+        let ligne = |texte: &str| RawLine {
+            entier: true,
+            ..RawLine::new(texte, EventMeta::default())
+        };
         for texte in ["un", "invalide", "deux"] {
-            let raw = RawLine {
-                entier: true,
-                ..RawLine::new(texte, EventMeta::default())
-            };
-            pipeline.submit(raw).await.unwrap();
+            pipeline.submit(ligne(texte)).await.unwrap();
         }
+        let lot = [
+            "trois", "quatre", "invalide", "invalide", "cinq", "invalide",
+        ];
+        pipeline.soumettre(lot.map(ligne).into()).await.unwrap();
         pipeline.drain().await;
-        assert_eq!(*sink.recus.lock().unwrap(), ["un", "deux"]);
+        assert_eq!(
+            sink.recus.lock().unwrap().join(" "),
+            "un - deux trois quatre - - cinq -"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn les_lots_analyses_en_parallele_gardent_leur_ordre() {
+        let sink = Arc::new(MemorySink::default());
+        let pipe = IngestPipeline::start(sink.clone(), IngestConfig::default());
+        let mut attendu = Vec::new();
+        for lot in 0..30 {
+            // Des lots de tailles tres differentes, dont un a couper.
+            let n = [1, 700, 40, 2 * LIGNES + 1][lot % 4];
+            let lignes = (0..n).map(|i| RawLine {
+                entier: true,
+                ..RawLine::new(format!("{lot}/{i} {}", "x".repeat(40)), meta("st"))
+            });
+            let lignes: Vec<_> = lignes.collect();
+            attendu.extend(lignes.iter().map(|l| l.text.clone()));
+            pipe.soumettre(lignes).await.unwrap();
+            pipe.temoin(lot as i64).await.unwrap();
+        }
+        pipe.drain().await;
+        assert!(bruts(&sink.events.lock().unwrap()) == attendu);
     }
 
     fn meta(sourcetype: &str) -> EventMeta {
@@ -639,15 +766,16 @@ mod tests {
     fn fichier(props: &str, transforms: &str, octets: &[u8]) -> Vec<Event> {
         let conf = crate::config::parse_conf;
         let analyse = Analyse::new(conf(&format!("[st]\n{props}")), conf(transforms));
-        let mut canal = Canal {
-            regles: analyse.pour(&meta("st")),
-            etat: Etat::default(),
-        };
+        let regles = analyse.pour(&meta("st"));
         let raw = RawLine {
             modifie: Some(FICHIER),
-            ..RawLine::new(canal.regles.decoder(octets, true), meta("st"))
+            ..RawLine::new(regles.decoder(octets, true), meta("st"))
         };
-        canal.evenements(&raw, &analyse, &IngestConfig::default())
+        let cfg = IngestConfig {
+            analyse,
+            ..Default::default()
+        };
+        raw.evenements(&regles, &mut Etat::default(), &cfg)
     }
 
     const FICHIER: i64 = 1_798_405_200_000;
@@ -1021,7 +1149,7 @@ mod tests {
     async fn backpressure_blocks_when_sink_is_slow() {
         struct SlowSink;
         impl EventSink for SlowSink {
-            fn write(&self, _events: &[Event]) -> Result<()> {
+            fn write(&self, _events: &[Event]) -> std::result::Result<(), Refuse> {
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 Ok(())
             }

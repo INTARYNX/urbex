@@ -153,10 +153,8 @@ impl Collecte {
             };
             accuse = Some((numero, temoin));
         }
-        for l in lignes {
-            if self.pipeline.submit(l).await.is_err() {
-                return occupe();
-            }
+        if self.pipeline.soumettre(lignes).await.is_err() {
+            return occupe();
         }
         if let Some((_, temoin)) = accuse {
             if self.pipeline.temoin(temoin).await.is_err() {

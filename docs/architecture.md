@@ -90,8 +90,10 @@ l'événement lu.
 
 ### 3.2 L'écriture et le journal
 
-Un événement va à la fois à Tantivy et dans le journal de son bucket hot,
-`journal.<n>` : taille (u32), contrôle (u32), puis l'événement en JSON. Tantivy ne garde
+Un événement va à la fois à Tantivy et dans le journal de son bucket hot, `journal.<n>`,
+fait de blocs : taille (u32), contrôle (u32), puis un ou plusieurs événements en JSON. Un
+bloc de plusieurs événements est compressé en LZ4, et marqué par le bit de poids fort de
+sa taille ; il se relit en entier ou pas du tout. Tantivy ne garde
 que ce qui est commité ; le journal rend le reste.
 
 - Un commit a lieu avant chaque recherche, toutes les 60 secondes, et tous les 500 000
