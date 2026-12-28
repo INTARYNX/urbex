@@ -27,6 +27,7 @@ use urbex_core::cron::parse_cron;
 use urbex_core::langage::temps::iso;
 use urbex_core::langage::{completer, Ligne, Periode, Resultat, Val};
 use urbex_core::secrets;
+use urbex_core::time::au_fuseau;
 
 /// Resultats au-dela desquels un job planifie n'est pas garde longtemps : ils
 /// restent en memoire.
@@ -292,6 +293,8 @@ async fn toutes(State(app): App, a: Appel) -> Reponse {
 
 /// Declenchements d'une alerte ; `-` les donne tous.
 async fn declenchees(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    let fuseau = app.objets.fuseau(&a.id.username);
+    let iso = |t: i64| au_fuseau(fuseau, || iso(t as f64));
     let l = app.alertes.declenchees.lock().unwrap();
     let entrees: Vec<Entree> = l
         .iter()
@@ -305,12 +308,12 @@ async fn declenchees(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> 
                 "actions": d.actions,
                 "alert_type": d.genre,
                 "digest_mode": d.par_resultat.is_none(),
-                "expiration_time_rendered": iso((d.instant + d.duree) as f64),
+                "expiration_time_rendered": iso(d.instant + d.duree),
                 "savedsearch_name": d.nom,
                 "severity": d.severite,
                 "sid": d.sid,
                 "trigger_time": d.instant,
-                "trigger_time_rendered": iso(d.instant as f64),
+                "trigger_time_rendered": iso(d.instant),
                 "triggered_alerts": d.par_resultat.unwrap_or(1),
             })),
         })
@@ -413,11 +416,14 @@ async fn executer(app: &Arc<AppState>, r: &Recherche, minute: i64) -> Result<(),
     };
     let toujours = conditions::toujours(r);
     // « now » est la minute prevue : deux executions se suivent sans trou.
-    let periode = Periode::a_l_instant(
-        r.param("dispatch.earliest_time"),
-        r.param("dispatch.latest_time"),
-        minute as f64,
-    );
+    let fuseau = app.objets.fuseau(&r.proprietaire);
+    let periode = au_fuseau(fuseau, || {
+        Periode::a_l_instant(
+            r.param("dispatch.earliest_time"),
+            r.param("dispatch.latest_time"),
+            minute as f64,
+        )
+    });
     let borne = |t: Option<f64>| t.map(|t| t.to_string()).unwrap_or_default();
     let params = HashMap::from([
         ("search".to_string(), completer(r.param("search"))),
@@ -466,7 +472,7 @@ async fn executer(app: &Arc<AppState>, r: &Recherche, minute: i64) -> Result<(),
         "custom" => {
             let e = envoi(resultat.clone(), None);
             let juger = move || e.poursuivre(e.r.param("alert_condition"));
-            let trouves = tokio::task::spawn_blocking(juger).await;
+            let trouves = tokio::task::spawn_blocking(move || au_fuseau(fuseau, juger)).await;
             let trouves = trouves.map_err(|e| e.to_string())?;
             let trouves = trouves.map_err(|e| format!("alert_condition : {e:#}"))?;
             !trouves.lignes.is_empty()
@@ -507,6 +513,7 @@ async fn executer(app: &Arc<AppState>, r: &Recherche, minute: i64) -> Result<(),
                     champs: resultat.champs.clone(),
                     transformante: resultat.transformante,
                     evenements: resultat.evenements,
+                    fuseau: resultat.fuseau,
                     ..Default::default()
                 };
                 (Arc::new(seul), Some(i))
@@ -551,11 +558,13 @@ async fn executer(app: &Arc<AppState>, r: &Recherche, minute: i64) -> Result<(),
 
     let envois: Vec<Envoi> = lots.into_iter().map(|(l, i)| envoi(l, i)).collect();
     let suite = tokio::task::spawn_blocking(move || {
-        for e in &envois {
-            for a in &partantes {
-                agir(e, a);
+        au_fuseau(fuseau, || {
+            for e in &envois {
+                for a in &partantes {
+                    agir(e, a);
+                }
             }
-        }
+        })
     });
     suite.await.map_err(|e| e.to_string())
 }

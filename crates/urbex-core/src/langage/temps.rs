@@ -1,8 +1,8 @@
 //! Dates : `strftime`, `strptime`, decalages (`-1d@d`) et largeurs de seau.
 //! Les instants sont en secondes depuis 1970 ; jours, semaines et mois suivent
-//! l'heure du serveur, changements d'heure compris.
+//! l'heure du compte, ou du serveur, changements d'heure compris.
 
-use crate::time::{fuseau_du_serveur, now_millis};
+use crate::time::{fuseau_courant, now_millis};
 use chrono::{
     DateTime, Datelike, Duration, FixedOffset, Months, NaiveDate, NaiveDateTime, Timelike, Utc,
 };
@@ -13,15 +13,15 @@ fn utc(t: f64) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp(s as i64, nanos)
 }
 
-/// L'instant, a l'heure du serveur.
+/// L'instant, a l'heure de la recherche.
 pub fn date(t: f64) -> Option<DateTime<FixedOffset>> {
-    utc(t).map(|d| fuseau_du_serveur().date(d))
+    utc(t).map(|d| fuseau_courant().date(d))
 }
 
 /// Instant ou commence un jour ; 1 h quand le changement d'heure saute minuit.
 fn minuit(j: NaiveDate) -> f64 {
     let t = j.and_time(chrono::NaiveTime::MIN);
-    (fuseau_du_serveur().instant(t) / 1000) as f64
+    (fuseau_courant().instant(t) / 1000) as f64
 }
 
 /// Meme heure murale, un autre jour. Le debut d'un jour donne un debut de jour.
@@ -33,7 +33,7 @@ fn autre_jour(t: f64, vers: impl Fn(NaiveDate) -> Option<NaiveDate>) -> f64 {
     if minuit(d.date_naive()) == t {
         return minuit(j);
     }
-    let ms = fuseau_du_serveur().instant(NaiveDateTime::new(j, d.time()));
+    let ms = fuseau_courant().instant_tardif(NaiveDateTime::new(j, d.time()));
     (ms / 1000) as f64 + (t - t.floor())
 }
 
@@ -56,7 +56,7 @@ pub fn iso(t: f64) -> String {
         ms
     };
     DateTime::from_timestamp_millis(ms)
-        .map(|d| fuseau_du_serveur().date(d))
+        .map(|d| fuseau_courant().date(d))
         .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, false))
         .unwrap_or_default()
 }
@@ -96,7 +96,11 @@ pub fn strftime(t: f64, format: &str) -> Option<String> {
             'q' => s += &format!("{micros:06}"),
             'N' => s += &format!("{:09}", micros * 1000),
             'z' => s += &d.format("%z").to_string(),
-            'Z' => s += &fuseau_du_serveur().abreviation(utc(t)?),
+            'Z' => s += &fuseau_courant().abreviation(utc(t)?),
+            ':' if it.clone().take(2).eq([':', 'z']) => {
+                it.nth(1);
+                s += &d.format("%::z").to_string();
+            }
             ':' if it.peek() == Some(&'z') => {
                 it.next();
                 s += &d.format("%:z").to_string();
@@ -158,7 +162,7 @@ pub fn strptime(texte: &str, format: &str) -> Option<f64> {
         .replace("%D", "%m/%d/%y")
         .replace("%R", "%H:%M");
     let mut r = texte.trim_start();
-    let jour = crate::time::locale(now_millis()).date_naive();
+    let jour = date(maintenant()).unwrap_or_default().date_naive();
     let (mut an, mut mois, mut j) = (jour.year(), jour.month(), jour.day());
     let (mut h, mut mi, mut se, mut frac) = (0u32, 0u32, 0u32, 0f64);
     let (mut date_lue, mut pm, mut decalage) = (false, None, None);
@@ -288,8 +292,8 @@ pub fn strptime(texte: &str, format: &str) -> Option<f64> {
         h = h % 12 + if pm { 12 } else { 0 };
     }
     let d = NaiveDate::from_ymd_opt(an, mois, j)?.and_hms_opt(h, mi, se.min(59))?;
-    let fuseau = decalage.map_or_else(fuseau_du_serveur, crate::time::Fuseau::Fixe);
-    let t = (fuseau.instant(d) / 1000) as f64 + frac;
+    let fuseau = decalage.map_or_else(fuseau_courant, crate::time::Fuseau::Fixe);
+    let t = (fuseau.instant_tardif(d) / 1000) as f64 + frac;
     // Une heure sans date est la derniere passee.
     Some(if !date_lue && t > maintenant() {
         decaler_jours(t, -1)
@@ -329,23 +333,57 @@ fn unite(nom: &str) -> Option<Unite> {
 pub struct Pas {
     pub n: f64,
     pub unite: Unite,
+    /// Rang d'un jour, ou d'un mois, ou commence une tranche. Sans lui, celui
+    /// du debut de la recherche, ou 1970.
+    origine: Option<i64>,
 }
 
 impl Pas {
     pub fn lire(s: &str) -> Option<Pas> {
+        // `1w@w1` : des semaines qui commencent le lundi.
+        if let Some((p, j)) = s.split_once("@w") {
+            let j = if j.is_empty() { 0 } else { j.parse().ok()? };
+            let p = Pas::lire(p).filter(|p| p.unite == Unite::Semaine && (0..=7).contains(&j))?;
+            return Some(Pas {
+                origine: Some(DIMANCHE + j % 7),
+                ..p
+            });
+        }
         let i = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
         let n = if i == 0 { 1.0 } else { s[..i].parse().ok()? };
         (n > 0.0).then_some(())?;
+        let unite = unite(&s[i..].to_lowercase())?;
+        // Splunk refuse les mois qui ne divisent pas l'annee.
+        if unite == Unite::Mois(1) && n < 12.0 && 12.0 % n != 0.0 {
+            return None;
+        }
         Some(Pas {
             n,
-            unite: unite(&s[i..].to_lowercase())?,
+            unite,
+            origine: None,
         })
+    }
+
+    /// Les tranches de plusieurs jours, semaines ou mois partent du jour, ou
+    /// du mois, ou commence la recherche.
+    pub fn aligne(self, debut: Option<f64>) -> Pas {
+        let debut = debut.filter(|t| *t > 0.0 && self.origine.is_none());
+        let origine = debut.and_then(date).and_then(|d| match self.unite {
+            Unite::Jour | Unite::Semaine => Some(rang_du_jour(d.date_naive())),
+            Unite::Mois(1) => Some(rang_du_mois(d.date_naive())),
+            _ => None,
+        });
+        Pas {
+            origine: origine.or(self.origine),
+            ..self
+        }
     }
 
     pub fn fixe(secondes: f64) -> Pas {
         Pas {
             n: secondes,
             unite: Unite::Fixe(1.0),
+            origine: None,
         }
     }
 
@@ -361,6 +399,7 @@ impl Pas {
         Pas {
             n: 1.0,
             unite: if jours { Unite::Jour } else { Unite::Mois(1) },
+            origine: None,
         }
     }
 
@@ -370,7 +409,7 @@ impl Pas {
         let Some(j) = date(t).map(|d| d.date_naive()) else {
             return t;
         };
-        let rang = (j - NaiveDate::default()).num_days() - origine;
+        let rang = rang_du_jour(j) - origine;
         let reste = rang as f64 - (rang as f64 / n).floor() * n;
         // Un nombre de jours fractionnaire (`0.5d`) tombe dans la journee.
         let debut = minuit(j - Duration::days(reste.ceil() as i64));
@@ -391,16 +430,13 @@ impl Pas {
                 // Marge contre les fractions binaires (0.3 / 0.1).
                 (t / p + 1e-9).floor() * p
             }
-            Unite::Jour => Pas::plancher_en_jours(t, self.n, 0),
-            Unite::Semaine => {
-                // Le 4 janvier 1970 etait un dimanche.
-                Pas::plancher_en_jours(t, 7.0 * self.n, 3)
-            }
+            Unite::Jour => Pas::plancher_en_jours(t, self.n, self.origine.unwrap_or(0)),
+            Unite::Semaine => Pas::plancher_en_jours(t, 7.0 * self.n, self.origine.unwrap_or(0)),
             Unite::Mois(m) => {
                 let Some(d) = date(t) else { return t };
-                let k = (m as f64 * self.n) as i32;
-                let rang = (d.year() * 12 + d.month0() as i32).div_euclid(k.max(1)) * k.max(1);
-                debut_mois(rang)
+                let k = ((f64::from(m) * self.n) as i64).max(1);
+                let o = self.origine.unwrap_or(0);
+                debut_mois((rang_du_mois(d.date_naive()) - o).div_euclid(k) * k + o)
             }
         }
     }
@@ -432,19 +468,37 @@ fn en_jours(t: f64, n: f64) -> f64 {
     }
 }
 
-fn debut_mois(rang: i32) -> f64 {
-    NaiveDate::from_ymd_opt(rang.div_euclid(12), rang.rem_euclid(12) as u32 + 1, 1)
-        .map_or(0.0, minuit)
+/// Le 4 janvier 1970 etait un dimanche.
+const DIMANCHE: i64 = 3;
+
+fn rang_du_jour(j: NaiveDate) -> i64 {
+    (j - NaiveDate::default()).num_days()
 }
 
+fn rang_du_mois(j: NaiveDate) -> i64 {
+    i64::from(j.year()) * 12 + i64::from(j.month0())
+}
+
+fn debut_mois(rang: i64) -> f64 {
+    NaiveDate::from_ymd_opt(
+        rang.div_euclid(12) as i32,
+        rang.rem_euclid(12) as u32 + 1,
+        1,
+    )
+    .map_or(0.0, minuit)
+}
+
+/// Un jour qui manque deborde : le 30 mars moins un mois est le 2 mars.
 pub fn decaler_mois(t: f64, n: i64) -> f64 {
     let m = Months::new(n.unsigned_abs() as u32);
     autre_jour(t, |j| {
-        if n >= 0 {
-            j.checked_add_months(m)
+        let premier = j.with_day(1)?;
+        let premier = if n >= 0 {
+            premier.checked_add_months(m)?
         } else {
-            j.checked_sub_months(m)
-        }
+            premier.checked_sub_months(m)?
+        };
+        premier.checked_add_signed(Duration::days(i64::from(j.day0())))
     })
 }
 
@@ -476,6 +530,7 @@ pub fn decaler(t: f64, modif: &str) -> Option<f64> {
                 t = Pas {
                     n: 1.0,
                     unite: unite(&u)?,
+                    origine: (unite(&u)? == Unite::Semaine).then_some(DIMANCHE),
                 }
                 .plancher(t);
             }
@@ -493,7 +548,18 @@ pub fn decaler(t: f64, modif: &str) -> Option<f64> {
                 Unite::Fixe(u) => t + n * u,
                 Unite::Jour => en_jours(t, n),
                 Unite::Semaine => en_jours(t, n * 7.0),
-                Unite::Mois(m) => decaler_mois(t, (n * f64::from(m)) as i64),
+                Unite::Mois(m) => {
+                    // Cale ensuite sur le mois, le 30 mars moins un mois est en fevrier.
+                    let suite = r.strip_prefix('@').and_then(|s| {
+                        let fin = s.find(['+', '-', '@']).unwrap_or(s.len());
+                        unite(&s[..fin].to_lowercase())
+                    });
+                    if matches!(suite, Some(Unite::Mois(_))) {
+                        let rang = date(t).map(|d| rang_du_mois(d.date_naive()))?;
+                        t = debut_mois(rang);
+                    }
+                    decaler_mois(t, (n * f64::from(m)) as i64)
+                }
             };
         } else {
             return None;
@@ -526,10 +592,10 @@ pub fn borne(s: &str, maintenant: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::{Fuseau, FUSEAU_D_ESSAI};
+    use crate::time::{au_fuseau, Fuseau};
 
-    fn a(fuseau: &str) {
-        FUSEAU_D_ESSAI.set(Fuseau::lire(fuseau));
+    fn a(fuseau: &str, faire: impl FnOnce()) {
+        au_fuseau(Fuseau::lire(fuseau), faire);
     }
 
     fn lu(t: f64) -> String {
@@ -543,81 +609,138 @@ mod tests {
 
     #[test]
     fn les_dates_s_ecrivent_a_l_heure_du_serveur() {
-        a("Europe/Paris");
         let t = 1_793_000_000.0; // 2026-10-26T07:33:20Z
-        let f = "%F %T %z %Z %:z %Ez";
-        assert_eq!(
-            strftime(t, f).unwrap(),
-            "2026-10-26 08:33:20 +0100 CET +01:00 +60"
-        );
-        assert_eq!(iso(t), "2026-10-26T08:33:20.000+01:00");
-        assert_eq!(strptime("2026-10-26 08:33:20", "%F %T"), Some(t));
-        // Un fuseau ecrit l'emporte.
-        assert_eq!(strptime("2026-10-26 07:33:20 +0000", "%F %T %z"), Some(t));
-        assert_eq!(borne("10/26/2026:08:33:20", 0.0), Some(t));
-        a("UTC");
-        assert_eq!(strftime(t, "%H %z %Z").unwrap(), "07 +0000 GMT");
+        a("Europe/Paris", || {
+            let f = "%F %T %z %Z %:z %Ez";
+            assert_eq!(
+                strftime(t, f).unwrap(),
+                "2026-10-26 08:33:20 +0100 CET +01:00 +60"
+            );
+            assert_eq!(iso(t), "2026-10-26T08:33:20.000+01:00");
+            assert_eq!(strptime("2026-10-26 08:33:20", "%F %T"), Some(t));
+            // Un fuseau ecrit l'emporte.
+            assert_eq!(strptime("2026-10-26 07:33:20 +0000", "%F %T %z"), Some(t));
+            assert_eq!(borne("10/26/2026:08:33:20", 0.0), Some(t));
+        });
+        a("UTC", || {
+            assert_eq!(strftime(t, "%H %z %Z").unwrap(), "07 +0000 GMT");
+        });
     }
 
     #[test]
     fn les_jours_suivent_le_changement_d_heure() {
-        a("Europe/Paris");
-        // Le 25 octobre 2026 dure 25 h, le 29 mars 23 h.
-        let t = le("2026-10-26 12:00");
-        for (modif, attendu) in [
-            ("@d", "2026-10-26 00:00:00 +0100"),
-            ("-1d@d", "2026-10-25 00:00:00 +0200"),
-            ("-1d", "2026-10-25 12:00:00 +0100"),
-            ("-2d", "2026-10-24 12:00:00 +0200"),
-            ("-48h", "2026-10-24 13:00:00 +0200"),
-            ("@w0", "2026-10-25 00:00:00 +0200"),
-            ("-1w", "2026-10-19 12:00:00 +0200"),
-            ("@mon", "2026-10-01 00:00:00 +0200"),
-            ("+1mon@mon", "2026-11-01 00:00:00 +0100"),
-        ] {
-            assert_eq!(lu(decaler(t, modif).unwrap()), attendu, "{modif}");
-        }
-        let jour = Pas::lire("1d").unwrap();
-        for (d, duree) in [
-            ("2026-10-25 23:30", 25.0),
-            ("2026-03-29 23:30", 23.0),
-            ("2026-07-01 00:30", 24.0),
-        ] {
-            let debut = jour.plancher(le(d));
-            assert_eq!(lu(debut)[..19], format!("{} 00:00:00", &d[..10]));
-            assert_eq!((jour.suivant(debut) - debut) / 3600.0, duree, "{d}");
-        }
-        // Les tranches de plusieurs jours s'enchainent sans trou.
-        for p in ["2d", "1w", "1mon", "1q"].map(|p| Pas::lire(p).unwrap()) {
-            let mut t = p.plancher(le("2026-01-15 10:00"));
-            for _ in 0..12 {
-                let s = p.suivant(t);
-                assert_eq!((p.plancher(s), p.plancher(s - 1.0)), (s, t), "{p:?}");
-                t = s;
+        a("Europe/Paris", || {
+            // Le 25 octobre 2026 dure 25 h, le 29 mars 23 h.
+            let t = le("2026-10-26 12:00");
+            for (modif, attendu) in [
+                ("@d", "2026-10-26 00:00:00 +0100"),
+                ("-1d@d", "2026-10-25 00:00:00 +0200"),
+                ("-1d", "2026-10-25 12:00:00 +0100"),
+                ("-2d", "2026-10-24 12:00:00 +0200"),
+                ("-48h", "2026-10-24 13:00:00 +0200"),
+                ("@w0", "2026-10-25 00:00:00 +0200"),
+                ("-1w", "2026-10-19 12:00:00 +0200"),
+                ("@mon", "2026-10-01 00:00:00 +0200"),
+                ("+1mon@mon", "2026-11-01 00:00:00 +0100"),
+            ] {
+                assert_eq!(lu(decaler(t, modif).unwrap()), attendu, "{modif}");
             }
-        }
+            let jour = Pas::lire("1d").unwrap();
+            for (d, duree) in [
+                ("2026-10-25 23:30", 25.0),
+                ("2026-03-29 23:30", 23.0),
+                ("2026-07-01 00:30", 24.0),
+            ] {
+                let debut = jour.plancher(le(d));
+                assert_eq!(lu(debut)[..19], format!("{} 00:00:00", &d[..10]));
+                assert_eq!((jour.suivant(debut) - debut) / 3600.0, duree, "{d}");
+            }
+            // Les tranches de plusieurs jours s'enchainent sans trou.
+            for p in ["2d", "1w", "1mon", "1q"].map(|p| Pas::lire(p).unwrap()) {
+                let mut t = p.plancher(le("2026-01-15 10:00"));
+                for _ in 0..12 {
+                    let s = p.suivant(t);
+                    assert_eq!((p.plancher(s), p.plancher(s - 1.0)), (s, t), "{p:?}");
+                    t = s;
+                }
+            }
+        });
     }
 
     #[test]
     fn minuit_peut_ne_pas_exister() {
         // Au Caire, l'heure d'ete commence a minuit le 24 avril 2026.
-        a("Africa/Cairo");
-        let jour = Pas::lire("1d").unwrap();
-        let debut = jour.plancher(le("2026-04-24 15:00"));
-        assert_eq!(lu(debut), "2026-04-24 01:00:00 +0300");
-        assert_eq!(lu(jour.suivant(debut)), "2026-04-25 00:00:00 +0300");
-        assert_eq!(jour.plancher(debut), debut);
+        a("Africa/Cairo", || {
+            let jour = Pas::lire("1d").unwrap();
+            let debut = jour.plancher(le("2026-04-24 15:00"));
+            assert_eq!(lu(debut), "2026-04-24 01:00:00 +0300");
+            assert_eq!(lu(jour.suivant(debut)), "2026-04-25 00:00:00 +0300");
+            assert_eq!(jour.plancher(debut), debut);
+        });
     }
 
     #[test]
     fn les_heures_se_calent_sur_l_heure_murale() {
-        a("Asia/Kolkata");
-        let t = le("2026-10-26 12:10");
-        assert_eq!(lu(decaler(t, "@h").unwrap()), "2026-10-26 12:00:00 +0530");
-        assert_eq!(crate::time::fuseau_du_serveur().grain(), 1_800_000);
-        a("Europe/Paris");
-        assert_eq!(crate::time::fuseau_du_serveur().grain(), 3_600_000);
-        a("UTC");
-        assert_eq!(crate::time::fuseau_du_serveur().grain(), 86_400_000);
+        a("Asia/Kolkata", || {
+            let t = le("2026-10-26 12:10");
+            assert_eq!(lu(decaler(t, "@h").unwrap()), "2026-10-26 12:00:00 +0530");
+            assert_eq!(crate::time::fuseau_courant().grain(), 1_800_000);
+        });
+        a("Europe/Paris", || {
+            assert_eq!(crate::time::fuseau_courant().grain(), 3_600_000);
+        });
+        a("UTC", || {
+            assert_eq!(crate::time::fuseau_courant().grain(), 86_400_000);
+        });
+    }
+
+    // Releve sur Splunk 10.9 avec un compte a l'heure de Paris.
+    #[test]
+    fn les_tranches_partent_du_debut_de_la_recherche() {
+        a("Europe/Paris", || {
+            let t = le("2026-10-26 12:00");
+            let mercredi = Some(le("2026-10-07 07:00"));
+            for (pas, sans, avec) in [
+                ("1w", "2026-10-22", "2026-10-21"),
+                ("2w", "2026-10-22", "2026-10-21"),
+                ("1w@w", "2026-10-25", "2026-10-25"),
+                ("1w@w1", "2026-10-26", "2026-10-26"),
+                ("3d", "2026-10-25", "2026-10-25"),
+                ("2mon", "2026-09-01", "2026-10-01"),
+                ("1y", "2026-01-01", "2026-01-01"),
+            ] {
+                let p = Pas::lire(pas).unwrap();
+                let jour = |p: Pas| strftime(p.plancher(t), "%F").unwrap();
+                assert_eq!(jour(p.aligne(None)), sans, "{pas}");
+                assert_eq!(jour(p.aligne(Some(0.0))), sans, "{pas}");
+                assert_eq!(jour(p.aligne(mercredi)), avec, "{pas}");
+            }
+            assert!(Pas::lire("5mon").is_none());
+        });
+    }
+
+    // Releve sur Splunk 10.9.
+    #[test]
+    fn un_jour_qui_manque_deborde_sur_le_mois_suivant() {
+        for (de, modif, attendu) in [
+            ("2026-03-30", "-1mon", "2026-03-02"),
+            ("2026-03-31", "+1mon", "2026-05-01"),
+            ("2026-01-31", "+1q", "2026-05-01"),
+            ("2028-02-29", "-1y", "2027-03-01"),
+            ("2026-05-31", "-13mon", "2025-05-01"),
+            ("2026-03-31", "-1mon@mon", "2026-02-01"),
+        ] {
+            let t = strptime(de, "%F").unwrap();
+            let r = strftime(decaler(t, modif).unwrap(), "%F").unwrap();
+            assert_eq!(r, attendu, "{de} {modif}");
+        }
+    }
+
+    #[test]
+    fn une_heure_doublee_est_la_seconde() {
+        a("Europe/Paris", || {
+            assert_eq!(lu(le("2026-10-25 02:30")), "2026-10-25 02:30:00 +0100");
+            assert_eq!(strftime(0.0, "%::z").unwrap(), "+01:00:00");
+        });
     }
 }

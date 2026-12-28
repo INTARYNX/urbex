@@ -36,12 +36,9 @@ impl<'a> Rendu<'a> {
     }
 
     fn valeur(&self, l: &Ligne, champ: &str) -> Value {
-        match self.r.json(l, champ) {
-            Value::String(t) if self.export && champ == "_time" && t.ends_with("+00:00") => {
-                t.replacen('T', " ", 1).replace("+00:00", " GMT").into()
-            }
-            v => v,
-        }
+        let date = (self.export && champ == "_time").then(|| self.r.date_d_export(l));
+        date.flatten()
+            .map_or_else(|| self.r.json(l, champ), Value::from)
     }
 
     fn objet(&self, l: &Ligne) -> Value {

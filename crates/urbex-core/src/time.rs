@@ -116,6 +116,16 @@ impl Fuseau {
         }
     }
 
+    /// Comme `instant`, mais une heure qui existe deux fois est la seconde,
+    /// comme dans une recherche de Splunk.
+    pub fn instant_tardif(self, d: NaiveDateTime) -> i64 {
+        let seconde = match self {
+            Fuseau::Fixe(_) => None,
+            Fuseau::Nomme(tz) => tz.from_local_datetime(&d).latest(),
+        };
+        seconde.map_or_else(|| self.instant(d), |t| t.timestamp_millis())
+    }
+
     fn jour(self, t: i64) -> Option<NaiveDate> {
         Some(self.date(DateTime::from_timestamp_millis(t)?).date_naive())
     }
@@ -191,17 +201,36 @@ pub fn adopter_le_fuseau_du_systeme() {
     tracing::debug!("fuseau du serveur : {f:?}");
 }
 
-#[cfg(test)]
 thread_local! {
-    pub static FUSEAU_D_ESSAI: std::cell::Cell<Option<Fuseau>> = const { std::cell::Cell::new(None) };
+    /// Fuseau du compte pour qui travaille ce fil.
+    static DU_COMPTE: std::cell::Cell<Option<Fuseau>> = const { std::cell::Cell::new(None) };
 }
 
-/// Fuseau des dates qui n'en portent pas, et des calculs de la recherche.
-pub fn fuseau_du_serveur() -> Fuseau {
-    #[cfg(test)]
-    if let Some(f) = FUSEAU_D_ESSAI.get() {
-        return f;
+/// Fait un travail a l'heure d'un compte ; `None` : a celle du serveur.
+pub fn au_fuseau<T>(f: Option<Fuseau>, faire: impl FnOnce() -> T) -> T {
+    /// Remet l'ancien fuseau, meme apres une panique.
+    struct Retour(Option<Fuseau>);
+    impl Drop for Retour {
+        fn drop(&mut self) {
+            DU_COMPTE.set(self.0);
+        }
     }
+    let _retour = Retour(DU_COMPTE.replace(f));
+    faire()
+}
+
+/// Fuseau du compte en cours, a transmettre aux fils qui l'aident.
+pub fn fuseau_du_compte() -> Option<Fuseau> {
+    DU_COMPTE.get()
+}
+
+/// Fuseau des calculs d'une recherche : celui du compte, sinon du serveur.
+pub fn fuseau_courant() -> Fuseau {
+    fuseau_du_compte().unwrap_or_else(fuseau_du_serveur)
+}
+
+/// Fuseau des dates qui n'en portent pas, a l'indexation.
+pub fn fuseau_du_serveur() -> Fuseau {
     SERVEUR.get().copied().unwrap_or(Fuseau::Fixe(0))
 }
 
@@ -728,7 +757,7 @@ pub fn parse_timestamp(texte: &str) -> Option<i64> {
     ]
     .iter()
     .find_map(|f| NaiveDateTime::parse_from_str(t, f).ok())
-    .map(|d| fuseau_du_serveur().instant(d))
+    .map(|d| fuseau_courant().instant(d))
 }
 
 /// Heure de reception, en millisecondes.

@@ -18,6 +18,7 @@ use urbex_core::config::{booleen, ecrire_stanza, load_conf, ConfFile};
 use urbex_core::connaissances::Cles;
 use urbex_core::cron::parse_cron;
 use urbex_core::langage as moteur;
+use urbex_core::time::Fuseau;
 
 pub const RECHERCHES: &str = "savedsearches.conf";
 pub const MACROS: &str = "macros.conf";
@@ -125,6 +126,67 @@ impl Objets {
     /// Repertoire d'une application.
     pub fn dossier(&self, app: &str) -> PathBuf {
         self.etc.join("apps").join(app)
+    }
+
+    /// `user-prefs.conf` : celui du compte, puis ceux de tous.
+    fn preferences(&self, compte: &str) -> Vec<PathBuf> {
+        let moi = nom_de_fichier(compte).then(|| self.preferences_de(compte));
+        let commun = [
+            "system/local",
+            "apps/user-prefs/local",
+            "apps/user-prefs/default",
+            "system/default",
+        ];
+        let commun = commun.map(|d| self.etc.join(d).join("user-prefs.conf"));
+        moi.into_iter().chain(commun).collect()
+    }
+
+    fn preferences_de(&self, compte: &str) -> PathBuf {
+        let dir = self.etc.join("users").join(compte);
+        dir.join("user-prefs/local/user-prefs.conf")
+    }
+
+    /// `tz` d'un compte ; vide, il suit l'heure du serveur.
+    pub fn tz(&self, compte: &str) -> String {
+        let lire = |f: PathBuf| {
+            let conf = load_conf(&f).ok().filter(|_| f.is_file())?;
+            conf.valeur("general", "tz").map(|v| v.trim().to_string())
+        };
+        self.preferences(compte)
+            .into_iter()
+            .find_map(lire)
+            .unwrap_or_default()
+    }
+
+    /// Fuseau des recherches d'un compte ; `None` : celui du serveur.
+    pub fn fuseau(&self, compte: &str) -> Option<Fuseau> {
+        let tz = self.tz(compte);
+        if tz.is_empty() {
+            return None;
+        }
+        let f = Fuseau::lire(&tz);
+        if f.is_none() {
+            tracing::warn!("user-prefs.conf : fuseau {tz} inconnu pour {compte}, ignore");
+        }
+        f
+    }
+
+    /// Note le fuseau d'un compte dans son `user-prefs.conf`.
+    pub fn changer_tz(&self, compte: &str, tz: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(nom_de_fichier(compte), "invalid user name");
+        let _verrou = self.ecriture.lock().unwrap();
+        let f = self.preferences_de(compte);
+        let conf = match f.is_file() {
+            true => load_conf(&f)?,
+            false => ConfFile::default(),
+        };
+        let mut cles: Cles = conf
+            .cles("general")
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        cles.insert("tz".into(), tz.into());
+        ecrire_stanza(&f, "general", Some(&cles))
     }
 
     /// Repertoires d'un compte, puis ceux des applications.

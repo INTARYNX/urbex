@@ -330,7 +330,7 @@ impl Moteur<'_> {
                 let (aggs, by) = commandes::arguments_de_stats(args)?;
                 self.preparer_stats(aggs, by, connu)
             }
-            "chart" => graphes::chart(args, connu),
+            "chart" => graphes::chart(args, connu, self.periode.bornes()),
             "timechart" => self.timechart(args, connu),
             "geostats" => self.geostats(args, connu),
             "top" | "rare" => commandes::frequences(nom, args),

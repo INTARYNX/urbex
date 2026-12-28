@@ -132,7 +132,8 @@ impl Moteur<'_> {
         let span = o.texte("span");
         let pas = span
             .map(|s| Pas::lire(s).ok_or_else(|| erreur(format!("Invalid value for span:{s}"))))
-            .transpose()?;
+            .transpose()?
+            .map(|p| p.aligne(self.periode.earliest));
         if abimes {
             if pas.is_some() {
                 return Err(erreur("Cannot use the \"corruptonly\" option along with either \"cached\", \"span\" or \"bins\" or \"bucketstate\".".into()));

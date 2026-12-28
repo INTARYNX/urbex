@@ -302,7 +302,11 @@ impl Moteur<'_> {
         }
         let span = o.texte("span");
         let pas = match span.filter(|s| !s.eq_ignore_ascii_case("auto")) {
-            Some(s) => Some(Pas::lire(s).ok_or_else(|| anyhow!("Invalid timespan: {s}"))?),
+            Some(s) => Some(
+                Pas::lire(s)
+                    .ok_or_else(|| anyhow!("Invalid timespan: {s}"))?
+                    .aligne(self.periode.earliest),
+            ),
             None => None,
         };
 

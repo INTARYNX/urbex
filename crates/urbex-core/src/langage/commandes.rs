@@ -2067,8 +2067,10 @@ impl Moteur<'_> {
             "streamstats" => return streamstats(args, tab),
             "timewrap" => return graphes::timewrap(args, tab),
             "predict" => return predire::predict(args, tab),
-            "bin" | "bucket" | "discretize" => return graphes::bin(args, tab),
-            "makecontinuous" => return graphes::makecontinuous(args, tab),
+            "bin" | "bucket" | "discretize" => {
+                return graphes::bin(args, tab, self.periode.bornes())
+            }
+            "makecontinuous" => return graphes::makecontinuous(args, tab, self.periode.earliest),
             "trendline" => return trendline(args, tab),
             "addtotals" => return addtotals(args, tab, false),
             "addcoltotals" => return addtotals(args, tab, true),
@@ -3067,7 +3069,7 @@ impl Moteur<'_> {
             *c = TRANCHE.into();
         }
         let preparer = |connu: &Connu| -> Result<(Prepare, Option<Intervalle>)> {
-            let i = match graphes::intervalle("_time", &o, false, connu) {
+            let i = match graphes::intervalle("_time", &o, false, connu, m.periode.bornes()) {
                 _ if !par_temps => None,
                 Ok(Some(i)) => Some(i.unwrap_or(Intervalle::Temps(Pas::fixe(1.0)))),
                 Ok(None) => return Ok((Prepare::Etendue("_time".into()), None)),

@@ -24,6 +24,7 @@ use urbex_core::context::Contexte;
 use urbex_core::entrees::releveurs::Releveurs;
 use urbex_core::index::IndexStore;
 use urbex_core::time::now_millis;
+use urbex_core::time::Fuseau;
 
 /// Session ouverte.
 struct Session {
@@ -314,7 +315,7 @@ fn entree_compte(app: &AppState, c: &Compte) -> Entree {
             "capabilities": id.droits.capacites,
             "defaultApp": "search",
             "type": "Splunk",
-            "tz": "",
+            "tz": app.objets.tz(&c.nom),
         }),
     )
 }
@@ -373,6 +374,10 @@ fn remplir(app: &AppState, a: &Appel, c: &mut Compte) -> Result<(), Response> {
     if a.params.values().any(|v| v.contains(['\n', '\r'])) {
         return Err(refus("Line breaks are not allowed."));
     }
+    let tz = a.params.get("tz").filter(|v| !v.is_empty());
+    if let Some(v) = tz.filter(|v| Fuseau::lire(v).is_none()) {
+        return Err(refus(&format!("Invalid time zone '{v}'.")));
+    }
     if let Some(secret) = a.params.get("password") {
         if secret.chars().count() < 8 {
             return Err(refus(
@@ -404,6 +409,11 @@ fn remplir(app: &AppState, a: &Appel, c: &mut Compte) -> Result<(), Response> {
 }
 
 fn enregistrer(app: &AppState, a: &Appel, action: &str, nom: &str) -> Result<(), Response> {
+    if let Some(tz) = a.params.get("tz").filter(|_| action != "delete_user") {
+        app.objets
+            .changer_tz(nom, tz)
+            .map_err(|e| a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")))?;
+    }
     let c = app.comptes.read().unwrap();
     c.enregistrer(app.objets.etc())
         .map_err(|e| a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")))?;
@@ -452,11 +462,12 @@ async fn creer_compte(State(app): App, a: Appel) -> Reponse {
 
 async fn modifier_compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
     let admin = a.id.can("edit_user");
-    // Chacun change son mot de passe, en donnant l'ancien.
-    if !admin {
-        if nom != a.id.username || a.params.contains_key("roles") {
-            a.exiger(&app, "edit_user")?;
-        }
+    if !admin && (nom != a.id.username || a.params.contains_key("roles")) {
+        a.exiger(&app, "edit_user")?;
+    }
+    // Chacun change son mot de passe, en donnant l'ancien ; son fuseau, sans.
+    let delicat = ["password", "email", "realname"];
+    if !admin && delicat.iter().any(|c| a.params.contains_key(*c)) {
         let ancien = a.params.get("oldpassword").cloned().unwrap_or_default();
         let connu = app.comptes.read().unwrap().authentifier(&nom, &ancien);
         if connu.is_none() {
