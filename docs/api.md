@@ -47,6 +47,12 @@ Splunk (`authorization/tokens`) n'existent pas.
 | GET | `authorization/capabilities` | — |
 | GET | `server/info` | — |
 | GET | `server/status/partitions-space` | `list_introspection` |
+| GET, POST, DELETE | `data/inputs/monitor[/{chemin}]` | `list_inputs` ; `edit_monitor` pour écrire |
+| GET, POST, DELETE | `data/inputs/tcp/raw[/{port}]` | `list_inputs` ; `edit_tcp` |
+| GET, POST, DELETE | `data/inputs/udp[/{port}]` | `list_inputs` ; `edit_udp` |
+| GET, POST, DELETE | `data/inputs/http[/{jeton}]` | `list_token_http` ; `edit_token_http` |
+| GET, POST | `data/inputs/http/http` | les mêmes ; réglages de la collecte |
+| POST | `data/inputs/…/{nom}/enable`, `…/disable` | celle qui écrit |
 | GET, POST, DELETE | `data/indexes[/{nom}]` | `indexes_edit` pour écrire |
 | POST | `data/indexes/{nom}/roll-hot-buckets` | `indexes_edit` |
 | GET, DELETE | `data/lookup-table-files[/{nom}]` | `upload_lookup_files` pour supprimer |
@@ -75,6 +81,13 @@ Une macro à arguments porte leur nombre dans son nom : `erreurs(1)`.
 Sur `data/indexes`, l'API règle `frozenTimePeriodInSecs` et `maxTotalDataSizeMB`, à la création comme
 ensuite. **Une limite plus basse supprime les plus anciens buckets dans la minute** (ou les archive, avec
 `coldToFrozenDir`). Les autres clés se règlent dans `indexes.conf`.
+
+Une entrée changée par l'API va dans `inputs.conf`, dans l'application qui la déclare (`search`, ou
+`splunk_httpinput` pour un jeton), et vaut aussitôt. Seule l'entrée touchée redémarre ; tous les fichiers
+surveillés vont ensemble. Un jeton créé sans `token` reçoit un GUID. `data/inputs/http/http` accepte
+`disabled`, `port` et `enableSSL`. Un port déjà pris, un index absent ou interne sont refusés. Une entrée
+livrée avec une application se coupe, mais ne se supprime pas. Les ports chiffrés (`tcp-ssl`), scripts,
+journaux de Windows et `batch` se créent encore dans le fichier.
 
 Un rôle accepte `imported_roles`, `capabilities`, `srchIndexesAllowed`, `srchIndexesDisallowed`,
 `srchIndexesDefault` (répétés, ou séparés par `;`) et `srchFilter`. Une liste envoyée remplace la

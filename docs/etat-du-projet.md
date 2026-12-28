@@ -5,7 +5,7 @@
 Urbex vise le comportement de Splunk Enterprise 10 : mêmes fichiers, mêmes routes,
 langage compatible. Ce qui était propre à urbex a été retiré ou converti.
 
-**304 tests** : 217 dans `urbex-core` et 1 de comparaison à Splunk, 33 unitaires et 23
+**306 tests** : 218 dans `urbex-core` et 1 de comparaison à Splunk, 33 unitaires et 24
 d'intégration dans `urbex`, 7 pour le forwarder, 23 pour le serveur MCP. La CI
 (`.github/workflows/ci.yml`) rejoue tests, `clippy` et `fmt`.
 
@@ -15,7 +15,7 @@ d'intégration dans `urbex`, 7 pour le forwarder, 23 pour le serveur MCP. La CI
 | Bases de données | `dbxquery` traduit en SQL, `dbxlookup`, `dbxoutput`, entrées planifiées, configuration par l'API sans redémarrage ; PostgreSQL, SQL Server ([langage.md](langage.md)) |
 | Fichiers `.conf`, tags, eventtypes, data models | formats de Splunk |
 | API REST, HEC, jobs, alertes | routes et réponses de Splunk, sous-ensemble ([api.md](api.md)) |
-| Entrées `inputs.conf` | fichiers, `batch`, TCP, UDP, scripts, HEC ([configuration.md](configuration.md)) |
+| Entrées `inputs.conf` | fichiers, `batch`, TCP, UDP, scripts, HEC ; réglage par l'API sans redémarrage ([configuration.md](configuration.md)) |
 | Forwarder | mêmes entrées, envoie en HEC vers urbex ou Splunk |
 | Cluster, recherche distribuée | rôles de Splunk, protocole propre à urbex |
 | Serveur MCP | en plus de Splunk |

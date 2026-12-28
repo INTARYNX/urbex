@@ -12,6 +12,7 @@ mod file_disque;
 pub mod releveurs;
 pub mod reseau;
 pub mod scripts;
+pub mod vives;
 
 use crate::bases::{Bases, Partagees};
 use crate::config::{booleen, duree, parse_conf, ConfFile, ConfTree};
@@ -236,28 +237,45 @@ pub struct Entrees {
     pub scripts: Vec<Script>,
     pub journaux: Vec<Journal>,
     pub releves: Vec<Releve>,
+    /// Ou noter les fichiers que designe chaque moniteur.
+    comptes: fichiers::Comptes,
+}
+
+/// `inputs.conf` complete : [WinEventLog] vaut pour tous les journaux, [SSL]
+/// pour les ports chiffres.
+fn conf_effective(arbre: &ConfTree) -> ConfFile {
+    let mut conf = arbre.merged("inputs.conf");
+    for (globale, prefixe) in [("WinEventLog", "WinEventLog://"), ("SSL", "tcp-ssl:")] {
+        let global = conf.stanzas.get(globale).cloned().unwrap_or_default();
+        for (nom, cles) in &mut conf.stanzas {
+            if nom.starts_with(prefixe) {
+                for (k, v) in &global {
+                    cles.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
+    }
+    conf
 }
 
 impl Entrees {
     /// Lit les entrees actives. Une entree invalide est ecartee avec un
     /// message : elle n'empeche pas les autres.
     pub fn lire(arbre: &ConfTree, etc: &Path, serveur: &str) -> Entrees {
-        let mut conf = arbre.merged("inputs.conf");
-        // [WinEventLog] vaut pour tous les journaux, [SSL] pour les ports
-        // chiffres.
-        for (globale, prefixe) in [("WinEventLog", "WinEventLog://"), ("SSL", "tcp-ssl:")] {
-            let global = conf.stanzas.get(globale).cloned().unwrap_or_default();
-            for (nom, cles) in &mut conf.stanzas {
-                if nom.starts_with(prefixe) {
-                    for (k, v) in &global {
-                        cles.entry(k.clone()).or_insert_with(|| v.clone());
-                    }
-                }
-            }
-        }
+        Entrees::lire_si(arbre, etc, serveur, |_| true)
+    }
+
+    /// Les entrees actives dont le nom convient.
+    fn lire_si(
+        arbre: &ConfTree,
+        etc: &Path,
+        serveur: &str,
+        garde: impl Fn(&str) -> bool,
+    ) -> Entrees {
+        let conf = conf_effective(arbre);
         let mut e = Entrees::default();
         let liaison = adresse_d_ecoute(etc);
-        for nom in conf.noms() {
+        for nom in conf.noms().filter(|n| garde(n)) {
             let s = Stanza {
                 fichier: "inputs.conf",
                 conf: &conf,
@@ -373,7 +391,8 @@ impl Entrees {
         let mut fils = Vec::new();
         if !self.moniteurs.is_empty() {
             let guetteur = Guetteur::ouvrir(data)?;
-            let s = fichiers::Surveillance::new(self.moniteurs, guetteur, analyse.clone());
+            let mut s = fichiers::Surveillance::new(self.moniteurs, guetteur, analyse.clone());
+            s.comptes = self.comptes;
             let (sortie, arret) = (sortie.clone(), arret.clone());
             fils.push(std::thread::spawn(move || s.suivre(&*sortie, &arret)));
         }

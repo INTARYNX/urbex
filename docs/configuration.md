@@ -83,9 +83,10 @@ list_indexer_cluster = enabled
 
 Capacités vérifiées : `search`, `schedule_search`, `edit_user`, `edit_roles`, `indexes_edit`,
 `upload_lookup_files`, `list_indexer_cluster`, `list_introspection`, `edit_search_server`,
-`output_file`, `run_collect`, `admin_all_objects`.
+`output_file`, `run_collect`, `admin_all_objects` ; pour les entrées, `list_inputs`,
+`list_token_http`, `edit_monitor`, `edit_tcp`, `edit_udp`, `edit_token_http`.
 
-Comptes, rôles et limites des index se règlent aussi dans l'onglet « Administration » d'urbex-front.
+Comptes, rôles, limites des index et entrées se règlent aussi dans l'onglet « Administration » d'urbex-front.
 
 ## 4. `web.conf` et `server.conf`
 
@@ -171,6 +172,10 @@ thawedPath = $SPLUNK_DB/web/thaweddb
 - `storageType = remote` (SmartStore) n'est pas pris en charge.
 
 ## 6. Entrées : `inputs.conf`
+
+Fichiers, ports et jetons se règlent aussi par l'API `data/inputs`
+([api.md](api.md)) ou l'onglet « Administration », sans redémarrage. Un fichier `.conf`
+modifié à la main demande un redémarrage.
 
 Le serveur et le forwarder lisent les mêmes entrées. Aucune n'est ouverte par défaut.
 `index`, `sourcetype`, `source`, `host` et `disabled` valent pour toutes.

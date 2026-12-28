@@ -265,6 +265,18 @@ impl ConfTree {
             .and_then(|p| Some(p.parent()?.parent()?.to_path_buf()))
     }
 
+    /// Fichiers de ce nom qui declarent une stanza.
+    pub fn declarations(&self, name: &str, stanza: &str) -> Vec<PathBuf> {
+        self.files
+            .iter()
+            .filter(|(p, f)| {
+                p.file_name().and_then(|f| f.to_str()) == Some(name)
+                    && f.stanzas.contains_key(stanza)
+            })
+            .map(|(p, _)| p.clone())
+            .collect()
+    }
+
     /// Charge l'arborescence $SPLUNK_HOME/etc en appliquant la précédence :
     /// system/local > apps/<app>/local > apps/<app>/default > system/default.
     pub fn load_etc(root: &Path) -> anyhow::Result<ConfTree> {
@@ -467,11 +479,14 @@ pub struct HecConfig {
 
 impl HecConfig {
     /// La collecte est fermee tant que `[http] disabled = 0` n'est pas ecrit.
-    fn lire(conf: &ConfFile) -> Option<HecConfig> {
+    pub fn lire(conf: &ConfFile) -> Option<HecConfig> {
+        let ferme = conf.get("http", "disabled").is_none_or(booleen);
+        (!ferme).then(|| HecConfig::reglages(conf))
+    }
+
+    /// Les reglages, meme si la collecte est fermee.
+    pub fn reglages(conf: &ConfFile) -> HecConfig {
         let g = |cle: &str| conf.get("http", cle);
-        if g("disabled").is_none_or(booleen) {
-            return None;
-        }
         let jetons = conf.noms().filter_map(|stanza| {
             let nom = stanza.strip_prefix("http://")?;
             let v = |cle: &str| conf.valeur(stanza, cle).unwrap_or_default().to_string();
@@ -481,7 +496,9 @@ impl HecConfig {
             Some(JetonHec {
                 nom: nom.to_string(),
                 token: v("token"),
-                index: v("index"),
+                index: Some(v("index"))
+                    .filter(|i| i != "default")
+                    .unwrap_or_default(),
                 indexes: v("indexes")
                     .split(',')
                     .map(|i| i.trim().to_string())
@@ -489,19 +506,21 @@ impl HecConfig {
                     .collect(),
                 sourcetype: v("sourcetype"),
                 source: v("source"),
-                host: v("host"),
+                host: Some(v("host"))
+                    .filter(|h| h != "$decideOnStartup")
+                    .unwrap_or_default(),
                 accuses: booleen(&v("useACK")),
             })
         });
         let muet = g("maxIdleTime").and_then(|v| v.parse().ok()).unwrap_or(600);
-        Some(HecConfig {
+        HecConfig {
             oubli_canal: g("ackIdleCleanup")
                 .is_some_and(booleen)
                 .then(|| std::time::Duration::from_secs(muet)),
             port: g("port").and_then(|p| p.parse().ok()).unwrap_or(8088),
             tls: g("enableSSL").is_none_or(booleen),
             jetons: jetons.collect(),
-        })
+        }
     }
 }
 

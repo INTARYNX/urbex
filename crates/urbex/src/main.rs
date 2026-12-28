@@ -9,6 +9,7 @@ mod administration;
 mod alertes;
 mod api;
 mod bases;
+mod entrees;
 mod hec;
 mod jobs;
 mod noeud;
@@ -31,7 +32,8 @@ use urbex_core::cluster::Mode;
 use urbex_core::config::{load_conf, ConfTree, ServerSettings};
 use urbex_core::context::Contexte;
 use urbex_core::entrees::releveurs::Releveurs;
-use urbex_core::entrees::{fichiers::Refus, Arret, Donnees, Entrees, Sortie};
+use urbex_core::entrees::vives::Vives;
+use urbex_core::entrees::{fichiers::Refus, Donnees, Sortie};
 use urbex_core::geoip::Geoip;
 use urbex_core::index::{BucketConfig, IndexStore};
 use urbex_core::ingest::{EventMeta, EventSink, IngestConfig, IngestPipeline, RawLine};
@@ -150,19 +152,7 @@ fn guid(etc: &Path) -> Result<String> {
             return Ok(g.to_string());
         }
     }
-    let mut o = [0u8; 16];
-    getrandom::fill(&mut o).map_err(|e| anyhow!("aleatoire indisponible : {e}"))?;
-    o[6] = o[6] & 0x0f | 0x40;
-    o[8] = o[8] & 0x3f | 0x80;
-    let h: String = o.iter().map(|b| format!("{b:02X}")).collect();
-    let g = format!(
-        "{}-{}-{}-{}-{}",
-        &h[..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..]
-    );
+    let g = api::guid_neuf();
     std::fs::create_dir_all(etc)?;
     std::fs::write(&fichier, format!("[general]\nguid = {g}\n"))
         .with_context(|| format!("ecriture de {}", fichier.display()))?;
@@ -264,8 +254,7 @@ impl Sortie for Locale {
 /// Les entrees de `inputs.conf` et `db_inputs.conf` en marche.
 struct EnMarche {
     releveurs: Arc<Mutex<Releveurs>>,
-    arret: Arret,
-    fils: Vec<std::thread::JoinHandle<()>>,
+    vives: Arc<Mutex<Vives>>,
     sortie: Arc<Locale>,
 }
 
@@ -277,14 +266,19 @@ fn demarrer_entrees(
     data: &Path,
 ) -> Result<EnMarche> {
     let arbre = ConfTree::load_etc(etc)?;
-    let entrees = Entrees::lire(&arbre, etc, &settings.nom);
     let sortie = Arc::new(Locale {
         pipeline: pipeline(settings, store.clone()),
         store: store.clone(),
         tokio: tokio::runtime::Handle::current(),
     });
-    let arret = Arret::default();
-    let fils = entrees.demarrer(sortie.clone(), settings.analyse.clone(), data, &arret)?;
+    let mut vives = Vives::new(
+        etc.to_path_buf(),
+        data.to_path_buf(),
+        settings.nom.clone(),
+        settings.analyse.clone(),
+        sortie.clone(),
+    );
+    vives.appliquer(&arbre);
     let mut releveurs = Releveurs::new(
         data.to_path_buf(),
         settings.nom.clone(),
@@ -294,8 +288,7 @@ fn demarrer_entrees(
     releveurs.appliquer(&arbre.merged("db_inputs.conf"));
     Ok(EnMarche {
         releveurs: Arc::new(Mutex::new(releveurs)),
-        arret,
-        fils,
+        vives: Arc::new(Mutex::new(vives)),
         sortie,
     })
 }
@@ -303,13 +296,10 @@ fn demarrer_entrees(
 impl EnMarche {
     /// Arrete les entrees, puis attend que tout ce qu'elles ont lu soit ecrit.
     async fn arreter(self) {
-        self.arret.demander();
-        let (fils, releveurs) = (self.fils, self.releveurs);
+        let (vives, releveurs) = (self.vives, self.releveurs);
         let _ = tokio::task::spawn_blocking(move || {
+            vives.lock().unwrap().arreter();
             releveurs.lock().unwrap().arreter();
-            for f in fils {
-                let _ = f.join();
-            }
         })
         .await;
         if let Some(l) = Arc::into_inner(self.sortie) {
@@ -375,6 +365,18 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
         .ok_or_else(|| anyhow!("web.conf : mgmtHostPort invalide : {}", settings.bind))?;
     let hote = hote.to_string();
     let entrees = demarrer_entrees(&settings, &store, &contexte, &etc, &data)?;
+    // Les accuses de reception suivent les envois jusqu'a l'index.
+    let oubli = settings.hec.as_ref().and_then(|h| h.oubli_canal);
+    let accuses = Arc::new(accuses::Accuses::new(store.clone(), oubli));
+    let collecte = hec::Collecte {
+        store: store.clone(),
+        pipeline: Arc::new(pipeline(&settings, accuses.clone())),
+        jetons: Default::default(),
+        accuses,
+    };
+    let hec = hec::Service::new(hote, etc.clone(), settings.clone(), collecte);
+    let hec = Arc::new(hec);
+    hec.appliquer().await?;
     let schema = if settings.tls { "https" } else { "http" };
     let app = api::AppState::new(
         store.clone(),
@@ -383,44 +385,17 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
         comptes,
         api::Options {
             releveurs: entrees.releveurs.clone(),
+            entrees: entrees.vives.clone(),
+            hec: hec.clone(),
             etc,
             data,
             adresse: format!("{schema}://{}", settings.bind),
-            collecte: settings.hec.is_some(),
             session_secs: settings.session_timeout_secs,
         },
     );
     tokio::spawn(api::entretien(app.clone()));
     tokio::spawn(alertes::planificateur(app.clone()));
 
-    let collecte = settings.hec.clone().map(|h| {
-        let certificat = h.tls.then(|| settings.certificat.clone());
-        let accuses = Arc::new(accuses::Accuses::new(store.clone(), h.oubli_canal));
-        // Sans jeton a accuses, rien a suivre : l'index recoit directement.
-        let sortie: Arc<dyn EventSink> = if h.jetons.iter().any(|j| j.accuses) {
-            accuses.clone()
-        } else {
-            store.clone()
-        };
-        let c = Arc::new(hec::Collecte {
-            store: store.clone(),
-            pipeline: Arc::new(pipeline(&settings, sortie)),
-            jetons: h.jetons,
-            accuses,
-        });
-        servir(
-            format!("{hote}:{}", h.port),
-            hec::router(c),
-            certificat,
-            "collecte HTTP",
-        )
-    });
-    let collecte = async {
-        match collecte {
-            Some(c) => c.await,
-            None => std::future::pending().await,
-        }
-    };
     let gestion = servir(
         settings.bind.clone(),
         api::router(app),
@@ -429,12 +404,12 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
     );
     tokio::select! {
         r = gestion => r?,
-        r = collecte => r?,
         r = tokio::signal::ctrl_c() => {
             r?;
             tracing::info!("arret demande");
         }
     }
+    hec.arreter().await;
     entrees.arreter().await;
     store.commit_et_liberer()
 }
