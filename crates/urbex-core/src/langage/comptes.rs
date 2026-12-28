@@ -12,6 +12,7 @@ use super::utiles::{de_l_index, Noms};
 use super::valeur::{Ligne, Val};
 use super::{Moteur, Tab};
 use crate::backend::{Compte, DemandeDeComptes, SearchRequest};
+use crate::time::fuseau_du_serveur;
 use anyhow::{anyhow, Result};
 use std::sync::atomic::Ordering;
 
@@ -43,7 +44,7 @@ fn tranche(p: &Pas) -> i64 {
     match p.unite {
         Unite::Fixe(u) if (u * p.n).fract() == 0.0 && u * p.n < 1e9 => (u * p.n) as i64 * 1000,
         Unite::Fixe(_) => 1000,
-        Unite::Semaine | Unite::Mois(_) => 86_400_000,
+        Unite::Jour | Unite::Semaine | Unite::Mois(_) => fuseau_du_serveur().grain(),
     }
 }
 

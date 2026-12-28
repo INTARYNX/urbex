@@ -3,7 +3,8 @@
 //! `TIME_FORMAT` decrit la date ; sans lui, les formes courantes sont
 //! cherchees dans le texte. Les regles ont ete relevees sur Splunk.
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc};
+use chrono_tz::OffsetName;
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -100,7 +101,7 @@ impl Fuseau {
 
     /// Instant d'une heure murale. Une heure sautee au passage a l'heure d'ete
     /// garde le decalage d'hiver.
-    fn instant(self, d: NaiveDateTime) -> i64 {
+    pub fn instant(self, d: NaiveDateTime) -> i64 {
         let decale = |minutes: i64| (d - chrono::Duration::minutes(minutes)).and_utc();
         match self {
             Fuseau::Fixe(m) => decale(i64::from(m)).timestamp_millis(),
@@ -116,12 +117,97 @@ impl Fuseau {
     }
 
     fn jour(self, t: i64) -> Option<NaiveDate> {
-        let t = DateTime::from_timestamp_millis(t)?;
-        Some(match self {
-            Fuseau::Fixe(m) => (t + chrono::Duration::minutes(i64::from(m))).date_naive(),
-            Fuseau::Nomme(tz) => t.with_timezone(&tz).date_naive(),
+        Some(self.date(DateTime::from_timestamp_millis(t)?).date_naive())
+    }
+
+    /// L'instant, a l'heure de ce fuseau.
+    pub fn date(self, t: DateTime<Utc>) -> DateTime<FixedOffset> {
+        let decalage = match self {
+            Fuseau::Fixe(m) => FixedOffset::east_opt(m * 60),
+            Fuseau::Nomme(tz) => Some(tz.offset_from_utc_datetime(&t.naive_utc()).fix()),
+        };
+        t.with_timezone(&decalage.unwrap_or(FixedOffset::east_opt(0).expect("decalage nul")))
+    }
+
+    /// Abreviation a cet instant (`CEST`). Splunk ecrit `GMT` pour UTC.
+    pub fn abreviation(self, t: DateTime<Utc>) -> String {
+        let nom = match self {
+            Fuseau::Fixe(0) => "GMT".into(),
+            Fuseau::Fixe(_) => self.date(t).format("%z").to_string(),
+            Fuseau::Nomme(tz) => {
+                let o = tz.offset_from_utc_datetime(&t.naive_utc());
+                o.abbreviation().unwrap_or_default().to_string()
+            }
+        };
+        if nom == "UTC" {
+            "GMT".into()
+        } else {
+            nom
+        }
+    }
+
+    /// Plus grande tranche, en millisecondes depuis 1970, qu'aucun debut de
+    /// journee ne coupe : un jour en UTC, une heure a Paris.
+    pub fn grain(self) -> i64 {
+        let pgcd = |mut a: i64, mut b: i64| {
+            while b != 0 {
+                (a, b) = (b, a % b);
+            }
+            a
+        };
+        let mois = (1970..2038).flat_map(|an| (1..=12).map(move |m| (an, m)));
+        let decalage = |(an, m)| {
+            let t = Utc.with_ymd_and_hms(an, m, 1, 0, 0, 0).single()?;
+            Some(i64::from(self.date(t).offset().local_minus_utc()))
+        };
+        mois.filter_map(decalage)
+            .fold(86_400, |g, d| pgcd(g, d.abs()))
+            * 1000
+    }
+
+    /// Fuseau de la machine : la variable `TZ`, sinon celui du systeme.
+    fn du_systeme() -> Fuseau {
+        if let Some(v) = std::env::var("TZ").ok().filter(|v| !v.trim().is_empty()) {
+            match Fuseau::lire(v.trim().trim_start_matches(':')) {
+                Some(f) => return f,
+                None => tracing::warn!("TZ={v} : fuseau inconnu, celui du systeme est garde"),
+            }
+        }
+        let nom = iana_time_zone::get_timezone().ok();
+        nom.and_then(|n| Fuseau::lire(&n)).unwrap_or_else(|| {
+            let o = chrono::Local::now().offset().local_minus_utc();
+            tracing::warn!("fuseau du systeme sans nom : l'heure d'ete ne sera pas suivie");
+            Fuseau::Fixe(o / 60)
         })
     }
+}
+
+static SERVEUR: OnceLock<Fuseau> = OnceLock::new();
+
+/// Chaque programme l'appelle a son demarrage. Une bibliotheque ou un test qui
+/// ne le fait pas calcule en UTC, quelle que soit la machine.
+pub fn adopter_le_fuseau_du_systeme() {
+    let f = SERVEUR.get_or_init(Fuseau::du_systeme);
+    tracing::debug!("fuseau du serveur : {f:?}");
+}
+
+#[cfg(test)]
+thread_local! {
+    pub static FUSEAU_D_ESSAI: std::cell::Cell<Option<Fuseau>> = const { std::cell::Cell::new(None) };
+}
+
+/// Fuseau des dates qui n'en portent pas, et des calculs de la recherche.
+pub fn fuseau_du_serveur() -> Fuseau {
+    #[cfg(test)]
+    if let Some(f) = FUSEAU_D_ESSAI.get() {
+        return f;
+    }
+    SERVEUR.get().copied().unwrap_or(Fuseau::Fixe(0))
+}
+
+/// Une date en millisecondes, a l'heure du serveur.
+pub fn locale(ms: i64) -> DateTime<FixedOffset> {
+    fuseau_du_serveur().date(DateTime::from_timestamp_millis(ms).unwrap_or_default())
 }
 
 /// Reglages de `props.conf` qui interpretent une date.
@@ -139,7 +225,7 @@ pub struct Reglages {
 impl Default for Reglages {
     fn default() -> Self {
         Reglages {
-            fuseau: Fuseau::Fixe(0),
+            fuseau: fuseau_du_serveur(),
             alias: Vec::new(),
             jours_avant: 2000,
             jours_apres: 2,
@@ -642,7 +728,7 @@ pub fn parse_timestamp(texte: &str) -> Option<i64> {
     ]
     .iter()
     .find_map(|f| NaiveDateTime::parse_from_str(t, f).ok())
-    .map(|d| d.and_utc().timestamp_millis())
+    .map(|d| fuseau_du_serveur().instant(d))
 }
 
 /// Heure de reception, en millisecondes.
@@ -652,10 +738,7 @@ pub fn now_millis() -> i64 {
 
 /// Date d'un message syslog : `Dec 26 10:00:01`.
 pub fn syslog(t: i64) -> String {
-    DateTime::from_timestamp_millis(t)
-        .unwrap_or_default()
-        .format("%b %e %H:%M:%S")
-        .to_string()
+    locale(t).format("%b %e %H:%M:%S").to_string()
 }
 
 /// Le texte commence-t-il par une date complete ?

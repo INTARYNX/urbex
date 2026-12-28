@@ -510,6 +510,7 @@ async fn main() -> Result<()> {
                 .unwrap_or_else(|_| EnvFilter::new("info,tiberius=off")),
         )
         .init();
+    urbex_core::time::adopter_le_fuseau_du_systeme();
     let cli = Cli::parse_from(std::env::args().map(deux_tirets));
     let variable = |nom: &str| {
         std::env::var_os(nom)

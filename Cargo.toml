@@ -17,6 +17,7 @@ tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "form"] }
 axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
 getrandom = "0.3"
+iana-time-zone = "0.1"
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 dns-lookup = "4"
 encoding_rs = "0.8"

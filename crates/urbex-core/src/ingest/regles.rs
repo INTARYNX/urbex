@@ -115,7 +115,9 @@ impl Regles {
             time_format: v("TIME_FORMAT").map(time::format),
             lookahead: borne("MAX_TIMESTAMP_LOOKAHEAD", 128),
             reglages: Reglages {
-                fuseau: v("TZ").and_then(fuseau).unwrap_or(Fuseau::Fixe(0)),
+                fuseau: v("TZ")
+                    .and_then(fuseau)
+                    .unwrap_or_else(time::fuseau_du_serveur),
                 alias: v("TZ_ALIAS")
                     .unwrap_or_default()
                     .split(',')

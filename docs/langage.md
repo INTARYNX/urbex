@@ -175,7 +175,12 @@ demandent le serveur, et `savedsearch` n'existe pas dans le serveur MCP.
   sauvegardées et le serveur MCP ajoutent `search` quand il manque.
 - L'extraction automatique respecte les blocs : `[a=1, b=2]` donne `b=2`, et
   `k=[x y]` donne `k=[x y]`.
-- Les dates sont calculées en UTC.
+- Les dates sont calculées dans le fuseau du serveur (variable `TZ`, sinon celui du système) :
+  `strftime`, `strptime`, bornes écrites, `@d`, tranches d'un jour ou plus. Un jour de changement
+  d'heure dure 23 ou 25 h ; `-1d` garde l'heure murale, `-24h` compte 24 heures. Les tranches en
+  heures, minutes et secondes partent de 1970 en UTC. `_time` porte son décalage
+  (`2026-10-26T08:33:20.000+01:00`). Le fuseau propre à un compte (`tz`) n'est pas pris en charge.
+- En recherche distribuée, le fuseau est celui du search head.
 - `stats`, `chart`, `timechart`, `geostats`, `top`, `rare`, `tstats`, `head`, `tail`, `dedup` et `sort`
   juste après la recherche, ou après des commandes qui traitent une ligne à la fois,
   n'ont pas de limite de volume. Les autres (`eventstats`, `transaction`, `join`,

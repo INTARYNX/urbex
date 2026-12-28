@@ -213,7 +213,7 @@ fn composer(e: &Envoi, a: &Action) -> Result<Message> {
         faits.push(("Trigger", raison(&e.r)));
     }
     if a.actif("include.trigger_time") {
-        let t = strftime(e.instant as f64, "%Y-%m-%d %H:%M:%S UTC");
+        let t = strftime(e.instant as f64, "%Y-%m-%d %H:%M:%S %Z");
         faits.push(("Trigger time", t.unwrap_or_default()));
     }
     // Sans adresse de front, un lien ne menerait qu'a l'API.

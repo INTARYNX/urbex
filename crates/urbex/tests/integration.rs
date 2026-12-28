@@ -19,6 +19,7 @@ struct Noeud {
     port: u16,
     hec: u16,
     enfant: Option<Child>,
+    fuseau: &'static str,
 }
 
 fn port_libre() -> u16 {
@@ -64,6 +65,7 @@ impl Noeud {
             port: port_libre(),
             hec: port_libre(),
             enfant: None,
+            fuseau: "UTC",
         };
         let livre = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../etc/system/default");
         for f in std::fs::read_dir(livre).unwrap().flatten() {
@@ -112,7 +114,8 @@ impl Noeud {
 
     fn commande(&self, args: &[&str]) -> Command {
         let mut c = Command::new(BINAIRE);
-        c.args(args)
+        c.env("TZ", self.fuseau)
+            .args(args)
             .arg("--etc")
             .arg(self.rep.join("etc"))
             .arg("--data")
@@ -1943,4 +1946,66 @@ fn les_bases_se_configurent_sans_redemarrage() {
         assert_eq!(n.api(&cle, "DELETE", &chemin, "").0, 200, "{chemin}");
     }
     assert!(!local("db_connections").contains("ventes"));
+}
+
+#[test]
+fn les_dates_suivent_le_fuseau_du_serveur() {
+    let mut n = Noeud::preparer(
+        "fuseau",
+        &[(
+            "system/local/props.conf",
+            "[ailleurs]\nTZ = America/New_York\n[date]\nMAX_DAYS_AGO = 10000\n",
+        )],
+    );
+    n.fuseau = "Europe/Paris";
+    let n = n.demarrer();
+    let cle = n.connecter("admin", SECRET);
+    // Le 25 octobre 2026, Paris passe de +02:00 a +01:00 : le jour dure 25 h.
+    let journal = "2026-10-24 23:30:00 a=1\n2026-10-25 00:30:00 a=2\n2026-10-25 23:30:00 a=3\n\
+                   2026-10-26 00:30:00 a=4\n2026-10-26 12:00:00Z a=5\n";
+    for (genre, corps) in [("date", journal), ("ailleurs", "2026-10-25 23:30:00 a=6\n")] {
+        let chemin = format!("/services/collector/raw?index=main&sourcetype={genre}");
+        assert_eq!(n.collecter(&chemin, corps).0, 200);
+    }
+    let q = "search index=main earliest=0 latest=2000000000";
+    assert!(attendre(20, || n.compter(&cle, q) == 6));
+    let instants: Vec<Value> = n
+        .chercher(&cle, &format!("{q} | sort a | eval t=_time.\"\" | table t"))
+        .into_iter()
+        .map(|l| l["t"].clone())
+        .collect();
+    assert_eq!(
+        instants,
+        [
+            "1792877400",
+            "1792881000",
+            "1792967400",
+            "1792971000",
+            "1793016000",
+            "1792985400"
+        ]
+    );
+    // Les comptes de l'index et la lecture des evenements s'accordent.
+    let jours = json!([
+        {"_time": "2026-10-24T00:00:00.000+02:00", "n": "1"},
+        {"_time": "2026-10-25T00:00:00.000+02:00", "n": "2"},
+        {"_time": "2026-10-26T00:00:00.000+01:00", "n": "3"},
+    ]);
+    for suite in [
+        "| bin _time span=1d | stats count as n by _time",
+        "| where a>0 | bin _time span=1d | stats count as n by _time",
+        "| timechart span=1d count as n | table _time n",
+        "| where a>0 | timechart span=1d count as n | table _time n",
+    ] {
+        let lignes: Vec<Value> = n
+            .chercher(&cle, &format!("{q} {suite}"))
+            .into_iter()
+            .filter(|l| l["n"] != "0")
+            .map(|l| json!({"_time": l["_time"], "n": l["n"]}))
+            .collect();
+        assert_eq!(json!(lignes), jours, "{suite}");
+    }
+    // Une borne ecrite est a l'heure du serveur.
+    let q = "search index=main earliest=10/25/2026:00:00:00 latest=10/26/2026:00:00:00";
+    assert_eq!(n.compter(&cle, q), 2);
 }

@@ -395,9 +395,12 @@ Entre deux motifs, `priority` décide, puis l'ordre ASCII.
 
 - Un événement sans date prend celle du précédent dans le même fichier, sinon la date du
   fichier, sinon l'heure de réception.
-- Une date sans fuseau est lue dans `TZ`, et **en temps universel si `TZ` manque**. Splunk
-  prend alors le fuseau de la machine : pour l'imiter, écrire
-  `[default] TZ = Europe/Paris` dans `props.conf`.
+- Une date sans fuseau est lue dans `TZ` de `props.conf`, sinon dans le **fuseau de la machine**
+  qui découpe les événements, comme dans Splunk. La variable d'environnement `TZ`
+  (`TZ=Europe/Paris`) remplace celui du système ; un conteneur est en général en UTC.
+  Les événements déjà indexés gardent leur date.
+- Le forwarder ne transmet pas son fuseau, au contraire de celui de Splunk : si l'indexeur est dans
+  un autre fuseau, donner `TZ` à la source dans le `props.conf` de l'indexeur.
 - Un envoi (requête HTTP, lot du forwarder) est complet : un événement ne continue pas
   dans le suivant.
 - `DATETIME_CONFIG` ne lit pas de fichier `datetime.xml`.

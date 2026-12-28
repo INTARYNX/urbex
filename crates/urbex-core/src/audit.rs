@@ -2,7 +2,6 @@
 //! `audittrail`, dans la forme de Splunk.
 
 use crate::event::Event;
-use chrono::{TimeZone, Utc};
 
 pub const INDEX: &str = "_audit";
 
@@ -28,7 +27,7 @@ impl AuditEvent {
 
     /// `Audit:[timestamp=12-27-2026 16:22:08.000, user=admin, action=..., ...]`
     pub fn evenement(&self, host: &str, ms: i64) -> Event {
-        let date = Utc.timestamp_millis_opt(ms).single().unwrap_or_default();
+        let date = crate::time::locale(ms);
         let mut brut = format!("Audit:[timestamp={}", date.format("%m-%d-%Y %H:%M:%S%.3f"));
         for (nom, v) in &self.champs {
             if v.is_empty() || v.contains([' ', ',', '\'', '"', '|', ']']) {

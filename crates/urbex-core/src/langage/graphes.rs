@@ -744,7 +744,7 @@ pub fn timewrap(args: &str, tab: Tab) -> Result<Tab> {
         Unite::Fixe(1.0) => "second",
         Unite::Fixe(60.0) => "minute",
         Unite::Fixe(3600.0) => "hour",
-        Unite::Fixe(_) => "day",
+        Unite::Fixe(_) | Unite::Jour => "day",
         Unite::Semaine => "week",
         Unite::Mois(1) => "month",
         Unite::Mois(3) => "quarter",

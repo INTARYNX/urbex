@@ -99,6 +99,7 @@ fn analyser_options(args: &[String]) -> Result<Options> {
 }
 
 fn main() -> Result<()> {
+    urbex_core::time::adopter_le_fuseau_du_systeme();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let options = analyser_options(&args)?;
     let engine = Engine::open(&options.data, &options.etc)?;

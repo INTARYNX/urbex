@@ -58,6 +58,7 @@ fn main() -> Result<()> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
+    urbex_core::time::adopter_le_fuseau_du_systeme();
     let cli = Cli::parse();
     let Commande::Start = cli.commande;
     let home = std::env::var_os("SPLUNK_HOME").map(PathBuf::from);
