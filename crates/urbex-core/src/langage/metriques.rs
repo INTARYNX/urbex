@@ -27,8 +27,20 @@ const OPTIONS_CHART: &[&str] = &[
 ];
 
 /// Debut de la tranche de `span`, a cote de l'heure exacte dont se servent
-/// `rate` et `latest`.
-const TRANCHE: &str = "_tranche";
+/// les calculs, comme `rate`, `latest` ou `max(_time)`.
+pub(super) const TRANCHE: &str = "_tranche";
+
+/// Rend a la tranche son nom de colonne, `_time`.
+pub(super) fn rendre_l_heure(tab: &mut Tab) {
+    for c in tab.cols.iter_mut().filter(|c| *c == TRANCHE) {
+        *c = "_time".into();
+    }
+    for l in &mut tab.lignes {
+        if let Some(t) = l.remove(TRANCHE) {
+            l.insert("_time".into(), t);
+        }
+    }
+}
 
 /// Une ligne par mesure : `metric_name`, `_value`, la mesure sous son propre
 /// nom, et les dimensions.
@@ -392,14 +404,7 @@ impl Moteur<'_> {
             Ok((p, pas.map(Intervalle::Temps)))
         };
         let mut tab = m.reduire_la_lecture(&filtre, lecture, preparer, ajuster)?;
-        for c in tab.cols.iter_mut().filter(|c| *c == TRANCHE) {
-            *c = "_time".into();
-        }
-        for l in &mut tab.lignes {
-            if let Some(t) = l.remove(TRANCHE) {
-                l.insert("_time".into(), t);
-            }
-        }
+        rendre_l_heure(&mut tab);
         decimales(&mut tab, |c| {
             let de = |a: &&Agregat| joker_exact(&a.nom, c);
             let mut calculs = aggs

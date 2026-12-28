@@ -185,8 +185,8 @@ fn precedence_rank(path: &Path) -> u8 {
         .collect();
     let parts: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
     match parts.as_slice() {
-        [_, "apps", _, "local", _] => 3,
-        [_, "apps", _, "default", _] => 2,
+        ["apps", _, "local", _] => 3,
+        ["apps", _, "default", _] => 2,
         [_, "local", _] => 4,
         [_, "default", _] => 1,
         _ => 2,
@@ -241,6 +241,23 @@ impl ConfTree {
             }
         }
         out
+    }
+
+    /// Répertoire (`system` ou `apps/<app>`) du fichier le plus prioritaire qui
+    /// déclare une stanza.
+    pub fn application(&self, name: &str, stanza: &str) -> Option<PathBuf> {
+        self.files
+            .iter()
+            .filter(|(p, f)| {
+                p.file_name().and_then(|f| f.to_str()) == Some(name)
+                    && f.stanzas.contains_key(stanza)
+            })
+            .map(|(p, _)| p)
+            .max_by_key(|p| {
+                let nom = p.to_string_lossy().to_string();
+                (precedence_rank(p), std::cmp::Reverse(nom))
+            })
+            .and_then(|p| Some(p.parent()?.parent()?.to_path_buf()))
     }
 
     /// Charge l'arborescence $SPLUNK_HOME/etc en appliquant la précédence :
@@ -484,7 +501,7 @@ impl HecConfig {
 }
 
 /// Duree d'un .conf : `3600`, `60s`, `30m`, `1h`, `2d`.
-fn duree(v: &str) -> Option<i64> {
+pub(crate) fn duree(v: &str) -> Option<i64> {
     let v = v.trim();
     let fin = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
     let n: i64 = v[..fin].parse().ok()?;
@@ -765,6 +782,23 @@ mod tests {
         );
         let merged = tree.merged("server.conf");
         assert_eq!(merged.get("splunkd", "listen"), Some("8181"));
+    }
+
+    #[test]
+    fn le_local_d_une_application_l_emporte_sur_son_default() {
+        let mut tree = ConfTree::default();
+        for (f, k) in [
+            ("apps/a/local/x.conf", "a-local"),
+            ("apps/a/default/x.conf", "a-defaut"),
+            ("apps/b/local/x.conf", "b-local"),
+            ("system/default/x.conf", "systeme"),
+        ] {
+            tree.insert(f.into(), parse_conf(&format!("[s]\nk = {k}\n[{k}]\n")));
+        }
+        assert_eq!(tree.merged("x.conf").get("s", "k"), Some("a-local"));
+        assert_eq!(tree.application("x.conf", "s"), Some("apps/a".into()));
+        assert_eq!(tree.application("x.conf", "b-local"), Some("apps/b".into()));
+        assert_eq!(tree.application("x.conf", "absente"), None);
     }
 
     fn charger(nom: &str, fichiers: &[(&str, &str)]) -> anyhow::Result<ServerSettings> {

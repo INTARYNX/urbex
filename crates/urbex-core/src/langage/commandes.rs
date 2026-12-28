@@ -66,7 +66,7 @@ pub(super) fn sur_erreur(nom: &str) -> impl Fn(anyhow::Error) -> anyhow::Error +
 }
 
 /// Decoupe sur les virgules de premier niveau.
-fn virgules(s: &str) -> Vec<&str> {
+pub(crate) fn virgules(s: &str) -> Vec<&str> {
     let (mut out, mut d, mut n, mut cite, mut echap) = (Vec::new(), 0, 0i32, None, false);
     for (i, c) in s.char_indices() {
         match (cite, c) {
@@ -332,7 +332,7 @@ fn somme<'a>(valeurs: impl Iterator<Item = &'a Val>) -> Val {
     a.resultat()
 }
 
-pub(crate) fn sed(s: &str, texte: &str) -> Result<String> {
+fn sed(s: &str, texte: &str) -> Result<String> {
     let mut it = s.chars();
     let cmd = it.next();
     let sep = it
@@ -1822,13 +1822,12 @@ pub(super) fn sparkline(a: &Accu, etendue: Option<(f64, f64)>, periode: super::P
 /// Les tsidx datent les evenements a la seconde ; `i` decoupe le temps.
 fn dater(lignes: &mut Vec<Ligne>, i: Option<&Intervalle>) {
     for l in lignes {
-        if let Some(v) = l.get_mut("_time") {
-            if let Some(t) = v.f64() {
-                *v = Val::nb(t.floor());
-                if let Some(i) = i {
-                    *v = i.placer(v);
-                }
+        if let Some(t) = l.get("_time").and_then(Val::f64) {
+            let t = Val::nb(t.floor());
+            if let Some(i) = i {
+                l.insert(TRANCHE.into(), i.placer(&t));
             }
+            l.insert("_time".into(), t);
         }
     }
 }
@@ -2977,24 +2976,31 @@ impl Moteur<'_> {
         let source = source.transpose()?;
         let du_modele = source.map(|s| m.lignes_du_modele(&s, &r, &o)).transpose()?;
         let par_temps = champs.iter().any(|c| c == "_time");
+        // Les calculs gardent l'heure de l'evenement : seul le groupe a la tranche.
+        let mut groupes = champs.clone();
+        for c in groupes.iter_mut().filter(|c| *c == "_time") {
+            *c = TRANCHE.into();
+        }
         let preparer = |connu: &Connu| -> Result<(Prepare, Option<Intervalle>)> {
             let i = match graphes::intervalle("_time", &o, false, connu) {
                 _ if !par_temps => None,
-                Ok(Some(i)) => i,
+                Ok(Some(i)) => Some(i.unwrap_or(Intervalle::Temps(Pas::fixe(1.0)))),
                 Ok(None) => return Ok((Prepare::Etendue("_time".into()), None)),
                 Err(e) => return Err(e),
             };
-            let p = m.preparer_stats(aggs.clone(), champs.clone(), connu)?;
+            let p = m.preparer_stats(aggs.clone(), groupes.clone(), connu)?;
             Ok((p, i))
         };
-        match du_modele {
+        let mut tab = match du_modele {
             None => m.reduire_les_comptes(&r, Lecture::default(), preparer, dater),
             Some(lignes) => super::flux::reduire_avec(preparer, |plan, i| {
                 let mut lignes = lignes.clone();
                 dater(&mut lignes, i);
                 Ok(plan.reduire(&lignes))
             }),
-        }
+        }?;
+        rendre_l_heure(&mut tab);
+        Ok(tab)
     }
 
     /// Lignes de `tstats from datamodel=`, filtrees par son `where`.

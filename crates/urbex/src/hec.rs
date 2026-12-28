@@ -144,23 +144,27 @@ impl Collecte {
         Ok(Some((j.token.clone(), canal.to_lowercase())))
     }
 
-    async fn soumettre(&self, mut lignes: Vec<RawLine>, canal: Option<Cle>) -> Response {
+    async fn soumettre(&self, lignes: Vec<RawLine>, canal: Option<Cle>) -> Response {
         let occupe = || reponse(StatusCode::SERVICE_UNAVAILABLE, 9, "Server is busy");
         let mut accuse = None;
         if let Some(cle) = canal {
             let Some((numero, temoin)) = self.accuses.ouvrir(&cle) else {
                 return occupe();
             };
-            accuse = Some(numero);
-            lignes.push(temoin);
+            accuse = Some((numero, temoin));
         }
         for l in lignes {
             if self.pipeline.submit(l).await.is_err() {
                 return occupe();
             }
         }
+        if let Some((_, temoin)) = accuse {
+            if self.pipeline.temoin(temoin).await.is_err() {
+                return occupe();
+            }
+        }
         match accuse {
-            Some(n) => Json(json!({ "text": "Success", "code": 0, "ackId": n })).into_response(),
+            Some((n, _)) => Json(json!({ "text": "Success", "code": 0, "ackId": n })).into_response(),
             None => succes(),
         }
     }

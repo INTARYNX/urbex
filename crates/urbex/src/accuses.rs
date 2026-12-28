@@ -10,10 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use urbex_core::event::Event;
 use urbex_core::index::IndexStore;
-use urbex_core::ingest::{EventMeta, EventSink, RawLine};
-
-/// Index du temoin ; aucun index ne peut porter ce nom.
-const TEMOIN: &str = "\0accuse";
+use urbex_core::ingest::EventSink;
 
 /// Envois sans reponse qu'un canal peut accumuler, et nombre de canaux : les
 /// valeurs de Splunk (`limits.conf`, [http_input]).
@@ -61,7 +58,7 @@ impl Accuses {
 
     /// Ouvre un envoi : son numero dans le canal, et le temoin a soumettre apres
     /// ses evenements. `None` si le client n'interroge jamais ses accuses.
-    pub fn ouvrir(&self, cle: &Cle) -> Option<(u64, RawLine)> {
+    pub fn ouvrir(&self, cle: &Cle) -> Option<(u64, i64)> {
         let mut e = self.etat.lock().unwrap();
         if let Some(duree) = self.oubli {
             e.canaux
@@ -85,16 +82,7 @@ impl Accuses {
         e.dernier += 1;
         let id = e.dernier;
         e.en_route.insert(id, (cle.clone(), numero));
-        let meta = EventMeta {
-            index: TEMOIN.into(),
-            ..Default::default()
-        };
-        let temoin = RawLine {
-            entier: true,
-            time: Some(id),
-            ..RawLine::new("", meta)
-        };
-        Some((numero, temoin))
+        Some((numero, id))
     }
 
     /// Etat des envois demandes. Un envoi confirme est aussitot oublie, comme
@@ -141,10 +129,6 @@ impl Accuses {
 impl EventSink for Accuses {
     fn write(&self, events: &[Event]) -> Result<()> {
         for e in events {
-            if e.index == TEMOIN {
-                self.temoin_passe(e.time);
-                continue;
-            }
             let issue = self.store.write_event(&e.index, e);
             let mut etat = self.etat.lock().unwrap();
             // Le pipeline retente le meme evenement ; un autre signifie qu'il a
@@ -165,6 +149,14 @@ impl EventSink for Accuses {
 
     fn flush(&self) -> Result<()> {
         self.store.flush()
+    }
+
+    fn mettre_a_l_abri(&self) -> Result<()> {
+        self.store.mettre_a_l_abri()
+    }
+
+    fn temoin(&self, id: i64) {
+        self.temoin_passe(id);
     }
 }
 

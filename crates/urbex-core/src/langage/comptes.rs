@@ -5,6 +5,7 @@ use super::agregats::{Accu, Agregat, Arg, Plan, Reduit, Resume, F};
 use super::enrichir::Prets;
 use super::flux::{reduire_avec, Connu, Lecture, Prepare};
 use super::graphes::Intervalle;
+use super::metriques::TRANCHE;
 use super::recherche::Recherche;
 use super::temps::{Pas, Unite};
 use super::utiles::{de_l_index, Noms};
@@ -138,6 +139,9 @@ impl Moteur<'_> {
             || !plan.aggs.iter().all(|a| calculable(a, arrondir.is_some()))
         {
             return Ok(None);
+        }
+        if lus.remove(TRANCHE) {
+            lus.insert("_time".into());
         }
         let pas = match (i, plan.pas()) {
             (Some(Intervalle::Temps(p)), _) | (None, Some(p)) => Some(p),

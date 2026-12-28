@@ -183,8 +183,6 @@ curl --cacert $CA https://127.0.0.1:8088/services/collector/ack \
 - Les numéros sont en mémoire : un redémarrage les oublie, sans perdre les événements.
 - Au-delà d'un million d'envois non confirmés dans un canal, ou d'un million de canaux :
   code 9.
-- Une règle `TRANSFORMS-` placée sous `[default]` et qui écarte tout événement, ou change
-  leur index, empêche l'accusé.
 
 ## 7. Échanges entre nœuds
 

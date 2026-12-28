@@ -1,22 +1,26 @@
 //! urbex-forwarder : le forwarder leger.
 //!
-//! Il lit les fichiers de `inputs.conf` et les envoie bruts aux indexeurs de
+//! Il lit les entrees de `inputs.conf` et les envoie brutes aux indexeurs de
 //! `outputs.conf`. Il n'analyse rien : decoupage, horodatage et stockage
 //! sont le travail de l'indexeur, et l'extraction des champs celui du search
 //! head. L'envoi passe par `/services/collector/raw` : l'indexeur peut etre
 //! urbex ou Splunk.
+//!
+//! Rien ne s'accumule : une entree attend que son envoi soit accepte avant de
+//! lire la suite, et la position d'un fichier n'avance qu'ensuite.
 
 mod config;
-mod fichiers;
 
 use anyhow::{anyhow, bail, Result};
 use clap::{Parser, Subcommand};
-use config::{Config, Moniteur, Sortie};
-use fichiers::{designes, Guetteur};
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use config::Config;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use urbex_core::entrees::fichiers::Refus;
+use urbex_core::entrees::{Arret, Donnees, Sortie};
 use urbex_core::http::HttpClient;
+use urbex_core::ingest::EventMeta;
 
 #[derive(Parser)]
 #[command(
@@ -42,8 +46,9 @@ enum Commande {
     Start,
 }
 
-/// Pause entre deux tours de surveillance.
-const TOUR: Duration = Duration::from_secs(1);
+/// Duree passee sur un indexeur avant de changer (`autoLBFrequency` de Splunk),
+/// et avant de rappeler un indexeur en panne.
+const TOUR: Duration = Duration::from_secs(30);
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -65,64 +70,22 @@ fn main() -> Result<()> {
         .or(home.map(|h| h.join("var/lib/splunk")))
         .unwrap_or_else(|| "./data".into());
     let config = Config::charger(&etc)?;
-    if config.moniteurs.is_empty() {
-        bail!("inputs.conf : aucune entree [monitor://] active");
+    if config.entrees.vide() {
+        bail!("inputs.conf : aucune entree active");
     }
-    let mut guetteur = Guetteur::ouvrir(&data)?;
-    let mut envoi = Envoi::new(config.sortie)?;
-    tracing::info!(
-        "{} entree(s) vers {}",
-        config.moniteurs.len(),
-        envoi.sortie.uris.join(", ")
-    );
-    let mut attentes = HashMap::new();
-    loop {
-        if !tour(&config.moniteurs, &mut guetteur, &mut envoi, &mut attentes) {
-            std::thread::sleep(TOUR);
-        }
+    let uris = config.sortie.uris.join(", ");
+    tracing::info!("envoi vers {uris}");
+    let envoi = Arc::new(Envoi::new(config.sortie)?);
+    let fils = config
+        .entrees
+        .demarrer(envoi, config.analyse, &data, &Arret::default())?;
+    if fils.is_empty() {
+        bail!("aucune entree n'a pu demarrer");
     }
-}
-
-/// Un tour : un lot par fichier. Vrai s'il reste sans doute a lire.
-fn tour(
-    moniteurs: &[Moniteur],
-    guetteur: &mut Guetteur,
-    envoi: &mut Envoi,
-    attentes: &mut HashMap<PathBuf, Instant>,
-) -> bool {
-    let mut plein = false;
-    for m in moniteurs {
-        for fichier in designes(m) {
-            let morceau = match guetteur.nouveau(&fichier, envoi.sortie.taille_lot) {
-                Ok(Some(x)) => x,
-                Ok(None) => continue,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => {
-                    tracing::warn!("lecture de {} : {e}", fichier.display());
-                    continue;
-                }
-            };
-            // Un lot incomplet attend la suite, au plus `batchTimeout`.
-            let complet = morceau.octets.len() * 2 >= envoi.sortie.taille_lot;
-            let depuis = *attentes.entry(fichier.clone()).or_insert_with(Instant::now);
-            if !complet && depuis.elapsed() < envoi.sortie.attente {
-                continue;
-            }
-            match envoi.envoyer(&chemin(m, &fichier), &morceau.octets) {
-                Ok(()) => {
-                    attentes.remove(&fichier);
-                    plein |= complet;
-                    if let Err(e) = guetteur.livre(morceau) {
-                        tracing::error!("{e:#} : ces donnees seront renvoyees");
-                    }
-                }
-                // Le fichier est repris au tour suivant ; les autres
-                // continuent, au cas ou lui seul serait refuse.
-                Err(e) => tracing::error!("{} non envoye : {e:#}", fichier.display()),
-            }
-        }
+    for f in fils {
+        let _ = f.join();
     }
-    plein
+    Ok(())
 }
 
 /// Encode une valeur de parametre d'URL.
@@ -137,41 +100,37 @@ fn encoder(v: &str) -> String {
         .collect()
 }
 
-/// Point d'entree et metadonnees d'un fichier.
-fn chemin(m: &Moniteur, fichier: &Path) -> String {
-    let source = m
-        .source
-        .clone()
-        .unwrap_or_else(|| fichier.to_string_lossy().into_owned());
-    // Sans sourcetype declare, Splunk le derive du nom du fichier.
-    let sourcetype = m.sourcetype.clone().unwrap_or_else(|| {
-        let nom = fichier.file_stem().unwrap_or_default().to_string_lossy();
-        nom.trim_end_matches(|c: char| !c.is_alphabetic())
-            .to_string()
-    });
+/// Point d'entree et metadonnees d'un envoi.
+fn chemin(m: &EventMeta) -> String {
     let mut out = format!(
         "/services/collector/raw?host={}&source={}",
         encoder(&m.host),
-        encoder(&source)
+        encoder(&m.source)
     );
-    if !sourcetype.is_empty() {
-        out += &format!("&sourcetype={}", encoder(&sourcetype));
-    }
-    if let Some(i) = &m.index {
-        out += &format!("&index={}", encoder(i));
+    for (cle, v) in [("sourcetype", &m.sourcetype), ("index", &m.index)] {
+        if !v.is_empty() {
+            out += &format!("&{cle}={}", encoder(v));
+        }
     }
     out
 }
 
-/// Client des indexeurs : le premier qui repond garde la main.
-struct Envoi {
-    sortie: Sortie,
-    clients: Vec<HttpClient>,
+/// Indexeur en service, et ceux qui sont en panne.
+struct Etat {
     courant: usize,
+    depuis: Instant,
+    pannes: Vec<Option<Instant>>,
+}
+
+/// Client des indexeurs : ils se relaient, sans ceux qui ne repondent pas.
+struct Envoi {
+    sortie: config::Sortie,
+    clients: Vec<HttpClient>,
+    etat: Mutex<Etat>,
 }
 
 impl Envoi {
-    fn new(sortie: Sortie) -> Result<Envoi> {
+    fn new(sortie: config::Sortie) -> Result<Envoi> {
         let clients = sortie
             .uris
             .iter()
@@ -181,38 +140,82 @@ impl Envoi {
                     .with_confiance(&sortie.confiance))
             })
             .collect::<Result<Vec<_>>>()?;
+        let etat = Mutex::new(Etat {
+            courant: 0,
+            depuis: Instant::now(),
+            pannes: vec![None; clients.len()],
+        });
         Ok(Envoi {
             sortie,
             clients,
-            courant: 0,
+            etat,
         })
     }
 
-    fn envoyer(&mut self, chemin: &str, octets: &[u8]) -> Result<()> {
-        let mut derniere = anyhow!("aucun indexeur");
-        for i in 0..self.clients.len() {
-            let n = (self.courant + i) % self.clients.len();
-            let c = &self.clients[n];
-            match c.post(chemin, "text/plain", octets) {
+    /// Indexeurs a essayer, dans l'ordre ; ceux en panne en dernier recours.
+    fn ordre(&self) -> Vec<usize> {
+        let mut e = self.etat.lock().unwrap();
+        let n = self.clients.len();
+        if e.depuis.elapsed() >= TOUR {
+            e.courant = (e.courant + 1) % n;
+            e.depuis = Instant::now();
+        }
+        let mut ordre: Vec<usize> = (0..n).map(|i| (e.courant + i) % n).collect();
+        ordre.sort_by_key(|i| e.pannes[*i].is_some_and(|p| p.elapsed() < TOUR));
+        ordre
+    }
+
+    fn noter(&self, n: usize, repond: bool) {
+        let mut e = self.etat.lock().unwrap();
+        if repond && e.courant != n {
+            tracing::info!("bascule vers {}", self.sortie.uris[n]);
+            (e.courant, e.depuis) = (n, Instant::now());
+        }
+        e.pannes[n] = (!repond).then(Instant::now);
+    }
+}
+
+impl Sortie for Envoi {
+    fn envoyer(&self, d: &Donnees) -> Result<()> {
+        let chemin = chemin(&d.meta);
+        // Une panne l'emporte sur un refus : l'indexeur absent accepterait
+        // peut-etre.
+        let (mut panne, mut refus) = (None, None);
+        for n in self.ordre() {
+            let uri = &self.sortie.uris[n];
+            match self.clients[n].post(&chemin, "text/plain", d.texte.as_bytes()) {
                 Ok(r) if (200..300).contains(&r.status) => {
-                    if n != self.courant {
-                        tracing::info!("bascule vers {}", self.sortie.uris[n]);
-                        self.courant = n;
-                    }
+                    self.noter(n, true);
                     return Ok(());
                 }
                 Ok(r) => {
-                    derniere = anyhow!(
-                        "{} repond {} : {}",
-                        self.sortie.uris[n],
-                        r.status,
-                        r.body_text()
-                    )
+                    let texte = format!("{uri} repond {} : {}", r.status, r.body_text());
+                    if (400..500).contains(&r.status) && r.status != 429 {
+                        refus = Some(texte);
+                    } else {
+                        self.noter(n, false);
+                        panne = Some(texte);
+                    }
                 }
-                Err(e) => derniere = e,
+                Err(e) => {
+                    self.noter(n, false);
+                    panne = Some(format!("{uri} : {e:#}"));
+                }
             }
         }
-        Err(derniere)
+        Err(match (panne, refus) {
+            (Some(p), _) => anyhow!(p),
+            (None, Some(r)) => Refus(r).into(),
+            (None, None) => anyhow!("aucun indexeur"),
+        })
+    }
+
+    fn taille_lot(&self) -> usize {
+        self.sortie.taille_lot
+    }
+
+    fn attente(&self) -> Duration {
+        self.sortie.attente
     }
 }
 
@@ -222,21 +225,45 @@ mod tests {
 
     #[test]
     fn les_metadonnees_sont_dans_l_adresse() {
-        let mut m = Moniteur {
-            chemin: "/var/log".into(),
-            index: Some("web".into()),
-            sourcetype: None,
-            source: None,
+        let mut m = EventMeta {
+            index: "web".into(),
             host: "web 01".into(),
-            whitelist: None,
-            blacklist: None,
+            source: "/var/log/app.log.1".into(),
+            sourcetype: "app.log".into(),
         };
-        let f = Path::new("/var/log/app.log.1");
         assert_eq!(
-            chemin(&m, f),
+            chemin(&m),
             "/services/collector/raw?host=web%2001&source=%2Fvar%2Flog%2Fapp.log.1&sourcetype=app.log&index=web"
         );
-        m.sourcetype = Some("access_combined".into());
-        assert!(chemin(&m, f).contains("&sourcetype=access_combined&"));
+        m.index.clear();
+        assert!(chemin(&m).ends_with("&sourcetype=app.log"));
+    }
+
+    #[test]
+    fn les_indexeurs_se_relaient_sans_celui_en_panne() {
+        let e = Envoi::new(config::Sortie {
+            uris: ["http://a:1", "http://b:1", "http://c:1"]
+                .map(String::from)
+                .to_vec(),
+            jeton: "j".into(),
+            taille_lot: 1024,
+            attente: Duration::ZERO,
+            confiance: Default::default(),
+        })
+        .unwrap();
+        let vieillir = || {
+            let mut x = e.etat.lock().unwrap();
+            x.depuis = Instant::now().checked_sub(TOUR).unwrap();
+        };
+        assert_eq!(e.ordre(), [0, 1, 2]);
+        assert_eq!(e.ordre(), [0, 1, 2]);
+        vieillir();
+        assert_eq!(e.ordre(), [1, 2, 0]);
+        e.noter(2, false);
+        vieillir();
+        assert_eq!(e.ordre(), [0, 1, 2]);
+        // Un indexeur qui repond prend la main et n'est plus en panne.
+        e.noter(2, true);
+        assert_eq!(e.ordre(), [2, 0, 1]);
     }
 }

@@ -1,25 +1,14 @@
 //! Configuration du forwarder, dans les fichiers de Splunk : `inputs.conf`
-//! pour ce qu'il surveille, `outputs.conf` pour les indexeurs.
+//! pour ce qu'il lit, `outputs.conf` pour les indexeurs, `props.conf` pour
+//! l'encodage et les limites d'evenements.
 
-use anyhow::{anyhow, bail, Context, Result};
-use regex::Regex;
+use anyhow::{anyhow, bail, Result};
 use std::path::Path;
 use std::time::Duration;
 use urbex_core::config::{booleen, ConfTree, ServerSettings};
+use urbex_core::entrees::Entrees;
+use urbex_core::ingest::Analyse;
 use urbex_core::tls::Confiance;
-
-/// Une entree `[monitor://<chemin>]`.
-#[derive(Debug, Clone)]
-pub struct Moniteur {
-    /// Fichier, repertoire, ou motif avec `*` et `...`.
-    pub chemin: String,
-    pub index: Option<String>,
-    pub sourcetype: Option<String>,
-    pub source: Option<String>,
-    pub host: String,
-    pub whitelist: Option<Regex>,
-    pub blacklist: Option<Regex>,
-}
 
 /// `outputs.conf`, `[httpout]`.
 #[derive(Debug, Clone)]
@@ -36,63 +25,17 @@ pub struct Sortie {
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    pub moniteurs: Vec<Moniteur>,
+    pub entrees: Entrees,
+    pub analyse: Analyse,
     pub sortie: Sortie,
 }
-
-/// Cles de `[monitor://]` que le forwarder applique.
-const CLES: &[&str] = &[
-    "disabled",
-    "index",
-    "sourcetype",
-    "source",
-    "host",
-    "whitelist",
-    "blacklist",
-];
 
 impl Config {
     pub fn charger(etc: &Path) -> Result<Config> {
         let arbre = ConfTree::load_etc(etc)?;
         let mut serveur = ServerSettings::load(etc, Path::new("."))?;
 
-        let inputs = arbre.merged("inputs.conf");
-        let mut moniteurs = Vec::new();
-        for stanza in inputs.noms() {
-            let v = |cle: &str| inputs.valeur(stanza, cle).filter(|v| !v.is_empty());
-            if v("disabled").is_some_and(booleen) {
-                continue;
-            }
-            let Some(chemin) = stanza.strip_prefix("monitor://") else {
-                if stanza.contains("://") {
-                    tracing::warn!("inputs.conf : [{stanza}] n'est pas pris en charge, ignore");
-                }
-                continue;
-            };
-            for (cle, _) in inputs.cles(stanza) {
-                if !CLES.contains(&cle) {
-                    tracing::warn!("inputs.conf [{stanza}] : {cle} n'est pas pris en charge");
-                }
-            }
-            let regex = |cle: &str| {
-                v(cle)
-                    .map(Regex::new)
-                    .transpose()
-                    .with_context(|| format!("inputs.conf [{stanza}] : {cle}"))
-            };
-            let texte = |cle: &str| v(cle).map(str::to_string);
-            moniteurs.push(Moniteur {
-                chemin: chemin.to_string(),
-                index: texte("index").filter(|i| i != "default"),
-                sourcetype: texte("sourcetype"),
-                source: texte("source"),
-                host: texte("host")
-                    .filter(|h| h != "$decideOnStartup")
-                    .unwrap_or_else(|| serveur.nom.clone()),
-                whitelist: regex("whitelist")?,
-                blacklist: regex("blacklist")?,
-            });
-        }
+        let entrees = Entrees::lire(&arbre, etc, &serveur.nom);
 
         let outputs = arbre.merged("outputs.conf");
         let v = |cle: &str| outputs.get("httpout", cle).filter(|v| !v.is_empty());
@@ -122,7 +65,8 @@ impl Config {
             serveur.verifier = booleen(b);
         }
         Ok(Config {
-            moniteurs,
+            entrees,
+            analyse: serveur.analyse.clone(),
             sortie: Sortie {
                 uris: uris
                     .split(',')
@@ -165,16 +109,8 @@ mod tests {
             "[httpout]\nhttpEventCollectorToken = abc\nuri = https://a:8088, https://b:8088\nbatchTimeout = 2\n",
         )
         .unwrap();
-        assert_eq!(c.moniteurs.len(), 1);
-        let m = &c.moniteurs[0];
-        assert_eq!(
-            (m.chemin.as_str(), m.host.as_str()),
-            ("/var/log/*.log", "web-01")
-        );
-        assert_eq!(
-            (m.index.as_deref(), m.sourcetype.as_deref()),
-            (Some("web"), None)
-        );
+        assert_eq!(c.entrees.moniteurs.len(), 1);
+        assert_eq!(c.entrees.moniteurs[0].commun.host, "web-01");
         assert_eq!(c.sortie.uris, ["https://a:8088", "https://b:8088"]);
         assert_eq!(c.sortie.taille_lot, 65_536);
         assert_eq!(c.sortie.attente, Duration::from_secs(2));

@@ -6,6 +6,7 @@ use super::agregats::Plan;
 use super::commandes::{self, alias};
 use super::enrichir::produits_par;
 use super::flux::{est_reductible, Connu, Prepare};
+use super::metriques::TRANCHE;
 use super::recherche::{self, R};
 use super::{crochets, expr, mots, nu, Moteur, Options};
 use crate::connaissances::{Connaissances, Extraction, Regles};
@@ -165,7 +166,12 @@ impl Moteur<'_> {
     pub(super) fn utiles_au_plan(&self, suite: &[(&str, String)], plan: &Plan) -> Option<Noms> {
         let mut s = Suite::default();
         let connus = suite.iter().all(|(nom, args)| s.commande(nom, args));
-        (connus && s.ajouter(|l| plan.lus(l))).then_some(s.lus)
+        let complet = connus && s.ajouter(|l| plan.lus(l));
+        // La tranche se deduit de l'heure, apres la lecture.
+        if s.lus.remove(TRANCHE) {
+            s.lus.insert("_time".into());
+        }
+        complet.then_some(s.lus)
     }
 }
 

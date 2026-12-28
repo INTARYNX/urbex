@@ -74,7 +74,8 @@ Particularités :
   prestats=t` laissent passer les événements. La commande finale donne le bon
   résultat, mais les champs intermédiaires `psrsvd_*` n'existent pas.
 - `tstats` et `metadata` lisent des comptes dans l'index quand le résultat ne dépend que
-  des métadonnées et du temps, sinon les événements ; jamais de résumés.
+  des métadonnées et du temps, sinon les événements ; jamais de résumés. `stats`, `chart`,
+  `timechart`, `top` et `rare` font de même juste après la recherche.
 - `predict` offre `LL`, `LLT`, `LLP` et `LLP5` (par défaut), avec toutes les options.
   `LLB` et `BiLL` sont refusés : leur calcul n'a pas pu être retrouvé. La recherche du
   paramètre dépend du dernier chiffre des nombres : sur 180 séries tirées au hasard, 174

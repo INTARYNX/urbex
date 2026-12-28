@@ -347,6 +347,7 @@ mod tests {
         "| tstats count where index=main by _time",
         "| tstats count where index=main by _time span=1h",
         "| tstats count where index=main by _time host span=1d",
+        "| tstats max(_time) as a min(_time) range(_time) where index=main by host _time span=1d",
         "| tstats count where index=main by _time span=7m",
         "| tstats count where index=main by _time span=100ms",
         "| tstats count where index=main by _time span=2w",

@@ -15,7 +15,8 @@ d'intégration dans `urbex`, 8 pour le forwarder, 23 pour le serveur MCP. La CI
 | Bases de données | `dbxquery` traduit en SQL, `dbxlookup` ; PostgreSQL, SQL Server ([langage.md](langage.md)) |
 | Fichiers `.conf`, tags, eventtypes, data models | formats de Splunk |
 | API REST, HEC, jobs, alertes | routes et réponses de Splunk, sous-ensemble ([api.md](api.md)) |
-| Forwarder | lit des fichiers, envoie en HEC vers urbex ou Splunk |
+| Entrées `inputs.conf` | fichiers, `batch`, TCP, UDP, scripts, HEC ([configuration.md](configuration.md)) |
+| Forwarder | mêmes entrées, envoie en HEC vers urbex ou Splunk |
 | Cluster, recherche distribuée | rôles de Splunk, protocole propre à urbex |
 | Serveur MCP | en plus de Splunk |
 | Interface web | dans un autre dépôt ; elle vise urbex et Splunk sans distinction |
@@ -41,8 +42,9 @@ dépôt : voir [langage.md](langage.md). Sans lui, son test passe sans rien comp
 
 Par rôle :
 
-- **Forwarder** : `[tcpout]` (protocole S2S), entrées `tcp`, `udp`, `script`,
-  événements Windows.
+- **Entrées** : événements Windows, TCP en TLS, file d'attente sur disque
+  (`persistentQueueSize`), archives autres que `.gz`.
+- **Forwarder** : `[tcpout]` (protocole S2S).
 - **Indexeur** : copie des buckets hot, SmartStore.
 - **Search head** : objets `BaseTransaction`, accélération, tags et eventtypes propres à un compte, actions
   d'alerte autres que `webhook`, condition `custom`, `alert.suppress`, export au fil

@@ -1049,6 +1049,10 @@ impl EventSink for IndexStore {
     fn flush(&self) -> Result<()> {
         self.commit()
     }
+
+    fn mettre_a_l_abri(&self) -> Result<()> {
+        IndexStore::mettre_a_l_abri(self)
+    }
 }
 
 /// Deplace un repertoire, par copie si la destination est sur un autre disque.

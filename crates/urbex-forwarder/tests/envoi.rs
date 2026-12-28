@@ -74,6 +74,8 @@ fn un_refus_est_retente_et_un_redemarrage_ne_renvoie_rien() {
     let _ = std::fs::remove_dir_all(&rep);
     let local = rep.join("etc/system/local");
     std::fs::create_dir_all(&local).unwrap();
+    let launch = rep.join("etc/splunk-launch.conf");
+    std::fs::write(launch, "SPLUNK_BINDIP=127.0.0.1\n").unwrap();
     let journal = rep.join("app.log");
     std::fs::write(&journal, "un\ndeux\n").unwrap();
     let ecoute = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -119,4 +121,57 @@ fn un_refus_est_retente_et_un_redemarrage_ne_renvoie_rien() {
     let _f = lancer(&rep);
     assert_eq!(suivant().2, "trois\n");
     assert!(recus.recv_timeout(Duration::from_secs(3)).is_err());
+}
+
+#[test]
+fn une_panne_de_l_indexeur_ne_perd_ni_ne_repete_rien() {
+    let rep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-forwarder/panne");
+    let _ = std::fs::remove_dir_all(&rep);
+    let local = rep.join("etc/system/local");
+    std::fs::create_dir_all(&local).unwrap();
+    let launch = rep.join("etc/splunk-launch.conf");
+    std::fs::write(launch, "SPLUNK_BINDIP=127.0.0.1\n").unwrap();
+    let journal = rep.join("app.log");
+    std::fs::write(&journal, "2026-12-26 10:00:00 un\n").unwrap();
+    let port = {
+        let libre = TcpListener::bind("127.0.0.1:0").unwrap();
+        libre.local_addr().unwrap().port()
+    };
+    std::fs::write(
+        local.join("inputs.conf"),
+        format!("[monitor://{}]\nsourcetype = app\n", journal.display()),
+    )
+    .unwrap();
+    std::fs::write(
+        local.join("outputs.conf"),
+        format!("[httpout]\nhttpEventCollectorToken = abc\nuri = http://127.0.0.1:{port}\nbatchTimeout = 0\n"),
+    )
+    .unwrap();
+    // L'indexeur est absent, le forwarder redemarre, et le fichier grandit.
+    let f = lancer(&rep);
+    std::thread::sleep(Duration::from_secs(3));
+    drop(f);
+    let mut ouvert = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&journal)
+        .unwrap();
+    ouvert
+        .write_all(b"2026-12-26 10:00:01 deux\n  suite\n")
+        .unwrap();
+    let _f = lancer(&rep);
+    std::thread::sleep(Duration::from_secs(3));
+    let recus = indexeur(TcpListener::bind(("127.0.0.1", port)).unwrap(), Vec::new());
+    let mut texte = String::new();
+    while let Ok((_, _, corps)) = recus.recv_timeout(Duration::from_secs(8)) {
+        // Un envoi ne coupe pas un evenement.
+        assert!(corps.starts_with("2026-12-26 "), "{corps}");
+        texte += &corps;
+        if !texte.ends_with('\n') {
+            texte.push('\n');
+        }
+    }
+    assert_eq!(
+        texte,
+        "2026-12-26 10:00:00 un\n2026-12-26 10:00:01 deux\n  suite\n"
+    );
 }
