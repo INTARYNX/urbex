@@ -130,8 +130,16 @@ le donner dans `sslRootCAPath`.
 ## 6. Alertes
 
 Le search head joue les recherches planifiées une fois par minute au plus, avec les
-droits de leur propriétaire. Un cron manqué pendant un arrêt n'est pas rattrapé. Voir
-[api.md](api.md) pour la création et les conditions.
+droits de leur propriétaire. Un cron manqué pendant un arrêt n'est pas rattrapé, et une
+recherche est sautée si la précédente tourne encore (`max_concurrent`). Voir
+[api.md](api.md) pour la création et les conditions,
+[configuration.md](configuration.md#101-actions-des-alertes) pour les actions.
+
+Chaque action laisse une trace, avec l'erreur en cas d'échec :
+
+```
+search index=_audit action=alert_action info=failed | table _time ss_name alert_action error
+```
 
 ## 7. Audit et supervision
 

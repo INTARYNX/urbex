@@ -21,7 +21,7 @@ mod pivot;
 mod predire;
 mod recherche;
 mod serveur;
-mod temps;
+pub mod temps;
 mod utiles;
 mod valeur;
 mod xpath;
@@ -101,7 +101,11 @@ impl Periode {
     /// Lit des bornes `-24h`, `now`, `1797724800.250`. « 0 » ou vide :
     /// aucune borne.
     pub fn lire(earliest: &str, latest: &str) -> Periode {
-        let t = temps::maintenant();
+        Periode::a_l_instant(earliest, latest, temps::maintenant())
+    }
+
+    /// Comme `lire`, « now » etant l'instant `t`.
+    pub fn a_l_instant(earliest: &str, latest: &str, t: f64) -> Periode {
         Periode {
             earliest: temps::borne(earliest, t).filter(|t| *t > 0.0),
             latest: temps::borne(latest, t),

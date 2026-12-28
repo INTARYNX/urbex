@@ -41,6 +41,8 @@ pub struct Job {
     pub finished: Option<i64>,
     /// Dernier usage, pour l'expiration.
     pub touche: i64,
+    /// Duree de vie apres ce dernier usage, en millisecondes.
+    pub vie: i64,
 }
 
 impl Job {
@@ -99,7 +101,7 @@ impl JobManager {
         let expires: Vec<String> = d
             .jobs
             .values()
-            .filter(|j| j.state != JobState::Running && j.touche < t - TTL_MS)
+            .filter(|j| j.state != JobState::Running && j.touche < t - j.vie)
             .map(|j| j.sid.clone())
             .collect();
         for sid in &expires {
@@ -120,9 +122,28 @@ impl JobManager {
             rang: d.compteur,
             finished: None,
             touche: t,
+            vie: TTL_MS,
         });
         d.jobs.insert(job.sid.clone(), job.clone());
         job
+    }
+
+    /// Un job deja fini, pour poursuivre un resultat.
+    pub fn deposer(&self, compte: &str, r: Arc<Resultat>) -> String {
+        let sid = self.create(compte, "", r.transformante, None).sid.clone();
+        self.depot.lock().unwrap().modifier(&sid, |j| {
+            (j.state, j.resultat, j.finished) = (JobState::Done, Some(r), Some(j.started));
+        });
+        sid
+    }
+
+    /// Allonge la vie d'un job ; elle ne descend pas sous la duree commune.
+    pub fn garder(&self, sid: &str, secondes: i64) {
+        let vie = secondes.saturating_mul(1000).max(TTL_MS);
+        self.depot
+            .lock()
+            .unwrap()
+            .modifier(sid, |j| j.vie = j.vie.max(vie));
     }
 
     /// Lit un job, ce qui prolonge sa vie.

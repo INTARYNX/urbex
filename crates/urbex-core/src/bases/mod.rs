@@ -168,7 +168,7 @@ impl Bases {
             dirs.extend(l.filter_map(|e| Some(e.ok()?.path().join("local"))));
         }
         for d in dirs {
-            secrets::proteger(&secret, &d.join("identities.conf"))?;
+            secrets::proteger(&secret, &d.join("identities.conf"), "password")?;
         }
         Ok(Bases {
             connexions: lire_connexions(&conf, &identites),

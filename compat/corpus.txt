@@ -2223,3 +2223,15 @@ index=splcompat ```a``` error ```b "``` | stats count ```"```
 | makeresults count=30 | streamstats count as n | eval _time=1797724800+n*3600, x=n*3+((n*31)%17), y=(n*7)%5+n | table _time x y | predict algorithm=LL x as p y as q algorithm=LLT
 | makeresults count=30 | streamstats count as n | eval _time=1797724800+n*3600, x=n*3+((n*31)%17), y=(n*7)%5+n | table _time x y | predict x algorithm=LL holdback=3 as p y as q upper80=h
 | makeresults format=csv data="a,b\n1\n2,3,4"
+| makeresults | eval _time=1797724900, a="a_b",b="a-b",c="",d="q\"r",e="1.5",f=1.5,g="é",h="a.b",i="a,b",j="x=y",k="c\\d" | collect index=main testmode=true | eval _raw=replace(_raw,"(info_search_time|search_now)=[\d.]+","\1=T")
+| makeresults | eval _time=1797724900, z=1,a=2,m=3 | table z a m _time | collect index=main testmode=true | eval _raw=replace(_raw,"(info_search_time|search_now)=[\d.]+","\1=T")
+| makeresults | eval _time=1797724900, z=1,a=2 | table z a _time | collect index=main testmode=true addtime=false | eval _raw=replace(_raw,"(info_search_time|search_now)=[\d.]+","\1=T")
+| makeresults | eval _time=1797724900, _raw="brut ici", z=1 | collect index=main testmode=true marker="k=v" | eval _raw=replace(_raw,"(info_search_time|search_now)=[\d.]+","\1=T")
+| makeresults | eval _time=1797724900, _raw="brut ici", z=1 | collect index=main testmode=true addtime=true | eval _raw=replace(_raw,"(info_search_time|search_now)=[\d.]+","\1=T")
+| makeresults | eval _time=1797724900, host="h1",source="s1",sourcetype="st1",index="i1",_x=1,z=1 | collect index=main testmode=true | eval _raw=replace(_raw,"(info_search_time|search_now)=[\d.]+","\1=T")
+| makeresults | eval _time=1797724900, z=1 | collect index=main testmode=true marker="report=\"mon rapport\", b=2" | eval _raw=replace(_raw,"(info_search_time|search_now)=[\d.]+","\1=T")
+| makeresults | eval _time=1797724900, z=null() | collect index=main testmode=true | eval _raw=replace(_raw,"(info_search_time|search_now)=[\d.]+","\1=T")
+| makeresults | eval _time=1797724900, a=split("1,2",",") | collect index=main testmode=true | eval _raw=replace(_raw,"(info_search_time|search_now)=[\d.]+","\1=T")
+| makeresults | eval _time=1797724900, z=1 | summaryindex index=main testmode=true name="x\"y" marker="k=\"v 1\"" | eval _raw=replace(_raw,"(info_search_time|search_now)=[\d.]+","\1=T")
+| makeresults count=2 | streamstats count as n | stats sum(n) as s by n | collect index=main testmode=true | eval _raw=replace(_raw,"(info_search_time|search_now)=[\d.]+","\1=T")
+| makeresults | eval _time=1797724900, z=1 | collect testmode=true | eval _raw=replace(_raw,"(info_search_time|search_now)=[\d.]+","\1=T")

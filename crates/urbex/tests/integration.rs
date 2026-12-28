@@ -876,7 +876,17 @@ fn les_objets_d_un_compte_sont_des_fichiers_de_splunk() {
         ("name=a&search=%7C%20nulle", 400),
         ("name=a&search=x&is_scheduled=1&cron_schedule=nul", 400),
         ("name=a&search=x&actions=email", 400),
+        ("name=a&search=x&actions=nulle", 400),
+        (
+            "name=a&search=x&actions=script&action.script.filename=..%2Fx",
+            400,
+        ),
         ("name=a&search=x&alert_type=custom", 400),
+        (
+            "name=a&search=x&alert_type=custom&alert_condition=nulle",
+            400,
+        ),
+        ("name=a&search=x&alert.suppress=1", 400),
     ] {
         assert_eq!(n.api(&cle, "POST", base, corps).0, attendu, "{corps}");
     }
@@ -903,6 +913,250 @@ fn les_objets_d_un_compte_sont_des_fichiers_de_splunk() {
     assert_eq!(n.api(&cle, "POST", vues, &corps).0, 400);
     assert_eq!(n.api(&cle, "DELETE", &format!("{vues}/front_a"), "").0, 200);
     assert!(n.lire_etc(fichier).is_empty());
+}
+
+/// Ecoute sur un port libre et garde ce que `servir` rend de chaque connexion.
+fn ecouter(
+    servir: impl Fn(TcpStream) -> String + Send + 'static,
+) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let ecoute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = ecoute.local_addr().unwrap().port();
+    let recus = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let garde = recus.clone();
+    std::thread::spawn(move || {
+        for f in ecoute.incoming().flatten() {
+            f.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let r = servir(f);
+            garde.lock().unwrap().push(r);
+        }
+    });
+    (port, recus)
+}
+
+fn faux_courrier(mut f: TcpStream) -> String {
+    use std::io::BufRead;
+    let (mut dit, mut donnees) = (String::new(), false);
+    f.write_all(b"220 essai\r\n").unwrap();
+    let lecture = std::io::BufReader::new(f.try_clone().unwrap());
+    for l in lecture.lines().map_while(Result::ok) {
+        dit += &format!("{l}\n");
+        let r = match l.get(..4).unwrap_or(&l) {
+            "." => "250 recu",
+            _ if donnees => continue,
+            "EHLO" => "250-essai\r\n250 AUTH PLAIN",
+            "AUTH" => "235 bien",
+            "DATA" => "354 allez",
+            "QUIT" => break,
+            _ => "250 bien",
+        };
+        donnees = l == "DATA";
+        f.write_all(format!("{r}\r\n").as_bytes()).unwrap();
+    }
+    dit
+}
+
+fn faux_webhook(mut f: TcpStream) -> String {
+    let (mut recu, mut o) = (Vec::new(), [0u8; 4096]);
+    loop {
+        let n = f.read(&mut o).unwrap_or(0);
+        recu.extend(&o[..n]);
+        let t = String::from_utf8_lossy(&recu);
+        let corps = t.split_once("\r\n\r\n").map(|(_, c)| c.to_string());
+        if n == 0 || corps.is_some_and(|c| serde_json::from_str::<Value>(&c).is_ok()) {
+            break;
+        }
+    }
+    let _ = f.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    String::from_utf8(recu).unwrap()
+}
+
+/// Un programme d'alerte qui range son entree, ou ses arguments, dans `sortie`.
+fn programme_d_alerte(n: &Noeud, chemin: &str, entree: bool) -> String {
+    let (nom, texte) = match (cfg!(windows), entree) {
+        (true, true) => ("bat", "@findstr \"^\" >> \"%SPLUNK_HOME%\\recus.txt\"\r\n@echo.>> \"%SPLUNK_HOME%\\recus.txt\"\r\n"),
+        (true, false) => (
+            "bat",
+            "@echo %SPLUNK_ARG_1%;%~4;%~5> \"%SPLUNK_HOME%\\script.txt\"\r\n@if exist \"%~8\" echo fichier>> \"%SPLUNK_HOME%\\script.txt\"\r\n",
+        ),
+        (false, true) => ("sh", "#!/bin/sh\ncat >> \"$SPLUNK_HOME/recus.txt\"\necho >> \"$SPLUNK_HOME/recus.txt\"\n"),
+        (false, false) => (
+            "sh",
+            "#!/bin/sh\necho \"$SPLUNK_ARG_1;$4;$5\" > \"$SPLUNK_HOME/script.txt\"\n[ -f \"$8\" ] && echo fichier >> \"$SPLUNK_HOME/script.txt\"\n",
+        ),
+    };
+    let chemin = format!("{chemin}.{nom}");
+    n.ecrire(&chemin, texte);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let f = n.rep.join("etc").join(&chemin);
+        std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    chemin.rsplit('/').next().unwrap().to_string()
+}
+
+#[test]
+fn les_alertes_se_declenchent_agissent_et_se_taisent() {
+    let (smtp, messages) = ecouter(faux_courrier);
+    let (http, appels) = ecouter(faux_webhook);
+    let mut n = Noeud::preparer(
+        "alertes",
+        &[
+            (
+                "system/local/alert_actions.conf",
+                &format!("[email]\nmailserver = 127.0.0.1:{smtp}\nauth_username = moi\nauth_password = cache\nallowedDomainList = exemple.test\nhostname = https://front.test\n"),
+            ),
+            (
+                "apps/essai/default/alert_actions.conf",
+                "[dire]\nis_custom = 1\npayload_format = json\nparam.ton = bas\nparam.quoi = rien\n",
+            ),
+        ],
+    );
+    let script = programme_d_alerte(&n, "apps/search/bin/scripts/noter", false);
+    programme_d_alerte(&n, "apps/essai/bin/dire", true);
+    let commun = "enableSched = 1\ncron_schedule = * * * * *\nsearch = | makeresults count=2 | streamstats count as n | eval host=\"h\".n\n";
+    n.ecrire(
+        "users/admin/search/local/savedsearches.conf",
+        &format!(
+            "[Courrier]\n{commun}counttype = number of hosts\nrelation = greater than\nquantity = 1\n\
+             alert.suppress = 1\nalert.suppress.period = 1h\nalert.severity = 5\n\
+             action.email = 1\naction.email.to = zoe@exemple.test, x@ailleurs.test\n\
+             action.email.subject = $name$ : $result.host$ sur $job.resultCount$\n\
+             action.email.sendresults = 1\naction.email.inline = 1\naction.email.sendcsv = 1\n\
+             [Suites]\n{commun}counttype = custom\nalert_condition = where n>1\nalert.track = 1\n\
+             action.summary_index = 1\naction.summary_index.region = eu\n\
+             action.lookup = 1\naction.lookup.filename = suites.csv\n\
+             action.logevent = 1\naction.logevent.param.event = vu $result.n$ par $name$\n\
+             action.webhook = 1\naction.webhook.param.url = http://127.0.0.1:{http}/a\n\
+             action.script = 1\naction.script.filename = {script}\n\
+             [Une par une]\n{commun}alert.digest_mode = 0\nalert.track = 1\naction.dire = 1\naction.dire.param.quoi = $result.host$\n\
+             [Muette]\n{commun}counttype = custom\nalert_condition = where n>5\nalert.track = 1\n"
+        ),
+    );
+    n.relancer();
+    let cle = n.connecter("admin", SECRET);
+    let base = "/servicesNS/admin/search";
+    let tirees = |cle: &str, nom: &str| {
+        let r = n.api(cle, "GET", &format!("{base}/alerts/fired_alerts/{nom}"), "");
+        r.1["entry"].as_array().map_or(0, Vec::len)
+    };
+    // La trace de l'action suit la fin de celle-ci.
+    let faites =
+        "search index=_audit action=alert_action info=succeeded \"X\" | dedup alert_action";
+    let faites = |nom: &str| n.compter(&cle, &faites.replace("X", nom));
+    assert!(
+        attendre(40, || faites("Suites") == 5
+            && faites("Courrier") == 1
+            && faites("Une par une") == 1),
+        "{}",
+        std::fs::read_to_string(n.rep.join("journal.txt")).unwrap()
+    );
+
+    // Courrier : le mot de passe est chiffre sur place, l'adresse d'un autre
+    // domaine est retiree, les resultats sont dans le corps et en piece.
+    assert!(!n
+        .lire_etc("system/local/alert_actions.conf")
+        .contains("cache"));
+    let m = messages.lock().unwrap()[0].clone();
+    assert!(m.contains("AUTH PLAIN") && m.contains("RCPT TO:<zoe@exemple.test>"));
+    assert!(!m.contains("ailleurs.test"), "{m}");
+    assert!(m.contains("Subject: Courrier : h1 sur 2"), "{m}");
+    assert!(m.contains("filename=\"Courrier-2"), "{m}");
+    let (_, v) = n.api(
+        &cle,
+        "GET",
+        &format!("{base}/alerts/fired_alerts/Courrier"),
+        "",
+    );
+    let c = &v["entry"][0]["content"];
+    assert_eq!(
+        (&c["severity"], &c["actions"], &c["digest_mode"]),
+        (&json!(5), &json!("email"), &json!(true))
+    );
+    // Les resultats restent consultables aussi longtemps que le message.
+    let sid = c["sid"].as_str().unwrap();
+    let (_, v) = n.api(&cle, "GET", &format!("/services/search/jobs/{sid}"), "");
+    assert_eq!(v["entry"][0]["content"]["ttl"], 86_400);
+
+    let l = n.chercher(&cle, "search index=summary region=eu search_name=Suites | stats dc(n) as n values(source) as source values(sourcetype) as st");
+    assert_eq!(l, [json!({ "n": "2", "source": "Suites", "st": "stash" })]);
+    assert_eq!(
+        n.compter(&cle, "| inputlookup suites.csv | search host=h*"),
+        2
+    );
+    let l = n.chercher(
+        &cle,
+        "search index=main source=\"alert:Suites\" | head 1 | table _raw",
+    );
+    assert_eq!(l, [json!({ "_raw": "vu 1 par Suites" })]);
+    let appel = appels.lock().unwrap()[0].clone();
+    let (tete, corps) = appel.split_once("\r\n\r\n").unwrap();
+    let corps = json_de(corps);
+    assert!(tete.starts_with("POST /a HTTP/1.1"));
+    assert_eq!(
+        (&corps["search_name"], &corps["result"]["host"]),
+        (&json!("Suites"), &json!("h1"))
+    );
+    let note = std::fs::read_to_string(n.rep.join("script.txt")).unwrap();
+    assert!(
+        note.starts_with("2;Suites;The custom condition was met: where n"),
+        "{note}"
+    );
+    assert!(note.contains("fichier"), "{note}");
+
+    // Une action par resultat, avec les reglages de l'application.
+    let recus = std::fs::read_to_string(n.rep.join("recus.txt")).unwrap();
+    let recus = recus.lines().filter(|l| !l.trim().is_empty());
+    let recus: Vec<Value> = recus.map(json_de).collect();
+    let mut dits: Vec<&str> = recus
+        .iter()
+        .filter_map(|r| r["configuration"]["quoi"].as_str())
+        .collect();
+    dits.sort_unstable();
+    dits.dedup();
+    assert_eq!(dits, ["h1", "h2"]);
+    let r = &recus[0];
+    assert_eq!(
+        (&r["configuration"]["ton"], &r["owner"]),
+        (&json!("bas"), &json!("admin"))
+    );
+    // La session donnee au programme est fermee a sa fin.
+    let session = r["session_key"].as_str().unwrap();
+    assert_eq!(n.api(session, "GET", "/services/server/info", "").0, 401);
+    assert_eq!(tirees(&cle, "Muette"), 0);
+
+    // Un redemarrage rejoue la minute : l'alerte sous silence n'ecrit plus.
+    let suites = tirees(&cle, "Suites");
+    n.arreter();
+    n.relancer();
+    let cle = n.connecter("admin", SECRET);
+    let compter = |nom: &str| {
+        let r = n.api(
+            &cle,
+            "GET",
+            &format!("{base}/alerts/fired_alerts/{nom}"),
+            "",
+        );
+        r.1["entry"].as_array().map_or(0, Vec::len)
+    };
+    assert!(attendre(40, || compter("Suites") > suites));
+    assert_eq!(
+        (compter("Courrier"), messages.lock().unwrap().len()),
+        (1, 1)
+    );
+    let silence = format!("{base}/saved/searches/Courrier/suppress");
+    let etat = |v: &Value| v["entry"][0]["content"]["suppressed"].clone();
+    let (_, v) = n.api(&cle, "GET", &silence, "");
+    assert_eq!(etat(&v), true, "{v}");
+    let lever = format!("{base}/saved/searches/Courrier/acknowledge");
+    assert_eq!(n.api(&cle, "POST", &lever, "").0, 200);
+    assert_eq!(etat(&n.api(&cle, "GET", &silence, "").1), false);
+
+    let (_, v) = n.api(&cle, "GET", "/services/alerts/alert_actions", "");
+    let l = v["entry"].as_array().unwrap();
+    let une = |nom: &str| &l.iter().find(|e| e["name"] == nom).unwrap()["content"];
+    assert_eq!(une("email")["auth_password"], "********");
+    assert_eq!(une("dire")["param.ton"], "bas");
 }
 
 #[test]

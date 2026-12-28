@@ -72,13 +72,13 @@ pub fn dechiffrer(secret: &str, valeur: &str) -> Result<String> {
     String::from_utf8(clair).map_err(|_| faux())
 }
 
-/// Chiffre les `password` en clair d'un fichier, stanza par stanza.
-pub fn proteger(secret: &str, fichier: &Path) -> Result<()> {
+/// Chiffre la cle `cle` encore en clair d'un fichier, stanza par stanza.
+pub fn proteger(secret: &str, fichier: &Path, cle: &str) -> Result<()> {
     if !fichier.exists() {
         return Ok(());
     }
     for (nom, mut cles) in load_conf(fichier)?.stanzas {
-        let Some(p) = cles.get_mut("password") else {
+        let Some(p) = cles.get_mut(cle) else {
             continue;
         };
         if !p.is_empty() && !p.starts_with(PREFIXE) {
@@ -102,14 +102,14 @@ mod tests {
         assert_eq!(s, secret(&etc).unwrap());
         let f = etc.join("identities.conf");
         std::fs::write(&f, "[a]\nusername = lecteur\npassword = p:é=1\n").unwrap();
-        proteger(&s, &f).unwrap();
+        proteger(&s, &f, "password").unwrap();
         let ecrit = std::fs::read_to_string(&f).unwrap();
         assert!(!ecrit.contains("p:é=1") && ecrit.contains("username = lecteur"));
         let conf = load_conf(&f).unwrap();
         let v = conf.get("a", "password").unwrap();
         assert_eq!(dechiffrer(&s, v).unwrap(), "p:é=1");
         assert!(dechiffrer("autre", v).is_err());
-        proteger(&s, &f).unwrap();
+        proteger(&s, &f, "password").unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), ecrit);
         assert_eq!(dechiffrer(&s, "clair").unwrap(), "clair");
     }

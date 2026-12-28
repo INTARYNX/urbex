@@ -54,7 +54,10 @@ Splunk (`authorization/tokens`) n'existent pas.
 | GET, POST, DELETE | `saved/searches[/{nom}]` | `schedule_search` pour planifier |
 | GET, POST, DELETE | `data/macros[/{nom}]`, `admin/macros[/{nom}]` | — |
 | POST | `saved/searches/{nom}/dispatch` | `search` |
-| GET | `alerts/fired_alerts[/{nom}]` | — |
+| GET, DELETE | `alerts/fired_alerts[/{nom}]` | — |
+| GET | `alerts/alert_actions` | — |
+| GET | `saved/searches/{nom}/suppress` | — |
+| POST | `saved/searches/{nom}/acknowledge` | — |
 | GET, POST, DELETE | `data/ui/views[/{nom}]` | — |
 | | `search/jobs…`, `search/v2/jobs…` | `search` |
 | GET | `cluster/manager/peers` | `list_indexer_cluster` |
@@ -108,13 +111,31 @@ curl -s --cacert $CA -H "Authorization: Splunk $CLE" \
   -d alert.track=1 -d actions=webhook -d action.webhook.param.url=http://127.0.0.1:9000/hook
 ```
 
-- `alert_type` : `always` ou `number of events` ; `custom` est refusé.
-- `alert_comparator` : `greater than`, `less than`, `equal to`, `not equal to`.
-- La seule action est `webhook`, avec le corps JSON de Splunk ; les autres sont
-  refusées. `alert.suppress` n'est pas appliqué.
+- `alert_type` : `always` (un rapport), `number of events`, `number of hosts`,
+  `number of sources` ou `custom`. Pour `custom`, `alert_condition` est une suite de
+  commandes appliquée aux résultats, par exemple `where count > 10` : l'alerte part s'il
+  reste une ligne.
+- `alert_comparator` : `greater than`, `less than`, `equal to`, `not equal to`, `drops by`,
+  `rises by`. Ces deux derniers comparent à l'exécution précédente, écart égal compris ;
+  `alert_threshold` y accepte un pourcentage (`10%`). La première exécution ne déclenche rien.
+- `alert.suppress=1` et `alert.suppress.period=30m` font taire l'alerte après un
+  déclenchement. `alert.suppress.group_name` fait taire ensemble les alertes d'un même
+  compte. Le silence survit à un redémarrage ; modifier l'alerte le lève.
+- `alert.digest_mode=0` lance les actions pour chaque résultat. Le silence porte alors sur
+  les valeurs d'`alert.suppress.fields`, obligatoire dans ce cas.
+- `actions` : `email`, `webhook`, `script`, `lookup`, `populate_lookup`, `summary_index`,
+  `logevent`, ou une action déclarée par une application. Leurs réglages sont dans
+  [configuration.md](configuration.md#101-actions-des-alertes). Une action inconnue est refusée.
+- « now » est la minute prévue par le cron : deux exécutions se suivent sans trou.
+- `alert.track` vide ou `auto` : l'alerte est gardée si une de ses actions le demande
+  (`email`, `script`), jamais pour un rapport.
+- `GET saved/searches/{nom}/suppress` dit si l'alerte se tait et pour combien de secondes ;
+  `POST saved/searches/{nom}/acknowledge` lève ce silence.
+- `GET alerts/alert_actions` liste les actions et leurs réglages, secrets masqués.
 - `fired_alerts` donne le nombre de déclenchements par alerte, `-` portant le total.
   `fired_alerts/{nom}` répond `404` tant que l'alerte ne s'est jamais déclenchée. Un
-  déclenchement est conservé sept jours.
+  déclenchement est conservé pendant `alert.expires` (24 h par défaut), redémarrage compris ;
+  `DELETE fired_alerts/{sid}` l'efface.
 
 ## 6. Collecte HTTP (HEC)
 
