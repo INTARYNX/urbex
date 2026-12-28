@@ -259,6 +259,7 @@ impl Base for SqlServer {
                         n(3) as u32
                     },
                     long,
+                    situee: genre.starts_with("datetimeoffset"),
                     ..Colonne::new(t(0), classe(genre))
                 })
             })

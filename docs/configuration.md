@@ -492,6 +492,8 @@ host = db.exemple.fr
 port = 5432                   # 1433 par défaut pour SQL Server
 database = boutique
 jdbcUseSSL = true
+timezone = Europe/Paris       # fuseau des dates de la base ; celui du serveur par défaut
+localTimezoneConversionEnabled = false
 
 # identities.conf
 [lecteur]
@@ -510,6 +512,15 @@ password = secret
 - SQL Server : compte SQL seulement, pas de compte Windows ni d'instance nommée ; donner le
   port de l'instance.
 - `disabled = 1` ferme une connexion.
+- `timezone` donne le fuseau des dates qui n'en portent pas (`timestamp`, `datetime`…). Il sert à dater
+  les événements d'une entrée. Une colonne qui porte son fuseau (`timestamptz`, `datetimeoffset`) l'ignore.
+- `localTimezoneConversionEnabled = true` rend en plus ces dates à l'heure du serveur dans `dbxquery`,
+  `dbxlookup` et le texte des événements. Les conditions et les calculs sur ces colonnes se font alors
+  dans urbex, sur les lignes lues : filtrer une grande table dans le texte de la requête, à l'heure de la base.
+  Une telle colonne ne peut pas servir de clé à `dbxlookup`.
+- `dbxoutput` écrit `_time` et `_indextime` à l'heure de la base. DB Connect ne documente pas ce point ; il
+  dit aussi convertir les dates et les heures seules, ce qu'urbex ne fait pas : une date de naissance
+  changerait de jour.
 - `dbxquery` et `dbxlookup` ne peuvent rien écrire. Seul `dbxoutput` écrit, dans la table
   que désigne une sortie ; `readonly = true` l'interdit sur une connexion.
 - Donner au compte de la base les seuls droits utiles : c'est lui qui limite ce que les
@@ -584,7 +595,7 @@ input_timestamp_column_name = cree_le
   `modinputs/server/splunk_app_db_connect/<entrée>`, sous le dossier des données ; supprimer ce
   fichier, urbex arrêté, relit tout.
 - Un événement s'écrit `2026-12-28 10:00:00.000, id="1", client="Léa"`. Une valeur nulle est omise.
-- Une date sans fuseau est lue en UTC. Une colonne de texte demande `input_timestamp_format`, écrit
+- Une date sans fuseau est lue dans celui de la connexion, `timezone`, sinon du serveur. Une colonne de texte demande `input_timestamp_format`, écrit
   comme en Java (`yyyy-MM-dd HH:mm:ss`). Une date illisible vaut l'heure de lecture.
 - `max_rows` borne chaque exécution, `query_timeout` vaut 30 s. En mode `batch`, tout le résultat
   passe en mémoire. Au redémarrage, une entrée attend la fin de son intervalle.

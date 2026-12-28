@@ -1860,7 +1860,16 @@ fn les_bases_se_configurent_sans_redemarrage() {
             400,
             "not supported",
         ),
-        (format!("name=ventes&{bonne}&identity=lecteur"), 201, ""),
+        (
+            format!("name=x&{bonne}&identity=lecteur&timezone=Mars"),
+            400,
+            "Unknown time zone: Mars",
+        ),
+        (
+            format!("name=ventes&{bonne}&identity=lecteur&timezone=Europe%2FParis"),
+            201,
+            "",
+        ),
         (
             format!("name=ventes&{bonne}&identity=lecteur"),
             409,

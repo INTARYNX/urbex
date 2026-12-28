@@ -7,10 +7,11 @@
 
 use super::{livrer, Arret, Commun, Donnees, Sortie, Stanza};
 use crate::bases::sql::parametres;
-use crate::bases::{Base, Classe, Colonne, Partagees, Rangee};
+use crate::bases::{convertir, Base, Classe, Colonne, Heure, Partagees, Rangee};
 use crate::cron::{parse_cron, Cron};
+use crate::time::Fuseau;
 use anyhow::{anyhow, bail, Context, Result};
-use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -191,9 +192,10 @@ fn format_java(f: &str) -> Option<String> {
     Some(out)
 }
 
-/// Instant d'une valeur, en millisecondes ; sans fuseau, elle est en UTC.
-fn instant(v: &str, format: Option<&str>) -> Option<i64> {
-    let naive = |d: NaiveDateTime| Utc.from_utc_datetime(&d).timestamp_millis();
+/// Instant d'une valeur, en millisecondes ; `fuseau` : le sien, si elle n'en
+/// porte pas.
+fn instant(v: &str, format: Option<&str>, fuseau: Fuseau) -> Option<i64> {
+    let naive = |d: NaiveDateTime| fuseau.instant(d);
     if let Some(f) = format {
         if let Ok(d) = DateTime::parse_from_str(v, f) {
             return Some(d.timestamp_millis());
@@ -204,7 +206,10 @@ fn instant(v: &str, format: Option<&str>) -> Option<i64> {
         let jour = NaiveDate::parse_from_str(v, f).ok()?;
         return Some(naive(jour.and_time(NaiveTime::MIN)));
     }
-    let v = v.trim_end_matches("+00:00").trim_end_matches("+00");
+    // La base rend en UTC une date qui porte son fuseau.
+    if let Some(v) = v.strip_suffix("+00") {
+        return instant(v, None, Fuseau::Fixe(0));
+    }
     let date = NaiveDateTime::parse_from_str(v, "%Y-%m-%d %H:%M:%S%.f").ok();
     let date = date.or_else(|| {
         let jour = NaiveDate::parse_from_str(v, "%Y-%m-%d").ok()?;
@@ -214,12 +219,16 @@ fn instant(v: &str, format: Option<&str>) -> Option<i64> {
 }
 
 /// `2026-12-28 10:00:00.000, id="1", nom="x"` ; une valeur nulle est omise.
-fn evenement(ms: i64, colonnes: &[Colonne], l: &Rangee) -> String {
+fn evenement(ms: i64, colonnes: &[Colonne], l: &Rangee, heure: Heure) -> String {
     let mut out = crate::time::locale(ms)
         .format("%Y-%m-%d %H:%M:%S%.3f")
         .to_string();
     for (c, v) in colonnes.iter().zip(l) {
         if let Some(v) = v {
+            let v = match heure.toutes && c.classe == Classe::Instant && !c.situee {
+                true => convertir(v.clone(), heure.fuseau),
+                false => v.clone(),
+            };
             let v = v.replace('\\', "\\\\").replace('"', "\\\"");
             out += &format!(", {}=\"{v}\"", c.nom);
         }
@@ -404,9 +413,10 @@ impl Releve {
                 ..Default::default()
             };
             let bases = self.bases.read().unwrap().clone();
-            let base = bases.ouvrir(&self.connexion, None, self.delai);
-            let lu =
-                base.and_then(|mut b| self.relever(&mut *b, sortie, &mut etat, &fichier, arret));
+            let base = bases.ouvrir_brute(&self.connexion, self.delai);
+            let lu = base.and_then(|(mut b, heure)| {
+                self.relever(&mut *b, heure, sortie, &mut etat, &fichier, arret)
+            });
             {
                 let mut b = bilan.lock().unwrap();
                 b.running = false;
@@ -430,6 +440,7 @@ impl Releve {
     fn relever(
         &self,
         base: &mut dyn Base,
+        heure: Heure,
         sortie: &dyn Sortie,
         etat: &mut Etat,
         fichier: &Path,
@@ -491,7 +502,7 @@ impl Releve {
                     }
                 }
                 let (tranche, suite) = reste.split_at(n);
-                if !self.livrer(sortie, &colonnes, tranche, arret)? {
+                if !self.livrer(sortie, &colonnes, tranche, heure, arret)? {
                     return Ok(total);
                 }
                 sortie.enregistrer()?;
@@ -520,6 +531,7 @@ impl Releve {
         sortie: &dyn Sortie,
         colonnes: &[Colonne],
         lignes: &[Rangee],
+        heure: Heure,
         arret: &Arret,
     ) -> Result<bool> {
         let date = match &self.date {
@@ -538,9 +550,9 @@ impl Releve {
         for lot in lignes.chunks(self.lot) {
             let ici = Utc::now().timestamp_millis();
             let un = |l: &Rangee| {
-                let lue = date.and_then(|(r, f)| instant(l[r].as_deref()?, f));
+                let lue = date.and_then(|(r, f)| instant(l[r].as_deref()?, f, heure.fuseau));
                 let ms = lue.unwrap_or(ici);
-                (ms, evenement(ms, colonnes, l))
+                (ms, evenement(ms, colonnes, l, heure))
             };
             let d = Donnees {
                 meta: meta.clone(),
@@ -561,6 +573,11 @@ mod tests {
     use super::*;
     use crate::bases::dialecte::{self, Dialecte};
     use crate::config::parse_conf;
+
+    const UTC: Heure = Heure {
+        fuseau: Fuseau::Fixe(0),
+        toutes: false,
+    };
 
     /// Une table `(id, nom)` ; elle comprend `id > '<n>'`.
     struct Table(Vec<(i64, Option<&'static str>)>);
@@ -624,7 +641,9 @@ mod tests {
         ]);
         let jouer = |t: &mut Table| {
             let mut e = Etat::lire(&fichier).unwrap();
-            let n = r.relever(t, &sortie, &mut e, &fichier, &arret).unwrap();
+            let n = r
+                .relever(t, UTC, &sortie, &mut e, &fichier, &arret)
+                .unwrap();
             (n, e.value.unwrap_or_default())
         };
         // Coupee au milieu des 3 : ils partent ensemble au tour suivant.
@@ -660,7 +679,7 @@ mod tests {
         };
         let mut e = Etat::default();
         assert!(r
-            .relever(&mut table, &panne, &mut e, &fichier, &Arret::default())
+            .relever(&mut table, UTC, &panne, &mut e, &fichier, &Arret::default())
             .is_err());
         assert_eq!(e.value, None);
         assert!(!fichier.exists());
@@ -668,6 +687,7 @@ mod tests {
         table.0 = vec![(9, None), (4, None)];
         let x = r.relever(
             &mut table,
+            UTC,
             &Recus::default(),
             &mut e,
             &fichier,
@@ -731,9 +751,15 @@ mod tests {
     #[test]
     fn les_dates_des_bases_et_de_java_se_lisent() {
         let t = 1_798_452_610_250;
-        assert_eq!(instant("2026-12-28 10:10:10.25", None), Some(t));
-        assert_eq!(instant("2026-12-28 10:10:10.25+00", None), Some(t));
-        assert_eq!(instant("2026-12-28", None), Some(1_798_416_000_000));
+        assert_eq!(instant("2026-12-28 10:10:10.25", None, UTC.fuseau), Some(t));
+        assert_eq!(
+            instant("2026-12-28 10:10:10.25+00", None, UTC.fuseau),
+            Some(t)
+        );
+        assert_eq!(
+            instant("2026-12-28", None, UTC.fuseau),
+            Some(1_798_416_000_000)
+        );
         for (format, texte) in [
             (
                 "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
@@ -743,9 +769,41 @@ mod tests {
             ("MMM d, yyyy hh:mm:ss.SSS a", "Dec 28, 2026 10:10:10.250 AM"),
         ] {
             let f = format_java(format).unwrap();
-            assert_eq!(instant(texte, Some(&f)), Some(t), "{format} {f}");
+            assert_eq!(
+                instant(texte, Some(&f), UTC.fuseau),
+                Some(t),
+                "{format} {f}"
+            );
         }
+        // Un texte sans fuseau, une date qui porte le sien.
+        let paris = Heure {
+            fuseau: Fuseau::lire("Europe/Paris").unwrap(),
+            toutes: true,
+        };
+        let lue = |v, f| instant(v, f, paris.fuseau);
+        assert_eq!(lue("2026-12-28 11:10:10.25", None), Some(t));
+        assert_eq!(lue("2026-12-28 10:10:10.25+00", None), Some(t));
+        assert_eq!(
+            lue("28/12/2026 11:10:10", Some("%d/%m/%Y %H:%M:%S")),
+            Some(t - 250)
+        );
+        let mut c = vec![
+            Colonne::new("a", Classe::Instant),
+            Colonne::new("b", Classe::Instant),
+        ];
+        c[1].situee = true;
+        let l = ["2026-12-28 11:10:10.25", "2026-12-28 10:10:10.25+00"];
+        let l: Rangee = l.iter().map(|v| Some(v.to_string())).collect();
+        let e = |heure| evenement(t, &c, &l, heure);
+        let suite = "b=\"2026-12-28 10:10:10.25+00\"";
+        let debut = "2026-12-28 10:10:10.250, a=\"2026-12-28";
+        assert_eq!(e(paris), format!("{debut} 10:10:10.25\", {suite}"));
+        let seul = Heure {
+            toutes: false,
+            ..paris
+        };
+        assert_eq!(e(seul), format!("{debut} 11:10:10.25\", {suite}"));
         assert_eq!(format_java("yyyy-ww"), None);
-        assert_eq!(instant("hier", None), None);
+        assert_eq!(instant("hier", None, UTC.fuseau), None);
     }
 }

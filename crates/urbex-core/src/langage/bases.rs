@@ -48,7 +48,7 @@ fn terme(s: &Source, champ: &str, op: &str, v: &str) -> Option<String> {
         // Un champ absent ne verifie aucune comparaison, meme `!=`.
         return Some(d.faux().into());
     };
-    if c.classe == Classe::Autre {
+    if matches!(c.classe, Classe::Autre | Classe::Convertie) {
         return None;
     }
     if v == "*" && op == "=" {
@@ -849,7 +849,8 @@ impl Moteur<'_> {
         let valeur = |l: &Ligne, champ: &str, c: &Colonne| -> Option<String> {
             let v = l.get(champ)?.valeurs().join("\n");
             // Les dates d'urbex sont des secondes, pas celles d'une base.
-            let date = matches!(champ, "_time" | "_indextime").then(|| objets::date(&v, c));
+            let date =
+                matches!(champ, "_time" | "_indextime").then(|| objets::date(&v, c, s.fuseau));
             Some(date.flatten().unwrap_or(v)).filter(|v| !v.is_empty())
         };
         let lignes = tab.lignes.iter().map(|l| -> Rangee {

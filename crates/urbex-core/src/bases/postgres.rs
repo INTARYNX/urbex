@@ -102,7 +102,10 @@ impl Base for Postgres {
         let s = self.0.prepare(sql).map_err(dire)?;
         Ok(s.columns()
             .iter()
-            .map(|c| Colonne::new(c.name(), classe(c.type_())))
+            .map(|c| Colonne {
+                situee: *c.type_() == Type::TIMESTAMPTZ,
+                ..Colonne::new(c.name(), classe(c.type_()))
+            })
             .collect())
     }
 

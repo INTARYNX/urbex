@@ -1,6 +1,7 @@
 //! Bases de donnees externes, configurees comme dans DB Connect :
 //! `db_connections.conf`, `identities.conf` et les droits de `metadata/*.meta`.
 
+mod dates;
 pub mod dialecte;
 pub mod objets;
 pub mod postgres;
@@ -10,7 +11,9 @@ pub mod sqlserver;
 use crate::config::{booleen, load_conf, ConfFile, ConfTree};
 use crate::metadata::roles;
 use crate::secrets;
+use crate::time::{fuseau_du_serveur, Fuseau};
 use anyhow::{anyhow, bail, Result};
+pub use dates::{convertir, Convertie};
 use objets::{Consultation, Sortie};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -33,6 +36,9 @@ pub enum Classe {
     Date,
     /// Date et heure.
     Instant,
+    /// Date et heure qu'urbex change de fuseau apres lecture : la base ne peut
+    /// ni la comparer ni la regrouper a sa place.
+    Convertie,
     Booleen,
     Autre,
 }
@@ -54,6 +60,8 @@ pub struct Colonne {
     pub echelle: u32,
     /// Texte de la plus grande taille permise.
     pub long: bool,
+    /// Date et heure qui portent leur fuseau.
+    pub situee: bool,
 }
 
 impl Colonne {
@@ -63,6 +71,7 @@ impl Colonne {
             classe,
             echelle: 0,
             long: false,
+            situee: false,
         }
     }
 }
@@ -102,6 +111,42 @@ pub struct Connexion {
     identite: String,
     active: bool,
     lecture_seule: bool,
+    /// `timezone` : fuseau des dates de la base qui n'en portent pas.
+    fuseau: String,
+    /// `localTimezoneConversionEnabled`.
+    convertit: bool,
+}
+
+/// Fuseau des dates d'une connexion.
+#[derive(Debug, Clone, Copy)]
+pub struct Heure {
+    pub fuseau: Fuseau,
+    /// Rendre toutes les dates a l'heure du serveur, pas seulement l'instant
+    /// des evenements.
+    pub toutes: bool,
+}
+
+impl Connexion {
+    pub fn heure(&self) -> Result<Heure> {
+        let fuseau = match self.fuseau.as_str() {
+            "" => fuseau_du_serveur(),
+            v => fuseau_de_java(v).ok_or_else(|| {
+                anyhow!("Unknown time zone '{v}' for the connection '{}'.", self.nom)
+            })?,
+        };
+        Ok(Heure {
+            fuseau,
+            toutes: self.convertit && fuseau != fuseau_du_serveur(),
+        })
+    }
+}
+
+/// Pour Java, `UTC+2` est a l'est, comme `GMT+2` ; pour `TZ`, a l'ouest.
+pub fn fuseau_de_java(v: &str) -> Option<Fuseau> {
+    match v.strip_prefix("UTC") {
+        Some(r) if r.starts_with(['+', '-']) => Fuseau::lire(&format!("GMT{r}")),
+        _ => Fuseau::lire(v),
+    }
 }
 
 /// Sans le mot de passe.
@@ -262,8 +307,9 @@ impl Bases {
         roles: Option<&BTreeSet<String>>,
     ) -> Result<(Sortie, Box<dyn Base>)> {
         self.exiger(&self.sorties, "db_outputs", nom, roles)?;
-        let s = Sortie::lire(&self.sorties, nom)?;
-        let base = self.joindre(&s.connexion, roles, s.delai, true)?;
+        let mut s = Sortie::lire(&self.sorties, nom)?;
+        let (base, heure) = self.joindre(&s.connexion, roles, s.delai, true)?;
+        s.fuseau = Some(heure.fuseau);
         Ok((s, base))
     }
 
@@ -274,7 +320,17 @@ impl Bases {
         roles: Option<&BTreeSet<String>>,
         delai: u64,
     ) -> Result<Box<dyn Base>> {
-        self.joindre(nom, roles, delai, false)
+        let (base, heure) = self.joindre(nom, roles, delai, false)?;
+        Ok(match heure.toutes {
+            true => Box::new(Convertie::new(base, heure.fuseau)),
+            false => base,
+        })
+    }
+
+    /// Ouvre une connexion pour une entree. Ses dates restent celles de la
+    /// base, qui relira la derniere.
+    pub fn ouvrir_brute(&self, nom: &str, delai: u64) -> Result<(Box<dyn Base>, Heure)> {
+        self.joindre(nom, None, delai, false)
     }
 
     fn joindre(
@@ -283,7 +339,7 @@ impl Bases {
         roles: Option<&BTreeSet<String>>,
         delai: u64,
         ecriture: bool,
-    ) -> Result<Box<dyn Base>> {
+    ) -> Result<(Box<dyn Base>, Heure)> {
         let c = self.connexion(nom, roles)?;
         if !c.active {
             bail!("The connection '{nom}' is disabled.");
@@ -291,6 +347,7 @@ impl Bases {
         if ecriture && c.lecture_seule {
             bail!("The connection '{nom}' is read-only.");
         }
+        let heure = c.heure()?;
         let mot_de_passe = secrets::dechiffrer(&self.secret, &c.mot_de_passe)
             .map_err(|e| anyhow!("identities.conf [{}] : {e}", c.identite))?;
         let ca = self.autorite.as_deref();
@@ -307,7 +364,8 @@ impl Bases {
                 "The connection type '{autre}' is not supported: use postgres or generic_mssql."
             ),
         };
-        base.map_err(|e| anyhow!("Cannot connect to '{nom}': {e:#}"))
+        let base = base.map_err(|e| anyhow!("Cannot connect to '{nom}': {e:#}"))?;
+        Ok((base, heure))
     }
 }
 
@@ -342,6 +400,8 @@ fn lire_connexions(conf: &ConfFile, identites: &ConfFile) -> BTreeMap<String, Co
             mot_de_passe: i("password").to_string(),
             active: !booleen(&v("disabled")),
             lecture_seule: booleen(&v("readonly")),
+            fuseau: v("timezone"),
+            convertit: booleen(&v("localTimezoneConversionEnabled")),
             identite: identite.clone(),
         };
         (nom.to_string(), c)
@@ -378,6 +438,21 @@ mod tests {
         assert!(e("absente", None).contains("permission"));
         assert!(e("fermee", None).contains("disabled"));
         assert!(!format!("{b:?}").contains("secret-visible"));
+    }
+
+    #[test]
+    fn une_connexion_dit_le_fuseau_de_ses_dates() {
+        let conf = parse_conf(
+            "[vide]\nlocalTimezoneConversionEnabled = true\n[paris]\ntimezone = Europe/Paris\n\
+             [est]\ntimezone = UTC+2\nlocalTimezoneConversionEnabled = true\n[faux]\ntimezone = Mars\n",
+        );
+        let l = lire_connexions(&conf, &ConfFile::default());
+        let lue = |nom: &str| l[nom].heure().map(|h| (h.fuseau, h.toutes));
+        // Sans fuseau, celui du serveur : rien a convertir.
+        assert_eq!(lue("vide").unwrap(), (Fuseau::Fixe(0), false));
+        assert!(!lue("paris").unwrap().1);
+        assert_eq!(lue("est").unwrap(), (Fuseau::Fixe(120), true));
+        assert!(lue("faux").unwrap_err().to_string().contains("'Mars'"));
     }
 
     #[test]
