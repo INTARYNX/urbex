@@ -10,7 +10,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use urbex_core::config::JetonHec;
 use urbex_core::event::FieldValue;
@@ -82,9 +82,17 @@ impl Collecte {
             .ok_or_else(|| reponse(StatusCode::FORBIDDEN, 4, "Invalid token"))
     }
 
+    /// Index ou ce jeton peut ecrire, releves une fois par envoi.
+    fn permis(&self, j: &JetonHec) -> HashSet<String> {
+        let mut l: HashSet<String> = self.store.index_names().into_iter().collect();
+        l.retain(|i| j.indexes.is_empty() || j.indexes.contains(i));
+        l
+    }
+
     /// Complete les metadonnees par celles du jeton. `None` : index refuse.
     fn meta(
         &self,
+        permis: &HashSet<String>,
         j: &JetonHec,
         h: &HeaderMap,
         lu: impl Fn(&str) -> Option<String>,
@@ -97,8 +105,7 @@ impl Collecte {
         };
         let hote = h.get("host").and_then(|v| v.to_str().ok());
         let index = ou("index", &j.index, "main".into());
-        let permis = j.indexes.is_empty() || j.indexes.contains(&index);
-        (permis && self.store.index_names().contains(&index)).then(|| EventMeta {
+        permis.contains(&index).then(|| EventMeta {
             index,
             host: ou("host", &j.host, hote.unwrap_or("localhost").to_string()),
             source: ou("source", &j.source, format!("http:{}", j.nom)),
@@ -146,6 +153,7 @@ async fn evenements(State(c): State<Arc<Collecte>>, h: HeaderMap, corps: Bytes) 
     if texte.trim().is_empty() {
         return reponse(StatusCode::BAD_REQUEST, 5, "No data");
     }
+    let permis = c.permis(jeton);
     let mut lignes = Vec::new();
     let lus = serde_json::Deserializer::from_str(&texte).into_iter::<Evenement>();
     for (i, e) in lus.enumerate() {
@@ -160,7 +168,7 @@ async fn evenements(State(c): State<Arc<Collecte>>, h: HeaderMap, corps: Bytes) 
         if brut.trim().is_empty() {
             return refus(13, "Event field cannot be blank", i);
         }
-        let meta = c.meta(jeton, &h, |champ| match champ {
+        let meta = c.meta(&permis, jeton, &h, |champ| match champ {
             "index" => e.index.clone(),
             "host" => e.host.clone(),
             "source" => e.source.clone(),
@@ -201,7 +209,9 @@ async fn brut(
     if texte.trim().is_empty() {
         return reponse(StatusCode::BAD_REQUEST, 5, "No data");
     }
-    let Some(meta) = c.meta(jeton, &h, |champ| params.get(champ).cloned()) else {
+    let Some(meta) = c.meta(&c.permis(jeton), jeton, &h, |champ| {
+        params.get(champ).cloned()
+    }) else {
         return refus(7, "Incorrect index", 1);
     };
     c.soumettre(vec![RawLine::new(texte, meta)]).await

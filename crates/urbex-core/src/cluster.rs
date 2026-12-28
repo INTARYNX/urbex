@@ -328,7 +328,7 @@ fn read_u64(bytes: &[u8], pos: &mut usize) -> Result<u64> {
 }
 
 /// Hachage FNV-1a 64 bits, stable entre processus et plates-formes.
-fn hash64(bytes: &[u8]) -> u64 {
+pub(crate) fn hash64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in bytes {
         h ^= *b as u64;
