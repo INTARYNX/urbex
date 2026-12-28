@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 use urbex_core::audit::AuditEvent;
 use urbex_core::auth::Identity;
 use urbex_core::langage::{self as moteur, Periode, Resultat, MAX_EVENEMENTS};
+use urbex_core::time::au_fuseau;
 
 use crate::api::AppState;
 use crate::jobs::{Job, JobState};
@@ -92,8 +93,9 @@ async fn executer(
 ) -> Result<Resultat, String> {
     let lire = |nom: &str| params.get(nom).cloned().unwrap_or_default();
     let (requete, de, a) = (lire("search"), lire("earliest_time"), lire("latest_time"));
+    let fuseau = id.as_ref().and_then(|i| app.objets.fuseau(&i.username));
     let grappe = Grappe::du_serveur(app, id);
-    tokio::task::spawn_blocking(move || {
+    let chercher = move || {
         let periode = Periode::lire(&de, &a);
         let mut r = moteur::executer(&grappe, &requete, periode, MAX_EVENEMENTS)
             .map_err(|e| e.to_string())?;
@@ -102,9 +104,10 @@ async fn executer(
         r.avis.dedup();
         r.infos = std::mem::take(&mut *grappe.infos.lock().unwrap());
         Ok(r)
-    })
-    .await
-    .map_err(|e| format!("recherche interrompue : {e}"))?
+    };
+    tokio::task::spawn_blocking(move || au_fuseau(fuseau, chercher))
+        .await
+        .map_err(|e| format!("recherche interrompue : {e}"))?
 }
 
 /// Execute la recherche d'un compte et trace son issue.

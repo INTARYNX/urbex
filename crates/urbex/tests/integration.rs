@@ -2009,3 +2009,61 @@ fn les_dates_suivent_le_fuseau_du_serveur() {
     let q = "search index=main earliest=10/25/2026:00:00:00 latest=10/26/2026:00:00:00";
     assert_eq!(n.compter(&cle, q), 2);
 }
+
+#[test]
+fn chaque_compte_cherche_dans_son_fuseau() {
+    let n = Noeud::preparer("fuseau-compte", &[]).demarrer();
+    let admin = n.connecter("admin", SECRET);
+    let users = "/services/authentication/users";
+    let zone = |cle: &str| {
+        let (_, v) = n.api(cle, "GET", "/services/authentication/current-context", "");
+        v["entry"][0]["content"]["tz"].clone()
+    };
+    let lea = "name=lea&password=motdepasse&roles=user&tz=Europe/Paris";
+    assert_eq!(n.api(&admin, "POST", users, lea).0, 201);
+    let bob = "name=bob&password=motdepasse&roles=user";
+    assert_eq!(n.api(&admin, "POST", users, bob).0, 201);
+    let (lea, bob) = (
+        n.connecter("lea", "motdepasse"),
+        n.connecter("bob", "motdepasse"),
+    );
+    assert_eq!((zone(&lea), zone(&bob)), (json!("Europe/Paris"), json!("")));
+
+    // 23 h 30 en UTC est deja le lendemain a Paris.
+    let corps = r#"{"time": 1793057400, "event": "a=1"}"#;
+    assert_eq!(n.collecter("/services/collector/event", corps).0, 200);
+    let q = "search index=main earliest=0 | bin span=1d _time | eval h=strftime(1793057400,\"%F %R %Z\") | table _time h";
+    assert!(attendre(20, || n.compter(&admin, q) == 1));
+    let utc = json!([{"_time": "2026-10-26T00:00:00.000+00:00", "h": "2026-10-26 23:30 GMT"}]);
+    let paris = json!([{"_time": "2026-10-27T00:00:00.000+01:00", "h": "2026-10-27 00:30 CET"}]);
+    assert_eq!(json!(n.chercher(&lea, q)), paris);
+    assert_eq!(json!(n.chercher(&bob, q)), utc);
+    // Une borne ecrite aussi.
+    let q = "search index=main earliest=10/27/2026:00:00:00 latest=10/28/2026:00:00:00";
+    assert_eq!((n.compter(&lea, q), n.compter(&bob, q)), (1, 0));
+    // L'export porte l'abreviation du compte.
+    let corps = "output_mode=csv&search=".to_string()
+        + &encoder("search index=main earliest=0 | table _time");
+    let (_, csv) = n.appel(n.port, "POST", "/services/search/jobs/export", &lea, &corps);
+    assert!(csv.contains("2026-10-27 00:30:00.000 CET"), "{csv}");
+
+    // Chacun regle le sien, sans son mot de passe ; pas celui d'un autre.
+    let soi = format!("{users}/bob");
+    assert_eq!(n.api(&bob, "POST", &soi, "tz=Asia/Kolkata").0, 200);
+    assert_eq!(zone(&bob), "Asia/Kolkata");
+    assert_eq!(n.api(&bob, "POST", &soi, "tz=Nulle/Part").0, 400);
+    assert_eq!(n.api(&bob, "POST", &soi, "tz=UTC&email=x@y").0, 400);
+    assert_eq!(
+        n.api(&bob, "POST", &format!("{users}/lea"), "tz=UTC").0,
+        403
+    );
+    assert_eq!(zone(&bob), "Asia/Kolkata");
+    assert!(n
+        .lire_etc("users/bob/user-prefs/local/user-prefs.conf")
+        .contains("tz = Asia/Kolkata"));
+    assert_eq!(n.api(&bob, "POST", &soi, "tz=").0, 200);
+    assert_eq!(
+        json!(n.chercher(&bob, "| makeresults | eval z=strftime(0,\"%Z\") | table z")),
+        json!([{"z": "GMT"}])
+    );
+}

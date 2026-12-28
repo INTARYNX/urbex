@@ -18,7 +18,7 @@ use crate::bases::objets;
 use crate::bases::sql::{parametres, Source};
 use crate::bases::{Base, Classe, Colonne, Rangee};
 use crate::kvstore::KvTable;
-use crate::time::fuseau_du_serveur;
+use crate::time::fuseau_courant;
 use anyhow::{anyhow, bail, Result};
 use std::collections::BTreeSet;
 
@@ -276,7 +276,7 @@ struct Traduit {
 fn intervalle(u: Unite, n: f64) -> f64 {
     match u {
         Unite::Fixe(u) => u * n,
-        _ => fuseau_du_serveur().grain() as f64 / 1000.0,
+        _ => fuseau_courant().grain() as f64 / 1000.0,
     }
 }
 

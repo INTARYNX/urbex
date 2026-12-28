@@ -28,6 +28,7 @@ mod xpath;
 
 use crate::backend::Backend;
 use crate::event::{Event, FieldValue};
+use crate::time::{au_fuseau, fuseau_du_compte, Fuseau};
 use anyhow::{bail, Result};
 pub(crate) use commandes::virgules;
 pub(crate) use expr::{analyser, E};
@@ -64,6 +65,8 @@ pub struct Resultat {
     pub avis: Vec<String>,
     /// Informations, par exemple le SQL envoye a une base.
     pub infos: Vec<String>,
+    /// Fuseau du compte qui a cherche : ses dates s'affichent ainsi.
+    pub fuseau: Option<Fuseau>,
 }
 
 impl Resultat {
@@ -79,9 +82,18 @@ impl Resultat {
     pub fn json(&self, l: &Ligne, champ: &str) -> serde_json::Value {
         match (champ, l.get(champ)) {
             (_, None) => serde_json::Value::Null,
-            ("_time", Some(v)) => v.f64().map_or_else(|| v.json(), |t| temps::iso(t).into()),
+            ("_time", Some(v)) => v.f64().map_or_else(
+                || v.json(),
+                |t| au_fuseau(self.fuseau, || temps::iso(t)).into(),
+            ),
             (_, Some(v)) => v.json(),
         }
+    }
+
+    /// `_time` dans un export : `2026-10-26 08:33:20.000 CET`.
+    pub fn date_d_export(&self, l: &Ligne) -> Option<String> {
+        let t = l.get("_time")?.f64()?;
+        au_fuseau(self.fuseau, || temps::strftime(t, "%F %T.%3N %Z"))
     }
 }
 
@@ -252,6 +264,7 @@ fn finir(tab: Tab) -> Resultat {
     Resultat {
         champs,
         lignes,
+        fuseau: fuseau_du_compte(),
         ..Default::default()
     }
 }

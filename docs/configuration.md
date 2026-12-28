@@ -399,6 +399,11 @@ Entre deux motifs, `priority` décide, puis l'ordre ASCII.
   qui découpe les événements, comme dans Splunk. La variable d'environnement `TZ`
   (`TZ=Europe/Paris`) remplace celui du système ; un conteneur est en général en UTC.
   Les événements déjà indexés gardent leur date.
+- Un compte peut avoir son fuseau : `[general] tz = Europe/Paris` dans
+  `users/<compte>/user-prefs/local/user-prefs.conf`, ou le paramètre `tz` de
+  `/services/authentication/users/<compte>`. Dans `apps/user-prefs/local`, il vaut pour tous. Il
+  règle les recherches du compte et les messages de ses alertes, jamais l'indexation ni l'heure
+  des planifications.
 - Le forwarder ne transmet pas son fuseau, au contraire de celui de Splunk : si l'indexeur est dans
   un autre fuseau, donner `TZ` à la source dans le `props.conf` de l'indexeur.
 - Un envoi (requête HTTP, lot du forwarder) est complet : un événement ne continue pas
