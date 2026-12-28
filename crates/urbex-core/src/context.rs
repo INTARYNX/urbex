@@ -66,6 +66,25 @@ impl Contexte {
         guard.put(table)
     }
 
+    /// Ajoute des lignes a une table, creee au besoin. Le verrou est garde de
+    /// la lecture a l'ecriture : deux ajouts simultanes ne se perdent pas.
+    pub fn completer_table(
+        &self,
+        name: &str,
+        ajouter: impl FnOnce(&mut KvTable) -> Result<()>,
+    ) -> Result<()> {
+        let mut guard = self
+            .kvstore
+            .lock()
+            .map_err(|_| anyhow::anyhow!("magasin de tables verrouille"))?;
+        let mut table = guard
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| KvTable::new(name));
+        ajouter(&mut table)?;
+        guard.put(table)
+    }
+
     /// Supprime une table de correspondance.
     pub fn remove_table(&self, name: &str) -> Result<bool> {
         let mut guard = self

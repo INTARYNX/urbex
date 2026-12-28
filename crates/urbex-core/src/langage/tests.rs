@@ -129,6 +129,24 @@ fn inputlookup_filtre_et_outputlookup_ecrit() {
         jouer(&b, "| inputlookup totaux | stats sum(count) as n"),
         ["8"]
     );
+    // Deux ajouts simultanes ne s'ecrasent pas.
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| {
+                for _ in 0..20 {
+                    jouer(&b, "| makeresults | eval status=1, count=1 | table status count | outputlookup append=t totaux");
+                }
+            });
+        }
+    });
+    let somme = "| inputlookup totaux | stats sum(count) as n";
+    assert_eq!(jouer(&b, somme), ["168"]);
+    // Sans resultat, la table reste si la commande le demande.
+    let vide = "| makeresults | where 1=2 | outputlookup totaux override_if_empty";
+    jouer(&b, &format!("{vide}=false"));
+    assert_eq!(jouer(&b, somme), ["168"]);
+    jouer(&b, &format!("{vide}=true"));
+    assert!(jouer(&b, "| inputlookup totaux").is_empty());
 }
 
 #[test]

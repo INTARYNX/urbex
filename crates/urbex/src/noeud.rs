@@ -266,6 +266,10 @@ impl Backend for Grappe {
         self.store.context()
     }
 
+    fn peut(&self, capacite: &str) -> bool {
+        self.id.as_ref().is_none_or(|id| id.can(capacite))
+    }
+
     fn index_defaut(&self) -> Vec<String> {
         // Un role sans index par defaut ne cherche rien sans `index=`.
         self.id.as_ref().map_or_else(Vec::new, |id| {
