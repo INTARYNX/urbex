@@ -7,7 +7,7 @@ use super::graphes::Intervalle;
 use super::temps::{self, Pas};
 use super::valeur::{captures_joker, comparer, comparer_axe, fixe, joker, Ligne, Nb, Val};
 use super::{
-    extraire, graphes, json, mots, nu, paires, recherche, regrouper, Moteur, Options, Tab,
+    extraire, graphes, json, mots, nu, paires, predire, recherche, regrouper, Moteur, Options, Tab,
 };
 use crate::kvstore::KvTable;
 use anyhow::{anyhow, bail, Result};
@@ -16,17 +16,19 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 const CONNUES: &str = " abstract accum addcoltotals addinfo addtotals append appendcols appendpipe autoregress bin \
 bucket chart collect contingency convert correlate datamodel dbxlookup dbxquery dedup delta discretize eval eventcount \
-eventstats extract fieldformat fields fieldsummary filldown fillnull foreach format from gentimes geostats head highlight iconify \
-inputlookup iplocation join kv loadjob lookup makecontinuous makemv makeresults map metadata multikv multisearch mvcombine mvexpand \
-nomv outlier outputlookup rangemap rare regex rename replace rest return reverse rex savedsearch search selfjoin set sichart sirare sistats sitimechart sitop sort spath \
+eventstats extract fieldformat fields fieldsummary filldown fillnull foreach format from gentimes geostats \
+head highlight iconify inputlookup iplocation join kv loadjob lookup makecontinuous makemv makeresults map \
+metadata multikv multisearch mvcombine mvexpand nomv outlier outputlookup rangemap rare regex rename replace \
+rest return reverse rex savedsearch search selfjoin set sichart sirare sistats sitimechart sitop sort spath \
+predict \
 stats strcat streamstats table tags tail timechart timewrap top transaction transpose trendline tstats union \
 untable where xmlkv xyseries ";
 
 /// Commandes de Splunk qu'urbex n'offre pas.
 const ABSENTES: &str = " dbxoutput analyzefields anomalies anomalousvalue anomalydetection arules associate audit \
-bucketdir cluster cofilter dbinspect diff dump erex findtypes folderize gauge geom geomfilter \
-history input kmeans localize localop mcatalog mcollect meventcollect mpreview msearch mstats \
-nearestneighbor outputcsv inputcsv outputtext overlap pivot predict rawstats redistribute relevancy reltime require \
+bucketdir cluster cofilter dbinspect diff dump erex findtypes folderize gauge geom geomfilter history input \
+kmeans localize localop mcatalog mcollect meventcollect mpreview msearch mstats nearestneighbor outputcsv \
+inputcsv outputtext overlap pivot rawstats redistribute relevancy reltime require \
 run script scrub searchtxn sendalert sendemail setfields \
 tscollect typeahead typelearner typer walklex x11 xpath ";
 
@@ -1988,6 +1990,7 @@ impl Moteur<'_> {
             }
             "streamstats" => return streamstats(args, tab),
             "timewrap" => return graphes::timewrap(args, tab),
+            "predict" => return predire::predict(args, tab),
             "bin" | "bucket" | "discretize" => return graphes::bin(args, tab),
             "makecontinuous" => return graphes::makecontinuous(args, tab),
             "trendline" => return trendline(args, tab),

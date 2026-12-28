@@ -1234,3 +1234,80 @@ index=splcompat sourcetype=compat:kv | eval lat=duration-50, lon=duration*1.5-90
 index=splcompat | eval lat=len(_raw)-60, lon=len(host)*3 | geostats maxzoomlevel=4 count dc(host) by sourcetype
 index=splcompat sourcetype=compat:kv | eval lat=duration-50, lon=duration | geostats maxzoomlevel=1 values(user) avg(duration) | fields - _geo* | sort - count | head 5
 index=splcompat sourcetype=compat:kv | eval lat=duration-50, lon=duration | geostats maxzoomlevel=2 avg(duration) by user | stats count
+
+# --- predict
+| makeresults count=18 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|9|14|4|10|15|5|12|16|6|13|18|8|14|19|9|15|21","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LL
+| makeresults count=8 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("5||9|7||11|12|","|"),n-1), y=(n*7)%11 | table _time x y | predict x as p algorithm=LL period=2 future_timespan=3
+| makeresults count=18 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|9|14|4|10|15|5|12|16|6|13|18|8|14|19|9|15|21","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LLT
+| makeresults count=8 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("5||9|7||11|12|","|"),n-1), y=(n*7)%11 | table _time x y | predict x as p algorithm=LLT period=2 future_timespan=3
+| makeresults count=18 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|9|14|4|10|15|5|12|16|6|13|18|8|14|19|9|15|21","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LLP
+| makeresults count=8 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("5||9|7||11|12|","|"),n-1), y=(n*7)%11 | table _time x y | predict x as p algorithm=LLP period=2 future_timespan=3
+| makeresults count=18 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|9|14|4|10|15|5|12|16|6|13|18|8|14|19|9|15|21","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LLP5
+| makeresults count=8 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("5||9|7||11|12|","|"),n-1), y=(n*7)%11 | table _time x y | predict x as p algorithm=LLP5 period=2 future_timespan=3
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LLT future_timespan=0
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LLP
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x as p y as q algorithm=LL future_timespan=2
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x, y algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x as "le futur" upper80=haut lower99=bas
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x upper=u lower50=l algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x as x holdback=3 future_timespan=1
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x holdback=4 future_timespan=6
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LLP5 period=4
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x period=1
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x nonnegative=t algorithm=LL upper99=u lower99=l
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x nonnegative=true algorithm=LL lower99=l
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x y suppress=x algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x suppress=x algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict algorithm=LL x AS p
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x correlate=y algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x upper0=u algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict zz
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=ll
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm = LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x foo=3
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x as
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x upper100=u
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x future_timespan=-1
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x future_timespan=1.5
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x holdback=12
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x holdback=11
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x period=0
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x period=13
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LLB
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x y algorithm=LLB correlate=zz
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=BiLL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LLB correlate=y holdback=3
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | predict x y algorithm=BiLL
+| makeresults count=8 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("a||3|5|abc|4|8|2","|"),n-1), y=(n*7)%11 | table _time x y | predict x as p algorithm=LL future_timespan=2
+| makeresults count=8 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("a||3|5|abc|4|8|2","|"),n-1), y=(n*7)%11 | table _time x y | predict x as p
+| makeresults count=5 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("7|7|7|7|7","|"),n-1), y=(n*7)%11 | table _time x y | predict x
+| makeresults count=5 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("7|7|7|7|7","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LL
+| makeresults count=1 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3","|"),n-1), y=(n*7)%11 | table _time x y | predict x
+| makeresults count=2 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|8","|"),n-1), y=(n*7)%11 | table _time x y | predict x
+| makeresults count=2 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|8","|"),n-1), y=(n*7)%11 | table _time x y | predict x algorithm=LL
+| makeresults count=12 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("12|15|11|19|22|18|25|24|30|27|33|31","|"),n-1), y=(n*7)%11 | table _time x y | fields - _time | predict x
+| makeresults | where 1=2 | predict x
+| makeresults count=6 | streamstats count as n | eval _time=1797724800+n*n*60.5, x=n%4 | table _time x | predict x algorithm=LL future_timespan=2
+| makeresults count=6 | streamstats count as n | eval _time=1797746400-n*3600, x=n%4 | table _time x | predict x algorithm=LL future_timespan=2
+index=splcompat sourcetype=compat:kv | timechart span=1h avg(duration) as d count | predict d
+index=splcompat sourcetype=compat:kv | timechart span=1h avg(duration) as d count | predict count as p algorithm=LL future_timespan=3
+index=splcompat sourcetype=compat:kv | timechart span=1h avg(duration) as d count | predict d count algorithm=LLT holdback=5
+index=splcompat sourcetype=compat:kv | timechart span=1h avg(duration) as d count | predict count period=6 upper90=h lower90=b
+index=splcompat | timechart span=2h count | predict count
+index=splcompat | timechart span=30m count | predict count algorithm=LLP5 future_timespan=12
+index=splcompat | timechart span=2h count by host | predict web-02 algorithm=LL
+index=splcompat | timechart span=1h count | predict count algorithm=LL | tail 3 | fields _time prediction(count)
+index=splcompat | bin _time span=1h | stats count avg(duration) as d by _time | predict count d
+| makeresults count=14 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|||-1|1|2|-1|-3|-1|0|-2|-4|-5|-2","|"),n-1) | table _time x | predict x algorithm=LLP period=4
+| makeresults count=14 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|||-1|1|2|-1|-3|-1|0|-2|-4|-5|-2","|"),n-1) | table _time x | predict x period=4
+| makeresults count=14 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|||-1|1|2|-1|-3|-1|0|-2|-4|-5|-2","|"),n-1) | table _time x | predict x 
+| makeresults count=8 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("4.1|||7.3||||2.7","|"),n-1) | table _time x | predict x algorithm=LLP period=8 future_timespan=0
+| makeresults count=4 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|5|4|","|"),n-1) | table _time x | predict x algorithm=LLP period=4
+| makeresults count=4 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3|5||","|"),n-1) | table _time x | predict x algorithm=LLP5
+| makeresults count=3 | streamstats count as n | eval _time=1797724800+n*600, x=mvindex(split("3||","|"),n-1) | table _time x | predict x algorithm=LLP5 period=2
+| makeresults count=4 | streamstats count as n | eval _time=1796083200+n*31*86400, x=n*n%7 | timechart span=1mon sum(x) as x | predict x algorithm=LL future_timespan=3
+| makeresults count=3 | streamstats count as n | eval _time=1797724800+n*3600, x=n*n%7, _span=if(n=3,90,120) | predict x algorithm=LL future_timespan=2
+| makeresults count=3 | streamstats count as n | eval _time=1797724800+n*3600, x=n*n%7, _span=if(n=3,90,null()) | predict x algorithm=LL future_timespan=2

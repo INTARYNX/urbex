@@ -12,6 +12,7 @@ mod graphes;
 mod json;
 mod macros;
 mod modeles;
+mod predire;
 mod recherche;
 mod serveur;
 mod temps;

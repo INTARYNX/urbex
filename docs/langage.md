@@ -16,9 +16,9 @@ Le dossier `compat/` contient :
 | Fichier | Contenu |
 |---|---|
 | `donnees.jsonl` | 240 événements synthétiques, sur une journée |
-| `corpus.txt` | 1 211 recherches |
+| `corpus.txt` | 1 286 recherches |
 | `reference.json` | la réponse de Splunk 10.9.0.3 à chacune ; **hors du dépôt**, à produire localement |
-| `ecarts.txt` | les 13 recherches dont l'écart est connu, avec la raison |
+| `ecarts.txt` | les 18 recherches dont l'écart est connu, avec la raison |
 | `enregistrer.mjs` | rejoue le corpus sur un Splunk et met `reference.json` à jour |
 
 `cargo test -p urbex-core --test comparaison_splunk` rejoue le corpus sans
@@ -26,7 +26,7 @@ Splunk, à partir de `reference.json`. Si ce fichier manque, le test passe sans
 rien comparer. Sinon il échoue si une recherche hors de `ecarts.txt` diffère, ou si un écart
 listé a disparu. `COMPAT_RAPPORT=rapport.txt` écrit le détail.
 
-1 198 réponses sur 1 211 sont identiques. Ce score est obtenu après correction :
+1 268 réponses sur 1 286 sont identiques. Ce score est obtenu après correction :
 sur des recherches que le moteur n'avait jamais vues, le premier passage a
 donné 283 sur 316, puis 135 sur 141 après une première série de corrections.
 Une recherche courante a donc de bonnes chances d'être exacte, sans garantie.
@@ -56,7 +56,7 @@ Prises en charge : `abstract` `accum` `addcoltotals` `addinfo` `addtotals`
 `fields` `fieldsummary` `filldown` `fillnull` `foreach` `format` `gentimes` `geostats`
 `head` `highlight` `iconify` `inputlookup` `iplocation` `join` `loadjob` `lookup` `makecontinuous`
 `makemv` `makeresults` `map` `metadata` `multikv` `multisearch` `mvcombine`
-`mvexpand` `nomv` `outlier` `outputlookup` `rangemap` `rare` `regex` `rename`
+`mvexpand` `nomv` `outlier` `outputlookup` `predict` `rangemap` `rare` `regex` `rename`
 `replace` `rest` `return` `reverse` `rex` `savedsearch` `search` `selfjoin` `set` `sort` `spath`
 `stats` `strcat` `streamstats` `table` `tags` `tail` `timechart` `timewrap`
 `top` `transaction` `transpose` `trendline` `tstats` `union` `untable` `where`
@@ -72,6 +72,10 @@ Particularités :
   prestats=t` laissent passer les événements. La commande finale donne le bon
   résultat, mais les champs intermédiaires `psrsvd_*` n'existent pas.
 - `tstats` et `metadata` lisent les événements au lieu de résumés.
+- `predict` offre `LL`, `LLT`, `LLP` et `LLP5` (par défaut), avec toutes les options.
+  `LLB` et `BiLL` sont refusés : leur calcul n'a pas pu être retrouvé. La recherche du
+  paramètre dépend du dernier chiffre des nombres : sur 180 séries tirées au hasard, 174
+  sont identiques sous Windows, et les autres s'écartent de 10⁻⁷ à 10⁻⁴ en relatif.
 - `highlight`, `iconify` et `abstract` ne changent rien aux données.
 - `datamodel`, `from datamodel:` et `tstats … from datamodel=` lisent les modèles de
   Splunk et nomment les champs `Racine.Fils.champ`. Leur comportement a été relevé
@@ -90,7 +94,7 @@ Particularités :
   `[geostats]` de `limits.conf` ne sont pas lues.
 
 Absentes, avec une erreur explicite : `cluster`, `anomalydetection`, `kmeans`,
-`predict`, `erex`, `xpath`, `sendemail`, `dbinspect`,
+`erex`, `xpath`, `sendemail`, `dbinspect`,
 `mstats`, et les autres commandes rares.
 
 ## Macros et recherches réutilisées
