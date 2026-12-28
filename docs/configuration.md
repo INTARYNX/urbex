@@ -15,6 +15,7 @@ Ce guide liste ce qu'urbex applique ; une clé absente d'ici est ignorée.
 | `etc/apps/<app>/lookups/*.csv` | tables de correspondance |
 | `etc/apps/<app>/{default,local}/data/models/*.json` | data models |
 | `etc/users/<compte>/<app>/local` | recherches et tableaux de bord privés |
+| `etc/splunk-launch.conf` | `SPLUNK_BINDIP`, adresse d'écoute des ports TCP et UDP |
 | `etc/passwd` | comptes |
 | `etc/apps/<app>/bin`, `etc/system/bin`, `bin/scripts` | scripts que `[script://]` peut lancer |
 | `etc/instance.cfg` | identifiant du nœud, créé au premier démarrage |
@@ -201,8 +202,17 @@ Le chemin est un fichier, un répertoire, ou un motif avec `*` et `...`.
 | `no_priority_stripping` | `false` | garde la priorité `<34>` d'un message UDP |
 | `no_appending_timestamp` | `false` | n'ajoute pas la date et l'émetteur à un message UDP qui n'en porte pas |
 
-L'écoute se fait sur toutes les adresses de la machine : `acceptFrom` ou le pare-feu la
-restreint. Un port accepte 256 connexions TCP à la fois. UDP n'accuse pas réception : ce
+L'écoute se fait sur toutes les adresses de la machine. `SPLUNK_BINDIP` n'en garde
+qu'une, et l'emporte alors sur `listenOnIPv6`. Il s'écrit dans `etc/splunk-launch.conf`, un
+fichier sans stanza, ou à défaut dans l'environnement :
+
+```
+SPLUNK_BINDIP=127.0.0.1
+```
+
+Une adresse illisible laisse les ports TCP et UDP fermés. Le port de gestion et la
+collecte HTTP suivent `mgmtHostPort`, pas ce réglage. `acceptFrom` et le pare-feu
+restreignent les émetteurs. Un port accepte 256 connexions TCP à la fois. UDP n'accuse pas réception : ce
 qui arrive pendant un arrêt est perdu. `[tcp-ssl:]` et `persistentQueueSize` ne sont pas
 pris en charge.
 

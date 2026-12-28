@@ -121,8 +121,8 @@ renommage est suivie. Les ports et les scripts n'ont pas cette réserve : pendan
 panne, un émetteur TCP ou un script attend, et les messages UDP en trop sont perdus.
 
 Un serveur urbex lit les mêmes entrées. Là, une position avance dès que l'événement est
-dans la file de l'indexeur : un arrêt brutal, avant l'enregistrement suivant de l'index,
-peut perdre les derniers événements lus. Un arrêt normal n'en perd pas.
+dans la file de l'indexeur : un arrêt brutal, avant l'enregistrement suivant de l'index
+(une fois par minute), peut perdre les derniers événements lus. Un arrêt normal n'en perd pas.
 
 Le forwarder vérifie le certificat de l'indexeur : copier son `etc/auth/cacert.pem` et
 le donner dans `sslRootCAPath`.

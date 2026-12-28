@@ -7,12 +7,13 @@ pub mod fichiers;
 pub mod reseau;
 pub mod scripts;
 
-use crate::config::{booleen, duree, ConfFile, ConfTree};
+use crate::config::{booleen, duree, parse_conf, ConfFile, ConfTree};
 use crate::ingest::{Analyse, EventMeta, Regles};
 use anyhow::{anyhow, bail, Context, Result};
 use fichiers::{Guetteur, Moniteur};
 use reseau::Reseau;
 use scripts::Script;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -194,12 +195,13 @@ impl Entrees {
     pub fn lire(arbre: &ConfTree, etc: &Path, serveur: &str) -> Entrees {
         let conf = arbre.merged("inputs.conf");
         let mut e = Entrees::default();
+        let liaison = adresse_d_ecoute(etc);
         for nom in conf.noms() {
             let s = Stanza { conf: &conf, nom };
             if s.vrai("disabled", false) {
                 continue;
             }
-            if let Err(x) = e.ajouter(&s, arbre, etc, serveur) {
+            if let Err(x) = e.ajouter(&s, arbre, etc, serveur, &liaison) {
                 tracing::error!("entree ecartee : {x:#}");
             }
         }
@@ -209,16 +211,29 @@ impl Entrees {
         e
     }
 
-    fn ajouter(&mut self, s: &Stanza, arbre: &ConfTree, etc: &Path, serveur: &str) -> Result<()> {
+    fn ajouter(
+        &mut self,
+        s: &Stanza,
+        arbre: &ConfTree,
+        etc: &Path,
+        serveur: &str,
+        liaison: &Result<Option<IpAddr>>,
+    ) -> Result<()> {
         let nom = s.nom;
         let commun = s.commun(serveur);
+        // Une adresse illisible n'ouvre pas les ports sur toutes les interfaces.
+        let liaison = || match liaison {
+            Ok(a) => Ok(*a),
+            Err(e) => Err(anyhow!("inputs.conf [{nom}] : {e:#}")),
+        };
         let reste = |types: [&str; 2]| types.iter().find_map(|t| nom.strip_prefix(t));
         if let Some(chemin) = reste(["monitor://", "batch://"]) {
             self.moniteurs.push(Moniteur::lire(s, commun, chemin)?);
         } else if let Some(a) = reste(["tcp://", "tcp:"]) {
-            self.reseaux.push(Reseau::lire(s, commun, a, false)?);
+            self.reseaux
+                .push(Reseau::lire(s, commun, a, false, liaison()?)?);
         } else if let Some(a) = reste(["udp://", "udp:"]) {
-            let r = Reseau::lire(s, commun, a, true)?;
+            let r = Reseau::lire(s, commun, a, true, liaison()?)?;
             if self.reseaux.iter().any(|x| x.udp && x.port == r.port) {
                 bail!("inputs.conf [{nom}] : une seule stanza par port UDP");
             }
@@ -265,6 +280,26 @@ impl Entrees {
         }
         Ok(fils)
     }
+}
+
+/// `SPLUNK_BINDIP` : l'adresse ou ecouter, sinon toutes. Il est dans
+/// `etc/splunk-launch.conf`, un fichier sans stanza, ou dans l'environnement.
+fn adresse_d_ecoute(etc: &Path) -> Result<Option<IpAddr>> {
+    let f = etc.join("splunk-launch.conf");
+    let conf = match std::fs::read_to_string(&f) {
+        Ok(t) => parse_conf(&t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ConfFile::default(),
+        Err(e) => return Err(e).with_context(|| f.display().to_string()),
+    };
+    let v = conf.get("default", "SPLUNK_BINDIP").map(str::to_string);
+    let v = v.or_else(|| std::env::var("SPLUNK_BINDIP").ok());
+    let Some(v) = v.filter(|v| !v.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let ip = v.trim().trim_matches(['[', ']']);
+    ip.parse()
+        .map(Some)
+        .with_context(|| format!("SPLUNK_BINDIP = {v}"))
 }
 
 /// Taille d'un .conf : `500KB`, `2MB`, ou des octets.
@@ -422,10 +457,13 @@ pub(crate) mod essais {
     }
 
     /// Lit les entrees d'un `inputs.conf` place dans l'application `essai`.
+    /// Les ports n'ecoutent que sur cette machine.
     pub fn lire(etc: &Path, inputs: &str) -> Entrees {
         let f = etc.join("apps/essai/local/inputs.conf");
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(f, inputs).unwrap();
+        let launch = etc.join("splunk-launch.conf");
+        std::fs::write(launch, "SPLUNK_BINDIP=127.0.0.1\n").unwrap();
         Entrees::lire(&ConfTree::load_etc(etc).unwrap(), etc, "srv")
     }
 

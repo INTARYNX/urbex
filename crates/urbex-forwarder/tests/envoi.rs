@@ -74,6 +74,8 @@ fn un_refus_est_retente_et_un_redemarrage_ne_renvoie_rien() {
     let _ = std::fs::remove_dir_all(&rep);
     let local = rep.join("etc/system/local");
     std::fs::create_dir_all(&local).unwrap();
+    let launch = rep.join("etc/splunk-launch.conf");
+    std::fs::write(launch, "SPLUNK_BINDIP=127.0.0.1\n").unwrap();
     let journal = rep.join("app.log");
     std::fs::write(&journal, "un\ndeux\n").unwrap();
     let ecoute = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -127,6 +129,8 @@ fn une_panne_de_l_indexeur_ne_perd_ni_ne_repete_rien() {
     let _ = std::fs::remove_dir_all(&rep);
     let local = rep.join("etc/system/local");
     std::fs::create_dir_all(&local).unwrap();
+    let launch = rep.join("etc/splunk-launch.conf");
+    std::fs::write(launch, "SPLUNK_BINDIP=127.0.0.1\n").unwrap();
     let journal = rep.join("app.log");
     std::fs::write(&journal, "2026-12-26 10:00:00 un\n").unwrap();
     let port = {

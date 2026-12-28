@@ -73,6 +73,7 @@ impl Noeud {
                 &std::fs::read_to_string(f.path()).unwrap(),
             );
         }
+        n.ecrire("splunk-launch.conf", "SPLUNK_BINDIP=127.0.0.1\n");
         // Les appels des tests sont en clair ; system/local peut l'inverser.
         n.ecrire(
             "apps/essai/local/server.conf",

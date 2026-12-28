@@ -49,6 +49,8 @@ pub struct Reseau {
     /// `queueSize` : octets en attente d'un port UDP.
     file: usize,
     tampon: Option<usize>,
+    /// `SPLUNK_BINDIP` : la seule adresse d'ecoute.
+    liaison: Option<IpAddr>,
     /// `listenOnIPv6` : (IPv4, IPv6).
     familles: (bool, bool),
 }
@@ -133,7 +135,13 @@ impl Reseaux {
 }
 
 impl Reseau {
-    pub(super) fn lire(s: &Stanza, commun: Commun, adresse: &str, udp: bool) -> Result<Reseau> {
+    pub(super) fn lire(
+        s: &Stanza,
+        commun: Commun,
+        adresse: &str,
+        udp: bool,
+        liaison: Option<IpAddr>,
+    ) -> Result<Reseau> {
         s.verifier(&[
             "connection_host",
             "acceptFrom",
@@ -197,6 +205,7 @@ impl Reseau {
                 .lire("_rcvbuf", |v| v.parse::<i64>().ok())?
                 .map_or(Some(1_572_864), |n| usize::try_from(n).ok())
                 .filter(|n| *n > 0),
+            liaison,
             familles,
         })
     }
@@ -223,6 +232,9 @@ impl Reseau {
     }
 
     fn adresses(&self) -> Vec<SocketAddr> {
+        if let Some(ip) = self.liaison {
+            return vec![(ip, self.port).into()];
+        }
         let mut out = Vec::new();
         if self.familles.0 {
             out.push((Ipv4Addr::UNSPECIFIED, self.port).into());
@@ -559,6 +571,7 @@ mod tests {
     use super::super::essais::{dossier, lire, Recus};
     use super::super::Entrees;
     use super::*;
+    use crate::config::ConfTree;
     use std::io::Write;
 
     fn une(nom: &str, stanza: &str) -> Reseau {
@@ -579,9 +592,37 @@ mod tests {
     fn demarrer(nom: &str, stanza: &str) -> (Arc<Recus>, Arret) {
         let d = dossier(nom);
         let e: Entrees = lire(&d.join("etc"), stanza);
+        // Un essai ne s'ouvre jamais au reseau.
+        let mut adresses = e.reseaux.iter().flat_map(Reseau::adresses);
+        assert!(adresses.all(|a| a.ip().is_loopback()));
         let (s, a) = (Arc::new(Recus::default()), Arret::default());
         e.demarrer(s.clone(), Default::default(), &d, &a).unwrap();
         (s, a)
+    }
+
+    // D'apres la documentation : l'adresse exacte, malgre `listenOnIPv6`.
+    #[test]
+    fn splunk_bindip_designe_l_adresse_d_ecoute() {
+        let etc = dossier("bindip").join("etc");
+        lire(
+            &etc,
+            "[udp:1]\n[tcp:2]\nlistenOnIPv6 = yes\n[monitor:///x]\n",
+        );
+        let adresses = |launch: &str| {
+            std::fs::write(etc.join("splunk-launch.conf"), launch).unwrap();
+            let e = Entrees::lire(&ConfTree::load_etc(&etc).unwrap(), &etc, "srv");
+            assert_eq!(e.moniteurs.len(), 1);
+            let l = e.reseaux.iter().flat_map(Reseau::adresses);
+            l.map(|a| a.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            adresses("# essai\nSPLUNK_BINDIP = 127.0.0.1\n"),
+            ["127.0.0.1:2", "127.0.0.1:1"]
+        );
+        assert_eq!(adresses("SPLUNK_BINDIP=::1"), ["[::1]:2", "[::1]:1"]);
+        assert_eq!(adresses(""), ["0.0.0.0:2", "[::]:2", "0.0.0.0:1"]);
+        // Une adresse illisible ferme les ports.
+        assert!(adresses("SPLUNK_BINDIP = 127.0.0").is_empty());
     }
 
     #[test]
