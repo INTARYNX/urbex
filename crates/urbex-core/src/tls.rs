@@ -7,7 +7,12 @@
 use anyhow::{anyhow, bail, Context, Result};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig, SignatureScheme};
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::server::WebPkiClientVerifier;
+use rustls::{
+    ClientConfig, DigitallySignedStruct, DistinguishedName, RootCertStore, ServerConfig,
+    SignatureScheme,
+};
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -134,6 +139,162 @@ pub fn config_serveur(
         .map_err(|e| anyhow!("certificat TLS refuse : {e}"))
 }
 
+/// Ce qu'un port chiffre exige de ses clients.
+#[derive(Debug, Clone, Default)]
+pub struct Exigences {
+    /// `sslVersions` ; vide : TLS 1.2 et 1.3.
+    pub versions: String,
+    /// Autorite des clients, en PEM : leur certificat devient obligatoire.
+    pub clients: Option<Vec<u8>>,
+    /// `sslCommonNameToCheck` et `sslAltNameToCheck` : un des noms suffit.
+    pub noms: Vec<String>,
+    pub alternatifs: Vec<String>,
+}
+
+/// `sslVersions` : `tls1.2, tls1.3`, `*`, et `-tls1.2` pour retirer.
+fn versions(v: &str) -> Result<Vec<&'static rustls::SupportedProtocolVersion>> {
+    let (mut v2, mut v3) = (false, false);
+    for mot in v.split(',').map(|m| m.trim().to_ascii_lowercase()) {
+        let (oui, nom) = match mot.strip_prefix('-') {
+            Some(n) => (false, n),
+            None => (true, mot.as_str()),
+        };
+        match nom {
+            "*" | "tls" => (v2, v3) = (oui, oui),
+            "tls1.2" => v2 = oui,
+            "tls1.3" => v3 = oui,
+            // Trop anciennes : rustls ne les parle pas.
+            "" | "ssl2" | "ssl3" | "tls1.0" | "tls1.1" => {}
+            _ => bail!("version inconnue '{nom}'"),
+        }
+    }
+    let mut out = Vec::new();
+    if v3 {
+        out.push(&rustls::version::TLS13);
+    }
+    if v2 {
+        out.push(&rustls::version::TLS12);
+    }
+    if out.is_empty() {
+        bail!("'{v}' ne laisse ni TLS 1.2 ni TLS 1.3");
+    }
+    Ok(out)
+}
+
+/// Configuration d'un port chiffre ; `pem` reunit le certificat, sa cle et
+/// ses intermediaires.
+pub fn config_port(pem: &str, e: &Exigences) -> Result<Arc<ServerConfig>> {
+    installer_fournisseur();
+    refuser_cle_chiffree(pem)?;
+    let certs = rustls_pemfile::certs(&mut pem.as_bytes()).collect::<Result<Vec<_>, _>>()?;
+    let cle = rustls_pemfile::private_key(&mut pem.as_bytes())?
+        .ok_or_else(|| anyhow!("pas de cle privee"))?;
+    let choix = match e.versions.trim() {
+        "" => "*",
+        v => v,
+    };
+    let builder = ServerConfig::builder_with_provider(fournisseur())
+        .with_protocol_versions(&versions(choix).context("sslVersions")?)?;
+    let builder = match &e.clients {
+        None => builder.with_no_client_auth(),
+        Some(ca) => {
+            let mut racines = RootCertStore::empty();
+            for cert in rustls_pemfile::certs(&mut ca.as_slice()) {
+                racines.add(cert?)?;
+            }
+            let base = WebPkiClientVerifier::builder_with_provider(racines.into(), fournisseur())
+                .build()
+                .context("autorite des clients")?;
+            builder.with_client_cert_verifier(Arc::new(ClientNomme {
+                base,
+                noms: e.noms.clone(),
+                alternatifs: e.alternatifs.clone(),
+            }))
+        }
+    };
+    Ok(Arc::new(
+        builder
+            .with_single_cert(certs, cle)
+            .map_err(|e| anyhow!("certificat TLS refuse : {e}"))?,
+    ))
+}
+
+/// Verifie le certificat d'un client, puis son nom s'il est impose.
+#[derive(Debug)]
+struct ClientNomme {
+    base: Arc<dyn ClientCertVerifier>,
+    noms: Vec<String>,
+    alternatifs: Vec<String>,
+}
+
+impl ClientNomme {
+    fn nom_permis(&self, cert: &[u8]) -> bool {
+        if self.noms.is_empty() && self.alternatifs.is_empty() {
+            return true;
+        }
+        let Ok((_, x)) = x509_parser::parse_x509_certificate(cert) else {
+            return false;
+        };
+        let dans = |l: &[String], n: &str| l.iter().any(|a| a.eq_ignore_ascii_case(n));
+        let commun = x
+            .subject()
+            .iter_common_name()
+            .any(|n| n.as_str().is_ok_and(|n| dans(&self.noms, n)));
+        let alternatif = x
+            .subject_alternative_name()
+            .ok()
+            .flatten()
+            .is_some_and(|s| {
+                s.value.general_names.iter().any(|n| match n {
+                    x509_parser::extensions::GeneralName::DNSName(n) => dans(&self.alternatifs, n),
+                    _ => false,
+                })
+            });
+        commun || alternatif
+    }
+}
+
+impl ClientCertVerifier for ClientNomme {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        self.base.root_hint_subjects()
+    }
+
+    fn verify_client_cert(
+        &self,
+        cert: &CertificateDer<'_>,
+        chaine: &[CertificateDer<'_>],
+        maintenant: UnixTime,
+    ) -> Result<ClientCertVerified, rustls::Error> {
+        let ok = self.base.verify_client_cert(cert, chaine, maintenant)?;
+        match self.nom_permis(cert) {
+            true => Ok(ok),
+            false => Err(rustls::CertificateError::ApplicationVerificationFailure.into()),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.base.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.base.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.base.supported_verify_schemes()
+    }
+}
+
 /// Nom de serveur attendu par rustls.
 pub fn nom_serveur(hote: &str) -> Result<ServerName<'static>> {
     ServerName::try_from(hote.to_string())
@@ -257,6 +418,21 @@ pub fn refuser_cle_chiffree(pem: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssl_versions_suit_les_mots_de_splunk() {
+        let n = |v: &str| versions(v).map(|l| l.len()).unwrap_or(0);
+        for (v, attendu) in [
+            ("*", 2),
+            ("tls", 2),
+            ("tls1.2", 1),
+            ("*, -tls1.2", 1),
+            ("ssl3, tls1.0", 0),
+            ("tls9", 0),
+        ] {
+            assert_eq!(n(v), attendu, "{v}");
+        }
+    }
 
     #[test]
     fn une_autorite_partagee_signe_les_deux_noeuds() {

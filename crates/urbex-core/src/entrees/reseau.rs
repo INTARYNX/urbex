@@ -1,11 +1,15 @@
-//! Ports `[tcp://]` et `[udp://]`. Aucun n'est ouvert sans sa stanza.
+//! Ports `[tcp://]`, `[tcp-ssl:]` et `[udp://]`. Aucun n'est ouvert sans sa stanza.
 
-use super::{livrer, secondes, taille, Arret, Commun, Donnees, Flux, Sortie, Stanza};
+use super::{developper, livrer, secondes, taille, Arret, Commun, Donnees, Flux, Sortie, Stanza};
+use crate::config::ConfFile;
 use crate::ingest::Analyse;
+use crate::tls::{config_port, Exigences};
 use anyhow::{anyhow, bail, Context, Result};
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, TrySendError};
 use std::sync::Arc;
@@ -15,6 +19,65 @@ use std::time::{Duration, Instant};
 const CONNEXIONS: usize = 256;
 /// Pas de scrutation des sockets, pour voir une demande d'arret.
 const PAS: Duration = Duration::from_millis(200);
+
+/// Temps laisse a un client pour etablir le chiffrement.
+const POIGNEE_DE_MAIN: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Genre {
+    Tcp,
+    TcpSsl,
+    Udp,
+}
+
+impl Genre {
+    fn nom(self) -> &'static str {
+        match self {
+            Genre::Tcp | Genre::TcpSsl => "tcp",
+            Genre::Udp => "udp",
+        }
+    }
+}
+
+/// Reglages TLS d'une stanza, deja completes par ceux de `[SSL]`. Sans
+/// `serverCert`, c'est le certificat du serveur.
+pub(super) fn chiffrement(s: &Stanza, server: &ConfFile, etc: &Path) -> Result<Arc<ServerConfig>> {
+    let ici = || format!("inputs.conf [{}]", s.nom);
+    let home = etc.parent().unwrap_or(Path::new("."));
+    let chemin = |cles: &[&str]| {
+        let v = |c: &&str| {
+            s.v(c)
+                .or(server.get("sslConfig", c).filter(|v| !v.is_empty()))
+        };
+        cles.iter().find_map(v).map(|v| developper(v, home))
+    };
+    let lire = |cle: &str, p: PathBuf| {
+        std::fs::read(&p).with_context(|| format!("{} : {cle} {}", ici(), p.display()))
+    };
+    let cert = chemin(&["serverCert"]).unwrap_or_else(|| etc.join("auth/server.pem"));
+    let pem = String::from_utf8(lire("serverCert", cert)?).context("serverCert")?;
+    let liste = |cle: &str| -> Vec<String> {
+        let l = s.v(cle).unwrap_or_default().split(',');
+        l.map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .collect()
+    };
+    let mut e = Exigences {
+        versions: s.v("sslVersions").unwrap_or_default().to_string(),
+        clients: None,
+        noms: liste("sslCommonNameToCheck"),
+        alternatifs: liste("sslAltNameToCheck"),
+    };
+    if s.vrai("requireClientCert", false) {
+        let ca = chemin(&["sslRootCAPath", "rootCA", "caCertFile"])
+            .ok_or_else(|| anyhow!("{} : requireClientCert demande sslRootCAPath", ici()))?;
+        e.clients = Some(lire("sslRootCAPath", ca)?);
+    } else if !(e.noms.is_empty() && e.alternatifs.is_empty()) {
+        // Un nom que personne ne controle donnerait une fausse surete.
+        bail!("{} : un nom a verifier demande requireClientCert", ici());
+    }
+    config_port(&pem, &e).with_context(ici)
+}
 
 /// Valeur de `connection_host`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -35,7 +98,9 @@ enum Reseaux {
 #[derive(Debug, Clone)]
 pub struct Reseau {
     pub commun: Commun,
-    pub udp: bool,
+    pub genre: Genre,
+    /// Chiffrement d'un port `[tcp-ssl:]`.
+    pub tls: Option<Arc<ServerConfig>>,
     pub port: u16,
     /// Emetteur nomme dans la stanza ; tous sans lui.
     distant: Option<Reseaux>,
@@ -139,10 +204,11 @@ impl Reseau {
         s: &Stanza,
         commun: Commun,
         adresse: &str,
-        udp: bool,
+        genre: Genre,
         liaison: Option<IpAddr>,
     ) -> Result<Reseau> {
-        s.verifier(&[
+        let udp = genre == Genre::Udp;
+        let mut connues = vec![
             "connection_host",
             "acceptFrom",
             "rawTcpDoneTimeout",
@@ -151,7 +217,25 @@ impl Reseau {
             "no_priority_stripping",
             "no_appending_timestamp",
             "_rcvbuf",
-        ]);
+        ];
+        if genre == Genre::TcpSsl {
+            connues.extend([
+                "serverCert",
+                "sslRootCAPath",
+                "rootCA",
+                "requireClientCert",
+                "sslVersions",
+                "sslCommonNameToCheck",
+                "sslAltNameToCheck",
+                // Sans objet : la cle est en clair, et TLS 1.2 et 1.3 se
+                // passent ici de renegociation et de compression.
+                "sslPassword",
+                "password",
+                "allowSslRenegotiation",
+                "useSSLCompression",
+            ]);
+        }
+        s.verifier(&connues);
         let ici = || format!("inputs.conf [{}]", s.nom);
         let (distant, port) = adresse.rsplit_once(':').unwrap_or(("", adresse));
         let port = port
@@ -190,7 +274,8 @@ impl Reseau {
         };
         Ok(Reseau {
             commun,
-            udp,
+            genre,
+            tls: None,
             port,
             distant,
             hote,
@@ -220,8 +305,11 @@ impl Reseau {
     }
 
     fn meta(&self, ip: IpAddr) -> crate::ingest::EventMeta {
-        let source = format!("{}:{}", if self.udp { "udp" } else { "tcp" }, self.port);
-        let sourcetype = if self.udp { &source } else { "tcp-raw" };
+        let source = format!("{}:{}", self.genre.nom(), self.port);
+        let sourcetype = match self.genre {
+            Genre::Udp => &source,
+            _ => "tcp-raw",
+        };
         let mut m = self.commun.meta(&source, sourcetype);
         match self.hote {
             Hote::Ip => m.host = ip.to_string(),
@@ -256,7 +344,7 @@ pub(super) fn demarrer(
     let mut fils = Vec::new();
     let mut tcp: std::collections::BTreeMap<u16, Vec<Reseau>> = Default::default();
     for r in reseaux {
-        if !r.udp {
+        if r.genre != Genre::Udp {
             tcp.entry(r.port).or_default().push(r);
             continue;
         }
@@ -346,7 +434,7 @@ fn servir_tcp(
     let ouvertes = Arc::new(AtomicUsize::new(0));
     let mut fils: Vec<std::thread::JoinHandle<()>> = Vec::new();
     while !arret.demande() {
-        let (flux, de) = match l.accept() {
+        let (mut flux, de) = match l.accept() {
             Ok(x) => x,
             Err(e) => {
                 if !attente(&e) {
@@ -369,13 +457,18 @@ fn servir_tcp(
             let ip = simple(de.ip());
             match stanzas.iter().find(|r| r.accepte(ip)) {
                 Some(r) => {
-                    if let Err(e) = lire_tcp(
-                        flux,
-                        Flux::new(r.meta(ip), &analyse),
-                        r.silence,
-                        &*sortie,
-                        &arret,
-                    ) {
+                    let lu = preparer(&flux).and_then(|()| {
+                        let recu = || Flux::new(r.meta(ip), &analyse);
+                        let Some(tls) = &r.tls else {
+                            return lire_tcp(&mut flux, recu(), r.silence, &*sortie, &arret);
+                        };
+                        let mut flux = chiffrer(flux, tls, &arret)?;
+                        let lu = lire_tcp(&mut flux, recu(), r.silence, &*sortie, &arret);
+                        flux.conn.send_close_notify();
+                        let _ = flux.conn.write_tls(&mut flux.sock);
+                        lu
+                    });
+                    if let Err(e) = lu {
                         tracing::info!("connexion de {de} rompue : {e}");
                     }
                 }
@@ -389,15 +482,39 @@ fn servir_tcp(
     }
 }
 
+/// Des attentes courtes, pour voir une demande d'arret.
+fn preparer(flux: &TcpStream) -> std::io::Result<()> {
+    flux.set_nonblocking(false)?;
+    flux.set_write_timeout(Some(PAS))?;
+    flux.set_read_timeout(Some(PAS))
+}
+
+type Chiffre = StreamOwned<ServerConnection, TcpStream>;
+
+/// Etablit le chiffrement ; un client muet est abandonne.
+fn chiffrer(flux: TcpStream, tls: &Arc<ServerConfig>, arret: &Arret) -> std::io::Result<Chiffre> {
+    let conn = ServerConnection::new(tls.clone()).map_err(std::io::Error::other)?;
+    let mut f = StreamOwned::new(conn, flux);
+    let debut = Instant::now();
+    while f.conn.is_handshaking() {
+        match f.conn.complete_io(&mut f.sock) {
+            Err(e) if !attente(&e) => return Err(e),
+            _ if arret.demande() || debut.elapsed() >= POIGNEE_DE_MAIN => {
+                return Err(ErrorKind::TimedOut.into())
+            }
+            _ => {}
+        }
+    }
+    Ok(f)
+}
+
 fn lire_tcp(
-    mut flux: TcpStream,
+    flux: &mut impl Read,
     mut recu: Flux,
     silence: Duration,
     sortie: &dyn Sortie,
     arret: &Arret,
 ) -> std::io::Result<()> {
-    flux.set_nonblocking(false)?;
-    flux.set_read_timeout(Some(PAS))?;
     let mut octets = [0u8; 16_384];
     let mut dernier = Instant::now();
     loop {
@@ -701,6 +818,129 @@ mod tests {
             ["127.0.0.1", &format!("tcp:{p}"), "tcp-raw", "web"]
         );
         arret.demander();
+    }
+
+    /// Un certificat signe par l'autorite de `auth`, et sa cle.
+    fn certificat(auth: &Path, nom: &str) -> String {
+        let pem = std::fs::read_to_string(auth.join("ca.pem")).unwrap();
+        let ca = std::fs::read_to_string(auth.join("cacert.pem")).unwrap();
+        let der = rustls_pemfile::private_key(&mut pem.as_bytes())
+            .unwrap()
+            .unwrap();
+        let cle = rcgen::KeyPair::try_from(&der).unwrap();
+        let signataire = rcgen::Issuer::from_ca_cert_pem(&ca, cle).unwrap();
+        let mut p = rcgen::CertificateParams::new(vec![format!("{nom}.alt")]).unwrap();
+        p.distinguished_name.push(rcgen::DnType::CommonName, nom);
+        let cle = rcgen::KeyPair::generate().unwrap();
+        p.signed_by(&cle, &signataire).unwrap().pem() + &cle.serialize_pem()
+    }
+
+    /// Envoie un texte par TLS ; rend faux si le serveur refuse.
+    #[allow(deprecated)]
+    fn envoyer_tls(p: u16, ca: &[u8], client: Option<&str>, texte: &str) -> bool {
+        crate::tls::installer_fournisseur();
+        let b = rustls::ClientConfig::builder()
+            .with_root_certificates(crate::tls::racines(Some(ca)).unwrap());
+        let config = match client {
+            None => b.with_no_client_auth(),
+            Some(pem) => {
+                let mut octets = pem.as_bytes();
+                let certs = rustls_pemfile::certs(&mut octets);
+                let cle = rustls_pemfile::private_key(&mut pem.as_bytes());
+                b.with_client_auth_cert(certs.map(Result::unwrap).collect(), cle.unwrap().unwrap())
+                    .unwrap()
+            }
+        };
+        let conn =
+            rustls::ClientConnection::new(config.into(), "localhost".try_into().unwrap()).unwrap();
+        let s = loop {
+            match TcpStream::connect(("127.0.0.1", p)) {
+                Ok(c) => break c,
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut f = StreamOwned::new(conn, s);
+        if f.write_all(texte.as_bytes())
+            .and_then(|()| f.flush())
+            .is_err()
+        {
+            return false;
+        }
+        f.conn.send_close_notify();
+        let _ = f.flush();
+        // En TLS 1.3, un refus n'arrive qu'a la lecture.
+        matches!(f.read(&mut [0; 8]), Ok(0))
+    }
+
+    #[test]
+    fn un_port_chiffre_livre_les_lignes_et_controle_les_clients() {
+        let auth = dossier("tls").join("etc/auth");
+        crate::tls::creer_certificat(&auth, &["localhost".into()]).unwrap();
+        let ca = std::fs::read(auth.join("cacert.pem")).unwrap();
+        let bon = certificat(&auth, "bon");
+        let autre = certificat(&auth, "autre");
+        let demarrer = |p: u16, suite: &str| {
+            let d = auth.parent().unwrap().parent().unwrap();
+            let e = lire(
+                &d.join("etc"),
+                &format!("[SSL]\n{suite}\n[tcp-ssl:{p}]\nconnection_host = ip\n"),
+            );
+            assert_eq!(e.reseaux.len(), 1, "{suite}");
+            let (s, a) = (Arc::new(Recus::default()), Arret::default());
+            e.demarrer(s.clone(), Default::default(), d, &a).unwrap();
+            (s, a)
+        };
+        for versions in ["tls1.2", "tls1.3"] {
+            let p = port_libre(false);
+            let (s, arret) = demarrer(p, &format!("sslVersions = {versions}"));
+            assert!(envoyer_tls(p, &ca, None, "un\ndeux"));
+            s.attendre("un\ndeux");
+            assert_eq!(s.recus.lock().unwrap()[0].meta.source, format!("tcp:{p}"));
+            // Un client en clair ne livre rien.
+            let mut c = TcpStream::connect(("127.0.0.1", p)).unwrap();
+            c.write_all(b"en clair, et assez long pour un en-tete\n")
+                .unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            while matches!(c.read(&mut [0; 64]), Ok(n) if n > 0) {}
+            assert_eq!(s.texte(), "un\ndeux");
+            arret.demander();
+        }
+        let exige = "requireClientCert = 1\nsslRootCAPath = $SPLUNK_HOME/etc/auth/cacert.pem\n";
+        for noms in [
+            "sslCommonNameToCheck = x, bon",
+            "sslAltNameToCheck = bon.alt",
+        ] {
+            let p = port_libre(false);
+            let (s, arret) = demarrer(p, &format!("{exige}{noms}"));
+            assert!(!envoyer_tls(p, &ca, None, "sans\n"));
+            assert!(!envoyer_tls(p, &ca, Some(&autre), "autre\n"));
+            assert!(envoyer_tls(p, &ca, Some(&bon), "bon\n"));
+            s.attendre("bon\n");
+            arret.demander();
+        }
+    }
+
+    #[test]
+    fn un_chiffrement_mal_regle_n_ouvre_pas_le_port() {
+        let auth = dossier("tls-faux").join("etc/auth");
+        crate::tls::creer_certificat(&auth, &["localhost".into()]).unwrap();
+        let etc = auth.parent().unwrap();
+        for (inputs, n) in [
+            ("[tcp-ssl:1]\n", 1),
+            ("[tcp-ssl:1]\nserverCert = absent.pem\n", 0),
+            (
+                "[tcp-ssl:1]\nserverCert = $SPLUNK_HOME/etc/auth/cacert.pem\n",
+                0,
+            ),
+            ("[tcp-ssl:1]\nrequireClientCert = 1\n", 0),
+            ("[tcp-ssl:1]\nsslCommonNameToCheck = a\n", 0),
+            ("[tcp-ssl:1]\nsslVersions = tls1.1\n", 0),
+            // Le meme port, en clair et chiffre.
+            ("[tcp-ssl:1]\n[tcp:1]\n", 1),
+        ] {
+            assert_eq!(lire(etc, inputs).reseaux.len(), n, "{inputs}");
+        }
     }
 
     #[test]

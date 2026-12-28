@@ -35,6 +35,12 @@ impl Config {
         let arbre = ConfTree::load_etc(etc)?;
         let mut serveur = ServerSettings::load(etc, Path::new("."))?;
 
+        // Le forwarder n'a ni port de gestion, ni collecte HTTP.
+        (serveur.tls, serveur.hec) = (false, None);
+        if let Err(e) = serveur.preparer_certificat(etc) {
+            tracing::error!("certificat des ports chiffres : {e:#}");
+        }
+
         let entrees = Entrees::lire(&arbre, etc, &serveur.nom);
 
         let outputs = arbre.merged("outputs.conf");
