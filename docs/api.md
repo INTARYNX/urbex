@@ -55,6 +55,7 @@ Splunk (`authorization/tokens`) n'existent pas.
 | POST | `data/inputs/…/{nom}/enable`, `…/disable` | celle qui écrit |
 | GET, POST, DELETE | `data/indexes[/{nom}]` | `indexes_edit` pour écrire |
 | POST | `data/indexes/{nom}/roll-hot-buckets` | `indexes_edit` |
+| GET, POST, DELETE | `configs/conf-app`, `configs/conf-app/urbex:{app}` | lecture : tous ; écriture : `admin_all_objects` |
 | GET, DELETE | `data/lookup-table-files[/{nom}]` | `upload_lookup_files` pour supprimer |
 | GET | `datamodel/model[/{nom}]` | — |
 | GET | `search/tags[/{tag}]`, `search/fields/{champ}/tags` | — |
@@ -82,6 +83,10 @@ Sur `data/indexes`, l'API règle `frozenTimePeriodInSecs`, `maxTotalDataSizeMB` 
 création comme ensuite. **Une limite plus basse supprime les plus anciens buckets dans la minute** (ou les archive, avec
 `coldToFrozenDir`). Le dossier d'archive est un chemin absolu, hors des dossiers des index ; il est créé
 aussitôt. Vide, les données gelées sont de nouveau supprimées. Les autres clés se règlent dans `indexes.conf`.
+
+`configs/conf-app` ne montre que les autorisations de scripts : une stanza `[urbex:<app>]` avec
+`dashboard_scripts = 1`, dans `etc/system/local/app.conf`, permet aux tableaux classiques d'exécuter le
+JavaScript de cette application. Une application ne peut pas s'autoriser dans son propre `app.conf`.
 
 Une entrée changée par l'API va dans `inputs.conf`, dans l'application qui la déclare (`search`, ou
 `splunk_httpinput` pour un jeton), et vaut aussitôt. Seule l'entrée touchée redémarre ; tous les fichiers
