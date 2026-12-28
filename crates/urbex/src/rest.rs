@@ -197,6 +197,7 @@ const REPETES: &[&str] = &[
     "roles",
     "capabilities",
     "imported_roles",
+    "indexes",
     "srchIndexesAllowed",
     "srchIndexesDisallowed",
     "srchIndexesDefault",

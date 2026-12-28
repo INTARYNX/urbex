@@ -399,6 +399,18 @@ pub(super) fn demarrer(
     Ok(fils)
 }
 
+/// Refuse un port qu'un autre programme occupe.
+pub(super) fn libre(r: &Reseau) -> Result<()> {
+    for a in r.adresses() {
+        let essai = match r.genre {
+            Genre::Udp => ouvrir_udp(a, None).map(drop),
+            _ => ouvrir_tcp(a).map(drop),
+        };
+        essai.map_err(|e| anyhow!("The port {} is not available: {e}", r.port))?;
+    }
+    Ok(())
+}
+
 fn prise(a: SocketAddr, genre: socket2::Type) -> std::io::Result<socket2::Socket> {
     let s = socket2::Socket::new(socket2::Domain::for_address(a), genre, None)?;
     if a.is_ipv6() {

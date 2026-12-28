@@ -3,6 +3,7 @@
 
 use crate::administration::{reste_gouvernable, SANS_ADMINISTRATEUR};
 use crate::alertes::Alertes;
+use crate::hec::Service;
 use crate::jobs::JobManager;
 use crate::noeud::Noeud;
 use crate::objets::Objets;
@@ -23,6 +24,7 @@ use urbex_core::cluster::Mode;
 use urbex_core::config::ecrire_stanza;
 use urbex_core::context::Contexte;
 use urbex_core::entrees::releveurs::Releveurs;
+use urbex_core::entrees::vives::Vives;
 use urbex_core::index::IndexStore;
 use urbex_core::time::now_millis;
 use urbex_core::time::Fuseau;
@@ -44,10 +46,11 @@ pub struct AppState {
     pub objets: Arc<Objets>,
     pub alertes: Arc<Alertes>,
     pub releveurs: Arc<Mutex<Releveurs>>,
+    /// Les entrees de `inputs.conf`, hors collecte HTTP.
+    pub entrees: Arc<Mutex<Vives>>,
+    pub hec: Arc<Service>,
     /// Adresse publique du serveur, pour les liens des webhooks.
     pub adresse: String,
-    /// Vrai si le noeud recoit des evenements.
-    pub collecte: bool,
     sessions: Mutex<HashMap<String, Session>>,
     session_ms: i64,
     demarre: i64,
@@ -55,10 +58,11 @@ pub struct AppState {
 
 pub struct Options {
     pub releveurs: Arc<Mutex<Releveurs>>,
+    pub entrees: Arc<Mutex<Vives>>,
+    pub hec: Arc<Service>,
     pub etc: PathBuf,
     pub data: PathBuf,
     pub adresse: String,
-    pub collecte: bool,
     pub session_secs: i64,
 }
 
@@ -79,8 +83,9 @@ impl AppState {
             objets: Arc::new(Objets::new(o.etc)),
             alertes: Arc::new(Alertes::ouvrir(o.data)),
             releveurs: o.releveurs,
+            entrees: o.entrees,
+            hec: o.hec,
             adresse: o.adresse,
-            collecte: o.collecte,
             sessions: Mutex::default(),
             session_ms: o.session_secs * 1000,
             demarre: now_millis(),
@@ -133,7 +138,7 @@ impl AppState {
             Mode::Manager => r.push("cluster_manager"),
             Mode::Peer => r.extend(["cluster_slave", "indexer"]),
             Mode::SearchHead => r.extend(["cluster_search_head", "search_head"]),
-            Mode::Disabled if self.collecte => r.push("indexer"),
+            Mode::Disabled if self.hec.ouverte() => r.push("indexer"),
             Mode::Disabled => {}
         }
         r
@@ -188,6 +193,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(crate::administration::router())
         .merge(crate::objets::router())
         .merge(crate::bases::router())
+        .merge(crate::entrees::router())
         .merge(crate::vues::router())
         .merge(crate::alertes::router())
         .merge(crate::recherche::router())
@@ -259,6 +265,17 @@ fn cle_aleatoire() -> String {
     let mut octets = [0u8; 32];
     getrandom::fill(&mut octets).expect("source d'aleatoire disponible");
     octets.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Un GUID tire au hasard.
+pub fn guid_neuf() -> String {
+    let mut o = [0u8; 16];
+    getrandom::fill(&mut o).expect("source d'aleatoire disponible");
+    o[6] = o[6] & 0x0f | 0x40;
+    o[8] = o[8] & 0x3f | 0x80;
+    let h: String = o.iter().map(|b| format!("{b:02X}")).collect();
+    let (a, b, c, d, e) = (&h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]);
+    format!("{a}-{b}-{c}-{d}-{e}")
 }
 
 /// Nom et mot de passe d'un en-tete `Basic`.

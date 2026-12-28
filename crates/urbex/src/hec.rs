@@ -2,6 +2,7 @@
 //! les jetons de `inputs.conf`.
 
 use crate::accuses::{Accuses, Cle};
+use anyhow::{Context, Result as Resultat};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -12,8 +13,12 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
-use urbex_core::config::JetonHec;
+use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+use urbex_core::config::{ConfTree, HecConfig, JetonHec, ServerSettings};
 use urbex_core::event::FieldValue;
 use urbex_core::index::IndexStore;
 use urbex_core::ingest::{EventMeta, IngestPipeline, RawLine};
@@ -25,8 +30,129 @@ const TAILLE_MAX: usize = 838_860_800;
 pub struct Collecte {
     pub store: Arc<IndexStore>,
     pub pipeline: Arc<IngestPipeline>,
-    pub jetons: Vec<JetonHec>,
+    pub jetons: RwLock<Vec<JetonHec>>,
     pub accuses: Arc<Accuses>,
+}
+
+/// La collecte et son port, qui suivent `inputs.conf` sans redemarrage.
+pub struct Service {
+    hote: String,
+    etc: PathBuf,
+    /// Pour le certificat : la collecte prend celui du serveur.
+    settings: ServerSettings,
+    collecte: Arc<Collecte>,
+    ecoute: tokio::sync::Mutex<Option<Ecoute>>,
+    ouverte: AtomicBool,
+}
+
+struct Ecoute {
+    port: u16,
+    tls: bool,
+    poignee: axum_server::Handle<SocketAddr>,
+}
+
+impl Service {
+    pub fn new(hote: String, etc: PathBuf, settings: ServerSettings, c: Collecte) -> Service {
+        Service {
+            hote,
+            etc,
+            settings: ServerSettings {
+                tls: true,
+                ..settings
+            },
+            collecte: Arc::new(c),
+            ecoute: Default::default(),
+            ouverte: AtomicBool::new(false),
+        }
+    }
+
+    pub fn ouverte(&self) -> bool {
+        self.ouverte.load(Ordering::SeqCst)
+    }
+
+    fn prendre(&self, port: u16) -> Resultat<TcpListener> {
+        let adresse = format!("{}:{port}", self.hote);
+        let a = adresse.to_socket_addrs()?.next();
+        let a = a.with_context(|| format!("adresse d'ecoute invalide : {adresse}"))?;
+        TcpListener::bind(a).with_context(|| format!("ecoute sur {adresse}"))
+    }
+
+    /// Refuse un port qu'un autre programme occupe.
+    pub fn libre(&self, port: u16) -> Resultat<()> {
+        let sien = self.ecoute.try_lock();
+        let sien = sien.is_ok_and(|e| e.as_ref().is_some_and(|e| e.port == port));
+        match sien {
+            true => Ok(()),
+            false => self.prendre(port).map(drop),
+        }
+    }
+
+    /// Relit les jetons, et ouvre, ferme ou deplace le port s'il a change.
+    pub async fn appliquer(&self) -> Resultat<()> {
+        let mut ecoute = self.ecoute.lock().await;
+        let conf = ConfTree::load_etc(&self.etc)?.merged("inputs.conf");
+        let conf = HecConfig::lire(&conf);
+        let voulue = conf.as_ref().map(|c| (c.port, c.tls));
+        *self.collecte.jetons.write().unwrap() = conf.map(|c| c.jetons).unwrap_or_default();
+        if ecoute.as_ref().map(|e| (e.port, e.tls)) == voulue {
+            return Ok(());
+        }
+        if let Some(e) = ecoute.take() {
+            self.ouverte.store(false, Ordering::SeqCst);
+            e.poignee.graceful_shutdown(Some(Duration::from_secs(5)));
+            tracing::info!("collecte HTTP fermee sur le port {}", e.port);
+        }
+        let Some((port, tls)) = voulue else {
+            return Ok(());
+        };
+        // L'ecoute precedente finit de liberer le port.
+        let mut essais = 20;
+        let prise = loop {
+            match self.prendre(port) {
+                Err(_) if essais > 0 => essais -= 1,
+                r => break r?,
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        let poignee = axum_server::Handle::new();
+        let routes = router(self.collecte.clone());
+        let service = routes.into_make_service_with_connect_info::<SocketAddr>();
+        let h = poignee.clone();
+        if tls {
+            self.settings.preparer_certificat(&self.etc)?;
+            let pem = &self.settings.certificat;
+            // `serverCert` reunit le certificat, sa cle et ses intermediaires.
+            let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(pem, pem)
+                .await
+                .with_context(|| format!("serverCert illisible ({})", pem.display()))?;
+            let s = axum_server::from_tcp_rustls(prise, tls)?.handle(h);
+            tokio::spawn(async move { finie(s.serve(service).await) });
+        } else {
+            let s = axum_server::from_tcp(prise)?.handle(h);
+            tokio::spawn(async move { finie(s.serve(service).await) });
+        }
+        let schema = if tls { "https" } else { "http" };
+        tracing::info!("collecte HTTP sur {schema}://{}:{port}", self.hote);
+        *ecoute = Some(Ecoute { port, tls, poignee });
+        self.ouverte.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Ferme le port, puis attend que tout ce qui est recu soit ecrit.
+    pub async fn arreter(&self) {
+        if let Some(e) = self.ecoute.lock().await.take() {
+            e.poignee.shutdown();
+        }
+        if let Err(e) = self.collecte.pipeline.enregistrer().await {
+            tracing::error!("collecte HTTP : {e:#}");
+        }
+    }
+}
+
+fn finie(r: std::io::Result<()>) {
+    if let Err(e) = r {
+        tracing::error!("collecte HTTP arretee : {e}");
+    }
 }
 
 pub fn router(c: Arc<Collecte>) -> Router {
@@ -61,7 +187,7 @@ fn succes() -> Response {
 
 impl Collecte {
     /// Jeton de l'en-tete `Splunk <jeton>`, ou mot de passe d'un `Basic`.
-    fn jeton(&self, h: &HeaderMap) -> Result<&JetonHec, Response> {
+    fn jeton(&self, h: &HeaderMap) -> Result<JetonHec, Response> {
         let Some(v) = h.get("authorization").and_then(|v| v.to_str().ok()) else {
             return Err(reponse(StatusCode::UNAUTHORIZED, 2, "Token is required"));
         };
@@ -78,9 +204,11 @@ impl Collecte {
                 }
             },
         };
-        self.jetons
+        let jetons = self.jetons.read().unwrap();
+        jetons
             .iter()
             .find(|j| j.token.eq_ignore_ascii_case(&recu))
+            .cloned()
             .ok_or_else(|| reponse(StatusCode::FORBIDDEN, 4, "Invalid token"))
     }
 
@@ -208,7 +336,7 @@ async fn evenements(
         Ok(j) => j,
         Err(r) => return r,
     };
-    let canal = match c.canal(jeton, &h, &params) {
+    let canal = match c.canal(&jeton, &h, &params) {
         Ok(canal) => canal,
         Err(r) => return r,
     };
@@ -216,7 +344,7 @@ async fn evenements(
     if texte.trim().is_empty() {
         return reponse(StatusCode::BAD_REQUEST, 5, "No data");
     }
-    let permis = c.permis(jeton);
+    let permis = c.permis(&jeton);
     let mut lignes = Vec::new();
     let lus = serde_json::Deserializer::from_str(&texte).into_iter::<Evenement>();
     for (i, e) in lus.enumerate() {
@@ -231,7 +359,7 @@ async fn evenements(
         if brut.trim().is_empty() {
             return refus(13, "Event field cannot be blank", i);
         }
-        let meta = c.meta(&permis, jeton, &h, |champ| match champ {
+        let meta = c.meta(&permis, &jeton, &h, |champ| match champ {
             "index" => e.index.clone(),
             "host" => e.host.clone(),
             "source" => e.source.clone(),
@@ -268,7 +396,7 @@ async fn brut(
         Ok(j) => j,
         Err(r) => return r,
     };
-    let canal = match c.canal(jeton, &h, &params) {
+    let canal = match c.canal(&jeton, &h, &params) {
         Ok(canal) => canal,
         Err(r) => return r,
     };
@@ -276,7 +404,7 @@ async fn brut(
     if texte.trim().is_empty() {
         return reponse(StatusCode::BAD_REQUEST, 5, "No data");
     }
-    let Some(meta) = c.meta(&c.permis(jeton), jeton, &h, |champ| {
+    let Some(meta) = c.meta(&c.permis(&jeton), &jeton, &h, |champ| {
         params.get(champ).cloned()
     }) else {
         return refus(7, "Incorrect index", 1);
@@ -304,7 +432,7 @@ async fn accuse(
         Ok(j) => j,
         Err(r) => return r,
     };
-    let cle = match c.canal(jeton, &h, &params) {
+    let cle = match c.canal(&jeton, &h, &params) {
         Ok(Some(cle)) => cle,
         Ok(None) => return reponse(StatusCode::BAD_REQUEST, 14, "ACK is disabled"),
         Err(r) => return r,

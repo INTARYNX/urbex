@@ -26,12 +26,18 @@ const ROLES: &str = "/services/authorization/roles";
 /// Capacites qu'urbex controle.
 const CAPACITES: &[&str] = &[
     "admin_all_objects",
+    "edit_monitor",
     "edit_roles",
     "edit_search_server",
+    "edit_tcp",
+    "edit_token_http",
+    "edit_udp",
     "edit_user",
     "indexes_edit",
     "list_indexer_cluster",
+    "list_inputs",
     "list_introspection",
+    "list_token_http",
     "output_file",
     "run_collect",
     "schedule_search",

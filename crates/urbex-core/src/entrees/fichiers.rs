@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Octets de tete qui identifient un fichier, valeur par defaut
@@ -607,6 +607,9 @@ impl std::fmt::Display for Refus {
 
 impl std::error::Error for Refus {}
 
+/// Nombre de fichiers que designe chaque chemin surveille, au dernier tour.
+pub(super) type Comptes = Arc<Mutex<HashMap<String, usize>>>;
+
 /// La boucle de lecture de tous les moniteurs.
 pub struct Surveillance {
     moniteurs: Vec<Moniteur>,
@@ -619,6 +622,7 @@ pub struct Surveillance {
     ignores: HashSet<PathBuf>,
     /// Erreurs deja signalees, une fois par fichier.
     signales: HashSet<PathBuf>,
+    pub(super) comptes: Comptes,
 }
 
 /// Ce qu'un tour a trouve.
@@ -641,6 +645,7 @@ impl Surveillance {
             attentes: HashMap::new(),
             ignores: HashSet::new(),
             signales: HashSet::new(),
+            comptes: Comptes::default(),
         }
     }
 
@@ -682,7 +687,10 @@ impl Surveillance {
         let mut plein = false;
         let mut vus = HashSet::new();
         for m in self.moniteurs.clone() {
-            for fichier in designes(&m) {
+            let fichiers = designes(&m);
+            let n = fichiers.iter().filter(|f| f.is_file()).count();
+            self.comptes.lock().unwrap().insert(m.chemin.clone(), n);
+            for fichier in fichiers {
                 if arret.demande() {
                     return Tour::Calme;
                 }

@@ -22,9 +22,18 @@ struct Noeud {
     fuseau: &'static str,
 }
 
+/// Un port libre, jamais rendu deux fois : le systeme peut redonner le meme.
 fn port_libre() -> u16 {
-    let ecouteur = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    ecouteur.local_addr().unwrap().port()
+    static DONNES: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    loop {
+        let ecouteur = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = ecouteur.local_addr().unwrap().port();
+        let mut donnes = DONNES.lock().unwrap();
+        if !donnes.contains(&port) {
+            donnes.push(port);
+            return port;
+        }
+    }
 }
 
 fn attendre(secondes: u64, mut condition: impl FnMut() -> bool) -> bool {
@@ -650,6 +659,235 @@ fn les_entrees_d_inputs_conf_sont_indexees() {
             && n.compter(&cle, "search index=main sourcetype=script") == 2
     }));
     assert_eq!(lire(&n, &cle).len(), attendu.len() + 2);
+}
+
+#[test]
+fn les_entrees_se_reglent_par_l_api() {
+    let livre = (
+        "apps/essai/default/inputs.conf",
+        "[monitor:///livre/par/l/app]\ndisabled = 1\n",
+    );
+    let mut n = Noeud::preparer("entrees-api", &[livre]).demarrer();
+    let cle = n.connecter("admin", SECRET);
+    let base = "/services/data/inputs";
+    let message = |v: &Value| v["messages"][0]["text"].as_str().unwrap().to_string();
+    let creer = |n: &Noeud, genre: &str, corps: &str| {
+        let ns = "/servicesNS/nobody/search/data/inputs";
+        n.api(&cle, "POST", &format!("{ns}/{genre}"), corps)
+    };
+
+    // Un simple compte voit les entrees, sans les jetons, et ne change rien.
+    let users = "/services/authentication/users";
+    let bob = "name=bob&password=motdepasse&roles=user";
+    assert_eq!(n.api(&cle, "POST", users, bob).0, 201);
+    let bob = n.connecter("bob", "motdepasse");
+    assert_eq!(n.api(&bob, "GET", &format!("{base}/monitor"), "").0, 200);
+    assert_eq!(n.api(&bob, "GET", &format!("{base}/http"), "").0, 403);
+    assert_eq!(n.api(&bob, "GET", &format!("{base}/http/http"), "").0, 403);
+    for (genre, corps) in [
+        ("monitor", "name=%2Fx"),
+        ("udp", "name=5514"),
+        ("tcp/raw", "name=9514"),
+        ("http", "name=x"),
+        ("http/http", "disabled=1"),
+    ] {
+        let (code, v) = n.api(&bob, "POST", &format!("{base}/{genre}"), corps);
+        assert_eq!(code, 403, "{genre} : {v}");
+    }
+
+    // Un fichier : lu aussitot, compte, regle, coupe puis retire.
+    let log = n.rep.join("journal d'app.log");
+    std::fs::write(&log, "ligne un\n").unwrap();
+    let chemin = std::path::absolute(&log).unwrap();
+    let chemin = encoder(&chemin.to_string_lossy());
+    let corps = format!("name={chemin}&sourcetype=app&index=default&check-path=1");
+    let (code, v) = creer(&n, "monitor", &corps);
+    assert_eq!(code, 201, "{v}");
+    let e = &v["entry"][0];
+    assert_eq!(
+        (
+            &e["acl"]["app"],
+            &e["acl"]["removable"],
+            &e["content"]["disabled"]
+        ),
+        (&json!("search"), &json!(true), &json!(false))
+    );
+    assert_eq!(creer(&n, "monitor", &corps).0, 400);
+    assert!(attendre(20, || n.compter(&cle, "search sourcetype=app") == 1));
+    let un = format!("{base}/monitor/{chemin}");
+    let (_, v) = n.api(&cle, "GET", &un, "");
+    assert_eq!(v["entry"][0]["content"]["filecount"], 1);
+    // Splunk code deux fois les `/` d'un nom.
+    let deux = un.replace("%2F", "%252F").replace("%5C", "%255C");
+    assert_eq!(n.api(&cle, "GET", &deux, "").0, 200);
+    let ajouter = |t: &str| {
+        let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        f.write_all(t.as_bytes()).unwrap();
+    };
+    assert_eq!(n.api(&cle, "POST", &un, "sourcetype=app2").0, 200);
+    ajouter("ligne deux\n");
+    assert!(attendre(20, || n.compter(&cle, "search sourcetype=app2") == 1));
+    let (code, v) = n.api(&cle, "POST", &format!("{un}/disable"), "");
+    assert_eq!(
+        (code, &v["entry"][0]["content"]["disabled"]),
+        (200, &json!(true))
+    );
+    ajouter("ligne trois\n");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(n.compter(&cle, "search sourcetype=app2"), 1);
+    assert_eq!(n.api(&cle, "POST", &format!("{un}/enable"), "").0, 200);
+    assert!(attendre(20, || n.compter(&cle, "search sourcetype=app2") == 2));
+
+    // Deux ports, ouverts et fermes sans redemarrage.
+    let (tcp, autre) = (port_libre(), port_libre());
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0").and_then(|s| s.local_addr());
+    let udp = udp.unwrap().port();
+    let (code, v) = creer(
+        &n,
+        "tcp/raw",
+        &format!("name={tcp}&sourcetype=flux&connection_host=ip"),
+    );
+    assert_eq!(
+        (code, &v["entry"][0]["name"]),
+        (201, &json!(tcp.to_string())),
+        "{v}"
+    );
+    let mut flux = TcpStream::connect(("127.0.0.1", tcp)).unwrap();
+    flux.write_all(b"par tcp\n").unwrap();
+    drop(flux);
+    let (code, v) = creer(&n, "udp", &format!("name={udp}&sourcetype=syslog"));
+    assert_eq!(code, 201, "{v}");
+    let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    s.send_to(b"par udp", ("127.0.0.1", udp)).unwrap();
+    assert!(attendre(20, || {
+        n.compter(&cle, "search sourcetype=flux OR sourcetype=syslog") == 2
+    }));
+    let occupe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let occupe = (occupe.local_addr().unwrap().port(), occupe);
+    for (genre, corps, attendu) in [
+        (
+            "tcp/raw",
+            format!("name={}", n.port),
+            "already used by urbex",
+        ),
+        (
+            "tcp/raw",
+            format!("name={}", n.hec),
+            "already used by urbex",
+        ),
+        ("tcp/raw", format!("name={}", occupe.0), "is not available"),
+        ("tcp/raw", "name=70000".into(), "Invalid port"),
+        (
+            "tcp/raw",
+            format!("name={autre}&index=nul"),
+            "does not exist",
+        ),
+        (
+            "tcp/raw",
+            format!("name={autre}&index=_audit"),
+            "does not exist",
+        ),
+        (
+            "tcp/raw",
+            format!("name={autre}&truc=1"),
+            "is not supported",
+        ),
+        (
+            "tcp/raw",
+            format!("name={autre}&source=a%0A%5Bx%5D"),
+            "Line breaks",
+        ),
+        (
+            "udp",
+            format!("name={udp}&restrictToHost=h"),
+            "already used by",
+        ),
+        ("monitor", "name=relatif".into(), "is not absolute"),
+        (
+            "monitor",
+            "name=%2Fnulle%2Fpart%2F*.log&check-path=1".into(),
+            "does not exist on",
+        ),
+        ("monitor", "name=%2Fx&whitelist=%28".into(), "Invalid input"),
+        ("http", "name=a%5Db".into(), "Invalid name"),
+        ("http", format!("name=a&token={JETON}"), "already used by"),
+        (
+            "http",
+            "name=a&index=main&indexes=summary".into(),
+            "allowed indexes",
+        ),
+    ] {
+        let (code, v) = creer(&n, genre, &corps);
+        assert_eq!(code, 400, "{genre} {corps} : {v}");
+        assert!(message(&v).contains(attendu), "{corps} : {v}");
+    }
+    let port = format!("{base}/tcp/raw/{tcp}");
+    assert_eq!(n.api(&cle, "DELETE", &port, "").0, 200);
+    assert_eq!(n.api(&cle, "GET", &port, "").0, 404);
+    assert!(attendre(10, || TcpStream::connect(("127.0.0.1", tcp)).is_err()));
+
+    // Une entree livree se coupe, mais ne se supprime pas.
+    let livree = format!("{base}/monitor/%2Flivre%2Fpar%2Fl%2Fapp");
+    assert_eq!(n.api(&cle, "DELETE", &livree, "").0, 409);
+
+    // Un jeton neuf sert aussitot ; coupe, il est refuse.
+    let (code, v) = creer(&n, "http", "name=appli&index=main&sourcetype=hec");
+    assert_eq!(
+        (code, &v["entry"][0]["name"]),
+        (201, &json!("http://appli")),
+        "{v}"
+    );
+    let jeton = v["entry"][0]["content"]["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(jeton.len(), 36);
+    let evt = "/services/collector/event";
+    let envoyer = |n: &Noeud, port: u16| n.appel(port, "POST", evt, &jeton, "{\"event\":\"x\"}").0;
+    assert_eq!(envoyer(&n, n.hec), 200);
+    let court = format!("{base}/http/appli");
+    assert_eq!(n.api(&cle, "GET", &court, "").0, 200);
+    let un = format!("{base}/http/http%3A%2F%2Fappli");
+    assert_eq!(n.api(&cle, "POST", &format!("{un}/disable"), "").0, 200);
+    assert_eq!(envoyer(&n, n.hec), 403);
+    assert_eq!(n.api(&cle, "POST", &un, "disabled=0").0, 200);
+
+    // La collecte change de port, se ferme et se rouvre.
+    let reglage = format!("{base}/http/http");
+    for (corps, attendu) in [
+        (format!("port={}", n.port), "already used by urbex"),
+        (format!("port={}", occupe.0), "is not available"),
+        ("port=0".into(), "Invalid port"),
+    ] {
+        let (code, v) = n.api(&cle, "POST", &reglage, &corps);
+        assert_eq!(code, 400, "{v}");
+        assert!(message(&v).contains(attendu), "{v}");
+    }
+    let (code, v) = n.api(&cle, "POST", &reglage, &format!("port={autre}"));
+    assert_eq!(
+        (code, &v["entry"][0]["content"]["port"]),
+        (200, &json!(autre.to_string()))
+    );
+    assert_eq!(envoyer(&n, autre), 200);
+    assert!(attendre(10, || TcpStream::connect(("127.0.0.1", n.hec)).is_err()));
+    let (_, v) = n.api(&cle, "POST", &format!("{reglage}/disable"), "");
+    assert_eq!(v["entry"][0]["content"]["disabled"], true);
+    assert!(attendre(10, || TcpStream::connect(("127.0.0.1", autre)).is_err()));
+    assert_eq!(n.api(&cle, "POST", &format!("{reglage}/enable"), "").0, 200);
+    assert_eq!(envoyer(&n, autre), 200);
+    assert!(attendre(20, || n.compter(&cle, "search sourcetype=hec") == 3));
+    assert_eq!(n.api(&cle, "DELETE", &un, "").0, 200);
+    assert_eq!(envoyer(&n, autre), 403);
+
+    // Tout est ecrit : un redemarrage garde les reglages.
+    n.arreter();
+    n.hec = autre;
+    n.relancer();
+    let cle = n.connecter("admin", SECRET);
+    let ports = n.noms(&cle, &format!("{base}/udp"));
+    assert_eq!(ports, [udp.to_string()]);
+    let q = "search index=_audit action=edit_tcp info=granted";
+    assert_eq!(n.compter(&cle, q), 2);
 }
 
 #[test]
