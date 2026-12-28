@@ -5,7 +5,7 @@
 Urbex vise le comportement de Splunk Enterprise 10 : mêmes fichiers, mêmes routes,
 langage compatible. Ce qui était propre à urbex a été retiré ou converti.
 
-**245 tests** : 177 dans `urbex-core` et 1 de comparaison à Splunk, 21 unitaires et 17
+**248 tests** : 180 dans `urbex-core` et 1 de comparaison à Splunk, 21 unitaires et 17
 d'intégration dans `urbex`, 6 pour le forwarder, 23 pour le serveur MCP. La CI
 (`.github/workflows/ci.yml`) rejoue tests, `clippy` et `fmt`.
 
@@ -66,7 +66,7 @@ identiques, sauf que `head 50` rend en plus les champs extraits des mêmes évé
 
 | Opération | urbex | Splunk |
 |---|---|---|
-| Collecte HEC des 2 millions, jusqu'à les trouver tous (1) | 21 s | 11 s |
+| Collecte HEC des 2 millions, jusqu'à les trouver tous (1) | 11 s | 11 s |
 | Mot rare, 10 trouvés | 0,08 s | 0,13 s |
 | `champ=valeur`, 400 trouvés | 0,10 s | 0,16 s |
 | `top` des erreurs, 400 000 événements | 0,11 s | 0,16 s |
@@ -76,11 +76,13 @@ identiques, sauf que `head 50` rend en plus les champs extraits des mêmes évé
 | `head 50` | 0,19 s | 0,10 s |
 | `tstats count`, 2 millions (1) | 0,09 s | 0,10 s |
 
-(1) Mesuré le 2026-12-28 pour urbex, sur une machine plus chargée : la version de la
-veille y collectait en 28 s.
+(1) Mesuré le 2026-12-28 pour urbex. Le programme d'envoi fabrique les événements et
+limite la mesure : avec des lots prêts d'avance, urbex les prend en 7,4 s, contre 16,8 s
+avant la collecte par lots. Splunk n'a pas été mesuré ainsi.
 
-Reste plus lente : la collecte. L'analyse des événements, avant l'index, est une suite de
-trois tâches qui ne se répartit pas entre plus de cœurs.
+La collecte avance par lots : l'analyse et la conversion pour l'index et le journal se
+répartissent entre les cœurs, puis les lots s'écrivent dans leur ordre d'arrivée. Seul un
+fichier surveillé s'analyse dans un seul fil, car chaque morceau dépend du précédent.
 
 Une recherche ne calcule que les champs qu'elle lit (`langage/utiles.rs`) : extractions,
 champs calculés, correspondances, eventtypes et tags inutiles ne coûtent rien. Mesuré avec

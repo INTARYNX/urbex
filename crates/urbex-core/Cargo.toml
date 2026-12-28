@@ -22,6 +22,7 @@ regex.workspace = true
 rustls.workspace = true
 rustls-pemfile.workspace = true
 serde.workspace = true
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 serde_json.workspace = true
 socket2.workspace = true
 sha-crypt = "0.5"

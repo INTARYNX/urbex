@@ -56,15 +56,39 @@ fn controle(octets: &[u8]) -> u32 {
     crate::cluster::hash64(octets) as u32
 }
 
-/// Un evenement tel que le journal l'ecrit : taille, controle, puis JSON.
-pub(super) fn entree(e: &Event) -> Result<Vec<u8>> {
-    let mut l = Vec::with_capacity(e.raw.len() + 200);
-    l.extend_from_slice(&[0; 8]);
-    serde_json::to_writer(&mut l, e)?;
-    let (taille, c) = (u32::try_from(l.len() - 8)?, controle(&l[8..]));
-    l[..4].copy_from_slice(&taille.to_le_bytes());
-    l[4..8].copy_from_slice(&c.to_le_bytes());
+/// Bit de la taille d'un bloc compresse ; sans lui, un seul evenement en JSON.
+const COMPRESSE: u32 = 1 << 31;
+
+/// Des evenements tels que le journal les ecrit : taille, controle, puis leurs
+/// objets JSON a la suite. Un bloc se relit en entier ou pas du tout.
+pub(super) fn bloc(events: &[Event]) -> Result<Vec<u8>> {
+    let mut corps = Vec::with_capacity(events.iter().map(|e| e.raw.len() + 200).sum());
+    for e in events {
+        serde_json::to_writer(&mut corps, e)?;
+    }
+    let mut marque = 0;
+    if events.len() > 1 {
+        corps = lz4_flex::compress_prepend_size(&corps);
+        marque = COMPRESSE;
+    }
+    let taille = u32::try_from(corps.len())?;
+    anyhow::ensure!(taille < COMPRESSE, "evenements trop gros pour le journal");
+    let mut l = Vec::with_capacity(corps.len() + 8);
+    l.extend_from_slice(&(taille | marque).to_le_bytes());
+    l.extend_from_slice(&controle(&corps).to_le_bytes());
+    l.extend_from_slice(&corps);
     Ok(l)
+}
+
+/// Evenements d'un bloc dont le controle est bon.
+fn ouvrir(corps: Vec<u8>, compresse: bool) -> Option<Vec<Event>> {
+    let corps = if compresse {
+        lz4_flex::decompress_size_prepended(&corps).ok()?
+    } else {
+        corps
+    };
+    let lus = serde_json::Deserializer::from_slice(&corps).into_iter();
+    lus.collect::<Result<_, _>>().ok()
 }
 
 impl Journal {
@@ -84,10 +108,10 @@ impl Journal {
         self.dossier.join(format!("{PREFIXE}{numero}"))
     }
 
-    /// Ajoute une entree. En cas d'erreur, elle n'y est pas.
-    pub fn ajouter(&mut self, entree: &[u8]) -> Result<()> {
+    /// Ajoute un bloc. En cas d'erreur, il n'y est pas.
+    pub fn ajouter(&mut self, bloc: &[u8]) -> Result<()> {
         let debut = self.tampon.len();
-        self.tampon.extend_from_slice(entree);
+        self.tampon.extend_from_slice(bloc);
         if self.tampon.len() >= TAMPON {
             if let Err(e) = self.vider() {
                 self.tampon.truncate(debut);
@@ -196,7 +220,8 @@ impl Journal {
             while total - lus >= 8 {
                 f.read_exact(&mut entete)?;
                 let [a, b, c, d, reste @ ..] = entete;
-                let taille = u64::from(u32::from_le_bytes([a, b, c, d]));
+                let marquee = u32::from_le_bytes([a, b, c, d]);
+                let taille = u64::from(marquee & !COMPRESSE);
                 if taille > total - lus - 8 {
                     break;
                 }
@@ -205,10 +230,10 @@ impl Journal {
                 if controle(&corps) != u32::from_le_bytes(reste) {
                     break;
                 }
-                let Ok(e) = serde_json::from_slice(&corps) else {
+                let Some(events) = ouvrir(corps, marquee & COMPRESSE != 0) else {
                     break;
                 };
-                recevoir(e)?;
+                events.into_iter().try_for_each(&mut recevoir)?;
                 lus += 8 + taille;
             }
             if lus < total {
