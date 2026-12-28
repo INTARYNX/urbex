@@ -14,6 +14,17 @@ use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+/// `CLEAN_KEYS` : un nom lu dans les donnees devient un nom de champ. Comme
+/// Splunk, un nom accentue reste tel quel.
+fn nom_de_champ(nom: &str) -> String {
+    if !nom.is_ascii() {
+        return nom.to_string();
+    }
+    let propre = nom.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "_");
+    let debut = |c: char| c == '_' || c.is_ascii_digit();
+    propre.trim_start_matches(debut).to_string()
+}
+
 fn extraire_selon(x: &Extraction, l: &mut Ligne) {
     let Some(texte) = l.get(&x.source).map(Val::texte) else {
         return;
@@ -45,7 +56,11 @@ fn extraire_selon(x: &Extraction, l: &mut Ligne) {
                 }
             }
             for (nom, valeur) in &x.format {
-                trouve.push((remplacer(nom), remplacer(valeur)));
+                let nom = match x.noms_bruts || !nom.contains('$') {
+                    true => remplacer(nom),
+                    false => nom_de_champ(&remplacer(nom)),
+                };
+                trouve.push((nom, remplacer(valeur)));
             }
         }
     }

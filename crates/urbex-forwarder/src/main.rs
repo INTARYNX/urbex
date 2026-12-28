@@ -3,8 +3,8 @@
 //! Il lit les entrees de `inputs.conf` et les envoie brutes aux indexeurs de
 //! `outputs.conf`. Il n'analyse rien : decoupage, horodatage et stockage
 //! sont le travail de l'indexeur, et l'extraction des champs celui du search
-//! head. L'envoi passe par `/services/collector/raw` : l'indexeur peut etre
-//! urbex ou Splunk.
+//! head. L'envoi passe par `/services/collector/raw`, ou `event` pour des
+//! evenements deja coupes : l'indexeur peut etre urbex ou Splunk.
 //!
 //! Rien ne s'accumule : une entree attend que son envoi soit accepte avant de
 //! lire la suite, et la position d'un fichier n'avance qu'ensuite.
@@ -115,6 +115,31 @@ fn chemin(m: &EventMeta) -> String {
     out
 }
 
+/// Corps d'un envoi d'evenements deja coupes et dates : un objet JSON chacun.
+fn objets(d: &Donnees) -> String {
+    let m = &d.meta;
+    let mut commun = serde_json::Map::new();
+    for (cle, v) in [
+        ("host", &m.host),
+        ("source", &m.source),
+        ("sourcetype", &m.sourcetype),
+        ("index", &m.index),
+    ] {
+        if !v.is_empty() {
+            commun.insert(cle.into(), v.as_str().into());
+        }
+    }
+    d.evenements
+        .iter()
+        .map(|(temps, texte)| {
+            let mut o = commun.clone();
+            o.insert("time".into(), (*temps as f64 / 1000.0).into());
+            o.insert("event".into(), texte.as_str().into());
+            serde_json::Value::Object(o).to_string() + "\n"
+        })
+        .collect()
+}
+
 /// Indexeur en service, et ceux qui sont en panne.
 struct Etat {
     courant: usize,
@@ -177,13 +202,20 @@ impl Envoi {
 
 impl Sortie for Envoi {
     fn envoyer(&self, d: &Donnees) -> Result<()> {
-        let chemin = chemin(&d.meta);
+        let (chemin, genre, corps) = match d.evenements.is_empty() {
+            true => (chemin(&d.meta), "text/plain", d.texte.clone()),
+            false => (
+                "/services/collector/event".to_string(),
+                "application/json",
+                objets(d),
+            ),
+        };
         // Une panne l'emporte sur un refus : l'indexeur absent accepterait
         // peut-etre.
         let (mut panne, mut refus) = (None, None);
         for n in self.ordre() {
             let uri = &self.sortie.uris[n];
-            match self.clients[n].post(&chemin, "text/plain", d.texte.as_bytes()) {
+            match self.clients[n].post(&chemin, genre, corps.as_bytes()) {
                 Ok(r) if (200..300).contains(&r.status) => {
                     self.noter(n, true);
                     return Ok(());
@@ -237,6 +269,24 @@ mod tests {
         );
         m.index.clear();
         assert!(chemin(&m).ends_with("&sourcetype=app.log"));
+    }
+
+    #[test]
+    fn des_evenements_coupes_partent_en_json() {
+        let d = Donnees {
+            meta: EventMeta {
+                host: "h".into(),
+                source: "WinEventLog:System".into(),
+                ..Default::default()
+            },
+            evenements: vec![(1_706_933_106_789, "a\n\"b\"".into()), (1000, "c".into())],
+            ..Default::default()
+        };
+        assert_eq!(
+            objets(&d),
+            "{\"event\":\"a\\n\\\"b\\\"\",\"host\":\"h\",\"source\":\"WinEventLog:System\",\"time\":1706933106.789}\n\
+             {\"event\":\"c\",\"host\":\"h\",\"source\":\"WinEventLog:System\",\"time\":1.0}\n"
+        );
     }
 
     #[test]

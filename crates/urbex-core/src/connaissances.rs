@@ -105,6 +105,8 @@ pub struct Extraction {
     pub champs: Vec<String>,
     /// `MV_ADD` : garde toutes les valeurs.
     pub multiple: bool,
+    /// `CLEAN_KEYS = false` : garde les noms lus tels quels.
+    pub noms_bruts: bool,
 }
 
 /// Regles d'une stanza de `props.conf`.
@@ -156,6 +158,7 @@ fn lire_transform(conf: &ConfFile, nom: &str) -> Option<Extraction> {
         delims,
         champs: mots(v("FIELDS")),
         multiple: booleen(v("MV_ADD")),
+        noms_bruts: conf.valeur(nom, "CLEAN_KEYS").is_some_and(|v| !booleen(v)),
     })
 }
 
@@ -180,6 +183,7 @@ impl Regles {
                     delims: Vec::new(),
                     champs: Vec::new(),
                     multiple: false,
+                    noms_bruts: false,
                 });
             } else if cle.starts_with("REPORT-") {
                 reports.extend(

@@ -229,6 +229,17 @@ impl Sortie for Locale {
         if !index.is_empty() && !self.store.index_names().contains(index) {
             return Err(Refus(format!("l'index {index} n'existe pas")).into());
         }
+        for (temps, texte) in &d.evenements {
+            let e = RawLine {
+                entier: true,
+                time: Some(*temps),
+                ..RawLine::new(texte.as_str(), d.meta.clone())
+            };
+            self.tokio.block_on(self.pipeline.submit(e))?;
+        }
+        if d.texte.is_empty() {
+            return Ok(());
+        }
         let ligne = RawLine {
             modifie: d.modifie,
             ..RawLine::new(d.texte.as_str(), d.meta.clone())

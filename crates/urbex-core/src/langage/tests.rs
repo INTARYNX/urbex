@@ -1377,3 +1377,85 @@ fn access_combined_donne_les_champs_de_splunk() {
         assert_eq!(jouer(&b, &q), [attendu], "{suite}");
     }
 }
+
+#[test]
+fn les_evenements_windows_donnent_les_champs_de_splunk() {
+    let jouer = |sorte: &str, brut: &str, champs: &str| {
+        let props = include_str!("../../../../etc/system/default/props.conf");
+        let transforms = include_str!("../../../../etc/system/default/transforms.conf");
+        let mut b = sachant(
+            &[
+                ("props.conf", &props.replace(&format!("[{sorte}]"), "[st]")),
+                ("transforms.conf", transforms),
+            ],
+            &[],
+        );
+        b.events.truncate(1);
+        b.events[0].raw = brut.into();
+        let q = format!("index=web | table {champs}");
+        super::tests::jouer(&b, &q)
+            .first()
+            .cloned()
+            .unwrap_or_default()
+    };
+    // Les valeurs relevees sur Splunk pour le meme texte.
+    let classique = "08/25/2020 01:54:44 PM\nLogName=Security\nEventCode=4624\nEventType=0\n\
+        ComputerName=pc.example\nSourceName=Microsoft Windows security auditing.\nType=Information\n\
+        RecordNumber=12\nKeywords=Audit Success\nTaskCategory=Logon\nOpCode=Info\n\
+        Message=An account was successfully logged on.\n\nSubject:\n\tSecurity ID:\t\tS-1-5-18\n\
+        \tAccount Name:\t\tPC$\n\tLogon ID:\t\t0x3E7\n\nLogon Information:\n\tLogon Type:\t\t5\n\
+        \tRestricted Admin Mode:\t-\n\nNew Logon:\n\tSecurity ID:\t\tS-1-5-21-1\n\
+        \tAccount Name:\t\tana\n\tAccount Domain:\t EX=AMPLE\n\
+        \tPath (x86):\t\tC:\\Program Files\\a b.exe\n\tEmpty Field:\t\t\n\
+        \tUrl: http://a:80/x?y=1\n\nDate: 12:30:00 ok\n\
+        This event is generated: when a session is created.";
+    for (champ, attendu) in [
+        ("Account_Domain", "EX=AMPLE"),
+        ("Account_Name", "PC$ ana"),
+        ("ComputerName", "pc.example"),
+        ("Date", "12:30:00 ok"),
+        ("EventCode", "4624"),
+        ("Keywords", "Audit Success"),
+        ("Logon_ID", "0x3E7"),
+        ("Logon_Type", "5"),
+        ("Path__x86_", "C:\\Program Files\\a b.exe"),
+        ("Empty_Field", ""),
+        ("Restricted_Admin_Mode", "-"),
+        ("Security_ID", "S-1-5-18 S-1-5-21-1"),
+        ("SourceName", "Microsoft Windows security auditing."),
+        ("This_event_is_generated", "when a session is created."),
+        ("Url", "http://a:80/x?y=1"),
+        ("y", ""),
+        ("Subject", ""),
+    ] {
+        let q = format!("{champ} | eval {champ}=mvjoin({champ},\" \")");
+        assert_eq!(jouer("WinEventLog", classique, &q), attendu, "{champ}");
+    }
+    let bords = "d\nLogName=x\nMessage=a: 1\n b-c d:  2 \nx y z:6\nT: a: b\n1a:\t2\nK:\t\t\nN:\t5";
+    assert_eq!(
+        jouer("WinEventLog", bords, "a b_c_d x_y_z T K N"),
+        "2|2|-|a: b|-|5"
+    );
+    // Un nom accentue n'est pas nettoye, comme sur Splunk.
+    let francais =
+        "d\nLogName=x\nMessage=a\n\tID de s\u{e9}curit\u{e9} :\t1\n\tNom du compte :\tana";
+    assert_eq!(
+        jouer(
+            "WinEventLog",
+            francais,
+            "\"ID de s\u{e9}curit\u{e9}\" Nom_du_compte"
+        ),
+        "1|ana"
+    );
+    let xml = "<Event xmlns='http://x'><System><Provider Name='P-1' Guid='{5}'/><EventID Qualifiers='0'>4624</EventID>\
+        <Level>0</Level><Channel>Security</Channel><Computer>pc</Computer><Security UserID='S-1-5-18'/></System>\
+        <EventData><Data Name='LogonType'>5</Data><Data Name='Vide'/><Data Name='IpAddress'>::1</Data></EventData></Event>";
+    assert_eq!(
+        jouer(
+            "XmlWinEventLog",
+            xml,
+            "EventCode EventID Channel Computer Name UserID LogonType IpAddress Vide"
+        ),
+        "4624|4624|Security|pc|P-1|S-1-5-18|5|::1|-"
+    );
+}

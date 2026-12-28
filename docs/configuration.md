@@ -252,6 +252,49 @@ pris en charge.
   la fin, `-1` pour une seule fois.
 - Le script s'arrête avec urbex. Ses erreurs vont dans les traces.
 
+### Événements Windows : `[WinEventLog://<journal>]`
+
+```ini
+[WinEventLog]
+index = windows
+
+[WinEventLog://System]
+
+[WinEventLog://Security]
+whitelist = 4624,4625,4700-4799
+blacklist = EventCode=%^4624$% Message=%Logon Type:\s+3%
+
+[WinEventLog://Microsoft-Windows-Sysmon/Operational]
+renderXml = true
+```
+
+Sous Windows seulement ; ailleurs, la stanza est ignorée avec un avertissement.
+`[WinEventLog]` donne les réglages communs à tous les journaux. Le journal `Security`
+demande un compte administrateur ou membre du groupe « Lecteurs des journaux
+d'événements ».
+
+| Clé | Défaut | Effet |
+|---|---|---|
+| `renderXml` | `false` | garde le XML de Windows au lieu de la forme `Clé=valeur` |
+| `current_only` | `false` | seulement ce qui arrive après le démarrage |
+| `whitelist`, `blacklist`, et `1` à `9` | — | numéros d'événements (`4,100-200`), ou `clé=%regex%` ; sur une ligne, tout doit convenir ; entre lignes, une suffit ; `blacklist` l'emporte |
+| `evt_resolve_ad_obj` | `false` | donne le nom du compte à la place de `NOT_TRANSLATED` |
+| `evt_exclude_fields` | — | lignes à omettre, séparées par des virgules ; sans effet avec `renderXml` |
+| `suppress_text`, `suppress_type`, `suppress_task`, `suppress_opcode`, `suppress_keywords`, `suppress_sourcename` | `false` | omet la ligne correspondante |
+| `host = WinEventLogForwardHost` | — | `host` est la machine d'origine, pour `ForwardedEvents` |
+
+- Le sourcetype est `WinEventLog` ou `XmlWinEventLog`, la source
+  `WinEventLog:<journal>` ou `XmlWinEventLog:<journal>`.
+- La position est gardée dans `modinputs/WinEventLog`, sous le répertoire des données.
+  Elle n'avance qu'une fois les événements à l'abri : après un arrêt brutal, quelques-uns
+  peuvent être relus, aucun n'est sauté.
+- Les événements partent déjà découpés, avec leur instant exact : le fuseau de l'indexeur
+  n'y change rien.
+- Les textes sont dans la langue de Windows. Comme dans Splunk, un nom de champ accentué
+  garde ses espaces : `'ID de sécurité'`.
+- `start_from = newest` est lu du plus ancien au plus récent. `suppress_checkpoint`,
+  `wec_event_format`, `evt_dc_name` et `evt_dns_name` ne sont pas pris en charge.
+
 ### Collecte HTTP
 
 La collecte a son propre port. Elle est fermée tant que `disabled = 0` n'est pas

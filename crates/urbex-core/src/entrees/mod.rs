@@ -1,8 +1,10 @@
-//! Entrees de `inputs.conf` : fichiers, ports TCP et UDP, scripts.
+//! Entrees de `inputs.conf` : fichiers, ports TCP et UDP, scripts,
+//! journaux de Windows.
 //!
 //! Le serveur et le forwarder lisent les memes : seule leur `Sortie`
 //! differe, le pipeline local pour l'un, les indexeurs pour l'autre.
 
+pub mod evenements;
 pub mod fichiers;
 pub mod reseau;
 pub mod scripts;
@@ -10,6 +12,7 @@ pub mod scripts;
 use crate::config::{booleen, duree, parse_conf, ConfFile, ConfTree};
 use crate::ingest::{Analyse, EventMeta, Regles};
 use anyhow::{anyhow, bail, Context, Result};
+use evenements::Journal;
 use fichiers::{Guetteur, Moniteur};
 use reseau::Reseau;
 use scripts::Script;
@@ -26,6 +29,9 @@ pub struct Donnees {
     pub texte: String,
     /// Date de modification du fichier, en millisecondes.
     pub modifie: Option<i64>,
+    /// A la place de `texte` : des evenements deja coupes, et leur instant en
+    /// millisecondes.
+    pub evenements: Vec<(i64, String)>,
 }
 
 /// La suite du chemin : pipeline local ou indexeurs.
@@ -77,7 +83,7 @@ impl Arret {
 /// Livre des donnees en reessayant : rend faux si l'arret est demande avant.
 /// L'appelant attend, donc cesse de lire : rien ne s'accumule.
 fn livrer(sortie: &dyn Sortie, d: &Donnees, arret: &Arret) -> bool {
-    if d.texte.trim().is_empty() {
+    if d.texte.trim().is_empty() && d.evenements.is_empty() {
         return true;
     }
     let mut attente = Duration::from_secs(1);
@@ -187,13 +193,24 @@ pub struct Entrees {
     pub moniteurs: Vec<Moniteur>,
     pub reseaux: Vec<Reseau>,
     pub scripts: Vec<Script>,
+    pub journaux: Vec<Journal>,
 }
 
 impl Entrees {
     /// Lit les entrees actives. Une entree invalide est ecartee avec un
     /// message : elle n'empeche pas les autres.
     pub fn lire(arbre: &ConfTree, etc: &Path, serveur: &str) -> Entrees {
-        let conf = arbre.merged("inputs.conf");
+        let mut conf = arbre.merged("inputs.conf");
+        // [WinEventLog] vaut pour tous les journaux.
+        if let Some(global) = conf.stanzas.get("WinEventLog").cloned() {
+            for (nom, cles) in &mut conf.stanzas {
+                if nom.starts_with("WinEventLog://") {
+                    for (k, v) in &global {
+                        cles.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                }
+            }
+        }
         let mut e = Entrees::default();
         let liaison = adresse_d_ecoute(etc);
         for nom in conf.noms() {
@@ -242,6 +259,8 @@ impl Entrees {
             let app = arbre.application("inputs.conf", nom);
             let script = Script::lire(s, commun, commande, etc, app.as_deref())?;
             self.scripts.push(script);
+        } else if let Some(canal) = nom.strip_prefix("WinEventLog://") {
+            self.journaux.push(Journal::lire(s, commun, canal)?);
         } else if nom.contains("://") && !nom.starts_with("http://") {
             tracing::warn!("inputs.conf : [{nom}] n'est pas pris en charge, ignore");
         }
@@ -249,7 +268,10 @@ impl Entrees {
     }
 
     pub fn vide(&self) -> bool {
-        self.moniteurs.is_empty() && self.reseaux.is_empty() && self.scripts.is_empty()
+        self.moniteurs.is_empty()
+            && self.reseaux.is_empty()
+            && self.scripts.is_empty()
+            && self.journaux.is_empty()
     }
 
     /// Demarre toutes les entrees. Un port deja pris est signale sans
@@ -271,6 +293,17 @@ impl Entrees {
         match reseau::demarrer(self.reseaux, &sortie, &analyse, arret) {
             Ok(f) => fils.extend(f),
             Err(e) => tracing::error!("{e:#}"),
+        }
+        #[cfg(not(windows))]
+        if !self.journaux.is_empty() {
+            tracing::warn!("[WinEventLog://] ne se lit que sous Windows, ignore");
+        }
+        #[cfg(windows)]
+        for j in self.journaux {
+            let (sortie, data, arret) = (sortie.clone(), data.to_path_buf(), arret.clone());
+            fils.push(std::thread::spawn(move || {
+                j.suivre(&*sortie, &data, &arret)
+            }));
         }
         for s in self.scripts {
             let (sortie, analyse, arret) = (sortie.clone(), analyse.clone(), arret.clone());
@@ -368,7 +401,7 @@ impl Flux {
         let d = Donnees {
             meta: self.meta.clone(),
             texte: self.regles.decoder(&lot[..texte], false),
-            modifie: None,
+            ..Default::default()
         };
         d.texte.trim().is_empty() || livrer(sortie, &d, arret)
     }
