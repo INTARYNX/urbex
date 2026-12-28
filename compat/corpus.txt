@@ -2212,3 +2212,7 @@ index=splcompat ```a``` error ```b "``` | stats count ```"```
 | makeresults | eval x=1```b```2
 | makeresults | eval x="a" ```b"```."c" ```"```
 | makeresults | eval x=1 ``
+| tstats max(_time) as a min(_time) as b range(_time) as r count where index=splcompat by _time span=6h
+| tstats latest(sourcetype) as l earliest(sourcetype) as e where index=splcompat sourcetype=compat:* by _time span=1h
+| tstats max(_time) as a dc(host) as h where index=splcompat sourcetype=compat:* by host _time span=12h
+| tstats min(_time) as b count where index=splcompat sourcetype=compat:* by _time

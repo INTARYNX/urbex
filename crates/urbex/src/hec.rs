@@ -164,7 +164,9 @@ impl Collecte {
             }
         }
         match accuse {
-            Some((n, _)) => Json(json!({ "text": "Success", "code": 0, "ackId": n })).into_response(),
+            Some((n, _)) => {
+                Json(json!({ "text": "Success", "code": 0, "ackId": n })).into_response()
+            }
             None => succes(),
         }
     }

@@ -5,6 +5,7 @@ use super::expr::{self, E, T};
 use super::flux::{Connu, Lecture, Prepare};
 use super::geo::{booleen, option};
 use super::graphes::Intervalle;
+use super::metriques::{rendre_l_heure, TRANCHE};
 use super::temps::{self, Pas};
 use super::valeur::{captures_joker, comparer, comparer_axe, fixe, joker, Ligne, Nb, Val};
 use super::{
