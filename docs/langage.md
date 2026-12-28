@@ -16,7 +16,7 @@ Le dossier `compat/` contient :
 | Fichier | Contenu |
 |---|---|
 | `donnees.jsonl` | 240 événements synthétiques, sur une journée |
-| `corpus.txt` | 1011 recherches |
+| `corpus.txt` | 1023 recherches |
 | `reference.json` | la réponse de Splunk 10.9.0.3 à chacune ; **hors du dépôt**, à produire localement |
 | `ecarts.txt` | les 13 recherches dont l'écart est connu, avec la raison |
 | `enregistrer.mjs` | rejoue le corpus sur un Splunk et met `reference.json` à jour |
@@ -26,7 +26,7 @@ Splunk, à partir de `reference.json`. Si ce fichier manque, le test passe sans
 rien comparer. Sinon il échoue si une recherche hors de `ecarts.txt` diffère, ou si un écart
 listé a disparu. `COMPAT_RAPPORT=rapport.txt` écrit le détail.
 
-998 réponses sur 1011 sont identiques. Ce score est obtenu après correction :
+1010 réponses sur 1023 sont identiques. Ce score est obtenu après correction :
 sur des recherches que le moteur n'avait jamais vues, le premier passage a
 donné 283 sur 316, puis 135 sur 141 après une première série de corrections.
 Une recherche courante a donc de bonnes chances d'être exacte, sans garantie.
@@ -55,7 +55,7 @@ Prises en charge : `abstract` `accum` `addcoltotals` `addinfo` `addtotals`
 `delta` `eval` `eventcount` `eventstats` `extract` (`kv`) `fieldformat`
 `fields` `fieldsummary` `filldown` `fillnull` `foreach` `format` `gentimes`
 `head` `highlight` `iconify` `inputlookup` `join` `loadjob` `lookup` `makecontinuous`
-`makemv` `makeresults` `map` `metadata` `multikv` `multisearch` `mvcombine`
+`makemv` `makeresults` `map` `mcatalog` `metadata` `mstats` `multikv` `multisearch` `mvcombine`
 `mvexpand` `nomv` `outlier` `outputlookup` `pivot` `rangemap` `rare` `regex` `rename`
 `replace` `rest` `return` `reverse` `rex` `savedsearch` `search` `selfjoin` `set` `sort` `spath`
 `stats` `strcat` `streamstats` `table` `tags` `tail` `timechart` `timewrap`
@@ -91,12 +91,29 @@ Particularités :
   Splunk rend ses événements, et des filtres à décimales (`FILTER duree > 0.1`), que
   Splunk compare comme du texte. Les champs de type `ipv4` sont traités comme du texte
   et les objets `BaseSearch` sont acceptés, sans vérification sur Splunk.
+- `mstats` et `mcatalog` lisent les index de métriques (`datatype = metric`), que les
+  autres recherches ignorent, sauf `eventcount` et `dbinspect`. Ils demandent un
+  `index=`, sauf si le rôle a un index de métriques par défaut. Comme chez Splunk, la
+  casse compte dans leur `where`, et `!=` y garde les mesures sans le champ, sauf
+  devant un nombre. Relevé hors du corpus sur dix minutes de `_metrics` : 205 recherches
+  sur 215 identiques, refus compris. Les limites :
+  - `rate_avg` et `rate_sum` sont refusés ;
+  - `chart=t` calcule aussi `rate`, alors que Splunk ne rend alors aucune ligne ;
+  - `prestats=t` rend les mesures, sans champs `psrsvd_*` ; la commande finale donne le
+    bon résultat ;
+  - un même calcul demandé deux fois garde ses deux colonnes, alors que Splunk vide la
+    première ;
+  - `earliest` et `latest` peuvent choisir une autre valeur que Splunk quand plusieurs
+    séries ont une mesure à la même heure ;
+  - `search` sur un index de métriques ne rend rien, sans le message de Splunk ;
+  - les mesures ne viennent que du HEC : ni statsd, ni collectd, ni conversion de
+    journaux, ni cumuls (`rollup`).
 - `tags` et les champs `tag`, `tag::<champ>` et `eventtype` suivent aussi des relevés
   hors du corpus.
 
 Absentes, avec une erreur explicite : `cluster`, `anomalydetection`, `kmeans`,
 `predict`, `iplocation`, `geostats`, `erex`, `xpath`, `sendemail`,
-`mstats`, et les autres commandes rares.
+`mpreview`, `mcollect`, et les autres commandes rares.
 
 ## Macros et recherches réutilisées
 

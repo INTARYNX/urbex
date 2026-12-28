@@ -614,6 +614,57 @@ fn un_index_cree_par_l_api_est_dans_indexes_conf() {
 }
 
 #[test]
+fn un_index_de_metriques_ne_repond_qu_a_mstats() {
+    let mut n = Noeud::preparer("metriques", &[]).demarrer();
+    let cle = n.connecter("admin", SECRET);
+    let route = "/services/data/indexes";
+    let (code, v) = n.api(&cle, "POST", route, "name=mesures&datatype=metric");
+    assert_eq!(code, 201, "{v}");
+    assert_eq!(v["entry"][0]["content"]["datatype"], "metric");
+    let (code, _) = n.api(&cle, "POST", route, "name=autre&datatype=x");
+    assert_eq!(code, 400);
+
+    let corps = [
+        json!({ "time": 1000, "index": "mesures", "event": "metric", "host": "a",
+            "fields": { "metric_name:cpu.idle": 10.5, "metric_name:cpu.user": 2, "region": "eu" } }),
+        json!({ "time": 1001, "index": "mesures", "event": "metric", "host": "b",
+            "fields": { "metric_name": "cpu.idle", "_value": 20, "region": "us" } }),
+        json!({ "time": 1002, "index": "main", "event": "texte" }),
+    ];
+    let corps: String = corps.iter().map(Value::to_string).collect();
+    assert_eq!(n.collecter("/services/collector", &corps).0, 200);
+
+    // Le genre de l'index vient d'indexes.conf apres un redemarrage.
+    for _ in 0..2 {
+        let cle = n.connecter("admin", SECRET);
+        assert_eq!(n.compter(&cle, "search index=main"), 1);
+        assert_eq!(n.compter(&cle, "search index=*"), 1);
+        let l = n.chercher(
+            &cle,
+            "| mstats avg(cpu.idle) as idle max(cpu.user) as user where index=mesures by region",
+        );
+        assert_eq!(
+            json!(l),
+            json!([{ "region": "eu", "idle": "10.5", "user": "2.000000" },
+                { "region": "us", "idle": "20" }])
+        );
+        let l = n.chercher(&cle, "| eventcount index=mes* index=main");
+        assert_eq!(l[0]["count"], "3");
+        let noms = |t: &str| n.noms(&cle, &format!("{route}{t}"));
+        assert!(!noms("").contains(&"mesures".into()));
+        assert_eq!(noms("?datatype=metric"), ["mesures"]);
+        assert!(noms("?datatype=all").contains(&"main".into()));
+        assert_eq!(noms("/mesures"), ["mesures"]);
+        assert_eq!(
+            n.api(&cle, "GET", &format!("{route}?datatype=x"), "").0,
+            400
+        );
+        n.arreter();
+        n.relancer();
+    }
+}
+
+#[test]
 fn les_objets_d_un_compte_sont_des_fichiers_de_splunk() {
     let n = Noeud::preparer(
         "objets",

@@ -9,6 +9,7 @@ use super::valeur::{captures_joker, comparer, comparer_axe, fixe, joker, Ligne, 
 use super::{
     extraire, graphes, json, mots, nu, paires, recherche, regrouper, Moteur, Options, Tab,
 };
+use crate::backend::Genre;
 use crate::kvstore::KvTable;
 use anyhow::{anyhow, bail, Result};
 use std::cmp::Ordering;
@@ -17,7 +18,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 const CONNUES: &str = " abstract accum addcoltotals addinfo addtotals append appendcols appendpipe autoregress bin \
 bucket chart collect contingency convert correlate datamodel dbinspect dbxlookup dbxquery dedup delta discretize eval eventcount \
 eventstats extract fieldformat fields fieldsummary filldown fillnull foreach format from gentimes head highlight iconify \
-inputlookup join kv loadjob lookup makecontinuous makemv makeresults map metadata multikv multisearch mvcombine mvexpand \
+inputlookup join kv loadjob lookup makecontinuous makemv makeresults map mcatalog metadata mstats multikv multisearch mvcombine mvexpand \
 nomv outlier outputlookup pivot rangemap rare regex rename replace rest return reverse rex savedsearch search selfjoin set sichart sirare sistats sitimechart sitop sort spath \
 stats strcat streamstats table tags tail timechart timewrap top transaction transpose trendline tstats union \
 untable where xmlkv xyseries ";
@@ -25,7 +26,7 @@ untable where xmlkv xyseries ";
 /// Commandes de Splunk qu'urbex n'offre pas.
 const ABSENTES: &str = " dbxoutput analyzefields anomalies anomalousvalue anomalydetection arules associate audit \
 bucketdir cluster cofilter diff dump erex findtypes folderize gauge geom geomfilter geostats \
-history input iplocation kmeans localize localop mcatalog mcollect meventcollect mpreview msearch mstats \
+history input iplocation kmeans localize localop mcollect meventcollect mpreview msearch \
 nearestneighbor outputcsv inputcsv outputtext overlap predict rawstats redistribute relevancy reltime require \
 run script scrub searchtxn sendalert sendemail setfields \
 tscollect typeahead typelearner typer walklex x11 xpath ";
@@ -41,7 +42,7 @@ pub fn connue(nom: &str) -> bool {
 pub fn bien_placee(nom: &str, premiere: bool) -> Result<()> {
     match nom {
         "savedsearch" | "pivot" if !premiere => bail!("Error in 'SearchParser': The {nom} command can only be used as the first command on a search"),
-        "rest" | "loadjob" | "dbxquery" | "dbinspect" if !premiere => bail!("Error in '{nom}' command: This command must be the first command of a search."),
+        "rest" | "loadjob" | "dbxquery" | "dbinspect" | "mcatalog" if !premiere => bail!("Error in '{nom}' command: This command must be the first command of a search."),
         _ => Ok(()),
     }
 }
@@ -1809,6 +1810,11 @@ impl Moteur<'_> {
             bail!("Unknown search command '{nom}'.");
         }
         bien_placee(nom, premiere)?;
+        // Seule, avec `append`, elle peut suivre une autre commande.
+        if nom == "mstats" {
+            let r = self.mstats(args, tab, premiere);
+            return r.map_err(sur_erreur(nom));
+        }
         self.appliquer(nom, args, tab).map_err(sur_erreur(nom))
     }
 
@@ -2458,6 +2464,7 @@ impl Moteur<'_> {
                 return Ok(Tab::de(Vec::new(), lignes));
             }
             "dbinspect" => return self.dbinspect(args),
+            "mcatalog" => return self.mcatalog(args),
             "rest" => return self.rest(args),
             "loadjob" => return self.charger_job(args),
             "tstats" => return self.tstats(args),
@@ -2917,7 +2924,7 @@ impl Moteur<'_> {
         m.periode.latest = r.latest.or(self.periode.latest);
         if o.bool("prestats", false) {
             let mut lignes = match source.transpose()? {
-                None => m.lire(&r)?,
+                None => m.lire(&r, Lecture::default())?,
                 Some(s) => m.lignes_du_modele(&s, &r, &o)?,
             };
             dater(&mut lignes, None);
@@ -2992,6 +2999,7 @@ impl Moteur<'_> {
             let lecture = Lecture {
                 // Splunk compte l'index entier, sans le filtre du role.
                 sans_filtre: true,
+                genre: Genre::Tous,
                 ..Default::default()
             };
             let a = aggs("count")?;

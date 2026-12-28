@@ -9,8 +9,8 @@ use super::enrichir::{produits, Produits};
 use super::graphes::Intervalle;
 use super::recherche::{self, Recherche, R};
 use super::valeur::{Ligne, Val};
-use super::{crochets, graphes, mots, Moteur, Options, Tab};
-use crate::backend::SearchRequest;
+use super::{crochets, graphes, metriques, mots, Moteur, Options, Tab};
+use crate::backend::{Genre, SearchRequest};
 use crate::event::Event;
 use crate::parallele::sur_les_lots;
 use anyhow::{bail, Result};
@@ -77,6 +77,7 @@ pub fn reduire_avec<'a>(
 pub struct Lecture {
     /// Ignore le filtre du role.
     pub sans_filtre: bool,
+    pub genre: Genre,
     /// Taille de la premiere page ; les suivantes grandissent.
     pub page: usize,
 }
@@ -85,6 +86,7 @@ impl Default for Lecture {
     fn default() -> Self {
         Lecture {
             sans_filtre: false,
+            genre: Genre::default(),
             page: PAGE,
         }
     }
@@ -264,11 +266,9 @@ impl Moteur<'_> {
     }
 
     /// Lignes d'une recherche, dans la limite de la memoire.
-    pub(super) fn lire(&self, r: &Recherche) -> Result<Vec<Ligne>> {
+    pub(super) fn lire(&self, r: &Recherche, lecture: Lecture) -> Result<Vec<Ligne>> {
         let traiter = |_: &mut Moteur, l| Ok(Tab::de(Vec::new(), l));
-        Ok(self
-            .garder(r, Lecture::default(), &Tri::Rien, traiter)?
-            .lignes)
+        Ok(self.garder(r, lecture, &Tri::Rien, traiter)?.lignes)
     }
 
     fn garder(
@@ -425,7 +425,8 @@ impl Moteur<'_> {
             self.avec_filtre(r)?
         };
         // Le filtre peut lire plus que des metadonnees.
-        let leger = leger && r.r.champs_lus(&|c| METADONNEES.contains(&c));
+        let mesures = lecture.genre == Genre::Metriques;
+        let leger = leger && !mesures && r.r.champs_lus(&|c| METADONNEES.contains(&c));
         let ms = |t: f64| (t * 1000.0).round() as i64;
         let mut req = SearchRequest {
             indexes: r.r.valeurs_imposees("index").unwrap_or_default(),
@@ -433,10 +434,13 @@ impl Moteur<'_> {
             latest: self.periode.latest.map(|t| ms(t) - 1),
             limit: lecture.page,
             leger,
+            genre: lecture.genre,
             ..Default::default()
         };
         let produits = self.produits();
-        req.mots = r.r.mots(&|c| {
+        // Une mesure n'a pas de texte : seuls l'index et l'heure la bornent.
+        let indexables = if mesures { &R::Tout } else { &r.r };
+        req.mots = indexables.mots(&|c| {
             const AJOUTES: &[&str] = &["linecount", "splunk_server", "eventtype", "tag"];
             let ajoute = METADONNEES.contains(&c)
                 || AJOUTES.contains(&c)
@@ -457,7 +461,9 @@ impl Moteur<'_> {
             let events = self.backend.search(&req)?;
             let lots = sur_les_lots(&events, LOT, |lot| -> Result<(usize, T)> {
                 let mut m = Moteur { ..*self };
-                let mut lignes = if leger {
+                let mut lignes = if mesures {
+                    lot.iter().flat_map(metriques::points).collect()
+                } else if leger {
                     lot.iter().map(ligne_legere).collect()
                 } else {
                     m.enrichir(lot)?

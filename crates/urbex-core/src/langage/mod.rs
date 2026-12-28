@@ -10,6 +10,7 @@ mod flux;
 mod graphes;
 mod json;
 mod macros;
+mod metriques;
 mod modeles;
 mod pivot;
 mod recherche;
@@ -138,6 +139,8 @@ const TRANSFORMANTES: &[&str] = &[
     "inputlookup",
     "dbxquery",
     "dbinspect",
+    "mstats",
+    "mcatalog",
     "pivot",
     "rest",
     "loadjob",

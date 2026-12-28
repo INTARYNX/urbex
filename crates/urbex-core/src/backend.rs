@@ -9,6 +9,15 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// Index a lire, selon leur `datatype`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum Genre {
+    #[default]
+    Evenements,
+    Metriques,
+    Tous,
+}
+
 /// Contraintes indexables transmises au magasin. C'est aussi le corps de la
 /// recherche qu'un master de cluster envoie a ses pairs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -31,6 +40,7 @@ pub struct SearchRequest {
     /// Seuls la date, l'index et les metadonnees importent : ni texte brut ni
     /// champs dans la reponse.
     pub leger: bool,
+    pub genre: Genre,
     /// Taille de page visee.
     pub limit: usize,
 }

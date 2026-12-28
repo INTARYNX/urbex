@@ -230,6 +230,10 @@ impl Agregat {
                             for x in caps {
                                 nom = nom.replacen('*', &x, 1);
                             }
+                            // `sum(x*) as *` devant `x` : sans nom, rien.
+                            if nom.is_empty() {
+                                continue;
+                            }
                         }
                         out.push(Agregat {
                             arg: Arg::Champ(c.clone()),

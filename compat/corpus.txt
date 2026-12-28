@@ -1036,3 +1036,15 @@ index=splcompat | eval v=if(user="bob",status,null()) | timechart span=6h limit=
 | makeresults count=4 | streamstats count as i | eval c="x", v=if(i<3,i,null()) | chart avg(v) as a max(v) as m by i c
 | makeresults | eval a=1, _x=2 | fields - _time | table *
 | makeresults | eval a=1, _x=2 | fields - _time | table _*, a
+| mstats count(_value) as n where index=splcompat metric_name=*
+| mstats avg(x) where index=splcompat
+| mstats avg(_value) where index=splcompat
+| mstats dc(x) where index=splcompat
+| mstats avg(x) where index=splcompat mot
+| mstats append=t avg(x) where index=splcompat
+| mstats chart=t avg(x) where index=splcompat
+| mstats avg(x) by _time where index=splcompat
+| makeresults | mstats avg(x) where index=splcompat
+| mcatalog values(metric_name) where index=splcompat
+| mcatalog values(host) where index=splcompat span=1m
+| makeresults | eval xa=1, x=2 | stats sum(x*) as *

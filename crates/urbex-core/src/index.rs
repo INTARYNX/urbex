@@ -10,7 +10,7 @@
 //! index par repertoire, ce qui permet de router, comprimer ou deplacer les
 //! buckets independamment l'un de l'autre.
 
-use crate::backend::{Backend, InfoBucket, Mots, SearchRequest};
+use crate::backend::{Backend, Genre, InfoBucket, Mots, SearchRequest};
 use crate::config::IndexConfig;
 use crate::context::Contexte;
 use crate::event::{Event, FieldValue};
@@ -379,6 +379,8 @@ pub struct IndexStore {
     config: BucketConfig,
     /// Configuration propre a chaque index (indexes.conf).
     per_index: HashMap<String, IndexConfig>,
+    /// Index crees depuis le demarrage : de metriques ou non.
+    metriques: Mutex<HashMap<String, bool>>,
     /// Identifiant du pair, ajoute au nom des buckets d'un cluster.
     guid: Option<String>,
     /// Copies dont une autre est primaire : elles ne sont pas cherchees.
@@ -409,6 +411,7 @@ impl IndexStore {
             root,
             config,
             per_index,
+            metriques: Mutex::new(HashMap::new()),
             guid: None,
             secondaires: Mutex::new(HashSet::new()),
             context: None,
@@ -436,10 +439,21 @@ impl IndexStore {
 
     /// Configuration d'un index, declare ou non.
     pub fn config_for(&self, name: &str) -> IndexConfig {
-        self.per_index
+        let mut c = self
+            .per_index
             .get(name)
             .cloned()
-            .unwrap_or_else(|| IndexConfig::defaut(name, &self.root))
+            .unwrap_or_else(|| IndexConfig::defaut(name, &self.root));
+        if let Some(m) = self.metriques.lock().unwrap().get(name) {
+            c.metriques = *m;
+        }
+        c
+    }
+
+    /// Fixe le `datatype` d'un index que l'API vient de creer.
+    pub fn fixer_metriques(&self, name: &str, metriques: bool) {
+        let mut m = self.metriques.lock().unwrap();
+        m.insert(name.to_string(), metriques);
     }
 
     /// Relit l'arborescence et reconstruit la liste des buckets.
@@ -1243,6 +1257,10 @@ impl Backend for IndexStore {
             crate::auth::index_permis(&demandes, n)
                 && (permis.is_empty() || crate::auth::index_permis(&permis, n))
                 && !crate::auth::index_permis(&interdits, n)
+                && match req.genre {
+                    Genre::Tous => true,
+                    g => self.config_for(n).metriques == (g == Genre::Metriques),
+                }
         });
         let limite = req.limit.max(1);
         let mut buckets: Vec<(String, PathBuf, i64)> = Vec::new();

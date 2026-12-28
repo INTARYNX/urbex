@@ -287,6 +287,8 @@ pub struct IndexConfig {
     pub cold_path: PathBuf,
     /// Repertoire des buckets restaures (`thawedPath`).
     pub thawed_path: PathBuf,
+    /// Index de metriques (`datatype = metric`).
+    pub metriques: bool,
     /// Taille d'un bucket hot avant roulement (`maxDataSize`).
     pub max_data_bytes: u64,
     /// Etendue de temps d'un bucket hot (`maxHotSpanSecs`).
@@ -312,6 +314,7 @@ impl IndexConfig {
             home_path: base.join("db"),
             cold_path: base.join("colddb"),
             thawed_path: base.join("thaweddb"),
+            metriques: false,
             max_data_bytes: 750 * MO,
             max_hot_span_secs: 7_776_000,
             max_warm: 300,
@@ -342,6 +345,7 @@ impl IndexConfig {
         c.cold_path = chemin("coldPath").unwrap_or(c.cold_path);
         c.thawed_path = chemin("thawedPath").unwrap_or(c.thawed_path);
         c.frozen_dir = chemin("coldToFrozenDir");
+        c.metriques = v("datatype").is_some_and(|t| t.eq_ignore_ascii_case("metric"));
         c.max_data_bytes = match v("maxDataSize") {
             Some("auto") => 750 * MO,
             Some("auto_high_volume") => 10_240 * MO,

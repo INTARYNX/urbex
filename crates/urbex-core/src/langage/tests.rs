@@ -969,3 +969,91 @@ fn pivot_se_traduit_en_stats_et_en_chart() {
         "Error in 'SearchParser': The pivot command can only be used as the first command on a search"
     );
 }
+
+/// Trois releves de deux machines, une minute entre chacun.
+fn mesures() -> Faux {
+    let mut b = faux();
+    b.events.clear();
+    for (i, hote) in ["a", "b", "a", "b", "a", "b"].into_iter().enumerate() {
+        let i = i as i64;
+        let champs = [
+            (
+                "metric_name:cpu.idle",
+                crate::event::FieldValue::Str((10 * i).to_string()),
+            ),
+            (
+                "metric_name:cpu.user",
+                crate::event::FieldValue::Str(i.to_string()),
+            ),
+            ("Zone", crate::event::FieldValue::Str("Nord".into())),
+        ];
+        b.events.push(Event {
+            time: 1_200_000 + (i / 2) * 60_000 + i * 1000,
+            index: "m".into(),
+            host: hote.into(),
+            source: "s".into(),
+            sourcetype: "st".into(),
+            raw: "metric".into(),
+            fields: champs.map(|(c, v)| (c.to_string(), v)).into(),
+        });
+    }
+    b
+}
+
+#[test]
+fn mstats_calcule_sur_les_mesures() {
+    let b = mesures();
+    for (q, attendu) in [
+        ("avg(cpu.idle) max(cpu.user) as m where index=m", &["25|5.000000"][..]),
+        ("sum(_value) as s count(_value) as n where index=m metric_name=cpu.* by metric_name, host",
+            &["cpu.idle|a|60.000000|3", "cpu.idle|b|90.000000|3", "cpu.user|a|6.000000|3", "cpu.user|b|9.000000|3"]),
+        // `rate` se sert de l'heure exacte, pas du debut de la tranche.
+        ("rate(cpu.idle) as r latest(cpu.idle) as l where index=m by host span=5m | eval r=round(r,4) | table _time host r l",
+            &["1200|a|0.3226|40", "1200|b|0.3226|50"]),
+        ("sum(cpu.*) as * where index=m span=1m | table _time idle user",
+            &["1200|10.000000|1.000000", "1260|50.000000|5.000000", "1320|90.000000|9.000000"]),
+        // La casse compte, et `!=` garde les mesures sans le champ.
+        ("count(cpu.idle) as n where index=m Zone=nord", &["0"]),
+        ("count(cpu.idle) as n where index=m Zone=No*", &["6"]),
+        ("count(cpu.idle) as n where index=m Zone!=nord absent!=x", &["6"]),
+        ("count(cpu.idle) as n where index=m absent!=1", &["0"]),
+        ("avg(absent) where index=m", &[]),
+        ("prestats=t avg(cpu.idle) where index=m by host | stats avg(cpu.idle) by host", &["a|20", "b|30"]),
+        ("prestats=t avg(cpu.idle) where index=m | mstats prestats=t append=t max(cpu.user) where index=m | stats avg(cpu.idle) max(cpu.user)", &["25|5"]),
+        ("chart=t avg(cpu.*) where index=m by host", &["a|20|2", "b|30|3"]),
+        ("chart=t span=1m max(_value) where index=m metric_name=cpu.* by metric_name | fields - _span",
+            &["1200|10.000000|1.000000", "1260|30.000000|3.000000", "1320|50.000000|5.000000"]),
+    ] {
+        assert_eq!(jouer(&b, &format!("| mstats {q}")), attendu, "{q}");
+    }
+    for (q, attendu) in [
+        (
+            "values(metric_name) as m where index=m",
+            "cpu.idle cpu.user",
+        ),
+        ("values(_dims) as d where index=m", "Zone"),
+        ("values(Zone) where index=m by host | head 1", "a|Nord"),
+    ] {
+        assert_eq!(jouer(&b, &format!("| mcatalog {q}")), [attendu], "{q}");
+    }
+}
+
+#[test]
+fn mstats_refuse_comme_splunk() {
+    let b = mesures();
+    for (q, attendu) in [
+        ("| mstats avg(_value) where index=m", "You must include at least one metric_name filter."),
+        ("| mstats avg(cpu.idle) where index=m metric_name=x", "Cannot filter on 'metric_name' in normalized syntax."),
+        ("| mstats dc(cpu.idle) where index=m", "Unsupported aggregation type: dc. Please see the Search Reference for supported mstats aggregations."),
+        ("| mstats avg(cpu.idle) where index=m mot", "Metrics indexes do not support term-based search: term=mot"),
+        ("| mstats avg(cpu.idle) where index=m Zone>a", "WHERE clause is not an exact query"),
+        ("| mstats append=t avg(cpu.idle) where index=m", "The append argument is only valid for prestats mode."),
+        ("| mstats chart=t avg(cpu.idle) where index=m", "Chart mode without a span requires one or two groupby fields."),
+        ("| mstats rate_avg(cpu.idle) where index=m", "The rate_avg function is not supported by urbex."),
+        ("| makeresults | mstats avg(cpu.idle) where index=m", "This command must be the first command of a search."),
+        ("| mcatalog dc(host) where index=m", "The mcatalog command only supports aggregation on values"),
+    ] {
+        let e = refus(&b, q);
+        assert!(e.ends_with(attendu), "{q} : {e}");
+    }
+}
