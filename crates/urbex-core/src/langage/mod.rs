@@ -2,7 +2,9 @@
 //! vrai Splunk.
 
 mod agregats;
+mod anomalies;
 mod bases;
+mod cluster;
 mod commandes;
 mod enrichir;
 mod expr;
@@ -10,6 +12,7 @@ mod flux;
 mod geo;
 mod graphes;
 mod json;
+mod kmeans;
 mod macros;
 mod metriques;
 mod modeles;
@@ -20,6 +23,7 @@ mod serveur;
 mod temps;
 mod utiles;
 mod valeur;
+mod xpath;
 
 use crate::backend::Backend;
 use crate::event::{Event, FieldValue};
@@ -262,6 +266,23 @@ impl Tab {
         let mut out = self.cols.clone();
         out.extend(autres);
         out
+    }
+
+    /// Effet du passage par un script, que Splunk emploie pour certaines commandes :
+    /// l'ordre des colonnes est fixe, les textes perdent leurs blancs de bord, un
+    /// texte vide devient nul et plusieurs valeurs n'en font plus qu'une.
+    fn par_script(&mut self) {
+        self.cols = self.colonnes();
+        for l in &mut self.lignes {
+            for v in l.values_mut() {
+                match v {
+                    Val::Mv(m) => *v = Val::Txt(m.join("\n").trim().into()),
+                    Val::Txt(s) if s.trim() != s => *v = Val::txt(s.trim()),
+                    _ => {}
+                }
+            }
+            l.retain(|_, v| !matches!(v, Val::Txt(s) if s.is_empty()));
+        }
     }
 
     fn de(cols: Vec<String>, lignes: Vec<Ligne>) -> Tab {
@@ -578,23 +599,34 @@ fn balayer(s: &str, mut f: impl FnMut(usize, char)) -> bool {
     !cite
 }
 
-/// Retire les commentaires ```...```.
-fn sans_commentaires(s: &str) -> String {
+/// Remplace par un blanc les commentaires ```...```, hors guillemets.
+fn sans_commentaires(s: &str) -> Result<String> {
     let mut out = String::new();
     let mut r = s;
-    while let Some(i) = r.find("```") {
-        out += &r[..i];
-        let Some(j) = r[i + 3..].find("```") else {
-            break;
+    loop {
+        // Un guillemet ouvert dans un commentaire ne compte pas : chaque
+        // commentaire est retire avant de lire la suite.
+        let mut debut = None;
+        balayer(r, |i, _| {
+            if debut.is_none() && r[i..].starts_with("```") {
+                debut = Some(i);
+            }
+        });
+        let Some(i) = debut else {
+            return Ok(out + r);
         };
+        let Some(j) = r[i + 3..].find("```") else {
+            bail!("Error in 'SearchParser': Missing comment closing tickmarks.");
+        };
+        out += &r[..i];
+        out.push(' ');
         r = &r[i + 3 + j + 3..];
     }
-    out + r
 }
 
 /// Decoupe une recherche en commandes : (nom, arguments).
 pub(crate) fn decouper(requete: &str) -> Result<Vec<(String, String)>> {
-    let q = sans_commentaires(requete);
+    let q = sans_commentaires(requete)?;
     let q = q.trim();
     let mut coupes = Vec::new();
     let mut n = 0i32;

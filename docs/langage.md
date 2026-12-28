@@ -16,9 +16,9 @@ Le dossier `compat/` contient :
 | Fichier | Contenu |
 |---|---|
 | `donnees.jsonl` | 240 événements synthétiques, sur une journée |
-| `corpus.txt` | 1 348 recherches |
+| `corpus.txt` | 2 170 recherches |
 | `reference.json` | la réponse de Splunk 10.9.0.3 à chacune ; **hors du dépôt**, à produire localement |
-| `ecarts.txt` | les 19 recherches dont l'écart est connu, avec la raison |
+| `ecarts.txt` | les 17 recherches dont l'écart est connu, avec la raison |
 | `enregistrer.mjs` | rejoue le corpus sur un Splunk et met `reference.json` à jour |
 
 `cargo test -p urbex-core --test comparaison_splunk` rejoue le corpus sans
@@ -26,7 +26,7 @@ Splunk, à partir de `reference.json`. Si ce fichier manque, le test passe sans
 rien comparer. Sinon il échoue si une recherche hors de `ecarts.txt` diffère, ou si un écart
 listé a disparu. `COMPAT_RAPPORT=rapport.txt` écrit le détail.
 
-1 329 réponses sur 1 348 sont identiques. Ce score est obtenu après correction :
+2 153 réponses sur 2 170 sont identiques. Ce score est obtenu après correction :
 sur des recherches que le moteur n'avait jamais vues, le premier passage a
 donné 283 sur 316, puis 135 sur 141 après une première série de corrections.
 Une recherche courante a donc de bonnes chances d'être exacte, sans garantie.
@@ -50,18 +50,19 @@ Les différences suivantes ne sont pas comptées comme des écarts :
 ## Commandes
 
 Prises en charge : `abstract` `accum` `addcoltotals` `addinfo` `addtotals`
-`append` `appendcols` `appendpipe` `autoregress` `bin` (`bucket`,
-`discretize`) `chart` `collect` `contingency` `convert` `correlate` `datamodel` `dbinspect` `dbxlookup` `dbxquery` `dedup`
+`anomalydetection` `append` `appendcols` `appendpipe` `autoregress` `bin` (`bucket`,
+`discretize`) `chart` `cluster` `collect` `contingency` `convert` `correlate` `datamodel`
+`dbinspect` `dbxlookup` `dbxquery` `dedup`
 `delta` `eval` `eventcount` `eventstats` `extract` (`kv`) `fieldformat`
 `fields` `fieldsummary` `filldown` `fillnull` `foreach` `format` `gentimes` `geostats`
-`head` `highlight` `iconify` `inputlookup` `iplocation` `join` `loadjob` `lookup`
+`head` `highlight` `iconify` `inputlookup` `iplocation` `join` `kmeans` `loadjob` `lookup`
 `makecontinuous` `makemv` `makeresults` `map` `mcatalog` `metadata` `mstats` `multikv`
 `multisearch` `mvcombine` `mvexpand` `nomv` `outlier` `outputlookup` `pivot` `predict`
 `rangemap` `rare` `regex` `rename`
 `replace` `rest` `return` `reverse` `rex` `savedsearch` `search` `selfjoin` `set` `sort` `spath`
 `stats` `strcat` `streamstats` `table` `tags` `tail` `timechart` `timewrap`
 `top` `transaction` `transpose` `trendline` `tstats` `union` `untable` `where`
-`xmlkv` `xyseries`.
+`xmlkv` `xpath` `xyseries`.
 
 Vérifiées par des tests locaux, et non contre Splunk : `lookup`,
 `inputlookup`, `outputlookup`, `collect`. Écrites d'après la documentation,
@@ -125,9 +126,20 @@ Particularités :
   `OTHER` contient la valeur de la dernière série écartée, pas leur total. Avec `by`, un
   alias qui n'est pas un nom de fonction peut être refusé (`count as total by x`). Les clés
   `[geostats]` de `limits.conf` ne sont pas lues.
+- `kmeans` tire ses centres de départ au hasard, comme Splunk, mais toujours les mêmes :
+  le numéro des groupes ne correspond donc pas à celui de Splunk, et sans `reps` élevé la
+  partition peut différer aussi. La comparaison porte sur les groupes, pas sur leur numéro.
+- `xpath` refuse l'axe `namespace`.
+- `anomalydetection` traite toutes les lignes reçues, alors que Splunk s'arrête aux
+  50 000 premières.
 
-Absentes, avec une erreur explicite : `cluster`, `anomalydetection`, `kmeans`,
-`erex`, `xpath`, `sendemail`, `mpreview`, `mcollect`, et les autres commandes rares.
+Absentes, avec une erreur explicite : `erex`, `sendemail`, `mpreview`, `mcollect`, et les
+autres commandes rares.
+
+`erex` reste absente à dessein. Splunk choisit l'expression parmi des candidates selon des
+règles qu'il ne documente pas, et celle qu'il retient n'extrait pas toujours l'exemple
+donné : une expression différente rendrait d'autres valeurs sans prévenir. `rex` la
+remplace.
 
 ## Macros et recherches réutilisées
 
@@ -147,6 +159,8 @@ demandent le serveur, et `savedsearch` n'existe pas dans le serveur MCP.
 
 ## À savoir
 
+- Un commentaire entre triples accents graves peut se placer partout, sauf dans une chaîne,
+  où les accents graves restent du texte. Un commentaire non fermé est refusé.
 - Sans `index=`, la recherche se limite aux index par défaut du rôle
   (`srchIndexesDefault`). `index=*` exclut les index internes.
 - `srchFilter` restreint toutes les lectures du rôle, sauf `eventcount`, comme chez
