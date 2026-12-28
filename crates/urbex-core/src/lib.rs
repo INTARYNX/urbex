@@ -15,6 +15,7 @@ pub mod connaissances;
 pub mod context;
 pub mod cron;
 pub mod datamodel;
+pub mod entrees;
 pub mod event;
 pub mod http;
 pub mod index;

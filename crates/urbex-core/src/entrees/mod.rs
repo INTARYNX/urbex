@@ -1,0 +1,443 @@
+//! Entrees de `inputs.conf` : fichiers, ports TCP et UDP, scripts.
+//!
+//! Le serveur et le forwarder lisent les memes : seule leur `Sortie`
+//! differe, le pipeline local pour l'un, les indexeurs pour l'autre.
+
+pub mod fichiers;
+pub mod reseau;
+pub mod scripts;
+
+use crate::config::{booleen, duree, ConfFile, ConfTree};
+use crate::ingest::{Analyse, EventMeta, Regles};
+use anyhow::{anyhow, bail, Context, Result};
+use fichiers::{Guetteur, Moniteur};
+use reseau::Reseau;
+use scripts::Script;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Du texte lu par une entree, en UTF-8 et en evenements entiers.
+#[derive(Debug, Clone, Default)]
+pub struct Donnees {
+    pub meta: EventMeta,
+    pub texte: String,
+    /// Date de modification du fichier, en millisecondes.
+    pub modifie: Option<i64>,
+}
+
+/// La suite du chemin : pipeline local ou indexeurs.
+pub trait Sortie: Send + Sync + 'static {
+    /// Livre des donnees, ou echoue sans les avoir prises.
+    fn envoyer(&self, d: &Donnees) -> Result<()>;
+    /// Octets d'un envoi.
+    fn taille_lot(&self) -> usize {
+        65_536
+    }
+    /// Attente maximale d'un lot incomplet.
+    fn attente(&self) -> Duration {
+        Duration::from_secs(1)
+    }
+}
+
+/// Demande d'arret, vue par toutes les entrees.
+#[derive(Clone, Default)]
+pub struct Arret(Arc<AtomicBool>);
+
+impl Arret {
+    pub fn demander(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn demande(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Dort, sauf arret demande. Rend faux dans ce cas.
+    pub fn dormir(&self, d: Duration) -> bool {
+        let fin = std::time::Instant::now() + d;
+        while !self.demande() {
+            let reste = fin.saturating_duration_since(std::time::Instant::now());
+            if reste.is_zero() {
+                return true;
+            }
+            std::thread::sleep(reste.min(Duration::from_millis(100)));
+        }
+        false
+    }
+}
+
+/// Livre des donnees en reessayant : rend faux si l'arret est demande avant.
+/// L'appelant attend, donc cesse de lire : rien ne s'accumule.
+fn livrer(sortie: &dyn Sortie, d: &Donnees, arret: &Arret) -> bool {
+    if d.texte.trim().is_empty() {
+        return true;
+    }
+    let mut attente = Duration::from_secs(1);
+    loop {
+        match sortie.envoyer(d) {
+            Ok(()) => return true,
+            Err(e) => tracing::warn!("{} : envoi en echec, nouvel essai : {e:#}", d.meta.source),
+        }
+        if !arret.dormir(attente) {
+            return false;
+        }
+        attente = (attente * 2).min(Duration::from_secs(30));
+    }
+}
+
+/// Reglages communs a toutes les entrees.
+#[derive(Debug, Clone, Default)]
+pub struct Commun {
+    pub index: Option<String>,
+    pub sourcetype: Option<String>,
+    pub source: Option<String>,
+    pub host: String,
+}
+
+impl Commun {
+    pub fn meta(&self, source: &str, sourcetype: &str) -> EventMeta {
+        EventMeta {
+            index: self.index.clone().unwrap_or_default(),
+            host: self.host.clone(),
+            source: self.source.clone().unwrap_or_else(|| source.to_string()),
+            sourcetype: self
+                .sourcetype
+                .clone()
+                .unwrap_or_else(|| sourcetype.to_string()),
+        }
+    }
+}
+
+/// Sourcetype tire d'un nom de fichier, quand rien ne le declare.
+fn sourcetype_du_nom(fichier: &Path) -> String {
+    let nom = fichier.file_stem().unwrap_or_default().to_string_lossy();
+    nom.trim_end_matches(|c: char| !c.is_alphabetic())
+        .to_string()
+}
+
+/// Une stanza de `inputs.conf`, valeurs vides ecartees.
+struct Stanza<'a> {
+    conf: &'a ConfFile,
+    nom: &'a str,
+}
+
+impl Stanza<'_> {
+    fn v(&self, cle: &str) -> Option<&str> {
+        self.conf
+            .valeur(self.nom, cle)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    }
+
+    fn vrai(&self, cle: &str, defaut: bool) -> bool {
+        self.v(cle).map_or(defaut, booleen)
+    }
+
+    fn lire<T>(&self, cle: &str, f: impl Fn(&str) -> Option<T>) -> Result<Option<T>> {
+        self.v(cle)
+            .map(|v| f(v).ok_or_else(|| anyhow!("inputs.conf [{}] : {cle} = {v}", self.nom)))
+            .transpose()
+    }
+
+    fn regex(&self, cle: &str) -> Result<Option<fancy_regex::Regex>> {
+        self.v(cle)
+            .map(fancy_regex::Regex::new)
+            .transpose()
+            .with_context(|| format!("inputs.conf [{}] : {cle}", self.nom))
+    }
+
+    fn commun(&self, serveur: &str) -> Commun {
+        let texte = |cle: &str| self.v(cle).map(str::to_string);
+        Commun {
+            index: texte("index").filter(|i| i != "default"),
+            sourcetype: texte("sourcetype"),
+            source: texte("source"),
+            host: texte("host")
+                .filter(|h| h != "$decideOnStartup")
+                .unwrap_or_else(|| serveur.to_string()),
+        }
+    }
+
+    /// Signale les cles que l'entree n'applique pas.
+    fn verifier(&self, connues: &[&str]) {
+        let communes = ["disabled", "index", "sourcetype", "source", "host"];
+        // Seules celles de la stanza : [default] vaut pour toutes les entrees.
+        for cle in self.conf.stanzas[self.nom].keys() {
+            if !communes.contains(&cle.as_str()) && !connues.contains(&cle.as_str()) {
+                tracing::warn!(
+                    "inputs.conf [{}] : {cle} n'est pas pris en charge",
+                    self.nom
+                );
+            }
+        }
+    }
+}
+
+/// Tout ce que `inputs.conf` demande de lire, hors collecte HTTP.
+#[derive(Debug, Clone, Default)]
+pub struct Entrees {
+    pub moniteurs: Vec<Moniteur>,
+    pub reseaux: Vec<Reseau>,
+    pub scripts: Vec<Script>,
+}
+
+impl Entrees {
+    /// Lit les entrees actives. Une entree invalide est ecartee avec un
+    /// message : elle n'empeche pas les autres.
+    pub fn lire(arbre: &ConfTree, etc: &Path, serveur: &str) -> Entrees {
+        let conf = arbre.merged("inputs.conf");
+        let mut e = Entrees::default();
+        for nom in conf.noms() {
+            let s = Stanza { conf: &conf, nom };
+            if s.vrai("disabled", false) {
+                continue;
+            }
+            if let Err(x) = e.ajouter(&s, arbre, etc, serveur) {
+                tracing::error!("entree ecartee : {x:#}");
+            }
+        }
+        // La stanza la plus precise d'un fichier l'emporte.
+        e.moniteurs
+            .sort_by_key(|m| std::cmp::Reverse(m.base().len()));
+        e
+    }
+
+    fn ajouter(&mut self, s: &Stanza, arbre: &ConfTree, etc: &Path, serveur: &str) -> Result<()> {
+        let nom = s.nom;
+        let commun = s.commun(serveur);
+        let reste = |types: [&str; 2]| types.iter().find_map(|t| nom.strip_prefix(t));
+        if let Some(chemin) = reste(["monitor://", "batch://"]) {
+            self.moniteurs.push(Moniteur::lire(s, commun, chemin)?);
+        } else if let Some(a) = reste(["tcp://", "tcp:"]) {
+            self.reseaux.push(Reseau::lire(s, commun, a, false)?);
+        } else if let Some(a) = reste(["udp://", "udp:"]) {
+            let r = Reseau::lire(s, commun, a, true)?;
+            if self.reseaux.iter().any(|x| x.udp && x.port == r.port) {
+                bail!("inputs.conf [{nom}] : une seule stanza par port UDP");
+            }
+            self.reseaux.push(r);
+        } else if let Some(commande) = nom.strip_prefix("script://") {
+            let app = arbre.application("inputs.conf", nom);
+            let script = Script::lire(s, commun, commande, etc, app.as_deref())?;
+            self.scripts.push(script);
+        } else if nom.contains("://") && !nom.starts_with("http://") {
+            tracing::warn!("inputs.conf : [{nom}] n'est pas pris en charge, ignore");
+        }
+        Ok(())
+    }
+
+    pub fn vide(&self) -> bool {
+        self.moniteurs.is_empty() && self.reseaux.is_empty() && self.scripts.is_empty()
+    }
+
+    /// Demarre toutes les entrees. Un port deja pris est signale sans
+    /// arreter les autres entrees.
+    pub fn demarrer(
+        self,
+        sortie: Arc<dyn Sortie>,
+        analyse: Analyse,
+        data: &Path,
+        arret: &Arret,
+    ) -> Result<Vec<std::thread::JoinHandle<()>>> {
+        let mut fils = Vec::new();
+        if !self.moniteurs.is_empty() {
+            let guetteur = Guetteur::ouvrir(data)?;
+            let s = fichiers::Surveillance::new(self.moniteurs, guetteur, analyse.clone());
+            let (sortie, arret) = (sortie.clone(), arret.clone());
+            fils.push(std::thread::spawn(move || s.suivre(&*sortie, &arret)));
+        }
+        match reseau::demarrer(self.reseaux, &sortie, &analyse, arret) {
+            Ok(f) => fils.extend(f),
+            Err(e) => tracing::error!("{e:#}"),
+        }
+        for s in self.scripts {
+            let (sortie, analyse, arret) = (sortie.clone(), analyse.clone(), arret.clone());
+            fils.push(std::thread::spawn(move || {
+                s.suivre(&*sortie, &analyse, &arret)
+            }));
+        }
+        Ok(fils)
+    }
+}
+
+/// Taille d'un .conf : `500KB`, `2MB`, ou des octets.
+fn taille(v: &str) -> Option<usize> {
+    let fin = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
+    let unite = match v[fin..].trim().to_ascii_uppercase().as_str() {
+        "" | "B" => 1,
+        "KB" => 1024,
+        "MB" => 1024 * 1024,
+        "GB" => 1024 * 1024 * 1024,
+        _ => return None,
+    };
+    v[..fin].parse::<usize>().ok()?.checked_mul(unite)
+}
+
+fn secondes(v: &str) -> Option<Duration> {
+    duree(v)
+        .and_then(|n| u64::try_from(n).ok())
+        .map(Duration::from_secs)
+}
+
+/// Un flux recu par morceaux : port TCP ou sortie d'un script.
+struct Flux {
+    meta: EventMeta,
+    regles: Regles,
+    octets: Vec<u8>,
+    depuis: std::time::Instant,
+}
+
+/// Un evenement plus long part sans attendre sa fin.
+const LIGNE_MAX: usize = 1024 * 1024;
+
+impl Flux {
+    fn new(meta: EventMeta, analyse: &Analyse) -> Flux {
+        Flux {
+            regles: analyse.pour(&meta),
+            meta,
+            octets: Vec::new(),
+            depuis: std::time::Instant::now(),
+        }
+    }
+
+    fn ajouter(&mut self, octets: &[u8]) {
+        if self.octets.is_empty() {
+            self.depuis = std::time::Instant::now();
+        }
+        self.octets.extend_from_slice(octets);
+    }
+
+    /// Livre les evenements entiers si le lot est plein ou attend depuis trop
+    /// longtemps ; tout ce qui reste si `fin`.
+    fn vider(&mut self, fin: bool, sortie: &dyn Sortie, arret: &Arret) -> bool {
+        let pret =
+            self.octets.len() >= sortie.taille_lot() || self.depuis.elapsed() >= sortie.attente();
+        if self.octets.is_empty() || !(fin || pret) {
+            return true;
+        }
+        let tout = self.octets.len();
+        let (texte, n) = match self.regles.coupe(&self.octets, false) {
+            _ if fin || tout >= LIGNE_MAX => (tout, tout),
+            Some(c) => c,
+            None => return true,
+        };
+        let lot: Vec<u8> = self.octets.drain(..n).collect();
+        self.depuis = std::time::Instant::now();
+        let d = Donnees {
+            meta: self.meta.clone(),
+            texte: self.regles.decoder(&lot[..texte], false),
+            modifie: None,
+        };
+        d.texte.trim().is_empty() || livrer(sortie, &d, arret)
+    }
+}
+
+/// Chemin d'un .conf : `$SPLUNK_HOME` et les autres variables sont remplacees.
+fn developper(chemin: &str, home: &Path) -> PathBuf {
+    let mut out = chemin.replace("$SPLUNK_HOME", &home.to_string_lossy());
+    if let Some(db) = std::env::var_os("SPLUNK_DB") {
+        out = out.replace("$SPLUNK_DB", &db.to_string_lossy());
+    }
+    PathBuf::from(out)
+}
+
+#[cfg(test)]
+pub(crate) mod essais {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Sortie de test, qui peut refuser les premiers envois.
+    #[derive(Default)]
+    pub struct Recus {
+        pub recus: Mutex<Vec<Donnees>>,
+        pub refus: std::sync::atomic::AtomicUsize,
+        pub attente: Duration,
+        /// `taille_lot` ; 0 : celle par defaut.
+        pub lot: usize,
+    }
+
+    impl Sortie for Recus {
+        fn envoyer(&self, d: &Donnees) -> Result<()> {
+            if self.refus.load(Ordering::SeqCst) > 0 {
+                self.refus.fetch_sub(1, Ordering::SeqCst);
+                bail!("refus");
+            }
+            self.recus.lock().unwrap().push(d.clone());
+            Ok(())
+        }
+
+        fn attente(&self) -> Duration {
+            self.attente
+        }
+
+        fn taille_lot(&self) -> usize {
+            if self.lot == 0 {
+                65_536
+            } else {
+                self.lot
+            }
+        }
+    }
+
+    impl Recus {
+        pub fn texte(&self) -> String {
+            let l = self.recus.lock().unwrap();
+            l.iter().map(|d| d.texte.as_str()).collect()
+        }
+
+        pub fn attendre(&self, texte: &str) {
+            let debut = std::time::Instant::now();
+            while self.texte() != texte {
+                assert!(
+                    debut.elapsed() < Duration::from_secs(20),
+                    "recu {:?} au lieu de {texte:?}",
+                    self.texte()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    pub fn dossier(nom: &str) -> PathBuf {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-entrees")
+            .join(nom);
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Lit les entrees d'un `inputs.conf` place dans l'application `essai`.
+    pub fn lire(etc: &Path, inputs: &str) -> Entrees {
+        let f = etc.join("apps/essai/local/inputs.conf");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, inputs).unwrap();
+        Entrees::lire(&ConfTree::load_etc(etc).unwrap(), etc, "srv")
+    }
+
+    #[test]
+    fn les_stanzas_de_splunk_sont_lues() {
+        let d = dossier("stanzas");
+        std::fs::create_dir_all(d.join("etc/apps/essai/bin")).unwrap();
+        std::fs::write(d.join("etc/apps/essai/bin/a.sh"), "").unwrap();
+        let e = lire(
+            &d.join("etc"),
+            "[monitor:///var/log]\nindex = web\n[monitor:///var/log/app/*.log]\nhost = h\n\
+             [monitor:///x]\ndisabled = 1\n[monitor:///y]\nwhitelist = (\n\
+             [batch:///z]\n[tcp://:5514]\n[tcp:5515]\nsourcetype = s\n[udp://10.0.0.1:514]\n\
+             [udp:514]\n[tcp://sansport]\n[script://./bin/a.sh]\n[http://j]\ntoken = t\n",
+        );
+        let bases: Vec<_> = e.moniteurs.iter().map(|m| m.chemin.as_str()).collect();
+        // `whitelist` illisible et `batch` sans `move_policy` sont ecartes.
+        assert_eq!(bases, ["/var/log/app/*.log", "/var/log"]);
+        assert_eq!(e.moniteurs[0].commun.host, "h");
+        assert_eq!(e.moniteurs[1].commun.host, "srv");
+        let ports: Vec<_> = e.reseaux.iter().map(|r| (r.udp, r.port)).collect();
+        assert_eq!(ports, [(false, 5514), (false, 5515), (true, 514)]);
+        assert_eq!(e.scripts.len(), 1);
+        assert!(Entrees::lire(&ConfTree::default(), Path::new("."), "s").vide());
+        assert_eq!((taille("500KB"), taille("2 x")), (Some(512_000), None));
+    }
+}

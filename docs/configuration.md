@@ -16,6 +16,7 @@ Ce guide liste ce qu'urbex applique ; une clé absente d'ici est ignorée.
 | `etc/apps/<app>/{default,local}/data/models/*.json` | data models |
 | `etc/users/<compte>/<app>/local` | recherches et tableaux de bord privés |
 | `etc/passwd` | comptes |
+| `etc/apps/<app>/bin`, `etc/system/bin`, `bin/scripts` | scripts que `[script://]` peut lancer |
 | `etc/instance.cfg` | identifiant du nœud, créé au premier démarrage |
 
 Précédence, clé par clé : `system/local`, puis `apps/*/local`, puis
@@ -32,8 +33,8 @@ Chaque réglage appartient à un rôle. Un nœud seul les cumule.
 
 | Rôle | Fichiers |
 |---|---|
-| Forwarder | `inputs.conf` (`[monitor://]`), `outputs.conf` |
-| Indexeur | `indexes.conf`, `inputs.conf` (`[http]`), `props.conf` et `transforms.conf` (découpage, horodatage, routage) |
+| Forwarder | `inputs.conf` (sauf `[http]`), `outputs.conf` ; `props.conf` pour `CHARSET`, `NO_BINARY_CHECK`, le `sourcetype` d'une source et les limites d'événement |
+| Indexeur | `indexes.conf`, `inputs.conf`, `props.conf` et `transforms.conf` (découpage, horodatage, routage) |
 | Search head | `props.conf` et `transforms.conf` (extractions), `eventtypes.conf`, `tags.conf`, `macros.conf`, data models, `savedsearches.conf`, `distsearch.conf`, `authorize.conf` |
 | Tous | `server.conf`, `web.conf` |
 
@@ -137,7 +138,85 @@ L'API et la collecte sont en HTTPS. Au premier démarrage, urbex crée dans `etc
 
 Un événement destiné à un index non déclaré est refusé par la collecte.
 
-## 6. Collecte HTTP : `inputs.conf`
+## 6. Entrées : `inputs.conf`
+
+Le serveur et le forwarder lisent les mêmes entrées. Aucune n'est ouverte par défaut.
+`index`, `sourcetype`, `source`, `host` et `disabled` valent pour toutes.
+
+```
+[monitor:///var/log/nginx/*.log]
+index = web
+sourcetype = access_combined
+
+[tcp://5140]
+acceptFrom = 10.0.0.0/8
+sourcetype = app
+
+[udp://514]
+sourcetype = syslog
+
+[script://./bin/charge.sh]
+interval = 60
+```
+
+Une clé non prise en charge est signalée au démarrage, une entrée invalide est écartée
+sans arrêter les autres.
+
+### Fichiers : `[monitor://<chemin>]` et `[batch://<chemin>]`
+
+Le chemin est un fichier, un répertoire, ou un motif avec `*` et `...`.
+
+| Clé | Défaut | Effet |
+|---|---|---|
+| `whitelist`, `blacklist` | — | expressions appliquées au chemin ; `blacklist` l'emporte |
+| `recursive`, `followSymlink` | `true` | parcours des sous-répertoires et des liens |
+| `ignoreOlderThan` | — | écarte un fichier trop ancien, jusqu'au prochain démarrage |
+| `followTail` | `false` | commence à la fin des fichiers encore inconnus |
+| `initCrcLength` | 256 | octets de tête qui reconnaissent un fichier |
+| `crcSalt` | — | ajouté à cette empreinte ; `<SOURCE>` distingue deux copies |
+| `host_segment`, `host_regex` | — | `host` tiré du chemin ; `host_segment` l'emporte |
+| `time_before_close` | 3 | secondes sans écriture avant de prendre une dernière ligne sans fin |
+
+- La position lue est gardée dans `fishbucket`, sous le répertoire des données. Elle
+  n'avance qu'une fois les événements acceptés.
+- Un fichier renommé, ou compressé en `.gz` par une rotation, n'est pas relu. Un fichier
+  tronqué ou réécrit l'est.
+- Un `.gz` est lu une fois écrit. Les autres archives ne sont pas ouvertes.
+- Un fichier qui contient des octets nuls est ignoré, sauf `NO_BINARY_CHECK = 1` ou un
+  `CHARSET` UTF-16 dans `props.conf`.
+- **`[batch://]` supprime les fichiers lus.** Il exige `move_policy = sinkhole`, ne suit
+  pas les liens, et n'efface un fichier qu'une fois livré en entier et inchangé pendant
+  `time_before_close`.
+
+### Réseau : `[tcp://[<émetteur>]:<port>]` et `[udp://[<émetteur>]:<port>]`
+
+| Clé | Défaut | Effet |
+|---|---|---|
+| `acceptFrom` | `*` | adresses, réseaux, noms avec `*`, `!` pour exclure ; la première règle qui convient décide |
+| `connection_host` | `dns` en TCP, `ip` en UDP | origine de `host` : `ip`, `dns`, ou `none` pour celui de la stanza |
+| `listenOnIPv6` | `no` | `yes`, ou `only` |
+| `rawTcpDoneTimeout` | 10 | secondes de silence qui terminent un événement |
+| `queueSize` | `500KB` | file d'attente UDP ; au-delà, les messages perdus sont comptés dans les traces |
+| `_rcvbuf` | 1572864 | tampon de réception UDP |
+| `no_priority_stripping` | `false` | garde la priorité `<34>` d'un message UDP |
+| `no_appending_timestamp` | `false` | n'ajoute pas la date et l'émetteur à un message UDP qui n'en porte pas |
+
+L'écoute se fait sur toutes les adresses de la machine : `acceptFrom` ou le pare-feu la
+restreint. Un port accepte 256 connexions TCP à la fois. UDP n'accuse pas réception : ce
+qui arrive pendant un arrêt est perdu. `[tcp-ssl:]` et `persistentQueueSize` ne sont pas
+pris en charge.
+
+### Scripts : `[script://<commande>]`
+
+- Le programme est dans `$SPLUNK_HOME/bin/scripts`, `etc/system/bin` ou
+  `etc/apps/<app>/bin`, liens résolus. Ailleurs, l'entrée est refusée.
+- Il est lancé sans shell : ni tube, ni redirection, ni variable. Un `.py` est confié à
+  `python3` (`python` sous Windows). Les fichiers `.path` ne sont pas pris en charge.
+- `interval` : des secondes (60 par défaut), une expression cron, `0` pour relancer dès
+  la fin, `-1` pour une seule fois.
+- Le script s'arrête avec urbex. Ses erreurs vont dans les traces.
+
+### Collecte HTTP
 
 La collecte a son propre port. Elle est fermée tant que `disabled = 0` n'est pas
 écrit, et exige toujours un jeton.
@@ -162,15 +241,40 @@ que `disabled` par jeton.
 Les stanzas sont `[<sourcetype>]`, `[host::<motif>]` et `[source::<motif>]` ; en
 cas de conflit, `source::` l'emporte sur `host::`, qui l'emporte sur le sourcetype.
 
-**À l'indexation** :
+Entre deux motifs, `priority` décide, puis l'ordre ASCII.
+
+**À l'indexation**, dans cet ordre :
 
 | `props.conf` | Effet |
 |---|---|
+| `CHARSET`, `NO_BINARY_CHECK` | lecture des fichiers, par l'entrée ou le forwarder ; `AUTO` vaut UTF-8 |
+| `INDEXED_EXTRACTIONS` | `csv`, `tsv`, `psv`, `w3c` ou `json` : un événement par enregistrement, champs indexés |
+| `FIELD_DELIMITER`, `HEADER_FIELD_DELIMITER`, `FIELD_QUOTE`, `FIELD_NAMES`, `HEADER_FIELD_LINE_NUMBER`, `FIELD_HEADER_REGEX`, `PREAMBLE_REGEX`, `MISSING_VALUE_REGEX`, `TIMESTAMP_FIELDS` | lecture de ces colonnes |
 | `LINE_BREAKER`, `TRUNCATE` | découpage en lignes |
-| `SHOULD_LINEMERGE`, `BREAK_ONLY_BEFORE`, `BREAK_ONLY_BEFORE_DATE`, `MUST_BREAK_AFTER`, `MAX_EVENTS` | fusion des lignes en événements |
-| `TIME_PREFIX`, `TIME_FORMAT`, `MAX_TIMESTAMP_LOOKAHEAD`, `DATETIME_CONFIG` (`CURRENT`, `NONE`) | horodatage |
-| `SEDCMD-<n>` | réécriture du texte |
-| `TRANSFORMS-<n>` | routage par `transforms.conf` : `REGEX`, `FORMAT`, `DEST_KEY`, `SOURCE_KEY`, `WRITE_META` ; `queue` avec `nullQueue` écarte l'événement |
+| `SHOULD_LINEMERGE`, `BREAK_ONLY_BEFORE`, `BREAK_ONLY_BEFORE_DATE`, `MUST_BREAK_AFTER`, `MUST_NOT_BREAK_AFTER`, `MAX_EVENTS` | fusion des lignes en événements |
+| `TIME_PREFIX`, `TIME_FORMAT`, `MAX_TIMESTAMP_LOOKAHEAD`, `MAX_DAYS_AGO`, `MAX_DAYS_HENCE`, `TZ`, `TZ_ALIAS`, `DATETIME_CONFIG` (`CURRENT`, `NONE`) | horodatage |
+| `SEDCMD-<n>` | réécriture du texte : `s/…/…/g`, `s/…/…/2`, `y/…/…/` |
+| `TRANSFORMS-<n>`, puis `RULESET-<n>` | stanzas de `transforms.conf`, classes par ordre alphabétique |
+
+- Un événement sans date prend celle du précédent dans le même fichier, sinon la date du
+  fichier, sinon l'heure de réception.
+- Une date sans fuseau est lue dans `TZ`, et **en temps universel si `TZ` manque**. Splunk
+  prend alors le fuseau de la machine : pour l'imiter, écrire
+  `[default] TZ = Europe/Paris` dans `props.conf`.
+- Un envoi (requête HTTP, lot du forwarder) est complet : un événement ne continue pas
+  dans le suivant.
+- `DATETIME_CONFIG` ne lit pas de fichier `datetime.xml`.
+
+| `transforms.conf` | Effet |
+|---|---|
+| `REGEX`, `FORMAT`, `SOURCE_KEY`, `DEST_KEY`, `WRITE_META`, `REPEAT_MATCH`, `LOOKAHEAD`, `DEFAULT_VALUE` | routage, masquage, champs indexés |
+| `INGEST_EVAL` | calculs, avec les fonctions d'`eval` ; `=` ajoute une valeur, `:=` la remplace |
+| `CLONE_SOURCETYPE` | copie l'événement sous un autre sourcetype |
+| `STOP_PROCESSING_IF` | saute la suite de la classe |
+
+`DEST_KEY` vaut `_raw`, `_meta`, `_time`, `queue`, `_MetaData:Index`, `MetaData:Host`,
+`MetaData:Source` ou `MetaData:Sourcetype`. `queue` avec `nullQueue` écarte l'événement,
+et `indexQueue` le rappelle plus loin.
 
 **À la recherche**, dans cet ordre :
 
@@ -299,16 +403,16 @@ sslRootCAPath = $SPLUNK_HOME/etc/auth/cacert.pem
 
 | Clé | Effet |
 |---|---|
-| `[monitor://<chemin>]` | fichier, répertoire, ou motif avec `*` et `...` |
-| `index`, `sourcetype`, `source`, `host`, `disabled` | métadonnées de l'entrée |
-| `whitelist`, `blacklist` | expressions appliquées au chemin |
-| `uri` | indexeurs ; le suivant prend le relais si l'un ne répond pas |
+| `uri` | indexeurs, servis tour à tour, 30 s chacun ; celui qui ne répond pas est écarté 30 s |
 | `sslRootCAPath`, `sslVerifyServerCert` | autorité de l'indexeur et vérification ; à défaut, ceux de `server.conf` |
 | `batchSize` | octets par envoi, 65536 par défaut |
 | `batchTimeout` | attente d'un lot incomplet, 30 s par défaut |
 
-`[tcpout]` (protocole privé S2S) est refusé avec un message clair. `[tcp://]`,
-`[udp://]` et `[script://]` sont ignorés avec un avertissement.
+Les entrées sont celles du § 6. Le forwarder n'avance dans un fichier qu'après l'accord
+d'un indexeur : une panne ne perd rien. Un indexeur qui accepte un lot sans pouvoir
+répondre le reçoit deux fois. Pour les ports et les scripts, seule la mémoire attend.
+
+`[tcpout]` (protocole privé S2S) est refusé avec un message clair.
 
 ## 12. Ligne de commande
 

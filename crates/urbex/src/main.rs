@@ -26,6 +26,7 @@ use urbex_core::auth::{Comptes, Identity};
 use urbex_core::cluster::Mode;
 use urbex_core::config::{load_conf, ConfTree, ServerSettings};
 use urbex_core::context::Contexte;
+use urbex_core::entrees::{fichiers::Refus, Arret, Donnees, Entrees, Sortie};
 use urbex_core::index::{BucketConfig, IndexStore};
 use urbex_core::ingest::{EventMeta, EventSink, IngestConfig, IngestPipeline, RawLine};
 use urbex_core::kvstore::KvStore;
@@ -211,6 +212,76 @@ fn pipeline(settings: &ServerSettings, store: &Arc<IndexStore>) -> IngestPipelin
     )
 }
 
+/// Sortie des entrees locales : le pipeline de ce noeud.
+struct Locale {
+    pipeline: IngestPipeline,
+    store: Arc<IndexStore>,
+    tokio: tokio::runtime::Handle,
+}
+
+impl Sortie for Locale {
+    fn envoyer(&self, d: &Donnees) -> Result<()> {
+        let index = &d.meta.index;
+        if !index.is_empty() && !self.store.index_names().contains(index) {
+            return Err(Refus(format!("l'index {index} n'existe pas")).into());
+        }
+        let ligne = RawLine {
+            modifie: d.modifie,
+            ..RawLine::new(d.texte.as_str(), d.meta.clone())
+        };
+        // La file pleine fait attendre l'entree, sans rien perdre.
+        self.tokio.block_on(self.pipeline.submit(ligne))
+    }
+}
+
+/// Les entrees de `inputs.conf` en marche.
+struct EnMarche {
+    arret: Arret,
+    fils: Vec<std::thread::JoinHandle<()>>,
+    sortie: Arc<Locale>,
+}
+
+fn demarrer_entrees(
+    settings: &ServerSettings,
+    store: &Arc<IndexStore>,
+    etc: &Path,
+    data: &Path,
+) -> Result<Option<EnMarche>> {
+    let entrees = Entrees::lire(&ConfTree::load_etc(etc)?, etc, &settings.nom);
+    if entrees.vide() {
+        return Ok(None);
+    }
+    let sortie = Arc::new(Locale {
+        pipeline: pipeline(settings, store),
+        store: store.clone(),
+        tokio: tokio::runtime::Handle::current(),
+    });
+    let arret = Arret::default();
+    let fils = entrees.demarrer(sortie.clone(), settings.analyse.clone(), data, &arret)?;
+    Ok(Some(EnMarche {
+        arret,
+        fils,
+        sortie,
+    }))
+}
+
+impl EnMarche {
+    /// Arrete les entrees, puis attend que tout ce qu'elles ont lu soit ecrit.
+    async fn arreter(self) {
+        self.arret.demander();
+        let fils = self.fils;
+        let _ = tokio::task::spawn_blocking(move || {
+            for f in fils {
+                let _ = f.join();
+            }
+        })
+        .await;
+        if let Some(l) = Arc::into_inner(self.sortie) {
+            l.pipeline.drain().await;
+        }
+    }
+}
+
 /// Sert des routes sur une adresse, en TLS si un certificat est donne.
 async fn servir(adresse: String, routes: Router, tls: Option<PathBuf>, quoi: &str) -> Result<()> {
     let service = routes.into_make_service_with_connect_info::<SocketAddr>();
@@ -266,6 +337,7 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
         .rsplit_once(':')
         .ok_or_else(|| anyhow!("web.conf : mgmtHostPort invalide : {}", settings.bind))?;
     let hote = hote.to_string();
+    let entrees = demarrer_entrees(&settings, &store, &etc, &data)?;
     let schema = if settings.tls { "https" } else { "http" };
     let app = api::AppState::new(
         store.clone(),
@@ -316,6 +388,9 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
             r?;
             tracing::info!("arret demande");
         }
+    }
+    if let Some(e) = entrees {
+        e.arreter().await;
     }
     store.commit_et_liberer()
 }
@@ -484,9 +559,15 @@ async fn main() -> Result<()> {
                 source: rename_source.unwrap_or_else(|| fichier.to_string_lossy().into_owned()),
                 sourcetype: sourcetype.unwrap_or_else(|| "unknown".into()),
             };
+            let modifie = std::fs::metadata(&fichier)?.modified()?;
+            let modifie = modifie.duration_since(std::time::UNIX_EPOCH)?;
+            let texte = settings.analyse.pour(&meta).decoder(&octets, true);
             let p = pipeline(&settings, &store);
-            p.submit(RawLine::new(String::from_utf8_lossy(&octets), meta))
-                .await?;
+            p.submit(RawLine {
+                modifie: Some(modifie.as_millis() as i64),
+                ..RawLine::new(texte, meta)
+            })
+            .await?;
             p.drain().await;
             store.commit()?;
             println!("Oneshot '{}' added", fichier.display());
