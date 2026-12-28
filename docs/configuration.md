@@ -69,7 +69,8 @@ list_indexer_cluster = enabled
 
 - `*` ne couvre pas les index internes, qui se désignent par `_*`.
 - `output_file` permet d'écrire une table avec `outputlookup`. `user` l'a, comme dans Splunk ;
-  un rôle qui n'importe pas `user` doit la recevoir.
+  un rôle qui n'importe pas `user` doit la recevoir. De même `run_collect` pour `collect`,
+  qui n'écrit que dans un index existant.
 - `srchIndexesDefault` s'applique aux recherches sans `index=`.
 - `srchIndexesDisallowed` interdit des index, même si un autre rôle les permet. Là non
   plus, `*` ne couvre pas les index internes.

@@ -337,9 +337,22 @@ fn un_role_limite_les_capacites_et_les_index() {
     );
     assert_eq!(code, 201, "{v}");
     let lea = n.connecter("lea", "motdepasse");
-    let corps = format!("exec_mode=oneshot&search={}", encoder(ecrire));
-    let (_, v) = n.api(&lea, "POST", "/services/search/jobs", &corps);
-    assert!(v.to_string().contains("output_file"), "{v}");
+    // `collect` demande `run_collect`, et un index qui existe.
+    let absent = "| makeresults | collect index=absent";
+    for (cle, requete, raison) in [
+        (&lea, ecrire, "output_file"),
+        (&lea, "| makeresults | collect index=main", "run_collect"),
+        (&bob, absent, "'absent' does not exist"),
+    ] {
+        let corps = format!("exec_mode=oneshot&search={}", encoder(requete));
+        let (_, v) = n.api(cle, "POST", "/services/search/jobs", &corps);
+        assert!(v.to_string().contains(raison), "{v}");
+    }
+    n.chercher(
+        &bob,
+        "| makeresults | eval note=\"vu\" | collect index=main",
+    );
+    assert_eq!(n.compter(&bob, "search index=main note=vu"), 1);
     assert_eq!(n.compter(&admin, "| inputlookup notes.csv"), 1);
 
     // Un job n'est visible que de son compte et de l'administrateur.

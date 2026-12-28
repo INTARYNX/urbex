@@ -367,6 +367,10 @@ impl Backend for Grappe {
         if index.starts_with('_') && !self.id.as_ref().is_none_or(admin) {
             anyhow::bail!("You do not have permission to write to index '{index}'.");
         }
+        // Comme la collecte : une faute de frappe ne cree pas un index.
+        if !self.store.index_names().iter().any(|n| n == index) {
+            anyhow::bail!("The index '{index}' does not exist.");
+        }
         let mut events = events.to_vec();
         for e in events.iter_mut().filter(|e| e.host.is_empty()) {
             e.host = self.noeud.nom.clone();
