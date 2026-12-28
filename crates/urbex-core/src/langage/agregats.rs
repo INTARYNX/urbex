@@ -157,12 +157,17 @@ impl Agregat {
         } else if arg.to_lowercase().starts_with("eval(") && arg.ends_with(')') {
             Arg::Eval(expr::analyser(&arg[5..arg.len() - 1])?)
         } else {
-            Arg::Champ(nu(arg.trim_matches('\'')))
+            // Des apostrophes font partie du nom, comme chez Splunk.
+            Arg::Champ(nu(arg))
         };
         Ok(Agregat {
             f,
+            // Splunk nomme la colonne sans les guillemets ni les espaces du bord.
+            nom: match &arg {
+                Arg::Champ(c) => format!("{nom}({c})"),
+                _ => mot.to_string(),
+            },
             arg,
-            nom: mot.to_string(),
             par_defaut: true,
         })
     }

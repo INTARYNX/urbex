@@ -2235,3 +2235,29 @@ index=splcompat ```a``` error ```b "``` | stats count ```"```
 | makeresults | eval _time=1797724900, z=1 | summaryindex index=main testmode=true name="x\"y" marker="k=\"v 1\"" | eval _raw=replace(_raw,"(info_search_time|search_now)=[\d.]+","\1=T")
 | makeresults count=2 | streamstats count as n | stats sum(n) as s by n | collect index=main testmode=true | eval _raw=replace(_raw,"(info_search_time|search_now)=[\d.]+","\1=T")
 | makeresults | eval _time=1797724900, z=1 | collect testmode=true | eval _raw=replace(_raw,"(info_search_time|search_now)=[\d.]+","\1=T")
+
+# Noms de champs entre guillemets dans une fonction.
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | stats dc("mon groupe")
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | stats sum("ma valeur") max("ma valeur")
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | stats dc('mon groupe')
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | stats values("mon groupe") by v
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | stats dc("v") sum( "ma valeur" )
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | stats dc(mon groupe)
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | stats count("mon groupe") as c
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | chart dc("mon groupe") by v
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | chart sum(v) over v by "mon groupe"
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | chart sum("ma valeur") avg("v") by "mon groupe"
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | eval _time=1797724800+n*60 | timechart span=1h dc("mon groupe") | search "dc(mon groupe)">0
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | eventstats sum("ma valeur") | fields - _time
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | streamstats sum("ma valeur") | fields - _time
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | stats perc95("ma valeur")
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | stats list("mon groupe") first("v")
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | stats sum("ma*")
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | stats sum("absent x")
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | stats sum('v')
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | stats sum("ma valeur") by "mon groupe" | sort - "sum(ma valeur)"
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | stats sum("ma valeur") | eval d='sum(ma valeur)'*2
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | eventstats dc(mon groupe) as d by v | table d
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | stats earliest("ma valeur") latest("ma valeur")
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | stats mode("mon groupe") range("ma valeur")
+| makeresults count=3 | streamstats count as n | eval "mon groupe"="g".(n%2), v=n, "ma valeur"=n | rename "ma valeur" as "w x" | stats sum("w x") as "s t"
