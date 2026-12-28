@@ -7,6 +7,7 @@
 
 pub mod evenements;
 pub mod fichiers;
+mod file_disque;
 pub mod reseau;
 pub mod scripts;
 
@@ -107,6 +108,8 @@ pub struct Commun {
     pub sourcetype: Option<String>,
     pub source: Option<String>,
     pub host: String,
+    /// `persistentQueueSize`
+    file: Option<file_disque::Reglage>,
 }
 
 impl Commun {
@@ -121,6 +124,15 @@ impl Commun {
                 .unwrap_or_else(|| sourcetype.to_string()),
         }
     }
+}
+
+/// Un nom de fichier permis partout : `/` devient `%2F`.
+fn nom_de_fichier(nom: &str) -> String {
+    let nom = nom.chars().map(|c| match c {
+        '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '%' => format!("%{:02X}", c as u32),
+        c => c.to_string(),
+    });
+    nom.collect()
 }
 
 /// Sourcetype tire d'un nom de fichier, quand rien ne le declare.
@@ -170,7 +182,29 @@ impl Stanza<'_> {
             host: texte("host")
                 .filter(|h| h != "$decideOnStartup")
                 .unwrap_or_else(|| serveur.to_string()),
+            file: None,
         }
+    }
+
+    /// `persistentQueueSize` : la file de cette entree, `genre/pq__nom`.
+    fn file(&self, genre: &str, nom: &str) -> Result<Option<file_disque::Reglage>> {
+        let octets = self.lire("persistentQueueSize", taille)?.unwrap_or(0);
+        if octets == 0 {
+            return Ok(None);
+        }
+        let memoire = self.lire("queueSize", taille)?.unwrap_or(500 * 1024);
+        if octets <= memoire {
+            bail!(
+                "inputs.conf [{}] : persistentQueueSize doit depasser queueSize",
+                self.nom
+            );
+        }
+        Ok(Some(file_disque::Reglage {
+            taille: octets as u64,
+            dossier: Path::new("persistentqueue")
+                .join(genre)
+                .join(format!("pq__{}", nom_de_fichier(nom))),
+        }))
     }
 
     /// Signale les cles que l'entree n'applique pas.
@@ -311,7 +345,7 @@ impl Entrees {
             let (sortie, arret) = (sortie.clone(), arret.clone());
             fils.push(std::thread::spawn(move || s.suivre(&*sortie, &arret)));
         }
-        match reseau::demarrer(self.reseaux, &sortie, &analyse, arret) {
+        match reseau::demarrer(self.reseaux, &sortie, &analyse, data, arret) {
             Ok(f) => fils.extend(f),
             Err(e) => tracing::error!("{e:#}"),
         }
@@ -327,7 +361,15 @@ impl Entrees {
             }));
         }
         for s in self.scripts {
-            let (sortie, analyse, arret) = (sortie.clone(), analyse.clone(), arret.clone());
+            let file = s.commun.file.as_ref();
+            let sortie = match file_disque::devant(file, &sortie, data, arret, &mut fils) {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::error!("entree ecartee : {e:#}");
+                    continue;
+                }
+            };
+            let (analyse, arret) = (analyse.clone(), arret.clone());
             fils.push(std::thread::spawn(move || {
                 s.suivre(&*sortie, &analyse, &arret)
             }));
@@ -364,6 +406,7 @@ fn taille(v: &str) -> Option<usize> {
         "KB" => 1024,
         "MB" => 1024 * 1024,
         "GB" => 1024 * 1024 * 1024,
+        "TB" => 1024usize.checked_pow(4)?,
         _ => return None,
     };
     v[..fin].parse::<usize>().ok()?.checked_mul(unite)

@@ -1,5 +1,6 @@
 //! Ports `[tcp://]`, `[tcp-ssl:]` et `[udp://]`. Aucun n'est ouvert sans sa stanza.
 
+use super::file_disque::devant;
 use super::{developper, livrer, secondes, taille, Arret, Commun, Donnees, Flux, Sortie, Stanza};
 use crate::config::ConfFile;
 use crate::ingest::Analyse;
@@ -202,7 +203,7 @@ impl Reseaux {
 impl Reseau {
     pub(super) fn lire(
         s: &Stanza,
-        commun: Commun,
+        mut commun: Commun,
         adresse: &str,
         genre: Genre,
         liaison: Option<IpAddr>,
@@ -213,6 +214,7 @@ impl Reseau {
             "acceptFrom",
             "rawTcpDoneTimeout",
             "queueSize",
+            "persistentQueueSize",
             "listenOnIPv6",
             "no_priority_stripping",
             "no_appending_timestamp",
@@ -243,6 +245,10 @@ impl Reseau {
             .ok()
             .filter(|p| *p > 0)
             .ok_or_else(|| anyhow!("{} : port invalide", ici()))?;
+        commun.file = s.file(
+            if udp { "udpin" } else { "tcpin" },
+            adresse.trim_start_matches(':'),
+        )?;
         let distant = Some(distant)
             .filter(|d| !d.is_empty())
             .map(Reseaux::lire)
@@ -334,18 +340,29 @@ impl Reseau {
     }
 }
 
+/// Une stanza TCP et sa sortie, precedee ou non d'une file sur disque.
+type Port = (Reseau, Arc<dyn Sortie>);
+
 /// Ouvre les ports. Les stanzas d'un meme port TCP partagent son ecoute.
 pub(super) fn demarrer(
     reseaux: Vec<Reseau>,
     sortie: &Arc<dyn Sortie>,
     analyse: &Analyse,
+    data: &Path,
     arret: &Arret,
 ) -> Result<Vec<std::thread::JoinHandle<()>>> {
     let mut fils = Vec::new();
-    let mut tcp: std::collections::BTreeMap<u16, Vec<Reseau>> = Default::default();
+    let mut tcp: std::collections::BTreeMap<u16, Vec<Port>> = Default::default();
     for r in reseaux {
+        let sortie = match devant(r.commun.file.as_ref(), sortie, data, arret, &mut fils) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!("port {} ferme : {e:#}", r.port);
+                continue;
+            }
+        };
         if r.genre != Genre::Udp {
-            tcp.entry(r.port).or_default().push(r);
+            tcp.entry(r.port).or_default().push((r, sortie));
             continue;
         }
         let r = Arc::new(r);
@@ -361,18 +378,18 @@ pub(super) fn demarrer(
     }
     for (_, mut stanzas) in tcp {
         // Une stanza qui nomme l'emetteur passe avant celle qui les prend tous.
-        stanzas.sort_by_key(|r| r.distant.is_none());
+        stanzas.sort_by_key(|(r, _)| r.distant.is_none());
         let adresses: std::collections::BTreeSet<_> =
-            stanzas.iter().flat_map(Reseau::adresses).collect();
+            stanzas.iter().flat_map(|(r, _)| r.adresses()).collect();
         let stanzas = Arc::new(stanzas);
         for a in adresses {
             match ouvrir_tcp(a) {
                 Ok(l) => {
                     tracing::info!("ecoute TCP sur {a}");
-                    let (stanzas, sortie) = (stanzas.clone(), sortie.clone());
+                    let stanzas = stanzas.clone();
                     let (analyse, arret) = (analyse.clone(), arret.clone());
                     fils.push(std::thread::spawn(move || {
-                        servir_tcp(l, &stanzas, &sortie, &analyse, &arret)
+                        servir_tcp(l, &stanzas, &analyse, &arret)
                     }));
                 }
                 Err(e) => tracing::error!("ecoute TCP sur {a} impossible : {e}"),
@@ -424,13 +441,7 @@ fn attente(e: &std::io::Error) -> bool {
     )
 }
 
-fn servir_tcp(
-    l: TcpListener,
-    stanzas: &[Reseau],
-    sortie: &Arc<dyn Sortie>,
-    analyse: &Analyse,
-    arret: &Arret,
-) {
+fn servir_tcp(l: TcpListener, stanzas: &[Port], analyse: &Analyse, arret: &Arret) {
     let ouvertes = Arc::new(AtomicUsize::new(0));
     let mut fils: Vec<std::thread::JoinHandle<()>> = Vec::new();
     while !arret.demande() {
@@ -450,20 +461,20 @@ fn servir_tcp(
             continue;
         }
         ouvertes.fetch_add(1, Ordering::SeqCst);
-        let (stanzas, sortie) = (stanzas.to_vec(), sortie.clone());
+        let stanzas = stanzas.to_vec();
         let (ouvertes, analyse, arret) = (ouvertes.clone(), analyse.clone(), arret.clone());
         // Une recherche DNS peut durer : elle ne retarde que cet emetteur.
         fils.push(std::thread::spawn(move || {
             let ip = simple(de.ip());
-            match stanzas.iter().find(|r| r.accepte(ip)) {
-                Some(r) => {
+            match stanzas.iter().find(|(r, _)| r.accepte(ip)) {
+                Some((r, sortie)) => {
                     let lu = preparer(&flux).and_then(|()| {
                         let recu = || Flux::new(r.meta(ip), &analyse);
                         let Some(tls) = &r.tls else {
-                            return lire_tcp(&mut flux, recu(), r.silence, &*sortie, &arret);
+                            return lire_tcp(&mut flux, recu(), r.silence, &**sortie, &arret);
                         };
                         let mut flux = chiffrer(flux, tls, &arret)?;
-                        let lu = lire_tcp(&mut flux, recu(), r.silence, &*sortie, &arret);
+                        let lu = lire_tcp(&mut flux, recu(), r.silence, &**sortie, &arret);
                         flux.conn.send_close_notify();
                         let _ = flux.conn.write_tls(&mut flux.sock);
                         lu
@@ -962,6 +973,54 @@ mod tests {
         assert!(!matches!(c.read(&mut [0; 8]), Ok(n) if n > 0));
         assert_eq!(s.texte(), "");
         arret.demander();
+    }
+
+    #[test]
+    fn un_port_en_panne_garde_ses_donnees_sur_le_disque() {
+        let p = port_libre(false);
+        let d = dossier("tcp-file");
+        let stanza = format!("[tcp://:{p}]\nconnection_host = ip\npersistentQueueSize = 10MB\n");
+        let demarrer = |refus| {
+            let s = Arc::new(Recus {
+                refus: usize::into(refus),
+                ..Default::default()
+            });
+            let a = Arret::default();
+            let e = lire(&d.join("etc"), &stanza);
+            (
+                s.clone(),
+                e.demarrer(s, Default::default(), &d, &a).unwrap(),
+                a,
+            )
+        };
+        let envoyer = |texte: &str| {
+            let mut c = loop {
+                match TcpStream::connect(("127.0.0.1", p)) {
+                    Ok(c) => break c,
+                    Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                }
+            };
+            c.write_all(texte.as_bytes()).unwrap();
+            c.shutdown(std::net::Shutdown::Write).unwrap();
+            // Le serveur ferme une fois tout ecrit dans la file.
+            c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            assert!(matches!(c.read(&mut [0; 8]), Ok(0)));
+        };
+        // La sortie refuse tout : l'emetteur n'attend pas.
+        let (s, fils, arret) = demarrer(usize::MAX);
+        envoyer("un\n");
+        envoyer("deux\n");
+        arret.demander();
+        fils.into_iter().for_each(|f| f.join().unwrap());
+        assert_eq!(s.texte(), "");
+        assert!(d.join(format!("persistentqueue/tcpin/pq__{p}")).is_dir());
+        let (s, _, arret) = demarrer(0);
+        envoyer("trois\n");
+        s.attendre("un\ndeux\ntrois\n");
+        arret.demander();
+        // Plus petite que la file en memoire, elle est refusee.
+        let e = lire(&d.join("etc"), "[tcp:1]\npersistentQueueSize = 100KB\n");
+        assert!(e.vide());
     }
 
     #[test]

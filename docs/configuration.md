@@ -239,7 +239,31 @@ SPLUNK_BINDIP=127.0.0.1
 Une adresse illisible laisse les ports TCP et UDP fermés. Le port de gestion et la
 collecte HTTP suivent `mgmtHostPort`, pas ce réglage. `acceptFrom` et le pare-feu
 restreignent les émetteurs. Un port accepte 256 connexions TCP à la fois. UDP n'accuse pas réception : ce
-qui arrive pendant un arrêt est perdu. `persistentQueueSize` n'est pas pris en charge.
+qui arrive pendant un arrêt est perdu. Une file d'attente sur disque
+évite les autres pertes.
+
+### File d'attente sur disque : `persistentQueueSize`
+
+```ini
+[udp://514]
+sourcetype = syslog
+persistentQueueSize = 200MB
+```
+
+Pour `[tcp://]`, `[tcp-ssl:]`, `[udp://]` et `[script://]`. Quand l'indexeur ne répond
+plus, les données attendent sur le disque au lieu d'être perdues (UDP) ou de bloquer
+l'émetteur (TCP). La taille s'écrit en `KB`, `MB`, `GB` ou `TB` et doit dépasser
+`queueSize` (500 Ko par défaut).
+
+- Chaque entrée a sa file, dans `persistentqueue` sous le répertoire des données.
+- Au contraire de Splunk, qui remplit d'abord sa file en mémoire et la perd lors d'un arrêt
+  brutal, tout passe par le disque. Un redémarrage reprend où la livraison en était ; après
+  un arrêt brutal, la dernière seconde peut être livrée deux fois.
+- Une file pleine fait attendre un émetteur TCP ou un script ; les datagrammes en trop sont
+  perdus et comptés dans les traces.
+- Une coupure de courant peut faire perdre ce que le système n'avait pas encore écrit.
+- Les fichiers surveillés et les événements Windows n'en ont pas besoin : leur position
+  suffit. La collecte HTTP n'en a pas.
 
 ### TCP chiffré : `[tcp-ssl:<port>]`
 

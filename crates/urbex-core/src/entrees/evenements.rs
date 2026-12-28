@@ -139,6 +139,9 @@ impl Journal {
             "use_threads",
             "thread_wait_time_msec",
             "use_old_eventlog_api",
+            // La position dans le journal en tient lieu.
+            "persistentQueueSize",
+            "queueSize",
         ]
         .map(String::from)
         .to_vec();
@@ -230,18 +233,7 @@ impl Journal {
 
     /// Nom du fichier qui garde la position dans le journal.
     fn repere(&self) -> String {
-        // Un `/` ou un caractere interdit devient `%2F`.
-        let nom: String = self
-            .canal
-            .chars()
-            .map(|c| match c {
-                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '%' => {
-                    format!("%{:02X}", c as u32)
-                }
-                c => c.to_string(),
-            })
-            .collect();
-        format!("{nom}.xml")
+        format!("{}.xml", super::nom_de_fichier(&self.canal))
     }
 }
 
