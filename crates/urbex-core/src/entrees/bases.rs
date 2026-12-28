@@ -7,11 +7,12 @@
 
 use super::{livrer, Arret, Commun, Donnees, Sortie, Stanza};
 use crate::bases::sql::parametres;
-use crate::bases::{Base, Bases, Classe, Colonne, Rangee};
+use crate::bases::{Base, Classe, Colonne, Partagees, Rangee};
 use crate::cron::{parse_cron, Cron};
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// Lignes lues d'un coup en mode `rising`, sans `max_rows`.
@@ -34,7 +35,24 @@ pub struct Releve {
     max: usize,
     lot: usize,
     delai: u64,
-    bases: Bases,
+    bases: Partagees,
+}
+
+/// Ou en est une entree, pour l'API.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct Bilan {
+    pub running: bool,
+    /// Debut de la derniere execution, en ISO 8601.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_run: Option<String>,
+    /// Lignes de la derniere execution.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Derniere valeur lue de la colonne croissante.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -77,7 +95,7 @@ impl Etat {
         };
         let ligne = texte.lines().rfind(|l| !l.trim().is_empty());
         serde_json::from_str(ligne.unwrap_or("{}"))
-            .with_context(|| format!("position illisible : {}", fichier.display()))
+            .with_context(|| format!("unreadable checkpoint: {}", fichier.display()))
     }
 
     fn noter(&self, fichier: &Path) -> Result<()> {
@@ -111,7 +129,7 @@ impl Reperage {
             .ok_or_else(|| {
                 let quoi = self.nom.clone();
                 let quoi = quoi.unwrap_or_else(|| self.rang.unwrap_or(0).to_string());
-                anyhow!("la requete ne rend pas la colonne {quoi}")
+                anyhow!("the query does not return the column {quoi}")
             })
     }
 }
@@ -222,8 +240,14 @@ fn croit(c: &Colonne, debut: &str, fin: &str) -> bool {
     }
 }
 
+/// Le fichier de position de DB Connect pour cette entree.
+pub(super) fn fichier(nom: &str, data: &Path) -> PathBuf {
+    data.join("modinputs/server/splunk_app_db_connect")
+        .join(super::nom_de_fichier(nom))
+}
+
 impl Releve {
-    pub(super) fn lire(s: &Stanza, commun: Commun, bases: &Bases) -> Result<Releve> {
+    pub(super) fn lire(s: &Stanza, commun: Commun, bases: &Partagees) -> Result<Releve> {
         s.verifier(&[
             "description",
             "interval",
@@ -253,18 +277,18 @@ impl Releve {
             "ui_query_table",
             "template_name",
         ]);
-        let faux = |quoi: String| anyhow!("db_inputs.conf [{}] : {quoi}", s.nom);
+        let faux = |quoi: String| anyhow!("db_inputs.conf [{}]: {quoi}", s.nom);
         let voulu = |cle: &str| {
             s.v(cle)
                 .map(String::from)
-                .ok_or_else(|| faux(format!("{cle} absent")))
+                .ok_or_else(|| faux(format!("{cle} is missing")))
         };
         let nombre = |cle: &str, defaut: usize| -> Result<usize> {
             Ok(s.lire(cle, |v| v.parse::<i64>().ok())?
                 .map_or(defaut, |n| n.max(0) as usize))
         };
         if s.v("input_type").is_some_and(|t| t != "event") {
-            return Err(faux("seul input_type = event est pris en charge".into()));
+            return Err(faux("only input_type = event is supported".into()));
         }
         let requete = voulu("query")?;
         let croissante = match voulu("mode")?.as_str() {
@@ -272,14 +296,14 @@ impl Releve {
             "rising" => {
                 let cles = ["tail_rising_column_name", "tail_rising_column_number"];
                 let colonne = Reperage::lire(s, cles[0], cles[1])?
-                    .ok_or_else(|| faux(format!("{} absent", cles[0])))?;
+                    .ok_or_else(|| faux(format!("{} is missing", cles[0])))?;
                 if !requete.contains('?') {
-                    return Err(faux("la requete doit contenir un ?".into()));
+                    return Err(faux("the query must contain a ?".into()));
                 }
                 // Sans tri, la derniere ligne n'a pas la plus grande valeur.
                 let trie = regex::Regex::new(r"(?i)\border\s+by\b").unwrap();
                 if !trie.is_match(&requete) {
-                    return Err(faux("la requete doit finir par ORDER BY".into()));
+                    return Err(faux("the query must end with ORDER BY".into()));
                 }
                 let cle = "tail_rising_column_init_ckpt_value";
                 let depart = s.lire(cle, |v| match serde_json::from_str(v).ok()? {
@@ -292,7 +316,7 @@ impl Releve {
                 })?;
                 Some(Croissante { colonne, depart })
             }
-            autre => return Err(faux(format!("mode = {autre} : choisir batch ou rising"))),
+            autre => return Err(faux(format!("mode = {autre}: use batch or rising"))),
         };
         let date = match s.v("index_time_mode").unwrap_or("current") {
             "current" => None,
@@ -302,7 +326,7 @@ impl Releve {
                     "input_timestamp_column_number",
                 ];
                 let colonne = Reperage::lire(s, cles[0], cles[1])?
-                    .ok_or_else(|| faux(format!("{} absent", cles[1])))?;
+                    .ok_or_else(|| faux(format!("{} is missing", cles[1])))?;
                 Some((colonne, s.lire("input_timestamp_format", format_java)?))
             }
             autre => return Err(faux(format!("index_time_mode = {autre}"))),
@@ -310,7 +334,7 @@ impl Releve {
         let rythme = voulu("interval")?;
         let rythme = match rythme.parse::<i64>() {
             Ok(n) if n > 0 => Rythme::Secondes(n),
-            Ok(_) => return Err(faux("interval doit etre positif".into())),
+            Ok(_) => return Err(faux("interval must be positive".into())),
             Err(_) => Rythme::Cron(parse_cron(&rythme).map_err(|e| faux(format!("{e:#}")))?),
         };
         voulu("sourcetype")?;
@@ -329,12 +353,6 @@ impl Releve {
         })
     }
 
-    /// Le fichier de DB Connect pour cette entree.
-    fn fichier(&self, data: &Path) -> PathBuf {
-        data.join("modinputs/server/splunk_app_db_connect")
-            .join(super::nom_de_fichier(&self.nom))
-    }
-
     /// Moment de la prochaine execution, en millisecondes.
     fn prochaine(&self, derniere: Option<i64>, maintenant: i64) -> Option<i64> {
         match &self.rythme {
@@ -346,13 +364,28 @@ impl Releve {
         }
     }
 
-    pub(super) fn suivre(&self, sortie: &dyn Sortie, data: &Path, arret: &Arret) {
-        let fichier = self.fichier(data);
+    /// `bilan` : ce que l'API montre de cette entree.
+    pub(super) fn suivre(
+        &self,
+        sortie: &dyn Sortie,
+        data: &Path,
+        arret: &Arret,
+        bilan: &Mutex<Bilan>,
+    ) {
+        let fichier = fichier(&self.nom, data);
         let mut etat = match Etat::lire(&fichier) {
             Ok(e) => e,
             // Repartir de zero relirait tout.
-            Err(e) => return tracing::error!("db_inputs.conf [{}] : {e:#}", self.nom),
+            Err(e) => {
+                bilan.lock().unwrap().error = Some(format!("{e:#}"));
+                return tracing::error!("db_inputs.conf [{}] : {e:#}", self.nom);
+            }
         };
+        {
+            let mut b = bilan.lock().unwrap();
+            b.last_run = Some(etat.timestamp.clone()).filter(|t| !t.is_empty());
+            b.checkpoint = etat.value.clone();
+        }
         loop {
             let ici = Utc::now().timestamp_millis();
             let derniere = DateTime::parse_from_rfc3339(&etat.timestamp).ok();
@@ -364,9 +397,25 @@ impl Releve {
                 return;
             }
             etat.timestamp = Utc::now().to_rfc3339();
-            let base = self.bases.ouvrir(&self.connexion, None, self.delai);
+            *bilan.lock().unwrap() = Bilan {
+                running: true,
+                last_run: Some(etat.timestamp.clone()),
+                checkpoint: etat.value.clone(),
+                ..Default::default()
+            };
+            let bases = self.bases.read().unwrap().clone();
+            let base = bases.ouvrir(&self.connexion, None, self.delai);
             let lu =
                 base.and_then(|mut b| self.relever(&mut *b, sortie, &mut etat, &fichier, arret));
+            {
+                let mut b = bilan.lock().unwrap();
+                b.running = false;
+                b.checkpoint = etat.value.clone();
+                match &lu {
+                    Ok(n) => b.rows = Some(*n),
+                    Err(e) => b.error = Some(format!("{e:#}")),
+                }
+            }
             match lu {
                 Ok(n) => tracing::info!("db_inputs.conf [{}] : {n} lignes", self.nom),
                 Err(e) => tracing::warn!("db_inputs.conf [{}] : {e:#}", self.nom),
@@ -398,10 +447,12 @@ impl Releve {
                 None => self.requete.clone(),
                 Some(c) => {
                     let depart = etat.value.as_ref().or(c.depart.as_ref()).ok_or_else(|| {
-                        anyhow!("tail_rising_column_init_ckpt_value absent : {{\"value\": \"0\"}}")
+                        anyhow!(
+                            "tail_rising_column_init_ckpt_value is missing: {{\"value\": \"0\"}}"
+                        )
                     })?;
                     parametres(&self.requete, std::slice::from_ref(depart), base.dialecte())
-                        .ok_or_else(|| anyhow!("la requete doit contenir un seul ?"))?
+                        .ok_or_else(|| anyhow!("the query must contain exactly one ?"))?
                 }
             };
             let colonnes = base.decrire(&requete)?;
@@ -412,12 +463,12 @@ impl Releve {
             if let (Some(r), false) = (rang, lignes.is_empty()) {
                 let nom = &colonnes[r].nom;
                 if lignes.iter().any(|l| l[r].is_none()) {
-                    bail!("la colonne {nom} a une valeur nulle");
+                    bail!("the column {nom} has a null value");
                 }
                 let valeur = |l: &Rangee| l[r].clone().unwrap_or_default();
                 let derniere = valeur(&lignes[lignes.len() - 1]);
                 if !croit(&colonnes[r], &valeur(&lignes[0]), &derniere) {
-                    bail!("la requete doit trier {nom} en croissant");
+                    bail!("the query must sort {nom} in ascending order");
                 }
                 if coupee {
                     // D'autres lignes peuvent porter la meme valeur : elles
@@ -478,7 +529,7 @@ impl Releve {
                 let datee = matches!(colonnes[r].classe, Classe::Date | Classe::Instant);
                 if f.is_none() && !datee {
                     let nom = &colonnes[r].nom;
-                    bail!("{nom} n'est pas une date : donner input_timestamp_format");
+                    bail!("{nom} is not a date: set input_timestamp_format");
                 }
                 Some((r, f.as_deref().filter(|_| !datee)))
             }
@@ -546,7 +597,7 @@ mod tests {
             conf: &conf,
             nom: "t",
         };
-        Releve::lire(&s, s.commun("srv"), &Bases::default())
+        Releve::lire(&s, s.commun("srv"), &Partagees::default())
     }
 
     const MONTE: &str = "mode = rising\nquery = SELECT * FROM t WHERE id > ? ORDER BY id\n\
@@ -622,7 +673,7 @@ mod tests {
             &fichier,
             &Arret::default(),
         );
-        assert!(x.unwrap_err().to_string().contains("croissant"));
+        assert!(x.unwrap_err().to_string().contains("ascending"));
         // La derniere ligne d'un fichier de DB Connect.
         std::fs::write(
             &fichier,
@@ -638,8 +689,8 @@ mod tests {
     fn une_entree_douteuse_est_ecartee() {
         for (cles, raison) in [
             ("mode = batch\n", "query"),
-            ("mode = advanced\nquery = SELECT 1\n", "batch ou rising"),
-            ("mode = batch\nquery = SELECT 1\ninterval = 0\n", "positif"),
+            ("mode = advanced\nquery = SELECT 1\n", "batch or rising"),
+            ("mode = batch\nquery = SELECT 1\ninterval = 0\n", "positive"),
             ("mode = batch\nquery = SELECT 1\ninterval = tot\n", "cron"),
             (
                 "mode = batch\nquery = SELECT 1\ninput_type = metric\n",

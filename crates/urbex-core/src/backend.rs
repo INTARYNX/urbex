@@ -206,7 +206,7 @@ pub trait Backend: Sync {
     /// compte ; `delai` borne chaque requete, en secondes.
     fn base(&self, nom: &str, delai: u64) -> Result<Box<dyn Base>> {
         let c = self.context();
-        c.map(|c| c.bases.clone())
+        c.map(|c| c.bases())
             .unwrap_or_default()
             .ouvrir(nom, None, delai)
     }
@@ -214,14 +214,14 @@ pub trait Backend: Sync {
     /// Une sortie de `db_outputs.conf` et sa base, avec les droits du compte.
     fn sortie_de_base(&self, nom: &str) -> Result<(Sortie, Box<dyn Base>)> {
         let c = self.context();
-        let bases = c.map(|c| c.bases.clone()).unwrap_or_default();
+        let bases = c.map(|c| c.bases()).unwrap_or_default();
         bases.sortie(nom, None)
     }
 
     /// Une correspondance de `db_lookups.conf`, avec les droits du compte.
     fn consultation(&self, nom: &str) -> Result<Consultation> {
         let c = self.context();
-        let bases = c.map(|c| c.bases.clone()).unwrap_or_default();
+        let bases = c.map(|c| c.bases()).unwrap_or_default();
         bases.consultation(nom, None)
     }
 

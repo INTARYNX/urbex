@@ -22,6 +22,7 @@ use urbex_core::auth::{hacher, Compte, Comptes, Droits, Identity};
 use urbex_core::cluster::Mode;
 use urbex_core::config::ecrire_stanza;
 use urbex_core::context::Contexte;
+use urbex_core::entrees::releveurs::Releveurs;
 use urbex_core::index::IndexStore;
 use urbex_core::time::now_millis;
 
@@ -41,6 +42,7 @@ pub struct AppState {
     pub noeud: Arc<Noeud>,
     pub objets: Arc<Objets>,
     pub alertes: Arc<Alertes>,
+    pub releveurs: Arc<Mutex<Releveurs>>,
     /// Adresse publique du serveur, pour les liens des webhooks.
     pub adresse: String,
     /// Vrai si le noeud recoit des evenements.
@@ -51,6 +53,7 @@ pub struct AppState {
 }
 
 pub struct Options {
+    pub releveurs: Arc<Mutex<Releveurs>>,
     pub etc: PathBuf,
     pub data: PathBuf,
     pub adresse: String,
@@ -74,6 +77,7 @@ impl AppState {
             noeud,
             objets: Arc::new(Objets::new(o.etc)),
             alertes: Arc::new(Alertes::ouvrir(o.data)),
+            releveurs: o.releveurs,
             adresse: o.adresse,
             collecte: o.collecte,
             sessions: Mutex::default(),
@@ -181,6 +185,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         // `fields.conf` est accepte sans effet.
         .route("/services/configs/conf-fields", post(declarer_champ))
         .merge(crate::objets::router())
+        .merge(crate::bases::router())
         .merge(crate::vues::router())
         .merge(crate::alertes::router())
         .merge(crate::recherche::router())
