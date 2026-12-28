@@ -685,6 +685,14 @@ Le propriétaire garde l'écriture. Partager demande d'écrire dans l'applicatio
 Redevenue privée, une vue garde ses droits dans `etc/users/<compte>/<app>/metadata/local.meta`
 pour le partage suivant.
 
+### Fichiers d'une app : `appserver/static`
+
+`etc/apps/<app>/appserver/static/` contient le CSS, les images et les pages que citent les
+tableaux de l'app. Ils se lisent à l'adresse de Splunk Web, sur le port de l'API :
+`/static/app/<app>/<fichier>` ou `/en-US/static/app/<app>/<fichier>`. Comme sur Splunk,
+**aucune session n'est demandée** : n'y mettre rien de secret. Un fichier modifié sert au
+chargement suivant, sans redémarrage.
+
 ### 10.1 Actions des alertes
 
 `alert_actions.conf` porte les réglages communs ; une recherche les remplace par

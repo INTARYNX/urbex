@@ -198,6 +198,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(crate::alertes::router())
         .merge(crate::recherche::router())
         .merge(crate::noeud::router())
+        .merge(crate::statique::router())
         .fallback(introuvable)
         .with_state(app);
     // L'espace est retire avant que les routes ne soient comparees.

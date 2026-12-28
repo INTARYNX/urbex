@@ -17,6 +17,7 @@ mod objets;
 mod recherche;
 mod rendu;
 mod rest;
+mod statique;
 mod vues;
 
 use anyhow::{anyhow, bail, Context, Result};

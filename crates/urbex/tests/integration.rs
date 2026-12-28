@@ -1191,6 +1191,33 @@ fn les_objets_d_un_compte_sont_des_fichiers_de_splunk() {
 }
 
 #[test]
+fn les_fichiers_d_une_app_se_lisent_sans_session() {
+    let n = Noeud::preparer(
+        "statique",
+        &[
+            ("apps/web/appserver/static/css/a.css", "a { color: red }"),
+            ("apps/web/local/secret.conf", "x = 1\n"),
+        ],
+    )
+    .demarrer();
+    let lire = |chemin: &str| n.appel(n.port, "GET", chemin, "", "");
+    for debut in ["", "/en-US"] {
+        let (code, corps) = lire(&format!("{debut}/static/app/web/css/a.css"));
+        assert_eq!((code, corps.as_str()), (200, "a { color: red }"));
+    }
+    for chemin in [
+        "/static/app/web/absent.css",
+        "/static/app/web/css",
+        "/static/app/web/../../local/secret.conf",
+        "/static/app/web/..%2F..%2Flocal%2Fsecret.conf",
+        "/static/app/web%2F..%2Fweb/css/a.css",
+        "/static/app/..%2Fweb/css/a.css",
+    ] {
+        assert_eq!(lire(chemin).0, 404, "{chemin}");
+    }
+}
+
+#[test]
 fn une_vue_se_partage_avec_ses_droits() {
     let n = Noeud::preparer("partage", &[]).demarrer();
     let admin = n.connecter("admin", SECRET);
