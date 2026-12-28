@@ -58,6 +58,9 @@ const LISTES: [(&str, &str); 4] = [
 /// Limites d'un index que l'API change.
 pub const LIMITES: [&str; 2] = ["frozenTimePeriodInSecs", "maxTotalDataSizeMB"];
 
+/// Tailles de `homePath` et de `coldPath` ; 0 : sans limite.
+const TAILLES: [&str; 2] = ["homePath.maxDataSizeMB", "coldPath.maxDataSizeMB"];
+
 /// Dossier ou vont les buckets geles ; vide, ils sont supprimes.
 const ARCHIVE: &str = "coldToFrozenDir";
 
@@ -331,7 +334,11 @@ async fn supprimer_role(State(app): App, AxPath(nom): AxPath<String>, a: Appel) 
 /// Limites et archive recues, verifiees. Le dossier d'archive est cree.
 pub fn limites(app: &AppState, a: &Appel, nom: &str) -> Result<Cles, Response> {
     let mut cles = Cles::new();
-    for k in LIMITES {
+    for (k, min) in LIMITES
+        .map(|k| (k, 1))
+        .into_iter()
+        .chain(TAILLES.map(|k| (k, 0)))
+    {
         let v = a.param(k);
         if v.is_empty() {
             continue;
@@ -339,9 +346,9 @@ pub fn limites(app: &AppState, a: &Appel, nom: &str) -> Result<Cles, Response> {
         // Au-dela, un calcul en octets ou en millisecondes deborderait.
         if !v
             .parse::<u64>()
-            .is_ok_and(|n| (1..=u32::MAX.into()).contains(&n))
+            .is_ok_and(|n| (min..=u32::MAX.into()).contains(&n))
         {
-            let t = format!("Invalid value for '{k}': use a positive whole number.");
+            let t = format!("Invalid value for '{k}': use a whole number, {min} or more.");
             return Err(a.erreur(StatusCode::BAD_REQUEST, &t));
         }
         cles.insert(k.into(), v.into());
@@ -400,6 +407,12 @@ pub fn regler(app: &AppState, nom: &str, cles: &Cles) {
         if let Some(mo) = n(LIMITES[1]) {
             c.max_total_bytes = mo * 1024 * 1024;
         }
+        if let Some(mo) = n(TAILLES[0]) {
+            c.max_home_bytes = mo * 1024 * 1024;
+        }
+        if let Some(mo) = n(TAILLES[1]) {
+            c.max_cold_bytes = mo * 1024 * 1024;
+        }
         if let Some(v) = cles.get(ARCHIVE) {
             c.frozen_dir = archive(app, nom, v).ok().filter(|_| !v.is_empty());
         }
@@ -411,7 +424,11 @@ pub async fn modifier_index(State(app): App, AxPath(nom): AxPath<String>, a: App
     if !app.store.index_names().contains(&nom) || !a.id.droits.lit(&nom) {
         return Err(a.inconnu(&nom));
     }
-    let connu = |k: &str| LIMITES.contains(&k) || matches!(k, ARCHIVE | "name" | "output_mode");
+    let connu = |k: &str| {
+        LIMITES.contains(&k)
+            || TAILLES.contains(&k)
+            || matches!(k, ARCHIVE | "name" | "output_mode")
+    };
     if let Some(k) = a.params.keys().find(|k| !connu(k)) {
         let t = format!("Argument \"{k}\" is not supported by this handler.");
         return Err(a.erreur(StatusCode::BAD_REQUEST, &t));

@@ -506,14 +506,31 @@ impl IndexStore {
             l.retain(|b| b.kind != BucketKind::Hot);
             l.sort_by_key(|b| b.date_de_gel());
             let mut warm = l.iter().filter(|b| b.kind == BucketKind::Warm).count();
+            let de = |cold: bool| {
+                let l = buckets.iter().filter(|b| b.kind != BucketKind::Thawed);
+                let l = l.filter(|b| (b.kind == BucketKind::Cold) == cold);
+                l.map(|b| b.bytes).sum::<u64>()
+            };
+            let depasse = |n: u64, max: u64| max > 0 && n > max;
+            let (mut home, mut cold) = (de(false), de(true));
             for b in l {
-                if b.perime(now, &c) || total > c.max_total_bytes {
+                let en_cold = b.kind == BucketKind::Cold;
+                let trop =
+                    total > c.max_total_bytes || (en_cold && depasse(cold, c.max_cold_bytes));
+                let gele = b.perime(now, &c) || trop;
+                if gele {
                     total -= b.bytes;
-                    warm -= usize::from(b.kind == BucketKind::Warm);
                     to_freeze.push(b.path.clone());
-                } else if b.kind == BucketKind::Warm && warm > c.max_warm {
-                    warm -= 1;
+                } else if en_cold || (warm <= c.max_warm && !depasse(home, c.max_home_bytes)) {
+                    continue;
+                } else {
                     to_cold.push(b.path.clone());
+                }
+                if en_cold {
+                    cold -= b.bytes;
+                } else {
+                    warm -= 1;
+                    home -= b.bytes;
                 }
             }
         }
@@ -592,6 +609,9 @@ impl IndexStore {
     /// Le bucket reste cherchable pendant tout le deplacement ; en cas d'echec
     /// il reste en warm.
     fn passer_en_cold(&self, name: &str, from: &Path) {
+        if self.en_gel(from) {
+            return;
+        }
         let _garde = self.transferts.read().unwrap();
         if let Err(e) = self.essayer_en_cold(name, from) {
             tracing::warn!("bucket {} reste en warm : {e:#}", from.display());
@@ -645,7 +665,8 @@ impl IndexStore {
         }
     }
 
-    /// Archive un bucket dans `coldToFrozenDir`, ou le supprime. En cas d'echec
+    /// Archive un bucket dans `coldToFrozenDir`, ou le confie a
+    /// `coldToFrozenScript` ; sans l'un ni l'autre, le supprime. En cas d'echec
     /// il reste cherchable et le prochain passage recommence.
     fn geler(&self, name: &str, from: &Path) {
         let _garde = self.transferts.read().unwrap();
@@ -655,14 +676,12 @@ impl IndexStore {
     }
 
     fn essayer_de_geler(&self, name: &str, from: &Path) -> Result<()> {
-        let archive = self.config_for(name).frozen_dir;
-        let target = match &archive {
-            Some(dir) => destination(from, dir)?,
-            None => provisoire(from),
+        let c = self.config_for(name);
+        let target = match (&c.frozen_dir, &c.frozen_script) {
+            (Some(dir), _) => destination(from, dir)?,
+            (None, Some(script)) => return self.confier(script, name, from),
+            (None, None) => return self.supprimer_gele(name, from),
         };
-        if archive.is_none() {
-            vider(&target)?;
-        }
         let renomme = self.avec(name, from, |buckets, pos| {
             let fait = renommer(from, &target);
             if fait {
@@ -670,31 +689,39 @@ impl IndexStore {
             }
             fait
         });
-        match (renomme, &archive) {
-            (None, _) => Ok(()),
-            (Some(true), Some(_)) => Ok(()),
-            (Some(true), None) => vider(&target),
-            (Some(false), None) => bail!("bucket encore utilise"),
-            (Some(false), Some(_)) => {
-                copier(from, &target)?;
-                // Un original encore ouvert garderait sa place sans servir :
-                // il part avec son bucket ou l'archive est a refaire.
-                let tmp = provisoire(from);
-                vider(&tmp)?;
-                let parti = self.avec(name, from, |buckets, pos| {
-                    let fait = renommer(from, &tmp);
-                    if fait {
-                        buckets.remove(pos);
-                    }
-                    fait
-                });
-                if parti == Some(false) {
-                    enlever(&target)?;
-                    bail!("bucket encore utilise");
-                }
-                vider(&tmp)
-            }
+        if renomme != Some(false) {
+            return Ok(());
         }
+        copier(from, &target)?;
+        // Un original encore ouvert garderait sa place sans servir : il part
+        // avec son bucket ou l'archive est a refaire.
+        if let Err(e) = self.supprimer_gele(name, from) {
+            enlever(&target)?;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Supprime un bucket, sur le disque et dans la liste. Il change d'abord de
+    /// nom : ce qui en resterait n'est plus lu.
+    pub(super) fn supprimer_gele(&self, name: &str, from: &Path) -> Result<()> {
+        let tmp = provisoire(from);
+        vider(&tmp)?;
+        let parti = self.avec(name, from, |buckets, pos| {
+            let fait = renommer(from, &tmp);
+            if fait {
+                buckets.remove(pos);
+            }
+            fait
+        });
+        if parti == Some(false) {
+            bail!("bucket encore utilise");
+        }
+        // Le bucket n'est plus lu ; `nettoyer` finira au besoin.
+        if let Err(e) = vider(&tmp) {
+            tracing::debug!("{e:#}");
+        }
+        Ok(())
     }
 
     /// Efface ce que des arrets brutaux ont laisse et reprend les buckets
@@ -1214,6 +1241,125 @@ mod tests {
         assert_eq!(etats(&store), ["thawed"]);
         store.age_buckets("main").unwrap();
         assert_eq!(compter(&store), 1);
+    }
+
+    #[test]
+    fn chaque_emplacement_a_sa_taille() {
+        let nom = "cycle-tailles";
+        let store = magasin(nom, |_| {});
+        anciens(&store, &[5, 4, 3, 2, 1]);
+        let un = store.taille("main") / 5;
+        drop(store);
+        // Deux buckets et demi en warm, un et demi en cold.
+        let store = rouvrir(nom, |c| {
+            c.max_home_bytes = un * 5 / 2;
+            c.max_cold_bytes = un * 3 / 2;
+        });
+        store.age_buckets("main").unwrap();
+        assert_eq!(etats(&store), ["cold", "cold", "cold", "warm", "warm"]);
+        store.age_buckets("main").unwrap();
+        assert_eq!(etats(&store), ["cold", "warm", "warm"]);
+        let restent = store.bucket_summary("main").into_iter().filter(|b| b.4 > 0);
+        let plus_vieux = restent.map(|b| b.2).min().unwrap();
+        let age = crate::time::now_millis() - plus_vieux;
+        assert_eq!(age / JOUR_MS, 3, "les plus anciens partent");
+        store.age_buckets("main").unwrap();
+        assert_eq!(etats(&store).len(), 3);
+    }
+
+    /// Un programme d'archivage dans `$SPLUNK_HOME/bin`.
+    fn programme(home: &Path, windows: &str, unix: &str) -> ScriptDeGel {
+        let (nom, texte) = match cfg!(windows) {
+            true => ("gel.bat", format!("@echo off\r\n{windows}\r\n")),
+            false => ("gel.sh", format!("#!/bin/sh\n{unix}\n")),
+        };
+        let f = home.join("bin").join(nom);
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::write(&f, texte).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        ScriptDeGel {
+            commande: format!("\"$SPLUNK_HOME/bin/{nom}\""),
+            home: home.to_path_buf(),
+            etc: home.join("etc"),
+        }
+    }
+
+    fn attendre_les_gels(store: &IndexStore, fini: impl Fn() -> bool) {
+        let debut = std::time::Instant::now();
+        while !fini() {
+            assert!(debut.elapsed().as_secs() < 20);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            store.suivre_les_gels();
+        }
+    }
+
+    #[test]
+    fn un_script_archive_avant_la_suppression() {
+        let nom = "cycle-script";
+        let home = std::path::absolute(test_dir("cycle-script-home")).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("gel")).unwrap();
+        let script = programme(
+            &home,
+            "xcopy /E /I /Q /Y %1 \"%SPLUNK_HOME%\\gel\\%~nx1\" >nul",
+            "cp -r \"$1\" \"$SPLUNK_HOME/gel/\"",
+        );
+        let store = magasin(nom, |c| {
+            c.frozen_secs = 86_400;
+            c.frozen_script = Some(script);
+        });
+        anciens(&store, &[6, 5, 4, 3, 2]);
+        store.age_buckets("main").unwrap();
+        // Trois a la fois, et tout se cherche encore.
+        assert_eq!(store.gels.lock().unwrap().len(), 3);
+        assert_eq!(compter(&store), 5);
+        store.age_buckets("main").unwrap();
+        attendre_les_gels(&store, || {
+            store.age_buckets("main").unwrap();
+            compter(&store) == 0
+        });
+        assert!(store.gels.lock().unwrap().is_empty());
+        let l = noms(&home.join("gel"));
+        assert_eq!(l.len(), 5);
+        assert!(home.join("gel").join(&l[0]).join("meta.json").is_file());
+    }
+
+    #[test]
+    fn un_script_en_echec_ne_perd_rien() {
+        let nom = "cycle-script-rate";
+        let home = std::path::absolute(test_dir("cycle-script-rate-home")).unwrap();
+        let rate = programme(&home, "exit /b 3", "exit 3");
+        let absent = |commande: &str| ScriptDeGel {
+            commande: commande.into(),
+            ..rate.clone()
+        };
+        std::fs::write(home.join("ailleurs.sh"), "").unwrap();
+        for script in [
+            rate.clone(),
+            absent("$SPLUNK_HOME/bin/absent.sh"),
+            absent("$SPLUNK_HOME/ailleurs.sh"),
+            absent("sh -c true"),
+            absent("\"\""),
+        ] {
+            let store = magasin(nom, |c| {
+                c.frozen_secs = 86_400;
+                c.frozen_script = Some(script.clone());
+            });
+            anciens(&store, &[5]);
+            store.age_buckets("main").unwrap();
+            let rates = || {
+                let l = store.gels.lock().unwrap();
+                l.values().all(|g| matches!(g, gel::Gel::Rate(_)))
+            };
+            attendre_les_gels(&store, rates);
+            store.age_buckets("main").unwrap();
+            assert!(rates(), "pas de reprise immediate");
+            assert_eq!(compter(&store), 1, "{}", script.commande);
+        }
     }
 
     #[test]

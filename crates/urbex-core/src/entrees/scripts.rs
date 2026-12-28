@@ -34,7 +34,7 @@ pub struct Script {
 
 /// Decoupe des arguments ; les guillemets protegent les espaces, rien d'autre
 /// n'est interprete.
-fn decouper(ligne: &str) -> Vec<String> {
+pub(crate) fn decouper(ligne: &str) -> Vec<String> {
     let (mut out, mut mot, mut dedans, mut guillemet) = (Vec::new(), String::new(), false, None);
     for c in ligne.chars() {
         match (guillemet, c) {

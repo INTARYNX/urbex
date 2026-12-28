@@ -146,6 +146,9 @@ L'API et la collecte sont en HTTPS. Au premier démarrage, urbex crée dans `etc
 | `maxTotalDataSizeMB` | 500000 | au-delà, les plus anciens buckets sont gelés |
 | `frozenTimePeriodInSecs` | 188697600 | âge auquel un bucket est gelé |
 | `coldToFrozenDir` | — | destination des buckets gelés, réglable dans « Administration » ; **sans elle, ils sont supprimés** |
+| `coldToFrozenScript` | — | programme qui archive chaque bucket gelé, sans `coldToFrozenDir` ; voir plus bas |
+| `homePath.maxDataSizeMB` | 0 | taille des buckets hot et warm ; au-delà, les plus anciens warm passent en cold ; 0 : sans limite |
+| `coldPath.maxDataSizeMB` | 0 | taille des buckets cold ; au-delà, les plus anciens sont gelés ; 0 : sans limite |
 | `datatype` | `event` | `metric` : index de métriques, lu par `mstats` et `mcatalog` |
 | `disabled` | 0 | ignore l'index |
 
@@ -174,6 +177,26 @@ thawedPath = $SPLUNK_DB/web/thaweddb
 - `thawedPath` et `coldToFrozenDir` ne peuvent pas citer un volume. Un volume absent ou
   sans `path` empêche le démarrage.
 - `storageType = remote` (SmartStore) n'est pas pris en charge.
+
+### Archiver par un programme : `coldToFrozenScript`
+
+```
+[web]
+coldToFrozenScript = "$SPLUNK_HOME/etc/apps/archives/bin/archiver.sh"
+```
+
+Le programme reçoit le chemin du bucket en dernier argument. S'il finit avec le code 0, urbex supprime
+le bucket ; **sinon le bucket reste, cherchable**, et l'essai reprend cinq minutes après. Un programme
+absent ou refusé ne fait donc rien perdre, mais l'index grossit : l'erreur est dans le journal du serveur.
+
+- Il doit être dans `bin`, `bin/scripts`, `etc/system/bin` ou `etc/apps/<app>/bin`. Un interprète peut
+  le précéder : `"/usr/bin/python3" "$SPLUNK_HOME/bin/archiver.py"`. Un `.py` seul se lance avec le
+  Python du système.
+- **Copier tout le dossier du bucket** : les scripts écrits pour Splunk qui ne gardent que `rawdata`
+  ne conviennent pas. Une copie entière se restaure dans `thawedPath`, puis au redémarrage.
+- Le même bucket peut être confié deux fois, par exemple après un arrêt : écraser la copie précédente.
+- Trois programmes tournent ensemble au plus ; les buckets suivants attendent.
+- Il se règle dans le fichier, pas par l'API, comme sur Splunk.
 
 ## 6. Entrées : `inputs.conf`
 
