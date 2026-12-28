@@ -1336,13 +1336,18 @@ fn garder_recents(l: &mut Vec<Repere>, limite: usize) {
 
 /// Trie les reperes du plus recent au plus ancien, puis par ordre d'arrivee.
 fn ordonner(ouverts: &BTreeMap<usize, (String, Searcher)>, l: &mut [Repere]) {
-    let mut ordres = HashMap::new();
+    let mut ordres: Vec<Vec<Option<tantivy::columnar::Column<u64>>>> = Vec::new();
+    for (bucket, (_, chercheur)) in ouverts {
+        ordres.resize(*bucket, Vec::new());
+        let segments = chercheur.segment_readers().iter();
+        ordres.push(
+            segments
+                .map(|s| s.fast_fields().u64(F_ORDRE).ok())
+                .collect(),
+        );
+    }
     for r in l.iter_mut() {
-        let segment = r.adresse.segment_ord;
-        let colonne = ordres.entry((r.bucket, segment)).or_insert_with(|| {
-            let s = ouverts[&r.bucket].1.segment_reader(segment);
-            s.fast_fields().u64(F_ORDRE).ok()
-        });
+        let colonne = &ordres[r.bucket][r.adresse.segment_ord as usize];
         let ordre = colonne.as_ref().and_then(|c| c.first(r.adresse.doc_id));
         r.ordre = ordre.unwrap_or(0);
     }

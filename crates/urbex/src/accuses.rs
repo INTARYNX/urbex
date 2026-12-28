@@ -187,11 +187,6 @@ mod tests {
         }
     }
 
-    fn passer(a: &Accuses, temoin: &RawLine) {
-        let t = evenement(&temoin.meta.index, temoin.time.unwrap());
-        a.write(&[t]).unwrap();
-    }
-
     #[test]
     fn un_envoi_est_confirme_une_fois_ecrit_et_une_seule_fois() {
         let a = ouvrir("cycle", None);
@@ -204,13 +199,13 @@ mod tests {
             a.interroger(&cle, &[0, 1, 7]).into_values().max(),
             Some(false)
         );
-        passer(&a, &t0);
+        a.temoin(t0);
         let autre = ("j".to_string(), "d".to_string());
         assert!(!a.interroger(&autre, &[0])[&0]);
         let r = a.interroger(&cle, &[0, 1]);
         assert_eq!((r[&0], r[&1]), (true, false));
         assert!(!a.interroger(&cle, &[0])[&0]);
-        passer(&a, &t1);
+        a.temoin(t1);
         assert!(a.interroger(&cle, &[1])[&1]);
         assert_eq!(a.store.index_names(), ["main"]);
     }
@@ -223,15 +218,15 @@ mod tests {
         let (_, t) = a.ouvrir(&cle).unwrap();
         assert!(a.write(&[evenement("../x", 1)]).is_err());
         a.write(&[evenement("main", 2)]).unwrap();
-        passer(&a, &t);
+        a.temoin(t);
         // Refuse en dernier.
         let (_, t) = a.ouvrir(&cle).unwrap();
         assert!(a.write(&[evenement("../x", 1)]).is_err());
-        passer(&a, &t);
+        a.temoin(t);
         // L'envoi suivant n'en souffre pas.
         let (_, t) = a.ouvrir(&cle).unwrap();
         a.write(&[evenement("main", 2)]).unwrap();
-        passer(&a, &t);
+        a.temoin(t);
         let r = a.interroger(&cle, &[0, 1, 2]);
         assert_eq!(r.into_values().collect::<Vec<_>>(), [false, false, true]);
     }
@@ -242,7 +237,7 @@ mod tests {
         let cles = ["c", "d"].map(|c| ("j".to_string(), c.to_string()));
         let (_, t) = a.ouvrir(&cles[0]).unwrap();
         a.ouvrir(&cles[1]).unwrap();
-        passer(&a, &t);
+        a.temoin(t);
         assert!(!a.interroger(&cles[0], &[0])[&0]);
     }
 }
