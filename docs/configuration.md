@@ -138,6 +138,9 @@ L'API et la collecte sont en HTTPS. Au premier démarrage, urbex crée dans `etc
 | `homePath`, `coldPath`, `thawedPath` | `$SPLUNK_DB/<nom>/{db,colddb,thaweddb}` | emplacements |
 | `maxDataSize` | `auto` (750 Mo) | taille d'un bucket hot ; `auto_high_volume` vaut 10 Go |
 | `maxHotSpanSecs` | 7776000 | étendue de temps d'un bucket hot |
+| `maxHotBuckets` | `auto` (3) | buckets hot ouverts ensemble, sans compter la quarantaine |
+| `maxHotIdleSecs` | 0 | repos après lequel un bucket hot roule ; 0 : jamais |
+| `quarantinePastSecs`, `quarantineFutureSecs` | 77760000, 2592000 | plus loin de l'heure actuelle, un événement va dans le bucket de quarantaine |
 | `maxWarmDBCount` | 300 | au-delà, le plus ancien bucket warm passe en cold |
 | `maxTotalDataSizeMB` | 500000 | au-delà, les plus anciens buckets sont gelés |
 | `frozenTimePeriodInSecs` | 188697600 | âge auquel un bucket est gelé |

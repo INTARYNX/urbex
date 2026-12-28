@@ -11,6 +11,7 @@
 //! buckets independamment l'un de l'autre.
 
 mod comptes;
+mod cycle;
 mod journal;
 
 use crate::backend::{Backend, Compte, DemandeDeComptes, Genre, InfoBucket, Mots, SearchRequest};
@@ -25,7 +26,8 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use tantivy::collector::{Collector, SegmentCollector};
 use tantivy::indexer::UserOperation;
 use tantivy::query::{BooleanQuery, FastFieldRangeQuery, Occur, Query, RegexQuery, TermQuery};
@@ -128,13 +130,25 @@ pub struct Bucket {
     /// Evenements ecrits depuis le dernier commit ; le journal les garde.
     non_commites: u64,
     journal: Journal,
+    /// Le meme tout au long de sa vie dans ce processus, quel que soit son nom.
+    cle: u64,
+    /// Date de la derniere ecriture.
+    ecrit_ms: i64,
+    /// Evenements ecrits dans d'autres buckets hot depuis.
+    depuis: u64,
+    /// Son schema est celui de cette version.
+    courant: bool,
 }
 
 impl Bucket {
     fn open(path: &Path, kind: BucketKind, id: String, schema: &Schema) -> Result<Bucket> {
-        let index = if path.join("meta.json").exists() {
+        static CLES: AtomicU64 = AtomicU64::new(0);
+        let meta = path.join("meta.json");
+        let index = if meta.exists() {
             Index::open_in_dir(path)
                 .with_context(|| format!("ouverture de l'index {}", path.display()))?
+        } else if kind != BucketKind::Hot {
+            bail!("{} n'a pas de meta.json", path.display());
         } else {
             Index::create_in_dir(path, schema.clone())
                 .with_context(|| format!("creation de l'index {}", path.display()))?
@@ -142,6 +156,7 @@ impl Bucket {
         let mut b = Bucket {
             id,
             kind,
+            courant: index.schema() == *schema,
             path: path.to_path_buf(),
             start_ms: i64::MAX,
             end_ms: i64::MIN,
@@ -153,17 +168,26 @@ impl Bucket {
             lot: Vec::new(),
             non_commites: 0,
             journal: Journal::new(path),
+            cle: CLES.fetch_add(1, Ordering::Relaxed),
+            ecrit_ms: 0,
+            depuis: 0,
         };
         if kind == BucketKind::Hot && !journal::presents(path).is_empty() {
             b.reprendre();
         }
         // Nombre de documents deja presents : on le relit a l'ouverture.
-        b.docs = match b.index.reader() {
-            Ok(reader) => reader.searcher().num_docs(),
-            Err(_) => 0,
-        };
+        let lecteur = b
+            .index
+            .reader()
+            .with_context(|| format!("lecture de l'index {}", path.display()))?;
+        b.docs = lecteur.searcher().num_docs();
         (b.start_ms, b.end_ms) = bornes(&b.index).unwrap_or((i64::MAX, i64::MIN));
         b.bytes = taille(path);
+        b.ecrit_ms = std::fs::metadata(&meta)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|d| d.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or_else(crate::time::now_millis, |d| d.as_millis() as i64);
         Ok(b)
     }
 
@@ -259,13 +283,6 @@ impl Bucket {
             tracing::warn!("commit differe : {e:#}");
         }
         Ok(())
-    }
-
-    /// Vrai si le bucket est a rouler apres `events`.
-    fn plein(&self, events: &[Event], (octets, duree): (u64, i64)) -> bool {
-        let e = Etendue::de(events);
-        self.bytes + e.octets >= octets
-            || self.end_ms.max(e.fin) - self.start_ms.min(e.debut) > duree.saturating_mul(1000)
     }
 
     /// Transmet le lot, et met regulierement les evenements a l'abri.
@@ -427,11 +444,16 @@ fn identifiant(repertoire: &str) -> String {
         .to_string()
 }
 
-/// Numero local d'un bucket : `hot_v1_<n>` ou `<fin>_<debut>_<n>[_<guid>]`.
+/// Numero local d'un bucket : `hot_v1_<n>`, `hot_quar_v1_<n>` ou
+/// `<fin>_<debut>_<n>[_<guid>]`.
 fn numero(id: &str) -> u64 {
-    id.split('_')
-        .nth(2)
-        .and_then(|n| n.parse().ok())
+    let n = if id.starts_with("hot_") {
+        id.rsplit('_').next()
+    } else {
+        id.split('_').nth(2)
+    };
+    // Un homonyme archive porte en plus `-2`.
+    n.and_then(|n| n.split('-').next()?.parse().ok())
         .unwrap_or(0)
 }
 
@@ -497,6 +519,10 @@ pub struct IndexStore {
     context: Option<Arc<Contexte>>,
     schema: Schema,
     state: Mutex<HashMap<String, Vec<Bucket>>>,
+    /// Repertoires de buckets qui ne s'ouvrent pas, et leur index.
+    illisibles: Mutex<BTreeMap<PathBuf, String>>,
+    /// Pris en lecture par ce qui prepare un bucket sous un nom provisoire.
+    transferts: RwLock<()>,
 }
 
 impl IndexStore {
@@ -525,6 +551,8 @@ impl IndexStore {
             context: None,
             schema,
             state: Mutex::new(HashMap::new()),
+            illisibles: Mutex::default(),
+            transferts: RwLock::default(),
         };
         store.reload()?;
         Ok(store)
@@ -589,81 +617,12 @@ impl IndexStore {
         l
     }
 
-    /// Relit l'arborescence et reconstruit la liste des buckets.
-    pub fn reload(&self) -> Result<()> {
-        let mut state: HashMap<String, Vec<Bucket>> = HashMap::new();
-
-        // Les index declares, puis ceux que l'API ou une ecriture a crees.
-        let mut noms: Vec<String> = self.per_index.keys().cloned().collect();
-        for entry in std::fs::read_dir(&self.root)?.flatten() {
-            let nom = entry.file_name().to_string_lossy().to_string();
-            if entry.path().join("db").is_dir() && !self.per_index.contains_key(&nom) {
-                noms.push(nom);
-            }
-        }
-        let mut secondaires = self.secondaires.lock().unwrap();
-        for name in noms {
-            let cfg = self.config_for(&name);
-            for (dir, dir_kind) in [
-                (cfg.home_path, BucketKind::Warm),
-                (cfg.cold_path, BucketKind::Cold),
-                (cfg.thawed_path, BucketKind::Thawed),
-            ] {
-                if !dir.is_dir() {
-                    continue;
-                }
-                let mut children: Vec<_> =
-                    std::fs::read_dir(&dir)?.filter_map(|e| e.ok()).collect();
-                children.sort_by_key(|e| e.file_name());
-                for child in children {
-                    let path = child.path();
-                    if !path.is_dir() {
-                        continue;
-                    }
-                    let fname = child.file_name().to_string_lossy().to_string();
-                    let kind = if fname.starts_with("hot_") {
-                        BucketKind::Hot
-                    } else {
-                        dir_kind
-                    };
-                    let id = identifiant(&fname);
-                    // Une copie attend que le manager la dise primaire.
-                    if fname.starts_with("rb_") {
-                        secondaires.insert((name.clone(), id.clone()));
-                    }
-                    let bucket = Bucket::open(&path, kind, id, &self.schema)?;
-                    state.entry(name.clone()).or_default().push(bucket);
-                }
-            }
-        }
-        *self.state.lock().unwrap() = state;
-        Ok(())
-    }
-
     /// Noms des index presents sur disque.
     pub fn index_names(&self) -> Vec<String> {
         let state = self.state.lock().unwrap();
         let mut names: Vec<String> = state.keys().cloned().collect();
         names.sort();
         names
-    }
-
-    /// Cree le bucket hot d'un index s'il n'en a pas. L'index existe alors
-    /// meme sans evenement.
-    pub fn ensure_index(&self, name: &str) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
-        let buckets = state.entry(name.to_string()).or_default();
-        if buckets.iter().any(|b| b.kind == BucketKind::Hot) {
-            return Ok(());
-        }
-        // Le numero ne ressert jamais : il entre dans le nom du bucket.
-        let n = buckets.iter().map(|b| numero(&b.id)).max().unwrap_or(0) + 1;
-        let id = format!("hot_v1_{n}");
-        let path = self.config_for(name).home_path.join(&id);
-        // Tantivy exige que le repertoire du bucket existe deja.
-        std::fs::create_dir_all(&path)?;
-        buckets.push(Bucket::open(&path, BucketKind::Hot, id, &self.schema)?);
-        Ok(())
     }
 
     /// Supprime un index et tous ses buckets.
@@ -711,21 +670,6 @@ impl IndexStore {
             .map_err(|r| r.cause)
     }
 
-    /// Schema du bucket hot d'un index, cree s'il n'existe pas. Un bucket garde
-    /// celui de sa creation.
-    fn schema_courant(&self, name: &str) -> Result<Schema> {
-        let courant = || {
-            let state = self.state.lock().unwrap();
-            let hot = state.get(name)?.iter().find(|b| b.kind == BucketKind::Hot);
-            hot.map(|b| b.index.schema())
-        };
-        if let Some(s) = courant() {
-            return Ok(s);
-        }
-        self.ensure_index(name)?;
-        courant().ok_or_else(|| anyhow::anyhow!("bucket hot absent"))
-    }
-
     /// Ecrit les evenements d'un index, dans l'ordre. Ils sont convertis en
     /// parallele, avant de prendre le verrou.
     fn ecrire(&self, name: &str, events: &[Event]) -> std::result::Result<(), Refuse> {
@@ -735,108 +679,57 @@ impl IndexStore {
             let cause = anyhow::anyhow!("nom d'index invalide : {name}");
             return Err(Refuse { ecrits, cause });
         }
-        let seuils = match self.per_index.get(name) {
-            Some(c) => (c.max_data_bytes, c.max_hot_span_secs),
+        let ajoute;
+        let c = match self.per_index.get(name) {
+            Some(c) => c,
             None => {
-                let c = self.config_for(name);
-                (c.max_data_bytes, c.max_hot_span_secs)
+                ajoute = self.config_for(name);
+                &ajoute
             }
         };
-        let mut morceaux = VecDeque::new();
-        let mut schema = None;
-        while ecrits < events.len() {
-            let refus = |ecrits| move |cause| Refuse { ecrits, cause };
-            let courant = self.schema_courant(name).map_err(refus(ecrits))?;
-            if schema.as_ref() != Some(&courant) {
-                morceaux = preparer(&courant, &events[ecrits..]);
-                schema = Some(courant.clone());
-            }
+        let mut morceaux = preparer(&self.schema, events);
+        while let Some((n, morceau)) = morceaux.pop_front() {
+            let refus = |cause| Refuse { ecrits, cause };
+            let lot = &events[ecrits..ecrits + n];
+            let e = Etendue::de(lot);
             let mut state = self.state.lock().unwrap();
-            let buckets = state.get_mut(name).into_iter().flatten();
-            let hot = buckets.into_iter().find(|b| b.kind == BucketKind::Hot);
-            // Un roulement, ou une suppression, vient de passer.
-            let Some(bucket) = hot.filter(|b| b.index.schema() == courant) else {
+            let buckets = state.entry(name.to_string()).or_default();
+            // Le bucket roule juste apres l'evenement qui le remplit, et un
+            // evenement refuse ne retient pas les autres.
+            let place = match morceau.is_err() && n > 1 {
+                true => None,
+                false => self.placer(name, buckets, &e, c, n == 1).map_err(refus)?,
+            };
+            let dernier = Etendue::de(&lot[n - 1..]).octets;
+            let entier =
+                |p: &usize| n == 1 || buckets[*p].bytes + e.octets - dernier < c.max_data_bytes;
+            let Some(pos) = place.filter(entier) else {
+                drop(state);
+                for e in lot.chunks(1).rev() {
+                    morceaux.push_front((1, Morceau::de(&self.schema, e)));
+                }
                 continue;
             };
-            let mut plein = false;
-            while !plein {
-                let Some((n, morceau)) = morceaux.pop_front() else {
-                    break;
-                };
-                let lot = &events[ecrits..ecrits + n];
-                // Le bucket roule juste apres l'evenement qui le remplit, et un
-                // evenement refuse ne retient pas les autres.
-                if n > 1 && (morceau.is_err() || bucket.plein(&lot[..n - 1], seuils)) {
-                    for e in lot.chunks(1).rev() {
-                        morceaux.push_front((1, Morceau::de(&courant, e)));
-                    }
-                    continue;
-                }
-                plein = bucket.plein(lot, seuils);
-                morceau
-                    .and_then(|m| bucket.ajouter(m, self.config.mem_budget_bytes))
-                    .map_err(refus(ecrits))?;
-                ecrits += n;
-                let e = Etendue::de(lot);
-                bucket.bytes += e.octets;
-                bucket.start_ms = bucket.start_ms.min(e.debut);
-                bucket.end_ms = bucket.end_ms.max(e.fin);
+            let bucket = &mut buckets[pos];
+            morceau
+                .and_then(|m| bucket.ajouter(m, self.config.mem_budget_bytes))
+                .map_err(refus)?;
+            ecrits += n;
+            bucket.bytes += e.octets;
+            bucket.start_ms = bucket.start_ms.min(e.debut);
+            bucket.end_ms = bucket.end_ms.max(e.fin);
+            bucket.ecrit_ms = crate::time::now_millis();
+            for (i, b) in buckets.iter_mut().enumerate() {
+                b.depuis = if i == pos { 0 } else { b.depuis + n as u64 };
             }
-            drop(state);
-            if plein {
+            if buckets[pos].bytes >= c.max_data_bytes {
                 // Les evenements sont ecrits : rendre une erreur les ferait
                 // resoumettre.
-                if let Err(e) = self.roll(name) {
+                if let Err(e) = self.rouler(name, buckets, pos) {
                     tracing::warn!("roulement de {name} remis a plus tard : {e:#}");
                 }
             }
         }
-        Ok(())
-    }
-
-    /// Fait rouler le bucket hot : il devient warm, un nouveau hot est cree.
-    pub fn roll(&self, name: &str) -> Result<()> {
-        let vide = |b: &Bucket| b.kind == BucketKind::Hot && b.docs == 0;
-        let etat = self.state.lock().unwrap();
-        if etat.get(name).is_some_and(|l| l.iter().any(vide)) {
-            return Ok(());
-        }
-        drop(etat);
-        // L'etat reste verrouille jusqu'a la reouverture : une recherche ne doit
-        // pas passer pendant que le bucket n'y figure plus.
-        let mut state = self.state.lock().unwrap();
-        let buckets = state
-            .get_mut(name)
-            .ok_or_else(|| anyhow::anyhow!("index inconnu : {name}"))?;
-        let pos = buckets
-            .iter()
-            .position(|b| b.kind == BucketKind::Hot)
-            .ok_or_else(|| anyhow::anyhow!("bucket hot absent"))?;
-        // Fermer avant de retirer : un echec ne doit pas perdre le bucket.
-        buckets[pos].close_writer(self.config.mem_budget_bytes)?;
-        let old = buckets.remove(pos);
-
-        // Renommage : db_<fin>_<debut>_<numero>[_<guid>], en secondes.
-        let mut id = format!(
-            "{}_{}_{}",
-            old.end_ms.div_euclid(1000),
-            old.start_ms.div_euclid(1000),
-            numero(&old.id)
-        );
-        if let Some(guid) = &self.guid {
-            id += &format!("_{guid}");
-        }
-        let target = old.path.with_file_name(format!("db_{id}"));
-        if let Err(e) = reessayer(|| Ok(std::fs::rename(&old.path, &target)?)) {
-            buckets.push(old);
-            return Err(e);
-        }
-        buckets.push(Bucket::open(&target, BucketKind::Warm, id, &self.schema)?);
-        drop(old);
-        drop(state);
-
-        // Nouveau bucket hot pour la suite des ecritures.
-        self.ensure_index(name)?;
         Ok(())
     }
 
@@ -862,163 +755,26 @@ impl IndexStore {
         // Tant que le manager n'a rien dit, l'original reste primaire.
         let cle = (index.to_string(), bucket_id.to_string());
         self.secondaires.lock().unwrap().insert(cle);
-        // Si une copie du meme bucket est deja ouverte, on la retire de
-        // l'etat et on libere son handle avant de reecrire le repertoire
-        // (Windows refuse de supprimer des fichiers encore ouverts).
-        {
-            let mut state = self.state.lock().unwrap();
-            if let Some(buckets) = state.get_mut(index) {
-                if let Some(pos) = buckets.iter().position(|b| b.id == bucket_id) {
-                    let old = buckets.remove(pos);
-                    drop(old);
-                }
-            }
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-        crate::cluster::unpack_dir(archive, &dir)
+        // La copie n'a son nom qu'une fois entiere, et l'ancienne sert jusque-la.
+        let _garde = self.transferts.read().unwrap();
+        let tmp = cfg.home_path.join(format!("tmp_rb_{bucket_id}"));
+        let _ = std::fs::remove_dir_all(&tmp);
+        crate::cluster::unpack_dir(archive, &tmp)
             .with_context(|| format!("decompression du bucket {bucket_id}"))?;
-
+        let mut state = self.state.lock().unwrap();
+        let buckets = state.entry(index.to_string()).or_default();
+        // Windows refuse de supprimer des fichiers encore ouverts.
+        buckets.retain(|b| b.id != bucket_id);
+        reessayer(|| {
+            if dir.exists() {
+                std::fs::remove_dir_all(&dir)?;
+            }
+            Ok(std::fs::rename(&tmp, &dir)?)
+        })?;
         let bucket = Bucket::open(&dir, BucketKind::Warm, bucket_id.to_string(), &self.schema)?;
-        {
-            let mut state = self.state.lock().unwrap();
-            state.entry(index.to_string()).or_default().push(bucket);
-        }
+        buckets.push(bucket);
+        drop(state);
         Ok(dir)
-    }
-
-    /// Applique la retention : les buckets warm en trop passent en cold, les
-    /// buckets trop vieux ou qui depassent la taille de l'index sont geles.
-    pub fn age_buckets(&self, name: &str) -> Result<()> {
-        let now_ms = crate::time::now_millis();
-        let cfg = self.config_for(name);
-        let (mut to_cold, mut to_freeze) = (Vec::new(), Vec::new());
-        {
-            let state = self.state.lock().unwrap();
-            let Some(buckets) = state.get(name) else {
-                return Ok(());
-            };
-            // Du plus ancien au plus recent, sans les buckets restaures.
-            let mut l: Vec<&Bucket> = buckets
-                .iter()
-                .filter(|b| matches!(b.kind, BucketKind::Warm | BucketKind::Cold))
-                .collect();
-            l.sort_by_key(|b| b.end_ms);
-            let mut total: u64 = buckets.iter().map(|b| b.bytes).sum();
-            let mut warm = l.iter().filter(|b| b.kind == BucketKind::Warm).count();
-            for b in l {
-                if (now_ms - b.end_ms) / 1000 > cfg.frozen_secs || total > cfg.max_total_bytes {
-                    total -= b.bytes;
-                    warm -= usize::from(b.kind == BucketKind::Warm);
-                    to_freeze.push(b.path.clone());
-                } else if b.kind == BucketKind::Warm && warm > cfg.max_warm {
-                    warm -= 1;
-                    to_cold.push(b.path.clone());
-                }
-            }
-        }
-        for from in to_cold {
-            self.passer_en_cold(name, &from)?;
-        }
-        for from in to_freeze {
-            self.geler(name, &from);
-        }
-        Ok(())
-    }
-
-    /// Ramene chaque volume sous sa taille maximale, tous index confondus : le
-    /// bucket dont le dernier evenement est le plus ancien part d'abord. De
-    /// warm, il passe en cold si `coldPath` est ailleurs ; sinon il est gele.
-    pub fn age_volumes(&self) -> Result<()> {
-        let mut limites: BTreeMap<&str, u64> = BTreeMap::new();
-        for c in self.per_index.values() {
-            for v in [&c.home_volume, &c.cold_volume].into_iter().flatten() {
-                limites.extend(v.max_bytes.map(|max| (v.nom.as_str(), max)));
-            }
-        }
-        for (volume, max) in limites {
-            let mut total = 0;
-            let mut candidats = Vec::new();
-            for (nom, buckets) in self.state.lock().unwrap().iter() {
-                let Some(c) = self.per_index.get(nom) else {
-                    continue;
-                };
-                let dans = |v: &Option<Volume>| v.as_ref().is_some_and(|v| v.nom == volume);
-                for b in buckets {
-                    let ici = match b.kind {
-                        BucketKind::Hot | BucketKind::Warm => dans(&c.home_volume),
-                        BucketKind::Cold => dans(&c.cold_volume),
-                        BucketKind::Thawed => false,
-                    };
-                    if ici {
-                        total += b.bytes;
-                    }
-                    if ici && b.kind != BucketKind::Hot {
-                        let en_cold = b.kind == BucketKind::Warm && !dans(&c.cold_volume);
-                        candidats.push((b.end_ms, nom.clone(), b.path.clone(), b.bytes, en_cold));
-                    }
-                }
-            }
-            candidats.sort();
-            for (_, nom, chemin, octets, en_cold) in candidats {
-                if total <= max {
-                    break;
-                }
-                total -= octets;
-                if en_cold {
-                    self.passer_en_cold(&nom, &chemin)?;
-                } else {
-                    self.geler(&nom, &chemin);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn passer_en_cold(&self, name: &str, from: &Path) -> Result<()> {
-        let Some(bucket) = self.retirer(name, from) else {
-            return Ok(());
-        };
-        let cold = self.config_for(name).cold_path;
-        let target = cold.join(from.file_name().unwrap_or_default());
-        let id = bucket.id.clone();
-        // Le handle d'index doit etre libere avant le deplacement.
-        drop(bucket);
-        let deplace = std::fs::create_dir_all(&cold)
-            .map_err(Into::into)
-            .and_then(|_| reessayer(|| deplacer(from, &target)));
-        let (path, kind) = match deplace {
-            Ok(()) => (target.as_path(), BucketKind::Cold),
-            Err(e) => {
-                tracing::warn!("bucket {} reste en warm : {e:#}", from.display());
-                (from, BucketKind::Warm)
-            }
-        };
-        let bucket = Bucket::open(path, kind, id, &self.schema)?;
-        let mut state = self.state.lock().unwrap();
-        state.entry(name.to_string()).or_default().push(bucket);
-        Ok(())
-    }
-
-    /// Archive un bucket dans `coldToFrozenDir`, ou le supprime.
-    fn geler(&self, name: &str, from: &Path) {
-        drop(self.retirer(name, from));
-        let issue = match &self.config_for(name).frozen_dir {
-            Some(dir) => std::fs::create_dir_all(dir)
-                .map_err(Into::into)
-                .and_then(|_| deplacer(from, &dir.join(from.file_name().unwrap_or_default()))),
-            None => std::fs::remove_dir_all(from).map_err(Into::into),
-        };
-        if let Err(e) = issue {
-            tracing::warn!("gel de {} incomplet : {e:#}", from.display());
-        }
-    }
-
-    /// Retire un bucket de l'etat, d'apres son repertoire.
-    fn retirer(&self, name: &str, path: &Path) -> Option<Bucket> {
-        let mut state = self.state.lock().unwrap();
-        let buckets = state.get_mut(name)?;
-        let pos = buckets.iter().position(|b| b.path == path)?;
-        Some(buckets.remove(pos))
     }
 
     /// Commit de tous les writers en cours.
@@ -1123,10 +879,7 @@ impl IndexStore {
         };
         let path = bucket.path.clone();
         drop(bucket);
-        if path.exists() {
-            std::fs::remove_dir_all(&path)
-                .with_context(|| format!("suppression de {}", path.display()))?;
-        }
+        cycle::enlever(&path)?;
         Ok(true)
     }
 }
@@ -1151,20 +904,6 @@ impl EventSink for IndexStore {
     fn mettre_a_l_abri(&self) -> Result<()> {
         IndexStore::mettre_a_l_abri(self)
     }
-}
-
-/// Deplace un repertoire, par copie si la destination est sur un autre disque.
-fn deplacer(de: &Path, vers: &Path) -> Result<()> {
-    if std::fs::rename(de, vers).is_ok() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(vers)?;
-    for f in std::fs::read_dir(de)? {
-        let f = f?;
-        std::fs::copy(f.path(), vers.join(f.file_name()))?;
-    }
-    std::fs::remove_dir_all(de)?;
-    Ok(())
 }
 
 /// Un nom d'index ou de bucket est-il un simple nom de repertoire ?
@@ -1561,63 +1300,6 @@ fn lire_reperes(
 /// Blocs de textes gardes decompresses, par segment et par fil.
 const BLOCS_EN_CACHE: usize = 20;
 
-/// Lecteur d'un bucket ; `None` s'il vient d'etre deplace ou gele.
-fn ouvrir(chemin: &Path) -> Result<Option<Searcher>> {
-    let Ok(index) = Index::open_in_dir(chemin) else {
-        return Ok(None);
-    };
-    let lecteur = index
-        .reader_builder()
-        .reload_policy(ReloadPolicy::Manual)
-        .try_into()?;
-    Ok(Some(lecteur.searcher()))
-}
-
-impl IndexStore {
-    /// Buckets que vise une recherche : index, repertoire et date du dernier
-    /// evenement.
-    fn a_chercher(&self, req: &SearchRequest) -> Result<Vec<(String, PathBuf, i64)>> {
-        // Les evenements recents resident dans le writer non committe : on
-        // commit avant d'interroger les index.
-        self.commit()?;
-
-        let demandes: BTreeSet<String> = if req.indexes.is_empty() {
-            BTreeSet::from(["*".to_string()])
-        } else {
-            req.indexes.iter().cloned().collect()
-        };
-        let permis: BTreeSet<String> = req.permis.iter().cloned().collect();
-        let interdits: BTreeSet<String> = req.interdits.iter().cloned().collect();
-        let mut names = self.index_names();
-        names.retain(|n| {
-            crate::auth::index_permis(&demandes, n)
-                && (permis.is_empty() || crate::auth::index_permis(&permis, n))
-                && !crate::auth::index_permis(&interdits, n)
-                && match req.genre {
-                    Genre::Tous => true,
-                    g => self.config_for(n).metriques == (g == Genre::Metriques),
-                }
-        });
-        let mut buckets: Vec<(String, PathBuf, i64)> = Vec::new();
-        {
-            let secondaires = self.secondaires.lock().unwrap();
-            let state = self.state.lock().unwrap();
-            for name in names {
-                for b in state.get(&name).into_iter().flatten() {
-                    // Un bucket hors de la periode n'est pas ouvert.
-                    if !secondaires.contains(&(name.clone(), b.id.clone()))
-                        && req.earliest.is_none_or(|t| b.end_ms >= t)
-                        && req.latest.is_none_or(|t| b.start_ms <= t)
-                    {
-                        buckets.push((name.clone(), b.path.clone(), b.end_ms));
-                    }
-                }
-            }
-        }
-        Ok(buckets)
-    }
-}
-
 impl Backend for IndexStore {
     fn context(&self) -> Option<Arc<Contexte>> {
         self.context.clone()
@@ -1629,15 +1311,15 @@ impl Backend for IndexStore {
         // Du plus recent au plus ancien : la page se remplit sans ouvrir les
         // buckets qui la precedent tous.
         let mut ordre: Vec<usize> = (0..buckets.len()).collect();
-        ordre.sort_by_key(|i| std::cmp::Reverse(buckets[*i].2));
+        ordre.sort_by_key(|i| std::cmp::Reverse(buckets[*i].fin));
         let mut ouverts: BTreeMap<usize, (String, Searcher)> = BTreeMap::new();
         let mut reperes: Vec<Repere> = Vec::new();
         for i in ordre {
-            let (nom, chemin, fin) = &buckets[i];
-            if reperes.len() >= limite && reperes.iter().all(|r| r.time > *fin) {
+            let vise = &buckets[i];
+            if reperes.len() >= limite && reperes.iter().all(|r| r.time > vise.fin) {
                 break;
             }
-            let Some(chercheur) = ouvrir(chemin)? else {
+            let Some(chercheur) = self.ouvrir_vise(vise) else {
                 continue;
             };
             let trouves = chercheur.search(&build_query(chercheur.schema(), req), &Dates)?;
@@ -1648,7 +1330,7 @@ impl Backend for IndexStore {
                 adresse,
             }));
             garder_recents(&mut reperes, limite);
-            ouverts.insert(i, (nom.clone(), chercheur));
+            ouverts.insert(i, (vise.index.clone(), chercheur));
         }
         ordonner(&ouverts, &mut reperes);
         let lots = crate::parallele::sur_les_lots(&reperes, 2_000, |lot| {
@@ -1750,7 +1432,7 @@ mod tests {
     use super::*;
 
     /// Repertoire de test, sous le repertoire de compilation (jamais /tmp).
-    fn test_dir(name: &str) -> PathBuf {
+    pub(super) fn test_dir(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-index")
             .join(name)
@@ -1768,7 +1450,7 @@ mod tests {
         }
     }
 
-    fn compter(store: &IndexStore) -> usize {
+    pub(super) fn compter(store: &IndexStore) -> usize {
         let req = SearchRequest {
             indexes: vec!["main".into()],
             limit: 100_000,
@@ -1862,7 +1544,7 @@ mod tests {
         store.write_event("main", &e).unwrap();
         photographier(&dir.join("a"), &dir.join("b"));
         // Une ecriture coupee net laisse une fin illisible.
-        let journal = dir.join("b/main/db/hot_v1_1/journal.1");
+        let journal = dir.join("b/main/db/hot_quar_v1_1/journal.1");
         let mut octets = std::fs::read(&journal).unwrap();
         let entier = octets.clone();
         octets.extend_from_slice(&entier[..50]);
@@ -1968,8 +1650,14 @@ mod tests {
     fn un_lot_s_ecrit_comme_ses_evenements_un_par_un() {
         // Des dates en dents de scie, des ecarts qui font rouler le bucket.
         let jour = 86_400_000;
+        let debut = crate::time::now_millis() - 450 * jour;
         let mut l: Vec<Event> = (0..400)
-            .map(|i| event_at(&format!("n{i}"), (i % 7) * 1_000 + i / 90 * 100 * jour))
+            .map(|i| {
+                event_at(
+                    &format!("n{i}"),
+                    debut + (i % 7) * 1_000 + i / 90 * 100 * jour,
+                )
+            })
             .collect();
         for e in l.iter_mut().skip(150).step_by(3) {
             e.index = "autre".into();
@@ -2016,7 +1704,7 @@ mod tests {
         let copie = IndexStore::open(dir.join("b"), BucketConfig::default()).unwrap();
         assert_eq!(contenu(&copie, "main").0, bruts);
         // Un octet abime ecarte son bloc et la suite, sans rien inventer.
-        let hot = dir.join("c/main/db/hot_v1_1");
+        let hot = dir.join("c/main/db/hot_quar_v1_1");
         let journal = hot.join(format!("journal.{}", journal::presents(&hot)[0]));
         let mut octets = std::fs::read(&journal).unwrap();
         let milieu = octets.len() / 2;
@@ -2188,6 +1876,17 @@ mod tests {
         assert_eq!(n(Mots::Ou(vec![Mots::Tout, Mots::Texte(mots(&["eu"]))])), 6);
     }
 
+    /// Cree un bucket tel que l'ecrivait une version d'avant.
+    pub(super) fn remplir(dir: &Path, schema: Schema, events: &[Event]) {
+        let index = Index::create_in_dir(dir, schema.clone()).unwrap();
+        let mut w: IndexWriter = index.writer_with_num_threads(1, 50_000_000).unwrap();
+        for e in events {
+            w.add_document(build_document(&schema, e).unwrap()).unwrap();
+        }
+        w.commit().unwrap();
+        w.wait_merging_threads().unwrap();
+    }
+
     #[test]
     fn un_bucket_d_avant_les_valeurs_reste_lisible() {
         let dir = test_dir("ancien-schema");
@@ -2203,12 +1902,9 @@ mod tests {
         sb.add_text_field(F_ALL, tantivy::schema::TEXT);
         sb.add_text_field(F_RAW, tantivy::schema::STORED);
         sb.add_text_field(F_FIELDS, tantivy::schema::STORED);
-        Index::create_in_dir(&hot, sb.build()).unwrap();
+        let l = ["a=200.0", "a=300"].map(|raw| event_at(raw, 1));
+        remplir(&hot, sb.build(), &l);
         let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
-        for raw in ["a=200.0", "a=300"] {
-            store.write_event("main", &event_at(raw, 1)).unwrap();
-        }
-        store.commit().unwrap();
         let req = SearchRequest {
             mots: Mots::Valeur(vec!["200".into()]),
             leger: true,
@@ -2245,7 +1941,7 @@ mod tests {
         assert_eq!(store.search(&req).unwrap().len(), 0);
     }
 
-    fn event_at(raw: &str, time: i64) -> Event {
+    pub(super) fn event_at(raw: &str, time: i64) -> Event {
         Event {
             time,
             index: "main".into(),
@@ -2684,13 +2380,10 @@ mod tests {
         let dir = test_dir("etendue");
         let _ = std::fs::remove_dir_all(&dir);
         let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
-        store.write_event("main", &event_at("a", 0)).unwrap();
-        store
-            .write_event("main", &event_at("b", 100 * 86_400_000))
-            .unwrap();
-        store
-            .write_event("main", &event_at("c", 100 * 86_400_000))
-            .unwrap();
+        let t = crate::time::now_millis();
+        for (raw, t) in [("a", t - 100 * 86_400_000), ("b", t), ("c", t)] {
+            store.write_event("main", &event_at(raw, t)).unwrap();
+        }
         assert_eq!(store.bucket_summary("main").len(), 2);
         assert_eq!(compter(&store), 3);
     }

@@ -37,7 +37,7 @@ $SPLUNK_DB/
 └── main/                      ← un index
     ├── db/                    ← buckets hot et warm
     │   ├── hot_v1_1/          ← écriture active
-    │   └── 1798361916_1798361916_hot_v1_1/
+    │   └── db_1798361916_1798361916_2/
     ├── colddb/                ← buckets cold
     └── thaweddb/              ← buckets restaurés
 ```
@@ -49,7 +49,7 @@ porte aussi l'identifiant du pair d'origine.
 
 | État | Passage à la suite |
 |---|---|
-| `hot` | `maxDataSize` ou `maxHotSpanSecs` atteint, ou `roll-hot-buckets` |
+| `hot` | `maxDataSize` ou `maxHotIdleSecs` atteint, place à faire, événements tous périmés, ou `roll-hot-buckets` |
 | `warm` | plus de `maxWarmDBCount` buckets, ou volume plein : le plus ancien passe en `cold` |
 | `cold` | `frozenTimePeriodInSecs` ou `maxTotalDataSizeMB` dépassé, ou volume plein : gelé |
 | `frozen` | copié dans `coldToFrozenDir`, **supprimé** sans cette clé |
@@ -57,6 +57,28 @@ porte aussi l'identifiant du pair d'origine.
 
 Les quatre premiers états sauf `frozen`, et `thawed`, sont cherchables. La taille d'un
 bucket hot est estimée : texte brut plus 64 octets par événement.
+
+**Plusieurs buckets hot.** Un événement va dans celui que sa date étend le moins, dans
+la limite de `maxHotSpanSecs`. Si aucun ne convient, un autre s'ouvre, jusqu'à
+`maxHotBuckets`. Ensuite, le plus délaissé roule s'il a 10 Mo, si 10 000 événements sont
+allés ailleurs ou s'il n'a rien reçu depuis un jour. Sinon l'événement va dans
+`hot_quar_v1_<n>`, sans limite d'étendue, comme les dates aberrantes. Des dates mélangées
+ne font donc pas une foule de petits buckets.
+
+**La rétention** suit le dernier événement, ou la dernière écriture si elle le précède :
+une date future ne retient pas un bucket. Un bucket hot dont tous les événements sont
+périmés roule après un jour sans écriture, puis il est gelé. Un bucket restauré ne
+compte pas dans la taille de l'index.
+
+**Les déplacements** résistent à un arrêt brutal. Vers un autre disque, la copie porte un
+nom en `tmp_` jusqu'à ce qu'elle soit entière et sur le disque ; la recherche lit
+l'original jusque-là. Un gel ou un passage manqué laisse le bucket en service, et
+l'entretien recommence une minute plus tard. Lui seul efface les restes, et un double
+seulement après avoir vérifié l'autre exemplaire.
+
+**Un bucket illisible** reste sur le disque. Le serveur démarre sans lui, le journalise,
+et les recherches de son index affichent un avertissement. Il revient dès qu'il se relit.
+Un indexeur distant ne transmet pas encore cet avertissement à la tête de recherche.
 
 ## 3. La chaîne d'indexation
 

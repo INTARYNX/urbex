@@ -365,6 +365,14 @@ pub struct IndexConfig {
     pub max_data_bytes: u64,
     /// Etendue de temps d'un bucket hot (`maxHotSpanSecs`).
     pub max_hot_span_secs: i64,
+    /// Buckets hot ouverts ensemble, sans celui de quarantaine (`maxHotBuckets`).
+    pub max_hot: usize,
+    /// Repos apres lequel un bucket hot roule (`maxHotIdleSecs`) ; 0 : jamais.
+    pub max_hot_idle_secs: i64,
+    /// Dates au-dela desquelles un evenement va dans le bucket de quarantaine
+    /// (`quarantinePastSecs`, `quarantineFutureSecs`).
+    pub quarantine_past_secs: i64,
+    pub quarantine_future_secs: i64,
     /// Nombre de buckets warm avant passage en cold (`maxWarmDBCount`).
     pub max_warm: usize,
     /// Age des evenements avant gel (`frozenTimePeriodInSecs`).
@@ -391,6 +399,10 @@ impl IndexConfig {
             metriques: false,
             max_data_bytes: 750 * MO,
             max_hot_span_secs: 7_776_000,
+            max_hot: 3,
+            max_hot_idle_secs: 0,
+            quarantine_past_secs: 77_760_000,
+            quarantine_future_secs: 2_592_000,
             max_warm: 300,
             frozen_secs: 188_697_600,
             max_total_bytes: 500_000 * MO,
@@ -444,6 +456,14 @@ impl IndexConfig {
             _ => nombre("maxDataSize", c.max_data_bytes / MO) * MO,
         };
         c.max_hot_span_secs = nombre("maxHotSpanSecs", c.max_hot_span_secs as u64) as i64;
+        if v("maxHotBuckets") != Some("auto") {
+            c.max_hot = nombre("maxHotBuckets", c.max_hot as u64) as usize;
+        }
+        let secondes =
+            |cle: &str, defaut: i64| i64::try_from(nombre(cle, defaut as u64)).unwrap_or(i64::MAX);
+        c.max_hot_idle_secs = secondes("maxHotIdleSecs", c.max_hot_idle_secs);
+        c.quarantine_past_secs = secondes("quarantinePastSecs", c.quarantine_past_secs);
+        c.quarantine_future_secs = secondes("quarantineFutureSecs", c.quarantine_future_secs);
         c.max_warm = nombre("maxWarmDBCount", c.max_warm as u64) as usize;
         c.frozen_secs = nombre("frozenTimePeriodInSecs", c.frozen_secs as u64) as i64;
         c.max_total_bytes = nombre("maxTotalDataSizeMB", c.max_total_bytes / MO) * MO;

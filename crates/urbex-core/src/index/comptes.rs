@@ -140,11 +140,11 @@ impl IndexStore {
         let tranche = d.tranche.filter(|l| *l > 0);
         let buckets = self.a_chercher(&d.recherche)?;
         let mut ouverts = Vec::with_capacity(buckets.len());
-        for (index, chemin, _) in &buckets {
-            let Some(chercheur) = ouvrir(chemin)? else {
+        for b in &buckets {
+            let Some(chercheur) = self.ouvrir_vise(b) else {
                 return Ok(None);
             };
-            ouverts.push((index, chercheur));
+            ouverts.push((&b.index, chercheur));
         }
 
         type Groupe = (String, [String; 3], i64);
@@ -462,11 +462,9 @@ mod tests {
         sb.add_text_field(F_ALL, tantivy::schema::TEXT);
         sb.add_text_field(F_RAW, tantivy::schema::STORED);
         sb.add_text_field(F_FIELDS, tantivy::schema::STORED);
-        Index::create_in_dir(&hot, sb.build()).unwrap();
+        let l: Vec<Event> = (0..20).map(evenement).collect();
+        crate::index::tests::remplir(&hot, sb.build(), &l);
         let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
-        for i in 0..20 {
-            store.write_event("main", &evenement(i)).unwrap();
-        }
         assert!(comparer(&store, None, "| tstats count where index=main"));
         for q in [
             "| tstats count where index=main by host",

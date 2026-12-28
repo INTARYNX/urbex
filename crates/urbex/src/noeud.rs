@@ -181,6 +181,16 @@ impl Grappe {
         Some(req)
     }
 
+    /// Une recherche lit plusieurs pages : chaque avis n'y figure qu'une fois.
+    fn signaler_les_illisibles(&self, req: &SearchRequest) {
+        let mut avis = self.avis.lock().unwrap();
+        for texte in self.store.avis(req) {
+            if !avis.contains(&texte) {
+                avis.push(texte);
+            }
+        }
+    }
+
     /// Reponses des indexeurs, demandees ensemble ; ceux qui ne repondent pas
     /// laissent un avis.
     fn distribuer<T: Send>(&self, appel: impl Fn(&str) -> anyhow::Result<T> + Sync) -> Vec<T> {
@@ -383,6 +393,7 @@ impl Backend for Grappe {
             return Ok(Vec::new());
         };
         let mut pages = vec![self.store.search(&req)?];
+        self.signaler_les_illisibles(&req);
         pages.extend(self.distribuer(|uri| self.noeud.reseau.chercher(uri, &req)));
         if pages.len() == 1 {
             return Ok(pages.remove(0));
@@ -428,6 +439,7 @@ impl Backend for Grappe {
         let Some(mut comptes) = self.store.compter(&d)? else {
             return Ok(None);
         };
+        self.signaler_les_illisibles(&d.recherche);
         for (uri, recu) in interroger(&uris, |uri| self.noeud.reseau.compter(uri, &d)) {
             match recu {
                 Ok(Some(l)) => {
