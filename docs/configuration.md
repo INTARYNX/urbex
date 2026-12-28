@@ -239,8 +239,35 @@ SPLUNK_BINDIP=127.0.0.1
 Une adresse illisible laisse les ports TCP et UDP fermés. Le port de gestion et la
 collecte HTTP suivent `mgmtHostPort`, pas ce réglage. `acceptFrom` et le pare-feu
 restreignent les émetteurs. Un port accepte 256 connexions TCP à la fois. UDP n'accuse pas réception : ce
-qui arrive pendant un arrêt est perdu. `[tcp-ssl:]` et `persistentQueueSize` ne sont pas
-pris en charge.
+qui arrive pendant un arrêt est perdu. `persistentQueueSize` n'est pas pris en charge.
+
+### TCP chiffré : `[tcp-ssl:<port>]`
+
+```ini
+[SSL]
+serverCert = $SPLUNK_HOME/etc/auth/syslog.pem
+
+[tcp-ssl:6514]
+sourcetype = syslog
+```
+
+Les clés de `[tcp://]` s'appliquent, et celles-ci. `[SSL]` les donne pour tous les ports ;
+la stanza l'emporte.
+
+| Clé | Défaut | Effet |
+|---|---|---|
+| `serverCert` | celui de `server.conf` | certificat, clé privée et intermédiaires, en PEM |
+| `sslVersions` | TLS 1.2 et 1.3 | `tls1.2`, `tls1.3`, `*`, `-tls1.2` pour retirer |
+| `requireClientCert` | `false` | refuse un client sans certificat signé par `sslRootCAPath` |
+| `sslRootCAPath` | celui de `server.conf` | autorité des clients |
+| `sslCommonNameToCheck`, `sslAltNameToCheck` | — | noms de clients acceptés ; demandent `requireClientCert` |
+
+- Sans aucun `serverCert`, le certificat créé au premier démarrage sert : les émetteurs
+  doivent alors connaître `etc/auth/cacert.pem`.
+- Un réglage TLS invalide laisse le port fermé, avec une erreur dans les traces.
+- La clé privée doit être en clair (`sslPassword` n'est pas pris en charge).
+  `cipherSuite`, `ecdhCurves` et `dhFile` sont ignorés avec un avertissement : seules les
+  suites de TLS 1.2 et 1.3 jugées sûres par rustls sont proposées.
 
 ### Scripts : `[script://<commande>]`
 

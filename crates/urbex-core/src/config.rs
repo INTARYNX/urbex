@@ -530,6 +530,8 @@ pub struct ServerSettings {
     pub hec: Option<HecConfig>,
     /// Port de gestion en TLS (server.conf, [sslConfig] enableSplunkdSSL).
     pub tls: bool,
+    /// Un port `[tcp-ssl:]` se sert du certificat du serveur.
+    pub tcp_ssl: bool,
     /// Certificat et cle du serveur (server.conf, [sslConfig] serverCert).
     pub certificat: PathBuf,
     /// Autorite des autres noeuds (server.conf, [sslConfig] sslRootCAPath).
@@ -559,6 +561,7 @@ impl Default for ServerSettings {
             pairs_recherche: Vec::new(),
             hec: None,
             tls: true,
+            tcp_ssl: false,
             certificat: PathBuf::new(),
             autorite: None,
             verifier: true,
@@ -611,7 +614,7 @@ impl ServerSettings {
     /// Cree le certificat par defaut s'il manque et qu'un port s'en sert.
     /// Un autre `serverCert` appartient a l'administrateur.
     pub fn preparer_certificat(&self, etc: &Path) -> anyhow::Result<()> {
-        let utile = self.tls || self.hec.as_ref().is_some_and(|h| h.tls);
+        let utile = self.tls || self.tcp_ssl || self.hec.as_ref().is_some_and(|h| h.tls);
         if !utile {
             return Ok(());
         }
@@ -682,7 +685,16 @@ impl ServerSettings {
             .filter(|s| !s.is_empty())
             .collect();
 
-        settings.hec = HecConfig::lire(&tree.merged("inputs.conf"));
+        let inputs = tree.merged("inputs.conf");
+        settings.hec = HecConfig::lire(&inputs);
+        settings.tcp_ssl = inputs.noms().any(|n| {
+            n.starts_with("tcp-ssl:")
+                && !inputs.valeur(n, "disabled").is_some_and(booleen)
+                && inputs
+                    .valeur(n, "serverCert")
+                    .or(inputs.get("SSL", "serverCert"))
+                    .is_none()
+        });
         settings.connaissances = Connaissances::lire(&tree);
         settings.bases = Bases::charger(etc, &tree)?;
         settings.bases.autorite = settings.autorite.clone();

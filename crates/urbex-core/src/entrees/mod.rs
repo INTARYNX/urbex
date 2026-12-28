@@ -1,4 +1,5 @@
-//! Entrees de `inputs.conf` : fichiers, ports TCP et UDP, scripts,
+//! Entrees de `inputs.conf` : fichiers, ports TCP (en clair ou chiffres) et
+//! UDP, scripts,
 //! journaux de Windows.
 //!
 //! Le serveur et le forwarder lisent les memes : seule leur `Sortie`
@@ -14,7 +15,7 @@ use crate::ingest::{Analyse, EventMeta, Regles};
 use anyhow::{anyhow, bail, Context, Result};
 use evenements::Journal;
 use fichiers::{Guetteur, Moniteur};
-use reseau::Reseau;
+use reseau::{Genre, Reseau};
 use scripts::Script;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -201,10 +202,12 @@ impl Entrees {
     /// message : elle n'empeche pas les autres.
     pub fn lire(arbre: &ConfTree, etc: &Path, serveur: &str) -> Entrees {
         let mut conf = arbre.merged("inputs.conf");
-        // [WinEventLog] vaut pour tous les journaux.
-        if let Some(global) = conf.stanzas.get("WinEventLog").cloned() {
+        // [WinEventLog] vaut pour tous les journaux, [SSL] pour les ports
+        // chiffres.
+        for (globale, prefixe) in [("WinEventLog", "WinEventLog://"), ("SSL", "tcp-ssl:")] {
+            let global = conf.stanzas.get(globale).cloned().unwrap_or_default();
             for (nom, cles) in &mut conf.stanzas {
-                if nom.starts_with("WinEventLog://") {
+                if nom.starts_with(prefixe) {
                     for (k, v) in &global {
                         cles.entry(k.clone()).or_insert_with(|| v.clone());
                     }
@@ -247,11 +250,19 @@ impl Entrees {
         if let Some(chemin) = reste(["monitor://", "batch://"]) {
             self.moniteurs.push(Moniteur::lire(s, commun, chemin)?);
         } else if let Some(a) = reste(["tcp://", "tcp:"]) {
-            self.reseaux
-                .push(Reseau::lire(s, commun, a, false, liaison()?)?);
+            let r = Reseau::lire(s, commun, a, Genre::Tcp, liaison()?)?;
+            self.ajouter_tcp(r, nom)?;
+        } else if let Some(a) = reste(["tcp-ssl://", "tcp-ssl:"]) {
+            let mut r = Reseau::lire(s, commun, a, Genre::TcpSsl, liaison()?)?;
+            r.tls = Some(reseau::chiffrement(s, &arbre.merged("server.conf"), etc)?);
+            self.ajouter_tcp(r, nom)?;
         } else if let Some(a) = reste(["udp://", "udp:"]) {
-            let r = Reseau::lire(s, commun, a, true, liaison()?)?;
-            if self.reseaux.iter().any(|x| x.udp && x.port == r.port) {
+            let r = Reseau::lire(s, commun, a, Genre::Udp, liaison()?)?;
+            if self
+                .reseaux
+                .iter()
+                .any(|x| x.genre == Genre::Udp && x.port == r.port)
+            {
                 bail!("inputs.conf [{nom}] : une seule stanza par port UDP");
             }
             self.reseaux.push(r);
@@ -264,6 +275,16 @@ impl Entrees {
         } else if nom.contains("://") && !nom.starts_with("http://") {
             tracing::warn!("inputs.conf : [{nom}] n'est pas pris en charge, ignore");
         }
+        Ok(())
+    }
+
+    /// Un port TCP est tout en clair ou tout chiffre.
+    fn ajouter_tcp(&mut self, r: Reseau, nom: &str) -> Result<()> {
+        let autre = |x: &Reseau| x.genre != Genre::Udp && x.genre != r.genre && x.port == r.port;
+        if self.reseaux.iter().any(autre) {
+            bail!("inputs.conf [{nom}] : port deja pris, en clair ou chiffre");
+        }
+        self.reseaux.push(r);
         Ok(())
     }
 
@@ -517,7 +538,11 @@ pub(crate) mod essais {
         assert_eq!(bases, ["/var/log/app/*.log", "/var/log"]);
         assert_eq!(e.moniteurs[0].commun.host, "h");
         assert_eq!(e.moniteurs[1].commun.host, "srv");
-        let ports: Vec<_> = e.reseaux.iter().map(|r| (r.udp, r.port)).collect();
+        let ports: Vec<_> = e
+            .reseaux
+            .iter()
+            .map(|r| (r.genre == Genre::Udp, r.port))
+            .collect();
         assert_eq!(ports, [(false, 5514), (false, 5515), (true, 514)]);
         assert_eq!(e.scripts.len(), 1);
         assert!(Entrees::lire(&ConfTree::default(), Path::new("."), "s").vide());
