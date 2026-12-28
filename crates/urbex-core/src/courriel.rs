@@ -182,7 +182,7 @@ impl Message {
             "Subject: {}\r\nDate: {}\r\nMessage-ID: <{id}@{noeud}>\r\nX-Priority: {}\r\n\
              Auto-Submitted: auto-generated\r\nMIME-Version: 1.0\r\n",
             en_tete(&self.sujet),
-            chrono::Local::now().to_rfc2822(),
+            crate::time::locale(crate::time::now_millis()).to_rfc2822(),
             self.priorite.clamp(1, 5),
         );
         let mut corps = partie_texte("plain", &self.texte);

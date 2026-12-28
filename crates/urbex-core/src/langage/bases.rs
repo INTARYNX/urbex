@@ -18,6 +18,7 @@ use crate::bases::objets;
 use crate::bases::sql::{parametres, Source};
 use crate::bases::{Base, Classe, Colonne, Rangee};
 use crate::kvstore::KvTable;
+use crate::time::fuseau_du_serveur;
 use anyhow::{anyhow, bail, Result};
 use std::collections::BTreeSet;
 
@@ -271,11 +272,11 @@ struct Traduit {
 }
 
 /// Largeur des intervalles demandes a la base, en secondes : celle du pas s'il
-/// est fixe, sinon la journee, que semaines et mois reunissent.
+/// est fixe, sinon une tranche que journees, semaines et mois reunissent.
 fn intervalle(u: Unite, n: f64) -> f64 {
     match u {
         Unite::Fixe(u) => u * n,
-        _ => 86_400.0,
+        _ => fuseau_du_serveur().grain() as f64 / 1000.0,
     }
 }
 

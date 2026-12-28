@@ -2485,7 +2485,9 @@ impl Moteur<'_> {
                         _ => "%m/%d/%Y:%H:%M:%S",
                     };
                     match s.parse::<f64>() {
-                        Ok(j) => Pas::lire("1d").map(|p| p.plancher(t) + j * 86400.0),
+                        Ok(j) => {
+                            Pas::lire("1d").map(|p| temps::decaler_jours(p.plancher(t), j as i64))
+                        }
                         Err(_) => temps::strptime(s, n),
                     }
                     .ok_or_else(|| anyhow!("Invalid time: '{s}'"))
@@ -2497,9 +2499,8 @@ impl Moteur<'_> {
                 let b = o.texte("end").map_or(Ok(t), lire)?;
                 let pas = o.ou("increment", "1d");
                 let pas = Pas::lire(&pas).ok_or_else(|| anyhow!("Invalid increment: '{pas}'"))?;
-                let lisible = |t| {
-                    Val::Txt(temps::strftime(t, "%a %b %d %H:%M:%S %Y +0000").unwrap_or_default())
-                };
+                let lisible =
+                    |t| Val::Txt(temps::strftime(t, "%a %b %d %H:%M:%S %Y %z").unwrap_or_default());
                 let mut lignes = Vec::new();
                 while a < b && lignes.len() < 100_000 {
                     let fin = pas.suivant(a) - 1.0;
@@ -2682,7 +2683,7 @@ impl Moteur<'_> {
         if o.bool("addtime", true) {
             m.extend(temps::strftime(
                 self.date_du_resume(l),
-                "%m/%d/%Y %H:%M:%S +0000",
+                "%m/%d/%Y %H:%M:%S %z",
             ));
         }
         let ici = temps::maintenant();

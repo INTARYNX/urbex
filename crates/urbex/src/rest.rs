@@ -119,7 +119,8 @@ impl Appel {
         debut: usize,
         par_page: usize,
     ) -> Response {
-        let date = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S+00:00");
+        let date =
+            urbex_core::time::locale(urbex_core::time::now_millis()).format("%Y-%m-%dT%H:%M:%S%:z");
         let version = urbex_core::VERSION;
         if mode(&self.params) == "json" {
             let corps = json!({

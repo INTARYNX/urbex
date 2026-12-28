@@ -307,10 +307,11 @@ fn prolonger(tab: &mut Tab, fin: usize) -> Result<()> {
             // Splunk compte un mois par tranche de 28 jours.
             // Le 31 d'un mois plus court deborde sur le suivant.
             Some(j) if j >= 28 => {
-                let avant = temps::date(t).map_or(0, |d| d.day0()) as f64 * 86400.0;
-                temps::decaler_mois(t - avant, j / 28) + avant
+                let avant = temps::date(t).map_or(0, |d| i64::from(d.day0()));
+                let premier = temps::decaler_jours(t, -avant);
+                temps::decaler_jours(temps::decaler_mois(premier, j / 28), avant)
             }
-            Some(j) => t + (j * 86400) as f64,
+            Some(j) => temps::decaler_jours(t, j),
             None => t + secondes as f64,
         };
         tab.lignes.push([("_time".into(), Val::nb(t))].into());

@@ -1,7 +1,7 @@
 //! Expressions cron de `savedsearches.conf` (`cron_schedule`).
 
 use anyhow::{anyhow, bail, Result};
-use chrono::{Datelike, TimeZone, Timelike};
+use chrono::{Datelike, Timelike};
 
 /// Expression cron simple : cinq champs
 /// « minute heure jour mois jour-semaine ».
@@ -29,13 +29,11 @@ impl Cron {
 
     /// L'horodatage correspond-il à l'expression ?
     ///
-    /// La conversion se fait en heure locale (chrono::Local). Les cinq
+    /// La conversion se fait à l'heure du serveur. Les cinq
     /// champs sont combinés en ET : le jour et le jour-semaine doivent
     /// tous deux correspondre.
     pub fn matches(&self, ts_ms: i64) -> bool {
-        let Some(dt) = chrono::Local.timestamp_millis_opt(ts_ms).single() else {
-            return false;
-        };
+        let dt = crate::time::locale(ts_ms);
         self.minutes.contains(&dt.minute())
             && self.hours.contains(&dt.hour())
             && self.days.contains(&dt.day())
@@ -136,9 +134,10 @@ fn parse_value(text: &str, label: &str, min: u32, max: u32) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
 
     fn instant(heure: u32, minute: u32) -> i64 {
-        chrono::Local
+        chrono::Utc
             .with_ymd_and_hms(2026, 12, 27, heure, minute, 0)
             .unwrap()
             .timestamp_millis()

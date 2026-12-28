@@ -282,7 +282,7 @@ impl Envoi {
             (
                 "next_scheduled_time",
                 suivante.map_or(String::new(), |ms| {
-                    date(ms as f64 / 1000.0, "%Y-%m-%d %H:%M:%S UTC")
+                    date(ms as f64 / 1000.0, "%Y-%m-%d %H:%M:%S %Z")
                 }),
             ),
             ("results_link", lien.clone()),

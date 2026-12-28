@@ -10,7 +10,7 @@ mod windows;
 
 use super::{Commun, Stanza};
 use anyhow::{anyhow, bail, Result};
-use chrono::{DateTime, Local, TimeZone};
+use chrono::DateTime;
 use fancy_regex::Regex;
 
 /// Un journal a suivre.
@@ -378,11 +378,9 @@ impl Evenement {
 
     /// Date locale, au format de Splunk.
     fn date(&self) -> String {
-        Local
-            .timestamp_millis_opt(self.temps)
-            .single()
-            .map(|t| t.format("%m/%d/%Y %I:%M:%S %p").to_string())
-            .unwrap_or_default()
+        crate::time::locale(self.temps)
+            .format("%m/%d/%Y %I:%M:%S %p")
+            .to_string()
     }
 
     fn champ(&self, cle: &str) -> String {

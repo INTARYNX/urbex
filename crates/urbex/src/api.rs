@@ -11,7 +11,6 @@ use axum::http::{header::CONTENT_TYPE, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use chrono::{TimeZone, Utc};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -580,10 +579,8 @@ async fn declarer_champ(State(app): App, a: Appel) -> Reponse {
 const INDEX: &str = "/services/data/indexes";
 
 fn iso(ms: i64) -> String {
-    let d = Utc.timestamp_millis_opt(ms).single();
-    d.map_or_else(String::new, |d| {
-        d.format("%Y-%m-%dT%H:%M:%S+0000").to_string()
-    })
+    let d = urbex_core::time::locale(ms);
+    d.format("%Y-%m-%dT%H:%M:%S%z").to_string()
 }
 
 fn entree_index(app: &AppState, nom: &str) -> Entree {

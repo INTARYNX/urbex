@@ -215,9 +215,9 @@ fn instant(v: &str, format: Option<&str>) -> Option<i64> {
 
 /// `2026-12-28 10:00:00.000, id="1", nom="x"` ; une valeur nulle est omise.
 fn evenement(ms: i64, colonnes: &[Colonne], l: &Rangee) -> String {
-    let date = chrono::Local.timestamp_millis_opt(ms).single();
-    let date = date.unwrap_or_else(chrono::Local::now);
-    let mut out = date.format("%Y-%m-%d %H:%M:%S%.3f").to_string();
+    let mut out = crate::time::locale(ms)
+        .format("%Y-%m-%d %H:%M:%S%.3f")
+        .to_string();
     for (c, v) in colonnes.iter().zip(l) {
         if let Some(v) = v {
             let v = v.replace('\\', "\\\\").replace('"', "\\\"");

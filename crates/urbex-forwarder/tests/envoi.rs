@@ -19,6 +19,7 @@ impl Drop for Forwarder {
 fn lancer(rep: &Path) -> Forwarder {
     Forwarder(
         Command::new(env!("CARGO_BIN_EXE_urbex-forwarder"))
+            .env("TZ", "UTC")
             .arg("start")
             .arg("--etc")
             .arg(rep.join("etc"))
