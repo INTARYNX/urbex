@@ -10,6 +10,7 @@ use crate::connaissances::Connaissances;
 use crate::geoip::Geoip;
 use crate::kvstore::{KvStore, KvTable};
 use anyhow::Result;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
 /// Ressources annexes disponibles pendant l'execution d'un pipeline.
@@ -106,6 +107,11 @@ impl Contexte {
             .lock()
             .map_err(|_| anyhow::anyhow!("magasin de tables verrouille"))?;
         guard.remove(name)
+    }
+
+    /// Fichier d'une table de correspondance.
+    pub fn fichier_de_table(&self, name: &str) -> Option<PathBuf> {
+        self.kvstore.lock().ok()?.fichier(name)
     }
 
     /// Noms des tables de correspondance.

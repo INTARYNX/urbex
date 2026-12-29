@@ -1742,6 +1742,54 @@ fn les_connaissances_sont_lues_et_appliquees() {
     assert_eq!(n.compter(&cle, q), 2);
 }
 
+/// Le front envoie un CSV par une recherche : valeurs encodees, lignes separees
+/// par `!`, cellules par `;`. Une grande table fait une grande recherche.
+#[test]
+fn une_table_s_envoie_par_une_recherche() {
+    let fichiers = [("apps/web/lookups/codes.csv", "code,sens\n500,erreur\n")];
+    let n = Noeud::preparer("envoi", &fichiers).demarrer();
+    let cle = n.connecter("admin", SECRET);
+    let ecrire = |lignes: &str, table: &str| {
+        let q = format!(
+            "| makeresults | eval r=split(\"{lignes}\", \"!\") | mvexpand r | eval c=split(r, \";\") \
+             | eval c0=urldecode(mvindex(c,0)), c1=urldecode(mvindex(c,1)) | table c0 c1 \
+             | rename c0 AS \"id\", c1 AS \"nom client\" | outputlookup \"{table}\" | stats count"
+        );
+        n.chercher(&cle, &q)
+    };
+    let ligne = "007;x%2C %22y%22 %60m%60 %7C%0A%5Cn%24a%24%21%3B";
+    assert_eq!(ecrire(ligne, "petite.csv"), [json!({ "count": "1" })]);
+    assert_eq!(
+        n.chercher(&cle, "| inputlookup petite.csv"),
+        [json!({ "id": "007", "nom client": "x, \"y\" `m` |\n\\n$a$!;" })]
+    );
+    // Plus de 2 Mo, la limite par defaut du serveur HTTP.
+    let long = "v".repeat(120);
+    let l: Vec<String> = (0..20_000).map(|i| format!("{i};{long}")).collect();
+    assert_eq!(
+        ecrire(&l.join("!"), "grande.csv"),
+        [json!({ "count": "20000" })]
+    );
+    let q = "| inputlookup grande.csv | stats dc(id) AS n";
+    assert_eq!(n.chercher(&cle, q), [json!({ "n": "20000" })]);
+
+    let tables = "/services/data/lookup-table-files";
+    let (_, v) = n.api(&cle, "GET", &format!("{tables}/codes.csv"), "");
+    let e = &v["entry"][0];
+    assert_eq!(e["acl"]["app"], "web");
+    assert_eq!(e["acl"]["sharing"], "global");
+    assert_eq!(e["acl"]["removable"], true);
+    assert_eq!(e["content"]["size"], 21);
+    assert_eq!(e["content"]["fields_array"], json!(["code", "sens"]));
+    assert!(e["content"]["lastModifiedTime"].as_u64().unwrap() > 1_700_000_000);
+    // Une table garde son application.
+    ecrire("404;absent", "codes.csv");
+    assert!(n.lire_etc("apps/web/lookups/codes.csv").contains("absent"));
+    let retrait = "/servicesNS/nobody/web/data/lookup-table-files/codes.csv";
+    assert_eq!(n.api(&cle, "DELETE", retrait, "").0, 200);
+    assert_eq!(n.noms(&cle, tables), ["grande.csv", "petite.csv"]);
+}
+
 #[test]
 fn le_premier_demarrage_cree_un_certificat() {
     let tls = [(

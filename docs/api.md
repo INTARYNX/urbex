@@ -65,7 +65,7 @@ Splunk (`authorization/tokens`) n'existent pas.
 | POST | `properties/{fichier}/{stanza}` | comme `configs/conf-{fichier}` |
 | GET | `messages[/{nom}]` | `admin_all_objects` |
 | POST | `server/control/restart` | `restart_splunkd` |
-| GET, DELETE | `data/lookup-table-files[/{nom}]` | `upload_lookup_files` pour supprimer |
+| GET, DELETE | `data/lookup-table-files[/{nom}]` | `upload_lookup_files` pour supprimer ; une table s'écrit par une recherche `outputlookup` |
 | GET | `datamodel/model[/{nom}]` | — |
 | GET | `search/tags[/{tag}]`, `search/fields/{champ}/tags` | — |
 | GET | `saved/eventtypes[/{nom}]` | — |

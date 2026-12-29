@@ -156,10 +156,13 @@ impl Appel {
     }
 }
 
+/// Taille d'un appel, celle d'une archive d'application.
+const CORPS_MAX: usize = 128 << 20;
+
 impl FromRequest<Arc<AppState>> for Appel {
     type Rejection = Response;
 
-    async fn from_request(requete: Request, app: &Arc<AppState>) -> Result<Self, Response> {
+    async fn from_request(mut requete: Request, app: &Arc<AppState>) -> Result<Self, Response> {
         let mut params: Params = Query::try_from_uri(requete.uri())
             .map(|Query(p)| p)
             .unwrap_or_default();
@@ -175,6 +178,8 @@ impl FromRequest<Arc<AppState>> for Appel {
             .cloned()
             .unwrap_or_default();
         if requete.method() != Method::GET && est_formulaire(requete.headers()) {
+            // Le compte est connu : une recherche peut porter un fichier entier.
+            axum::extract::DefaultBodyLimit::max(CORPS_MAX).apply(&mut requete);
             let Form(paires) = Form::<Vec<(String, String)>>::from_request(requete, &())
                 .await
                 .map_err(IntoResponse::into_response)?;
