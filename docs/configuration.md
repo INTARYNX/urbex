@@ -85,9 +85,13 @@ Capacités vérifiées : `search`, `schedule_search`, `edit_user`, `edit_roles`,
 `upload_lookup_files`, `list_indexer_cluster`, `list_introspection`, `edit_search_server`,
 `output_file`, `run_collect`, `admin_all_objects` ; pour les entrées, `list_inputs`,
 `list_token_http`, `edit_monitor`, `edit_tcp`, `edit_udp`, `edit_scripted`, `edit_token_http` ; pour les
-applications, `install_apps`.
+applications, `install_apps` ; pour redémarrer par l'API, `restart_splunkd`. En mettant à
+jour urbex, remplacer aussi `etc/system/default` : `role_admin` y reçoit cette capacité.
 
-Comptes, rôles, applications, limites des index et entrées se règlent aussi dans l'onglet « Administration » d'urbex-front.
+Tout ce guide se règle aussi dans l'onglet « Administration » d'urbex-front, qui passe par
+[l'API](api.md#fichiers-conf). Un redémarrage demandé par l'API relance urbex sur place. Sous Windows, le
+premier processus reste et surveille le nouveau : pour tout arrêter, arrêter le premier avec ses enfants
+(`taskkill /T`).
 
 ## 4. `web.conf` et `server.conf`
 

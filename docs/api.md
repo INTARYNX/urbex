@@ -60,6 +60,11 @@ Splunk (`authorization/tokens`) n'existent pas.
 | POST | `apps/local/{nom}/enable`, `/disable` | `install_apps` |
 | POST | `apps/upload` | `install_apps` ; propre à urbex |
 | GET, POST, DELETE | `configs/conf-app`, `configs/conf-app/urbex:{app}` | lecture : tous ; écriture : `admin_all_objects` |
+| GET, POST, DELETE | `configs/conf-{fichier}[/{stanza}]` | `admin_all_objects`, et la capacité propre à l'objet |
+| GET | `properties` | `admin_all_objects` |
+| POST | `properties/{fichier}/{stanza}` | comme `configs/conf-{fichier}` |
+| GET | `messages[/{nom}]` | `admin_all_objects` |
+| POST | `server/control/restart` | `restart_splunkd` |
 | GET, DELETE | `data/lookup-table-files[/{nom}]` | `upload_lookup_files` pour supprimer |
 | GET | `datamodel/model[/{nom}]` | — |
 | GET | `search/tags[/{tag}]`, `search/fields/{champ}/tags` | — |
@@ -93,6 +98,27 @@ aussitôt. Vide, les données gelées sont de nouveau supprimées. Les autres cl
 `dashboard_scripts = 1`, dans `etc/system/local/app.conf`, permet aux tableaux classiques d'exécuter le
 JavaScript de cette application. Une application ne peut pas s'autoriser dans son propre `app.conf`.
 
+### Fichiers `.conf`
+
+`configs/conf-{fichier}` lit et écrit les stanzas, avec les adresses et les réponses de Splunk. Fichiers
+acceptés : `alert_actions`, `datamodels`, `db_lookups`, `db_outputs`, `distsearch`, `eventtypes`,
+`federated`, `indexes`, `inputs`, `limits`, `macros`, `props`, `server`, `tags`, `transforms`, `web` ;
+`properties` en donne la liste.
+
+- Une création va dans l'application de l'adresse (`servicesNS/nobody/<app>/…`), `search` par défaut. Une
+  modification va dans le `local` de l'application qui l'emporte pour cette stanza.
+- Une valeur vide rend la clé à sa valeur livrée. Une stanza livrée se change, mais ne se supprime pas (409).
+- **Mots de passe et secrets** : rendus `********` ; renvoyer cette valeur ne change rien. `auth_password`
+  d'`alert_actions` est chiffré dans le fichier ; `pass4SymmKey` y reste en clair.
+- Une expression régulière fausse, ou un réglage avec lequel urbex ne démarrerait plus, est refusé (400) et
+  le fichier revient comme avant. Une clé inconnue est acceptée, comme chez Splunk.
+- Le reste vaut aussitôt. Ce qui attend un redémarrage est nommé par `messages`, sous `restart_required` ;
+  l'annonce disparaît si la valeur d'origine revient. Splunk, lui, n'annonce rien pour ces fichiers.
+- Splunk ne trouve pas dans `configs` une stanza dont le nom contient `%2F`, comme un tag de chemin ; il la
+  trouve dans `properties`. urbex accepte les deux.
+
+`server/control/restart` répond, puis redémarre ; les sessions sont perdues.
+
 ### Applications
 
 `POST apps/local` avec `name=<chemin sur le serveur>` et `filename=1` installe une archive, comme sur
@@ -120,7 +146,7 @@ surveillés vont ensemble. Un jeton créé sans `token` reçoit un GUID. `data/i
 `disabled`, `port` et `enableSSL`. Un port déjà pris, un index absent ou interne sont refusés. Une entrée
 livrée avec une application se coupe, mais ne se supprime pas. Un script se crée avec `name` (chemin
 absolu ou `$SPLUNK_HOME/…`, dans un des dossiers permis) et `interval`. Les ports chiffrés (`tcp-ssl`),
-journaux de Windows et `batch` se créent encore dans le fichier.
+journaux de Windows et `batch` passent par `configs/conf-inputs`.
 
 Un rôle accepte `imported_roles`, `capabilities`, `srchIndexesAllowed`, `srchIndexesDisallowed`,
 `srchIndexesDefault` (répétés, ou séparés par `;`) et `srchFilter`. Une liste envoyée remplace la
@@ -131,7 +157,7 @@ pas. urbex refuse un changement qui ne laisserait aucun compte avec `edit_user`.
 
 `authorization/roles` donne les droits propres au rôle et, sous `imported_*`, ceux dont
 il hérite. `configs/conf-fields` est accepté sans effet. Les tags, eventtypes et data models se
-modifient dans leurs fichiers, pas par l'API. Les entrées portent les champs
+modifient par [`configs/conf-*`](#fichiers-conf). Les entrées portent les champs
 utiles de Splunk, pas tous : `data/indexes` en rend une quinzaine sur une centaine.
 La liste de `data/indexes` ne montre que les index d'événements ; `datatype=metric` ou
 `datatype=all` montre les autres. `datatype=metric` à la création donne un index de
