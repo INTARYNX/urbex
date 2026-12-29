@@ -135,8 +135,11 @@ recherches utilisables. Les comparaisons de champs et les calculs restent exacts
    SQL Server). Les pilotes existent : on éprouve l'interface sans nouvelle source.
 3. **ClickHouse** : un pilote HTTP et un dialecte.
 4. **OpenSearch / Elasticsearch**, qui couvre aussi les journaux d'ELK, Graylog et Wazuh.
-   Fait : la lecture et le filtrage (`sslRootCAPath` et `useSSL` sur le fournisseur). Reste :
-   les calculs faits par la source (`composite`), et le trait `agreger`.
+   Fait : la lecture, le filtrage (`sslRootCAPath` et `useSSL` sur le fournisseur) et les
+   calculs par la source (`composite` ; conditions dans
+   [langage.md](langage.md#opensearch-et-elasticsearch)). PPL a été écarté : il s'appuie
+   sur les mêmes agrégations mais n'en rend que 1 000 groupes sans le dire, et
+   Elasticsearch ne l'a pas.
 5. Ensuite, selon le besoin : MongoDB, Loki, VictoriaLogs, et `type = splunk`, pour
    croiser un Splunk existant avec les autres sources.
 

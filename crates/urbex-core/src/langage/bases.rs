@@ -412,7 +412,11 @@ impl Traduit {
                     r.etendue = Some((debut.min(a), fin.max(b)));
                 }
             }
-            let Some(cle) = cle(s, plan, &l[..self.cles]) else {
+            let relire = |champ: &str, v: String| match s.colonne(champ) {
+                Some(c) => s.dialecte.relire(c, v),
+                None => v,
+            };
+            let Some(cle) = cle(plan, &l[..self.cles], relire) else {
                 continue;
             };
             let accus = self.agregats.iter().zip(&plan.aggs);
@@ -424,15 +428,13 @@ impl Traduit {
 }
 
 /// Cle d'un groupe rendu ; `None` si ses lignes n'entrent dans aucun.
-fn cle(s: &Source, plan: &Plan, l: &[Option<String>]) -> Option<Vec<String>> {
+fn cle(
+    plan: &Plan,
+    l: &[Option<String>],
+    relire: impl Fn(&str, String) -> String,
+) -> Option<Vec<String>> {
     let mut l = l.iter().cloned();
-    let mut lire = |champ: &str| {
-        let v = l.next().flatten()?;
-        Some(match s.colonne(champ) {
-            Some(c) => s.dialecte.relire(c, v),
-            None => v,
-        })
-    };
+    let mut lire = |champ: &str| Some(relire(champ, l.next().flatten()?));
     let (x, serie) = match &plan.cle {
         Cle::Champs(by) => return by.iter().map(|c| lire(c)).collect(),
         Cle::Carte(..) => return None,

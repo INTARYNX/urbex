@@ -267,8 +267,27 @@ federated.rawfield = message
 - **Les mots seuls emploient la recherche de texte de la source**, et le job le signale.
   Elle ne découpe pas les mots comme Splunk : `bar` peut manquer `foo_bar`, et une partie
   d'une adresse ou d'un nom composé peut manquer de même.
-- **urbex calcule tout** (`stats`, `timechart`…) sur les **100 000 événements les plus
-  récents** au plus, avec un avertissement : restreindre la recherche ou la période.
+- **La source calcule `stats`, `top`, `rare`, `chart` et `timechart`** sur tous ses
+  documents quand elle répond comme urbex (agrégations `composite`, lues page à page). Le
+  job porte la requête envoyée. Sinon urbex lit les **100 000 événements les plus récents**
+  au plus et calcule lui-même, avec un avertissement si ce n'est pas tout.
+
+| La source calcule si… | Conditions |
+|---|---|
+| recherche | rien, `champ=valeur` sur un mot clé (texte non numérique, `*` sans `ignore_above`), un booléen ou un champ entier (`=`, `<`, `>=`…), et leurs `AND`, `OR`, `NOT` ; pas de mot seul |
+| regroupement | mot clé (ou sous-champ `keyword` d'un texte), entier, booléen, `_time`, `source` ; `host` et `sourcetype` si l'index décrit le champ qui les porte |
+| agrégats | `count`, `count(champ)` ; `sum`, `avg`, `min`, `max`, `range`, `per_*` sur les seuls champs entiers |
+| période | `federated.timefield` de type `date` |
+
+- urbex vérifie avant chaque calcul que l'index dit la même chose que les documents. Il lit
+  les événements si un champ utilisé a plusieurs valeurs dans un document, ou des valeurs
+  trop longues pour l'index (`ignore_above`). Un champ avec `normalizer`, `null_value` ou
+  `copy_to` n'est pas confié à la source.
+- Deux écarts restent possibles, que l'index ne permet pas de voir. Un **champ entier** à
+  qui l'on envoie `1.9` ou `"007"` indexe 1 et 7 : le job le rappelle quand un tel champ
+  sert. Un tableau qui **répète** une même valeur (`["a","a"]`) la compte une fois.
+- Jamais confiés à la source : `dc`, `sumsq`, `var`, les centiles, les calculs sur les
+  flottants, `bin` sur un nombre.
 - Essayé sur OpenSearch 2.19 et Elasticsearch 8.17.
 
 ## Bases de données : `dbxquery`, `dbxlookup` et `dbxoutput`

@@ -6,7 +6,7 @@ use anyhow::{anyhow, bail, Result};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -49,6 +49,9 @@ pub struct Champ {
     pub limite: Option<usize>,
     /// Sous-champ `keyword` d'un texte, et sa limite.
     pub exact: Option<(String, Option<usize>)>,
+    /// L'index ne porte pas la valeur du document telle quelle : elle est
+    /// normalisee, remplacee si nulle, ou recoit celles d'un autre champ.
+    pub transforme: bool,
 }
 
 pub struct Client {
@@ -113,6 +116,16 @@ impl Client {
         let chemin = format!("/{}/_mapping?ignore_unavailable=true", adresse(motif));
         let v = self.lire_reponse(self.http.get(&chemin)?)?;
         Ok(champs_communs(&v))
+    }
+
+    /// Le resultat des agregations d'une recherche, sans ses documents.
+    pub fn agreger(&self, motif: &str, corps: &Value) -> Result<Value> {
+        let chemin = format!("/{}/_search?ignore_unavailable=true", adresse(motif));
+        let v = self.envoyer(&chemin, corps)?;
+        if v["_shards"]["failed"].as_u64().unwrap_or(0) > 0 || v["timed_out"] == json!(true) {
+            bail!("the source did not answer for all its data");
+        }
+        Ok(v)
     }
 
     /// Les `max` premiers documents d'une recherche.
@@ -195,16 +208,38 @@ fn aplatir(proprietes: &Value, prefixe: &str, out: &mut BTreeMap<String, Option<
                     && v.get("script").is_none();
                 let exact = v["fields"].as_object().and_then(|f| {
                     f.iter()
-                        .find(|(_, s)| s["type"] == "keyword" && s["index"] != json!(false))
+                        .find(|(_, s)| {
+                            s["type"] == "keyword"
+                                && s["index"] != json!(false)
+                                && s.get("normalizer").is_none()
+                                && s.get("null_value").is_none()
+                        })
                         .map(|(n, s)| (format!("{chemin}.{n}"), limite(s)))
                 });
                 let champ = Champ {
                     genre: genre.to_string(),
                     limite: limite(v),
                     exact,
+                    transforme: v.get("normalizer").is_some() || v.get("null_value").is_some(),
                 };
                 out.insert(chemin, utilisable.then_some(champ));
             }
+        }
+    }
+}
+
+/// Les champs qu'un autre recopie dans son index.
+fn recopies(v: &Value, out: &mut HashSet<String>) {
+    let Some(o) = v.as_object() else { return };
+    for (k, v) in o {
+        match (k.as_str(), v) {
+            ("copy_to", Value::String(c)) => {
+                out.insert(c.clone());
+            }
+            ("copy_to", Value::Array(l)) => {
+                out.extend(l.iter().filter_map(|c| c.as_str()).map(str::to_string));
+            }
+            _ => recopies(v, out),
         }
     }
 }
@@ -216,9 +251,11 @@ fn champs_communs(mappings: &Value) -> BTreeMap<String, Champ> {
     };
     let mut lus = Vec::new();
     let mut ferme = false;
+    let mut recus = HashSet::new();
     for v in index.values() {
         let m = &v["mappings"];
         ferme |= fermee(m);
+        recopies(m, &mut recus);
         let mut champs = BTreeMap::new();
         aplatir(&m["properties"], "", &mut champs);
         lus.push(champs);
@@ -241,7 +278,11 @@ fn champs_communs(mappings: &Value) -> BTreeMap<String, Champ> {
     // sa recherche ne verrait pas.
     out.into_iter()
         .filter(|(nom, _)| !ferme || lus.iter().all(|c| c.contains_key(nom)))
-        .filter_map(|(nom, c)| Some((nom, c?)))
+        .filter_map(|(nom, c)| {
+            let mut c = c?;
+            c.transforme |= recus.contains(&nom);
+            Some((nom, c))
+        })
         .collect()
 }
 
