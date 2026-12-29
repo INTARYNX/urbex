@@ -269,6 +269,8 @@ struct Traduit {
     cles: usize,
     agregats: Vec<Places>,
     lignes: usize,
+    /// Bornes du champ dont `timechart` veut l'etendue, avec ses agregats.
+    etendue: Option<Places>,
 }
 
 /// Largeur des intervalles demandes a la base, en secondes : celle du pas s'il
@@ -295,9 +297,6 @@ fn groupe(s: &Source, champ: &str) -> Option<Groupe> {
 fn traduire(s: &Source, plan: &Plan) -> Option<Traduit> {
     let mut x = Choix::default();
     let seul_releve = plan.aggs.is_empty();
-    if plan.etendue.is_some() && !seul_releve {
-        return None;
-    }
     let mut par: Vec<Groupe> = Vec::new();
     let groupe = |champ: &str| groupe(s, champ);
     match &plan.cle {
@@ -336,6 +335,14 @@ fn traduire(s: &Source, plan: &Plan) -> Option<Traduit> {
         agregats.push(places(s, &mut x, a.f, &a.arg)?);
     }
     let lignes = x.rang("count(*)".into());
+    let etendue = match &plan.etendue {
+        Some(c) if !seul_releve => {
+            // Seule l'etendue d'un champ de nombres se reunit groupe par groupe.
+            s.colonne(c).filter(|c| c.classe.numerique())?;
+            Some(places(s, &mut x, F::Min, &Arg::Champ(c.clone()))?)
+        }
+        _ => None,
+    };
     if seul_releve {
         if let Some(c) = &plan.etendue {
             let p = places(s, &mut x, F::Min, &Arg::Champ(c.clone()))?;
@@ -356,6 +363,7 @@ fn traduire(s: &Source, plan: &Plan) -> Option<Traduit> {
         cles,
         agregats,
         lignes,
+        etendue,
     })
 }
 
@@ -397,6 +405,13 @@ impl Traduit {
                     }
                 }
                 continue;
+            }
+            if let Some((a, b)) = self.etendue.as_ref().and_then(|p| p.bornes) {
+                let lire = |i: usize| l[self.cles + i].as_deref()?.parse::<f64>().ok();
+                if let (Some(a), Some(b)) = (lire(a), lire(b)) {
+                    let (debut, fin) = r.etendue.unwrap_or((a, b));
+                    r.etendue = Some((debut.min(a), fin.max(b)));
+                }
             }
             let Some(cle) = cle(s, plan, &l[..self.cles]) else {
                 continue;

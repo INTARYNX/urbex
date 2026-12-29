@@ -113,6 +113,15 @@ pub(super) fn produits(c: &Connaissances) -> Produits {
     p
 }
 
+/// Champs que ces regles produisent ensemble, sous la meme reserve.
+pub(super) fn produits_de(regles: &[&Regles]) -> Option<HashSet<String>> {
+    let mut out = HashSet::new();
+    for r in regles {
+        out.extend(champs_produits(r)?);
+    }
+    Some(out)
+}
+
 /// Champs que ces regles produisent ; `None` si leurs noms ne se connaissent
 /// qu'a l'execution.
 fn champs_produits(r: &Regles) -> Option<HashSet<String>> {

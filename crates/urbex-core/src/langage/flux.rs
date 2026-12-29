@@ -219,7 +219,7 @@ impl Moteur<'_> {
                         let lecture = Lecture::default();
                         if suite.is_empty() && est_federee(&r.r) {
                             let r = self.avec_filtre(&r)?;
-                            if let Lieu::Table(mut d) = self.lieu(&r.r, &self.produits())? {
+                            if let Lieu::Table(mut d) = self.lieu(&r.r)? {
                                 let champs = self.utiles_au_plan(&[], plan);
                                 let fait = self.calculer_dans_la_table(&mut d, plan, champs)?;
                                 if let Some(total) = fait {
@@ -476,7 +476,7 @@ impl Moteur<'_> {
             }
         }
         let mut distant = None;
-        match self.lieu(&r.r, &produits)? {
+        match self.lieu(&r.r)? {
             Lieu::Local => {}
             Lieu::Rien => return Ok(0),
             Lieu::Table(d) => distant = Some(d),

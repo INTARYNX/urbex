@@ -13,6 +13,7 @@ use crate::bases::postgres::Postgres;
 use crate::bases::sqlserver::SqlServer;
 use crate::bases::{Colonne, Connexion, Convertie};
 use crate::config::parse_conf;
+use crate::context::Contexte;
 use crate::event::Event;
 use crate::langage::{executer, Periode, Resultat};
 use crate::time::Fuseau;
@@ -74,6 +75,8 @@ struct Serveur {
     fuseau: Option<Fuseau>,
     /// L'index `federated:v`.
     federe: Option<Federe>,
+    /// `props.conf` et `transforms.conf`.
+    regles: Option<std::sync::Arc<Contexte>>,
 }
 
 /// Une vraie base, dont la traduction peut etre coupee.
@@ -132,6 +135,9 @@ impl Backend for Serveur {
                 sql_server: self.sql_server,
             }),
         })
+    }
+    fn context(&self) -> Option<std::sync::Arc<Contexte>> {
+        self.regles.clone()
     }
     fn federe(&self, nom: &str) -> Option<Federe> {
         self.federe.clone().filter(|_| nom == "v")
@@ -609,6 +615,13 @@ fn postgres_rend_ce_que_rendent_ses_lignes() {
     let mut ici = p.clone();
     ici[4] = base.clone();
     let faux = comparer(&ici, "ventes", false);
+    // La meme table sans sa colonne `_time`, qui retiendrait les calculs dans
+    // le temps.
+    c.batch_execute(
+        "CREATE VIEW ventes_datees AS SELECT id, ville, code, montant, libre, double, simple, \
+         grand, jour, heure, heure_tz, actif, teinte, fixe, extra, \"Nom Etrange\" FROM ventes",
+    )
+    .unwrap();
     comparer_federes(&ici);
     ecrire_et_relire(&ici, "sorties", false);
     let n: i64 = c
@@ -872,7 +885,10 @@ fn comparer_federes(ici: &[String]) {
         federe: Some(Federe {
             fournisseur: "boutique".into(),
             connexion: "c".into(),
-            table: "public.ventes".into(),
+            table: match date {
+                "_time" => "public.ventes".into(),
+                _ => "public.ventes_datees".into(),
+            },
             date: date.into(),
             texte: String::new(),
             hote: String::new(),
@@ -905,6 +921,11 @@ fn comparer_federes(ici: &[String]) {
         "| stats count by host",
         "| top ville",
         "| timechart span=1d count",
+        "| timechart span=1h count sum(montant) by teinte",
+        "| timechart count",
+        "| timechart span=1w avg(montant) max(id)",
+        "| timechart span=1mon count",
+        "| chart count over _time span=30m by actif",
         "| where montant>5 | stats count",
         // Entre dates egales, la base choisit l'ordre : seules les dates se comparent.
         "| head 7 | table _time",
@@ -962,6 +983,41 @@ fn comparer_federes(ici: &[String]) {
         groupes > joues / 10,
         "{groupes} calculs envoyes sur {joues}"
     );
+    // Les regles livrees, qui visent d'autres sourcetypes, ne retiennent rien.
+    let mut arbre = crate::config::ConfTree::default();
+    for (nom, texte) in [
+        (
+            "props.conf",
+            include_str!("../../../../../etc/system/default/props.conf"),
+        ),
+        (
+            "transforms.conf",
+            include_str!("../../../../../etc/system/default/transforms.conf"),
+        ),
+    ] {
+        let chemin = std::path::Path::new("system/default").join(nom);
+        arbre.insert(chemin, parse_conf(texte));
+    }
+    let livrees = Contexte::new(
+        crate::connaissances::Connaissances::lire(&arbre),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+    );
+    // Les calculs dans le temps partent bien dans la base.
+    for (date, zone) in [("heure_tz", ""), ("heure", "UTC+2"), ("_time", "")] {
+        let s = Serveur {
+            regles: Some(livrees.clone()),
+            ..serveur(true, date, zone)
+        };
+        let q = "search index=federated:v | timechart span=1h count by ville";
+        executer(&s, q, periodes[1], 1000).unwrap();
+        let sql = s.demandes.lock().unwrap().join(" ");
+        assert!(
+            sql.contains("floor(") && sql.contains("GROUP BY"),
+            "{date} : {sql}"
+        );
+    }
     assert!(
         faux.is_empty(),
         "{} ecarts sur {joues}\n{}",
@@ -981,7 +1037,7 @@ fn comparer_federes(ici: &[String]) {
     let l = &r.lignes[0];
     for (champ, attendu) in [
         ("host", "boutique"),
-        ("source", "public.ventes"),
+        ("source", "public.ventes_datees"),
         ("sourcetype", "db"),
     ] {
         assert_eq!(l[champ].texte(), attendu);

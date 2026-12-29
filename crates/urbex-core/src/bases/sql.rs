@@ -87,6 +87,19 @@ impl Source {
         false
     }
 
+    /// La meme source, avec une colonne calculee de plus.
+    pub fn avec_colonne(&self, expression: &str, colonne: Colonne) -> Source {
+        let nom = self.dialecte.nom(&colonne.nom);
+        let mut s = self.clone();
+        // Le saut de ligne ferme un commentaire final.
+        s.texte = format!(
+            "SELECT q.*, {expression} AS {nom} FROM ({}\n) AS q",
+            s.texte
+        );
+        s.colonnes.push(colonne);
+        s
+    }
+
     /// Une colonne ; `None` si la requete ne la rend pas.
     pub fn colonne(&self, champ: &str) -> Option<&Colonne> {
         self.colonnes.iter().find(|c| c.nom == champ)

@@ -217,10 +217,13 @@ colonnes de `_raw`, `host` et `sourcetype`. Sans la première, `_raw` est la lig
 
 - Il faut deux droits : l'index, et la connexion avec son identité.
 - La base filtre ce qu'elle sait juger comme urbex, période comprise, et calcule `stats`,
-  `top` et `rare` quand elle a tout filtré. Le job porte le SQL envoyé.
+  `top`, `rare`, `chart` et `timechart` quand elle a tout filtré. Le job porte le SQL envoyé.
 - urbex calcule lui-même, sur les **100 000 lignes les plus récentes** au plus, avec un
-  avertissement : `timechart`, `chart` sur `_time`, les regroupements par `host`,
+  avertissement : les regroupements par `host`,
   `source` ou `sourcetype`, les mots seuls, et tout ce qui suit un `eval` ou un `where`.
+- Les calculs dans le temps restent dans urbex si les dates sont sans fuseau dans un
+  fuseau nommé (`Europe/Paris`), ou si la table a sa propre colonne `_time` à côté de la
+  date.
 - Sur les dates sans fuseau d'un fuseau nommé, ou de type `date`, la période est élargie
   dans la requête puis appliquée par urbex : les calculs ne partent alors pas quand une
   période est donnée.

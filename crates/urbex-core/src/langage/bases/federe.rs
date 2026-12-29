@@ -7,9 +7,11 @@ use crate::bases::dates::ecrite;
 use crate::bases::federation::Federe;
 use crate::bases::sql::Source;
 use crate::bases::{Base, Classe, Colonne, Rangee};
+use crate::connaissances::chemin;
 use crate::event::{Event, FieldValue};
+use crate::joker::suit_joker;
 use crate::langage::agregats::{Plan, Reduit};
-use crate::langage::enrichir::Produits;
+use crate::langage::enrichir::produits_de;
 use crate::langage::recherche::R;
 use crate::langage::utiles::Noms;
 use crate::langage::valeur::{Ligne, Nb};
@@ -18,6 +20,9 @@ use crate::time::{fuseau_du_serveur, Fuseau};
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use std::collections::HashSet;
+
+/// `sourcetype` d'une ligne qu'aucune colonne ne nomme.
+const SORTE: &str = "db";
 
 /// Champs que l'evenement porte sans les tenir d'une colonne du meme nom.
 const RESERVES: &[&str] = &[
@@ -120,6 +125,9 @@ impl Distant {
         let nom = d.nom(&c.nom);
         // Un evenement a toujours une date.
         self.source.filtrer(format!("{nom} IS NOT NULL"));
+        if let Some(x) = d.finie(&c) {
+            self.source.filtrer(x);
+        }
         // `fin` est exclue.
         let bornes = [(">=", debut), ("<", fin)];
         if bornes.iter().all(|b| b.1.is_none()) {
@@ -170,6 +178,28 @@ impl Distant {
         exact
     }
 
+    /// La source avec `_time` en secondes, pour les calculs dans le temps.
+    /// `None` si la base ne sait pas le dire comme urbex.
+    fn avec_temps(&self) -> Option<Source> {
+        let c = self.date.as_ref()?;
+        if c.nom == "_time" {
+            return c.classe.numerique().then(|| self.source.clone());
+        }
+        if self.source.colonne("_time").is_some() {
+            return None;
+        }
+        // Dans un fuseau a heure d'ete, urbex et la base liraient autrement
+        // l'heure doublee.
+        let decalage = match self.zone {
+            Fuseau::Fixe(m) => m,
+            _ if c.situee || c.classe.numerique() => 0,
+            _ => return None,
+        };
+        let secondes = self.source.dialecte.epoque(c, decalage)?;
+        let temps = Colonne::new("_time", Classe::Double);
+        Some(self.source.avec_colonne(&secondes, temps))
+    }
+
     /// L'evenement d'une ligne ; `None` s'il n'a pas de date lisible.
     fn evenement(&self, l: Rangee) -> Option<Event> {
         let mut champs = std::collections::BTreeMap::new();
@@ -207,7 +237,7 @@ impl Distant {
             index: self.index.clone(),
             host: host.unwrap_or_else(|| self.federe.fournisseur.clone()),
             source: self.federe.table.clone(),
-            sourcetype: sourcetype.unwrap_or_else(|| "db".to_string()),
+            sourcetype: sourcetype.unwrap_or_else(|| SORTE.to_string()),
             raw: raw.unwrap_or_else(|| serde_json::Value::Object(json).to_string()),
             fields,
         })
@@ -259,9 +289,33 @@ pub(in crate::langage) fn faire_foi(colonnes: &HashSet<String>, e: &Event, l: &m
 }
 
 impl Moteur<'_> {
-    /// Ou chercher `r`. `produits` : champs que les regles de `props.conf`
-    /// calculent, que la base ne connait pas.
-    pub(in crate::langage) fn lieu(&self, r: &R, produits: &Produits) -> Result<Lieu> {
+    /// Champs que les regles de `props.conf` peuvent donner aux lignes d'une
+    /// table ; `None` si leurs noms ne se connaissent qu'a l'execution.
+    fn calcules(&self, federe: &Federe, colonnes: &[Colonne]) -> Option<HashSet<String>> {
+        let Some(c) = self.backend.context() else {
+            return Some(HashSet::new());
+        };
+        let c = c.connaissances();
+        // Une origine qui vient d'une colonne change d'une ligne a l'autre.
+        let lu = |designe: &str, sinon: &str| {
+            !designe.is_empty() || colonnes.iter().any(|c| c.nom == sinon)
+        };
+        let hote_lu = lu(&federe.hote, "host");
+        let sorte_lue = lu(&federe.sourcetype, "sourcetype");
+        let visent = c.props.0.iter().filter(|(stanza, _)| {
+            if let Some(m) = stanza.strip_prefix("host::") {
+                hote_lu || suit_joker(&federe.fournisseur, m)
+            } else if let Some(m) = stanza.strip_prefix("source::") {
+                chemin(m, &federe.table)
+            } else {
+                sorte_lue || stanza == SORTE
+            }
+        });
+        produits_de(&visent.map(|(_, r)| r).collect::<Vec<_>>())
+    }
+
+    /// Ou chercher `r`.
+    pub(in crate::langage) fn lieu(&self, r: &R) -> Result<Lieu> {
         if !est_federee(r) {
             return Ok(Lieu::Local);
         }
@@ -303,6 +357,7 @@ impl Moteur<'_> {
             Some(c) if c.classe == Classe::Convertie => fuseau_du_serveur(),
             _ => zone_base,
         };
+        let calcules = self.calcules(&federe, &source.colonnes);
         let colonnes = source
             .colonnes
             .iter()
@@ -310,8 +365,7 @@ impl Moteur<'_> {
             .filter(|c| {
                 !RESERVES.contains(&c.as_str())
                     && !c.starts_with('_')
-                    && produits.partout.is_empty()
-                    && !produits.par_champ.contains_key(c)
+                    && calcules.as_ref().is_some_and(|l| !l.contains(c))
             })
             .collect();
         let mut distant = Distant {
@@ -385,11 +439,21 @@ impl Moteur<'_> {
         plan: &Plan,
         lus: Option<Noms>,
     ) -> Result<Option<Reduit>> {
-        let connus = lus.is_some_and(|l| l.iter().all(|c| d.colonnes.contains(c)));
-        if !d.exact || !connus || plan.aggs.is_empty() || !d.base.traduit() {
+        let Some(lus) = lus else { return Ok(None) };
+        let connus = lus.iter().all(|c| c == "_time" || d.colonnes.contains(c));
+        // Sans agregat, seule l'etendue d'un champ se demande a la base.
+        let releve = plan.aggs.is_empty() && (plan.colonnes || plan.etendue.is_none());
+        if !d.exact || !connus || releve || !d.base.traduit() {
             return Ok(None);
         }
-        let Some(t) = traduire(&d.source, plan) else {
+        let source = match lus.contains("_time") {
+            true => match d.avec_temps() {
+                Some(s) => s,
+                None => return Ok(None),
+            },
+            false => d.source.clone(),
+        };
+        let Some(t) = traduire(&source, plan) else {
             return Ok(None);
         };
         self.dire_le_sql(&d.federe.connexion, &t.sql);
@@ -401,6 +465,6 @@ impl Moteur<'_> {
                 d.index, self.limite
             ));
         }
-        Ok(Some(t.reduit(&d.source, plan, l)))
+        Ok(Some(t.reduit(&source, plan, l)))
     }
 }

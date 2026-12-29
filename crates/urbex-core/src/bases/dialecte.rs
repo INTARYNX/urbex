@@ -79,6 +79,16 @@ pub trait Dialecte: Sync {
 
     fn mesure(&self, m: Mesure, c: &Colonne) -> Option<String>;
 
+    /// Secondes depuis 1970 d'une date, a la milliseconde inferieure.
+    /// `decalage` : minutes d'avance des dates qui ne portent pas leur fuseau.
+    fn epoque(&self, c: &Colonne, decalage: i32) -> Option<String>;
+
+    /// Condition qui ecarte les valeurs d'une date qui n'en sont pas.
+    fn finie(&self, c: &Colonne) -> Option<String> {
+        let _ = c;
+        None
+    }
+
     /// Debut de l'intervalle de `pas` secondes qui contient une date.
     fn intervalle(&self, c: &Colonne, pas: f64) -> Option<String>;
 
@@ -299,6 +309,34 @@ impl Dialecte for Postgres {
         })
     }
 
+    fn epoque(&self, c: &Colonne, decalage: i32) -> Option<String> {
+        let nom = self.nom(&c.nom);
+        let (secondes, decalage) = match c.classe {
+            _ if c.classe.numerique() => (nom, 0),
+            Classe::Instant if c.situee => (format!("extract(epoch from {nom})"), 0),
+            Classe::Instant | Classe::Date | Classe::Convertie => {
+                (format!("extract(epoch from {nom})"), decalage)
+            }
+            _ => return None,
+        };
+        let secondes = format!("(floor({secondes}::numeric * 1000) / 1000)::float8");
+        Some(match decalage {
+            0 => secondes,
+            m => format!("{secondes} - {}", i64::from(m) * 60),
+        })
+    }
+
+    fn finie(&self, c: &Colonne) -> Option<String> {
+        let nom = self.nom(&c.nom);
+        match c.classe {
+            Classe::Instant | Classe::Date | Classe::Convertie => Some(format!("isfinite({nom})")),
+            Classe::Double | Classe::Simple | Classe::Decimal => Some(format!(
+                "{nom}::text NOT IN ('NaN', 'Infinity', '-Infinity')"
+            )),
+            _ => None,
+        }
+    }
+
     fn intervalle(&self, c: &Colonne, pas: f64) -> Option<String> {
         let nom = self.nom(&c.nom);
         let t = match c.classe {
@@ -513,6 +551,27 @@ impl Dialecte for SqlServer {
             Mesure::Carres => format!("SUM(CAST({nom} AS float) * CAST({nom} AS float))"),
             Mesure::Min => format!("MIN({nom})"),
             Mesure::Max => format!("MAX({nom})"),
+        })
+    }
+
+    fn epoque(&self, c: &Colonne, decalage: i32) -> Option<String> {
+        let nom = self.nom(&c.nom);
+        if c.classe.numerique() {
+            return Some(format!("FLOOR(CAST({nom} AS float) * 1000) / 1000"));
+        }
+        let (origine, decalage) = match c.classe {
+            Classe::Instant if c.situee => {
+                ("CAST('1970-01-01T00:00:00+00:00' AS datetimeoffset)", 0)
+            }
+            Classe::Instant | Classe::Date | Classe::Convertie => {
+                ("CAST('19700101' AS datetime2)", decalage)
+            }
+            _ => return None,
+        };
+        let secondes = format!("CAST(DATEDIFF_BIG(millisecond, {origine}, {nom}) AS float) / 1000");
+        Some(match decalage {
+            0 => secondes,
+            m => format!("{secondes} - {}", i64::from(m) * 60),
         })
     }
 
