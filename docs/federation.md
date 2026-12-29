@@ -1,6 +1,6 @@
 # Sources distantes : conception
 
-État : conception acceptée le 2026-12-29 ; étapes 1 et 2 faites. Ce qui marche est décrit dans
+État : conception acceptée le 2026-12-29 ; étapes 1 à 3 faites. Ce qui marche est décrit dans
 [langage.md](langage.md#index-fédérés) ; ce document garde les choix et la suite.
 
 ## 1. But
@@ -123,10 +123,10 @@ Elle tient pour le SQL. Elle pose un problème avec les moteurs de texte :
   emploie `composite`, exact et paginé ; `dc` reste calculé dans urbex, sauf petit nombre
   de valeurs prouvé.
 
-**Choix à trancher, pour les mots seuls sur un moteur de texte.** Proposé : employer la
-recherche de texte de la source, et le dire dans un message du job. On perd la garantie
-d'une réponse identique sur ce seul point, contre des recherches utilisables. Les
-comparaisons de champs et les calculs restent exacts.
+**Choisi le 2026-12-29 : sur un moteur de texte, les mots seuls emploient la
+recherche de texte de la source**, et un message du job le dit. On perd la garantie
+d'une réponse identique sur ce seul point (`bar` peut manquer `foo_bar`), contre des
+recherches utilisables. Les comparaisons de champs et les calculs restent exacts.
 
 ## 6. Étapes
 

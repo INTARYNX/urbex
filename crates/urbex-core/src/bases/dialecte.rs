@@ -17,8 +17,6 @@ pub enum Mesure {
     Somme,
     /// Plus grand nombre de decimales ecrites.
     Decimales,
-    /// Variance de la population entiere.
-    Variance,
     Carres,
     Min,
     Max,
@@ -37,6 +35,12 @@ pub trait Dialecte: Sync {
 
     /// Texte entre apostrophes.
     fn litteral(&self, s: &str) -> String;
+
+    /// Texte d'une date et heure en UTC, a comparer a une colonne qui porte son
+    /// fuseau.
+    fn instant(&self, utc: &str) -> String {
+        self.litteral(utc)
+    }
 
     /// Suit la table ou l'on cherche une cle avant de l'ajouter.
     fn verrou(&self) -> &'static str {
@@ -306,7 +310,6 @@ impl Dialecte for Postgres {
             Mesure::Somme => format!("sum({v}){filtre}"),
             Mesure::Decimales if c.classe == Classe::Entier => "0".into(),
             Mesure::Decimales => format!("max(scale({v})){filtre}"),
-            Mesure::Variance => format!("var_pop({v}){filtre}"),
             Mesure::Carres => format!("sum({v} * {v}){filtre}"),
             Mesure::Min => format!("(min({nom}){filtre})::text"),
             _ => format!("(max({nom}){filtre})::text"),
@@ -559,7 +562,6 @@ impl Dialecte for SqlServer {
             },
             _ if approche => return None,
             Mesure::Somme => format!("SUM({v})"),
-            Mesure::Variance => format!("VARP({nom})"),
             Mesure::Carres => format!("SUM(CAST({nom} AS float) * CAST({nom} AS float))"),
             Mesure::Min => format!("MIN({nom})"),
             Mesure::Max => format!("MAX({nom})"),
