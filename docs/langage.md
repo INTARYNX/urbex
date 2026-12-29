@@ -196,7 +196,7 @@ demandent le serveur, et `savedsearch` n'existe pas dans le serveur MCP.
 
 ## Index fédérés
 
-`index=federated:<nom>` lit une table SQL (PostgreSQL, SQL Server) comme un index : la
+`index=federated:<nom>` lit une table SQL (PostgreSQL, SQL Server, ClickHouse) comme un index : la
 recherche s'écrit en UPL, avec les commandes habituelles.
 
 ```ini
@@ -254,7 +254,7 @@ dans un message `INFO`.
 | `search` | `=`, `!=`, `<`…, `*`, `IN`, AND, OR, NOT ; pas les mots seuls ni les valeurs accentuées |
 | `where` | comparaison d'un champ à une valeur, `in`, `isnull`, `isnotnull`, AND, OR, NOT |
 | `head` | un nombre |
-| `stats`, `top`, `rare`, `chart`, `timechart` | `count`, `dc`, `sum`, `avg`, `min`, `max`, `range`, `stdev`, `var`, `sumsq`, `per_*` ; `timechart` veut une colonne `_time` en secondes |
+| `stats`, `top`, `rare`, `chart`, `timechart` | `count`, `dc`, `sum`, `avg`, `min`, `max`, `range`, `sumsq`, `per_*` ; `timechart` veut une colonne `_time` en secondes |
 
 - À la première commande non traduite, urbex lit les lignes et calcule le reste. Une
   condition partiellement traduisible réduit quand même ce qui est lu.
@@ -262,6 +262,10 @@ dans un message `INFO`.
   Seule exception : au-delà de 2⁵³, la base compare les entiers exactement, urbex non.
 - `where ville="Paris"` respecte la casse et peut se servir d'un index de la base ;
   `search ville=paris` ne la respecte pas, et parcourt la table.
+- ClickHouse : `sum`, `min`, `max`, `range` d'un flottant, et le regroupement par une valeur
+  d'un type composé se font dans urbex.
+- `var` et `stdev` se calculent dans urbex, quelle que soit la base : réunir les résultats de
+  plusieurs groupes en change le dernier chiffre.
 - SQL Server : `sum`, `min`, `max`, `range` d'un `float`, tout calcul sur un `real` et les
   conditions sur un `uniqueidentifier` se font dans urbex. Une requête terminée par
   `ORDER BY` ne reçoit que les calculs et `head` ; mettre les conditions dans son texte.
@@ -293,6 +297,6 @@ dans un message `INFO`.
 
 `cargo test -p urbex-core --lib bases` joue environ 2 390 recherches traduites puis non
 traduites, et exige la même réponse. Les serveurs se donnent dans `URBEX_TEST_POSTGRES` et
-`URBEX_TEST_SQLSERVER`, sous la forme `hôte:port:compte:mot_de_passe:base` ; sans elles, ces
-tests ne font rien. Sur PostgreSQL, le test crée sa propre base ; sur SQL Server, une table
+`URBEX_TEST_SQLSERVER` et `URBEX_TEST_CLICKHOUSE` (port HTTP), sous la forme `hôte:port:compte:mot_de_passe:base` ; sans elles, ces
+tests ne font rien. Sur PostgreSQL et ClickHouse, le test crée sa propre base ; sur SQL Server, une table
 dans la base donnée. Il les supprime.

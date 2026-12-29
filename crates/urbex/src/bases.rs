@@ -289,9 +289,9 @@ fn valider(
         }
         CONNEXIONS => {
             let t = voulu("connection_type")?;
-            if !matches!(t, "postgres" | "generic_mssql" | "mssql") {
+            if !matches!(t, "postgres" | "generic_mssql" | "mssql" | "clickhouse") {
                 return Err(format!(
-                    "The connection type '{t}' is not supported: use postgres or generic_mssql."
+                    "The connection type '{t}' is not supported: use postgres, generic_mssql or clickhouse."
                 ));
             }
             voulu("host")?;

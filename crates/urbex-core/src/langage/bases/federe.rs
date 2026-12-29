@@ -220,9 +220,13 @@ impl Distant {
                 _ => (ms + marge, op),
             };
             match ecrite(ms, &ecrivable, Some(self.zone_base)) {
-                Some(t) => self
-                    .source
-                    .filtrer(format!("{nom} {op} {}", d.litteral(&t))),
+                Some(t) => {
+                    let t = match c.situee {
+                        true => d.instant(&t),
+                        false => d.litteral(&t),
+                    };
+                    self.source.filtrer(format!("{nom} {op} {t}"));
+                }
                 None => return false,
             }
         }

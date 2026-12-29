@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::backend::{Backend, SearchRequest};
+use crate::bases::clickhouse::ClickHouse;
 use crate::bases::dialecte::{Dialecte, Postgres as LanguePostgres, SqlServer as LangueSqlServer};
 use crate::bases::federation::Federe;
 use crate::bases::objets::{Consultation, Sortie};
@@ -102,17 +103,24 @@ impl Base for Reelle {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Sorte {
+    Postgres,
+    SqlServer,
+    ClickHouse,
+}
+
 /// Ouvre la base decrite par `hote:port:compte:mot_de_passe:base`.
-fn joindre_base(p: &[String], sql_server: bool, delai: u64) -> Result<Box<dyn Base + Send>> {
+fn joindre_base(p: &[String], sorte: Sorte, delai: u64) -> Result<Box<dyn Base + Send>> {
     let mut c = Connexion::default();
     c.hote = p[0].clone();
     c.port = p[1].parse().ok();
     c.utilisateur = p[2].clone();
     c.base = p[4].clone();
-    Ok(if sql_server {
-        Box::new(SqlServer::ouvrir(&c, &p[3], None, delai, true)?)
-    } else {
-        Box::new(Postgres::ouvrir(&c, &p[3], None, delai)?)
+    Ok(match sorte {
+        Sorte::SqlServer => Box::new(SqlServer::ouvrir(&c, &p[3], None, delai, true)?),
+        Sorte::Postgres => Box::new(Postgres::ouvrir(&c, &p[3], None, delai)?),
+        Sorte::ClickHouse => Box::new(ClickHouse::ouvrir(&c, &p[3], None, delai)?),
     })
 }
 
@@ -453,8 +461,15 @@ output_column_map = [{\"name\":\"nom\",\"alias\":\"nom_client\"}]
 ";
 
 /// `dbxoutput` et `dbxlookup lookup=` sur une vraie base.
+fn deux(sql_server: bool) -> Sorte {
+    match sql_server {
+        true => Sorte::SqlServer,
+        false => Sorte::Postgres,
+    }
+}
+
 fn ecrire_et_relire(ici: &[String], table: &str, sql_server: bool) {
-    let base = std::sync::Arc::new(Mutex::new(joindre_base(ici, sql_server, 60).unwrap()));
+    let base = std::sync::Arc::new(Mutex::new(joindre_base(ici, deux(sql_server), 60).unwrap()));
     let genres = match sql_server {
         true => {
             "nvarchar(100), montant decimal(10,2), quand datetime, mur datetime, jour date, ok bit"
@@ -614,7 +629,7 @@ fn postgres_rend_ce_que_rendent_ses_lignes() {
     c.batch_execute(DONNEES).unwrap();
     let mut ici = p.clone();
     ici[4] = base.clone();
-    let faux = comparer(&ici, "ventes", false);
+    let faux = comparer(&ici, "ventes", Sorte::Postgres);
     // `host` et `sourcetype` lus dans des colonnes, avec des valeurs absentes.
     c.batch_execute(
         "CREATE VIEW ventes_hotes AS SELECT id, code AS host, ville, teinte, montant, heure_tz \
@@ -628,7 +643,7 @@ fn postgres_rend_ce_que_rendent_ses_lignes() {
          grand, jour, heure, heure_tz, actif, teinte, fixe, extra, \"Nom Etrange\" FROM ventes",
     )
     .unwrap();
-    comparer_federes(&ici, "public.ventes", false);
+    comparer_federes(&ici, "public.ventes", Sorte::Postgres);
     ecrire_et_relire(&ici, "sorties", false);
     let n: i64 = c
         .query_one("SELECT count(*) FROM ventes", &[])
@@ -660,7 +675,7 @@ fn sql_server_rend_ce_que_rendent_ses_lignes() {
     let mut c = joindre();
     c.lot(&DONNEES_SQL_SERVER.replace("ventes", &table))
         .unwrap();
-    let faux = comparer(&p, &table, true);
+    let faux = comparer(&p, &table, Sorte::SqlServer);
     let hotes = format!(
         "CREATE VIEW {table}_hotes AS SELECT id, code AS host, ville, teinte, montant, heure_tz \
          FROM {table}"
@@ -672,12 +687,74 @@ fn sql_server_rend_ce_que_rendent_ses_lignes() {
     // Une vue se cree seule dans son lot.
     c.lot(&hotes).unwrap();
     c.lot(&datees).unwrap();
-    comparer_federes(&p, &format!("dbo.{table}"), true);
+    comparer_federes(&p, &format!("dbo.{table}"), Sorte::SqlServer);
     c.lot(&format!("DROP VIEW {table}_hotes, {table}_datees"))
         .unwrap();
     ecrire_et_relire(&p, &format!("{table}_sorties"), true);
     let n = c.lire(&format!("SELECT count(*) FROM {table}"), 1).unwrap();
     c.lot(&format!("DROP TABLE {table}")).unwrap();
+    assert_eq!(n[0][0].as_deref(), Some("700"));
+    juger(faux);
+}
+
+const DONNEES_CLICKHOUSE: &[&str] = &[
+    "CREATE TABLE ventes (id Int32, ville Nullable(String), code Nullable(String), \
+     montant Nullable(Decimal(10, 2)), libre Nullable(Decimal(18, 4)), double Nullable(Float64), \
+     simple Nullable(Float32), grand Int64, jour Nullable(Date), heure DateTime64(3), \
+     heure_tz DateTime64(3, 'Europe/Paris'), actif Nullable(Bool), \
+     teinte Nullable(Enum8('Rouge' = 1, 'bleu' = 2)), fixe FixedString(6), extra UUID, \
+     `Nom Etrange` String, _time Float64) ENGINE = MergeTree ORDER BY id",
+    r#"INSERT INTO ventes SELECT i,
+      ['Paris','PARIS','paris','Lyon','L\'Isle','100%','a_b','é','É','',NULL,'back\\slash','x"y','12','axb','axbc','a_bc'][1 + i % 17],
+      ['200','200.0','2e2','abc','ABC','010',NULL,'','-5','10.0.0.1'][1 + i % 10],
+      if(i % 11 = 0, NULL, toDecimal64((i * 37 % 1000) / 7.0 - 20, 2)),
+      toDecimal64([1, 1.5, 2.25, NULL, 100, -3, 0.001][1 + i % 7], 4),
+      [0.1, 0.25, 1e-5, nan, NULL, 1e20, -7, inf, 3][1 + i % 9],
+      CAST([0.1, 0.25, NULL, 3, 1.1][1 + i % 5] AS Nullable(Float32)),
+      9007199254740990 + i % 5,
+      if(i % 13 = 0, NULL, toDate('2025-12-28') + i % 12),
+      toDateTime64('2026-01-01 00:00:00', 3, 'UTC') + toIntervalMillisecond((i % 50) * 2221500),
+      toDateTime64('2025-12-31 22:00:00', 3, 'UTC') + toIntervalHour(i % 40),
+      [true, false, NULL][1 + i % 3],
+      ['Rouge', 'bleu', NULL][1 + i % 3],
+      ['ab', 'cd'][1 + i % 2],
+      toUUID(concat('00000000-0000-0000-0000-00000000000', toString(i % 3))),
+      concat('n', toString(i % 4)),
+      1766188800 + i * 5003.25
+    FROM (SELECT toInt64(number + 1) AS i FROM numbers(700))"#,
+    "CREATE VIEW ventes_hotes AS SELECT id, code AS host, ville, teinte, montant, heure_tz \
+     FROM ventes",
+    "CREATE VIEW ventes_datees AS SELECT id, ville, code, montant, libre, double, simple, grand, \
+     jour, heure, heure_tz, actif, teinte, fixe, extra, `Nom Etrange` FROM ventes",
+];
+
+#[test]
+fn clickhouse_rend_ce_que_rendent_ses_lignes() {
+    let Some(p) = acces("URBEX_TEST_CLICKHOUSE") else {
+        return;
+    };
+    let joindre = |base: &str| {
+        let mut c = Connexion::default();
+        c.hote = p[0].clone();
+        c.port = p[1].parse().ok();
+        c.utilisateur = p[2].clone();
+        c.base = base.to_string();
+        ClickHouse::ouvrir(&c, &p[3], None, 60).unwrap()
+    };
+    // Une base a soi : rien d'existant n'est touche.
+    let base = format!("urbex_test_{}", std::process::id());
+    let mut admin = joindre(&p[4]);
+    admin.lot(&format!("CREATE DATABASE {base}")).unwrap();
+    let mut c = joindre(&base);
+    for q in DONNEES_CLICKHOUSE {
+        c.lot(q).unwrap();
+    }
+    let mut ici = p.clone();
+    ici[4] = base.clone();
+    let faux = comparer(&ici, "ventes", Sorte::ClickHouse);
+    comparer_federes(&ici, &format!("{base}.ventes"), Sorte::ClickHouse);
+    let n = c.lire("SELECT count(*) FROM ventes", 1).unwrap();
+    admin.lot(&format!("DROP DATABASE {base}")).unwrap();
     assert_eq!(n[0][0].as_deref(), Some("700"));
     juger(faux);
 }
@@ -693,11 +770,11 @@ fn juger((faux, total): (Vec<String>, usize)) {
 
 /// Joue chaque recherche traduite, puis calculee ici. Rend celles qui
 /// different, et le nombre de recherches.
-fn comparer(ici: &[String], table: &str, sql_server: bool) -> (Vec<String>, usize) {
+fn comparer(ici: &[String], table: &str, sorte: Sorte) -> (Vec<String>, usize) {
     let serveur = |traduit, fuseau| Serveur {
         fuseau,
         reelle: Some(std::sync::Arc::new(Mutex::new(
-            joindre_base(ici, sql_server, 60).unwrap(),
+            joindre_base(ici, sorte, 60).unwrap(),
         ))),
         traduit,
         ..Default::default()
@@ -789,7 +866,7 @@ fn comparer(ici: &[String], table: &str, sql_server: bool) -> (Vec<String>, usiz
     ] {
         suites.push(s.to_string());
     }
-    if sql_server {
+    if sorte == Sorte::SqlServer {
         // Comparer une colonne longue ne la coupe pas.
         let longue = "CROSS APPLY (SELECT CAST(REPLICATE('x', 4998) \
                       + CHOOSE(1 + id % 3, 'ab', 'AB', 'a') AS varchar(5000)) AS longue) AS l\"";
@@ -844,7 +921,7 @@ fn comparer(ici: &[String], table: &str, sql_server: bool) -> (Vec<String>, usiz
     });
 
     // Rien ne s'ecrit, meme par une fonction ou plusieurs instructions.
-    let mut b = joindre_base(ici, sql_server, 2).unwrap();
+    let mut b = joindre_base(ici, sorte, 2).unwrap();
     for q in [
         "DELETE FROM ventes",
         "SELECT 1 AS a; DELETE FROM ventes",
@@ -858,8 +935,19 @@ fn comparer(ici: &[String], table: &str, sql_server: bool) -> (Vec<String>, usiz
     ] {
         assert!(b.lire(&q.replace("ventes", table), 10).is_err(), "{q}");
     }
-    if !sql_server {
-        assert!(b.lire("SELECT pg_sleep(20)", 10).is_err());
+    match sorte {
+        Sorte::Postgres => assert!(b.lire("SELECT pg_sleep(20)", 10).is_err()),
+        Sorte::ClickHouse => {
+            for q in [
+                "INSERT INTO ventes (id) VALUES (1)",
+                "DROP TABLE ventes",
+                "ALTER TABLE ventes DELETE WHERE 1",
+                "SELECT 1 AS a SETTINGS readonly = 0",
+            ] {
+                assert!(b.lire(&q.replace("ventes", table), 10).is_err(), "{q}");
+            }
+        }
+        Sorte::SqlServer => {}
     }
     (faux, suites.len())
 }
@@ -897,8 +985,8 @@ fn pareils(a: &Rendu, b: &Rendu) -> bool {
 
 /// `index=federated:v` rend la meme chose que la table lue en entier et filtree
 /// par urbex, avec ou sans periode, et la base recoit bien le travail.
-fn comparer_federes(ici: &[String], entiere: &str, sql_server: bool) {
-    let partagee = std::sync::Arc::new(Mutex::new(joindre_base(ici, sql_server, 60).unwrap()));
+fn comparer_federes(ici: &[String], entiere: &str, sorte: Sorte) {
+    let partagee = std::sync::Arc::new(Mutex::new(joindre_base(ici, sorte, 60).unwrap()));
     let (datees, hotes) = (format!("{entiere}_datees"), format!("{entiere}_hotes"));
     let serveur = |traduit, date: &str, zone: &str| Serveur {
         reelle: Some(partagee.clone()),
