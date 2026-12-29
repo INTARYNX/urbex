@@ -276,9 +276,12 @@ federated.rawfield = message
 |---|---|
 | recherche | rien, `champ=valeur` sur un mot clé (texte non numérique, `*` sans `ignore_above`), un booléen ou un champ entier (`=`, `<`, `>=`…), et leurs `AND`, `OR`, `NOT` ; pas de mot seul |
 | regroupement | mot clé (ou sous-champ `keyword` d'un texte), entier, booléen, `_time`, `source` ; `host` et `sourcetype` si l'index décrit le champ qui les porte |
-| agrégats | `count`, `count(champ)` ; `sum`, `avg`, `min`, `max`, `range`, `per_*` sur les seuls champs entiers |
+| agrégats | `count`, `count(champ)`, `dc` (exact, jusqu'à 5 millions de couples groupe et valeur) ; `sum`, `avg`, `min`, `max`, `range`, `per_*` sur les seuls champs entiers |
 | période | `federated.timefield` de type `date` |
 
+- `dc` sur beaucoup de valeurs est plus lent : la source rend chaque couple de groupe et de
+  valeur. Dans `timechart` par jour ou plus, ce sont des couples par heure, réunis ensuite
+  selon le calendrier.
 - urbex vérifie avant chaque calcul que l'index dit la même chose que les documents. Il lit
   les événements si un champ utilisé a plusieurs valeurs dans un document, ou des valeurs
   trop longues pour l'index (`ignore_above`). Un champ avec `normalizer`, `null_value` ou
@@ -286,7 +289,7 @@ federated.rawfield = message
 - Deux écarts restent possibles, que l'index ne permet pas de voir. Un **champ entier** à
   qui l'on envoie `1.9` ou `"007"` indexe 1 et 7 : le job le rappelle quand un tel champ
   sert. Un tableau qui **répète** une même valeur (`["a","a"]`) la compte une fois.
-- Jamais confiés à la source : `dc`, `sumsq`, `var`, les centiles, les calculs sur les
+- Jamais confiés à la source : `sumsq`, `var`, les centiles, les calculs sur les
   flottants, `bin` sur un nombre.
 - Essayé sur OpenSearch 2.19 et Elasticsearch 8.17.
 

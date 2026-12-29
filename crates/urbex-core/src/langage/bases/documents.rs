@@ -24,7 +24,7 @@ enum Filtre {
 
 /// Cles de regroupement demandees par appel ; peu dans les tests, pour qu'ils
 /// tournent les pages.
-const PAGE_DE_GROUPES: usize = if cfg!(test) { 7 } else { 5_000 };
+const PAGE_DE_GROUPES: usize = if cfg!(test) { 7 } else { 20_000 };
 /// Documents sans valeur indexee que l'on relit pour s'assurer qu'ils n'en ont
 /// pas.
 const A_VERIFIER: u64 = 10_000;
@@ -723,7 +723,7 @@ impl Indexe {
                 Arg::Champ(c) if self.colonnes.contains(c) => {
                     let Some(l) = self.lu(c) else { return Ok(None) };
                     let calculable = match a.f {
-                        F::Count => true,
+                        F::Count | F::Dc => true,
                         F::Sum | F::Avg | F::Min | F::Max | F::Range | F::Par(_) => l.entier,
                         _ => false,
                     };
@@ -790,7 +790,10 @@ impl Indexe {
         }
         let mut mesures = Map::new();
         for (i, (a, c)) in plan.aggs.iter().zip(&champs).enumerate() {
-            let Some(l) = c else { continue };
+            // Les distincts se lisent a part, une valeur par groupe.
+            let Some(l) = c.as_ref().filter(|_| a.f != F::Dc) else {
+                continue;
+            };
             let mut present = json!({ "filter": [{ "exists": { "field": l.indexe } }] });
             // Un texte vide n'est pas une valeur.
             if l.texte {
@@ -812,6 +815,7 @@ impl Indexe {
         }
 
         let mut corps = json!({ "size": 0, "query": filtre });
+        let cles = sources.clone();
         if sources.is_empty() {
             // Un seul groupe : tout ce que la requete retient.
             corps["aggs"] = json!({ "g": { "filter": { "match_all": {} }, "aggs": mesures } });
@@ -825,84 +829,97 @@ impl Indexe {
         let mut total = Reduit::default();
         let mut tronque = false;
         let mut lus_groupes = 0;
-        loop {
-            let v = self.client.agreger(&self.source.motif, &corps)?;
-            let g = &v["aggregations"]["g"];
-            let (seaux, suite) = match sources_vides(&corps) {
-                true => (vec![g.clone()], None),
-                false => (
-                    g["buckets"].as_array().cloned().unwrap_or_default(),
-                    g.get("after_key").cloned(),
-                ),
+        self.parcourir(corps, |seau| {
+            let n = seau["doc_count"].as_u64().unwrap_or(0);
+            if n == 0 {
+                return true;
+            }
+            if lus_groupes >= limite {
+                tronque = true;
+                return false;
+            }
+            lus_groupes += 1;
+            total.lignes += n as usize;
+            let valeurs = valeurs_des_cles(&groupes, &seau["key"]);
+            if etendue {
+                let lire = |nom: &str| seau[nom]["value"].as_f64().map(|ms| ms / 1000.0);
+                if let (Some(a), Some(b)) = (lire("debut"), lire("fin")) {
+                    let (x, y) = total.etendue.unwrap_or((a, b));
+                    total.etendue = Some((x.min(a), y.max(b)));
+                }
+            }
+            let Some(k) = cle(plan, &valeurs, |_, v| v) else {
+                return true;
             };
-            for seau in &seaux {
-                let n = seau["doc_count"].as_u64().unwrap_or(0);
-                if n == 0 {
-                    continue;
+            let accus = plan
+                .aggs
+                .iter()
+                .zip(&champs)
+                .enumerate()
+                .map(|(i, (a, c))| {
+                    // Rien encore : les valeurs distinctes suivent.
+                    if a.f == F::Dc {
+                        return Accu::resume(a.f, Resume::default());
+                    }
+                    let avec = match c {
+                        None => n,
+                        Some(_) => seau[format!("n{i}")]["doc_count"].as_u64().unwrap_or(0),
+                    };
+                    let calcule = c.is_some() && a.f != F::Count;
+                    let lire = |genre: &str| &seau[format!("{genre}{i}")]["value"];
+                    Accu::resume(
+                        a.f,
+                        Resume {
+                            n: avec,
+                            nombres: if calcule { avec } else { 0 },
+                            somme: lire("sum").as_f64().filter(|_| calcule).unwrap_or(0.0),
+                            min: ecrit(lire("min")).filter(|_| calcule && avec > 0),
+                            max: ecrit(lire("max")).filter(|_| calcule && avec > 0),
+                            ..Default::default()
+                        },
+                    )
+                });
+            verser(&mut total.groupes, k, accus.collect());
+            true
+        })?;
+        // Pour chaque `dc`, les couples distincts de cles et de valeurs. Il en
+        // faut bien plus que de groupes ; et un `dc` tronque serait faux pour des
+        // groupes entiers : au-dela, urbex lit les evenements.
+        let couples_max = limite.saturating_mul(10);
+        for (i, (a, c)) in plan.aggs.iter().zip(&champs).enumerate() {
+            let Some(l) = c.as_ref().filter(|_| a.f == F::Dc) else {
+                continue;
+            };
+            let mut sources = cles.clone();
+            sources.push(json!({ "v": { "terms": { "field": l.indexe } } }));
+            let mut corps = json!({ "size": 0, "query": filtre, "aggs": { "g": {
+                "composite": { "size": PAGE_DE_GROUPES, "sources": sources }
+            } } });
+            // Un texte vide n'est pas une valeur.
+            if l.texte {
+                corps["query"] = json!({ "bool": {
+                    "filter": [filtre],
+                    "must_not": [{ "term": { &l.indexe: "" } }]
+                } });
+            }
+            let mut couples = 0;
+            self.parcourir(corps, |seau| {
+                couples += 1;
+                if couples > couples_max {
+                    return false;
                 }
-                if lus_groupes >= limite {
-                    tronque = true;
-                    break;
-                }
-                lus_groupes += 1;
-                total.lignes += n as usize;
-                let valeurs: Vec<Option<String>> = groupes
-                    .iter()
-                    .enumerate()
-                    .map(|(i, g)| {
-                        let brut = &seau["key"][format!("k{i}")];
-                        match g {
-                            Groupe::Constante(v) => Some(v.clone()),
-                            Groupe::Champ(_, sinon) => {
-                                ecrit(brut).filter(|v| !v.is_empty()).or(sinon.clone())
-                            }
-                            Groupe::Temps(_) => brut
-                                .as_i64()
-                                .map(|ms| crate::langage::valeur::court(ms as f64 / 1000.0)),
-                        }
-                    })
-                    .collect();
-                if etendue {
-                    let lire = |nom: &str| seau[nom]["value"].as_f64().map(|ms| ms / 1000.0);
-                    if let (Some(a), Some(b)) = (lire("debut"), lire("fin")) {
-                        let (x, y) = total.etendue.unwrap_or((a, b));
-                        total.etendue = Some((x.min(a), y.max(b)));
+                let valeurs = valeurs_des_cles(&groupes, &seau["key"]);
+                if let (Some(k), Some(v)) =
+                    (cle(plan, &valeurs, |_, v| v), ecrit(&seau["key"]["v"]))
+                {
+                    if let Some(accus) = total.groupes.get_mut(&k) {
+                        accus[i].voir(v);
                     }
                 }
-                let Some(k) = cle(plan, &valeurs, |_, v| v) else {
-                    continue;
-                };
-                let accus = plan
-                    .aggs
-                    .iter()
-                    .zip(&champs)
-                    .enumerate()
-                    .map(|(i, (a, c))| {
-                        let avec = match c {
-                            None => n,
-                            Some(_) => seau[format!("n{i}")]["doc_count"].as_u64().unwrap_or(0),
-                        };
-                        let calcule = c.is_some() && a.f != F::Count;
-                        let lire = |genre: &str| &seau[format!("{genre}{i}")]["value"];
-                        Accu::resume(
-                            a.f,
-                            Resume {
-                                n: avec,
-                                nombres: if calcule { avec } else { 0 },
-                                somme: lire("sum").as_f64().filter(|_| calcule).unwrap_or(0.0),
-                                min: ecrit(lire("min")).filter(|_| calcule && avec > 0),
-                                max: ecrit(lire("max")).filter(|_| calcule && avec > 0),
-                                ..Default::default()
-                            },
-                        )
-                    });
-                verser(&mut total.groupes, k, accus.collect());
-            }
-            match suite {
-                Some(apres) if !tronque && !seaux.is_empty() => {
-                    corps["aggs"]["g"]["composite"]["after"] = apres;
-                }
-                _ => break,
+                true
+            })?;
+            if couples > couples_max {
+                return Ok(None);
             }
         }
         Ok(Some(Calcul {
@@ -911,6 +928,31 @@ impl Indexe {
             entiers: self.sur_des_entiers || lus.iter().any(|l| l.entier),
             tronque,
         }))
+    }
+
+    /// Donne a `voir` chaque groupe d'une agregation `g`, page apres page, tant
+    /// qu'il rend vrai.
+    fn parcourir(&self, mut corps: Value, mut voir: impl FnMut(&Value) -> bool) -> Result<()> {
+        let paginee = corps["aggs"]["g"].get("composite").is_some();
+        loop {
+            let v = self.client.agreger(&self.source.motif, &corps)?;
+            let g = &v["aggregations"]["g"];
+            if !paginee {
+                voir(g);
+                return Ok(());
+            }
+            let seaux = g["buckets"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if !seaux.iter().all(&mut voir) || seaux.is_empty() {
+                return Ok(());
+            }
+            let Some(apres) = g.get("after_key") else {
+                return Ok(());
+            };
+            corps["aggs"]["g"]["composite"]["after"] = apres.clone();
+        }
     }
 
     fn date(&self) -> Option<&Champ> {
@@ -1006,9 +1048,22 @@ impl Indexe {
     }
 }
 
-/// Vrai si la recherche n'a qu'un groupe.
-fn sources_vides(corps: &Value) -> bool {
-    corps["aggs"]["g"].get("composite").is_none()
+/// Les valeurs des cles d'un groupe, `None` pour celles qu'il n'a pas.
+fn valeurs_des_cles(groupes: &[Groupe], cles: &Value) -> Vec<Option<String>> {
+    groupes
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let brut = &cles[format!("k{i}")];
+            match g {
+                Groupe::Constante(v) => Some(v.clone()),
+                Groupe::Champ(_, sinon) => ecrit(brut).filter(|v| !v.is_empty()).or(sinon.clone()),
+                Groupe::Temps(_) => brut
+                    .as_i64()
+                    .map(|ms| crate::langage::valeur::court(ms as f64 / 1000.0)),
+            }
+        })
+        .collect()
 }
 
 /// Tri du plus recent au plus ancien ; un index sans le champ n'y gene pas.

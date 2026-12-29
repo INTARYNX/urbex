@@ -332,6 +332,12 @@ fn comparer_sur(variable: &str, genre: &str, propre: bool) {
         "| stats count sum(code) max(dur) by host service.name",
         "| stats count by message",
         "| timechart span=10m count",
+        "| stats dc(level) count by ok",
+        "| stats dc(code) dc(message) count(court) sum(code) by level",
+        "| stats dc(tags) dc(level)",
+        "| chart dc(code) over level by ok",
+        "| timechart span=1h dc(level) by ok",
+        "| timechart span=1d limit=1 dc(code) by level",
     ];
     // Avec des entiers douteux, seuls les evenements se comparent ; avec des
     // entiers surs, les calculs, pour qui `texte` ne change rien.
@@ -418,6 +424,8 @@ fn comparer_sur(variable: &str, genre: &str, propre: bool) {
     if propre {
         for (q, attendu) in [
             ("| stats count", "\"match_all\""),
+            ("| stats dc(level)", "Aggregation sent"),
+            ("| timechart span=1h dc(code) by level", "Aggregation sent"),
             ("level=error | stats count by level", "\"composite\""),
             ("| stats count sum(code) avg(code) by ok", "\"sum\""),
             ("| stats count by source", "Aggregation sent"),
@@ -436,10 +444,11 @@ fn comparer_sur(variable: &str, genre: &str, propre: bool) {
             "| stats count by court",
             // Des mots seuls, que la source cherche a sa facon.
             "refused | stats count",
-            // Des flottants, un texte sans mot cle, des distincts.
+            // Des flottants, un texte sans mot cle.
             "| stats avg(dur)",
             "| stats count by note",
-            "| stats dc(level)",
+            "| stats dc(dur)",
+            "| stats dc(tags)",
             "ip=10.0.0.1 | stats count",
             // `host` que l'index ne decrit pas : seul le document le dit.
             "| stats count by host",
@@ -447,6 +456,19 @@ fn comparer_sur(variable: &str, genre: &str, propre: bool) {
             let envois = calcule(q);
             assert!(!envois.contains("Aggregation sent"), "{q} : {envois}");
         }
+    }
+    // Trop de couples pour un `dc` : urbex lit les evenements, sans le tronquer.
+    if propre {
+        let s = serveur(false, "");
+        executer(
+            &s,
+            "search index=federated:v | stats dc(id)",
+            periodes[1],
+            20,
+        )
+        .unwrap();
+        let envois = s.envois.lock().unwrap().join(" ");
+        assert!(!envois.contains("Aggregation sent"), "{envois}");
     }
     // Sans le droit ou sans la source, rien.
     let s = serveur(false, "");
