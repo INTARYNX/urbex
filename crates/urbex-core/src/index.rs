@@ -38,8 +38,8 @@ use tantivy::schema::{
     Value as TantivyValue,
 };
 use tantivy::{
-    DocAddress, DocId, Index, IndexWriter, ReloadPolicy, Score, Searcher, SegmentOrdinal,
-    SegmentReader, TantivyDocument, Term,
+    DocAddress, DocId, Index, IndexMeta, IndexWriter, ReloadPolicy, Score, Searcher,
+    SegmentOrdinal, SegmentReader, TantivyDocument, Term,
 };
 
 pub const F_TIME: &str = "_time";
@@ -217,6 +217,7 @@ impl Bucket {
     fn ouvrir_writer(&mut self, mem_budget: u64) -> Result<&mut IndexWriter> {
         if self.writer.is_none() {
             let budget = mem_budget as usize * self.fils;
+            let metas = self.index.load_metas()?;
             let writer: IndexWriter = self
                 .index
                 .writer_with_num_threads(self.fils, budget)
@@ -224,17 +225,23 @@ impl Bucket {
             self.journal.vider()?;
             // Un commit peut echouer apres avoir ete enregistre, et un autre
             // processus a pu ecrire ici : seul le disque dit ou en est l'index.
-            let metas = self.index.load_metas()?;
-            let numero = journal::numero_de(metas.payload.as_deref());
+            // La fin d'une fusion du writer precedent peut encore l'ecrire : le
+            // nouveau doit etre parti de ce qui est lu ici.
+            anyhow::ensure!(
+                memes_metas(&metas, &self.index.load_metas()?),
+                "meta.json a change pendant l'ouverture du writer"
+            );
+            let segments = metas.segments.iter();
+            let mut docs: u64 = segments.map(|s| u64::from(s.num_docs())).sum();
+            let (numero, mut deja) = journal::reprise(metas.payload.as_deref(), &self.path, docs);
             self.journal.passer_a(numero);
-            let (mut docs, mut repris) = (0, 0);
-            docs += metas
-                .segments
-                .iter()
-                .map(|s| u64::from(s.num_docs()))
-                .sum::<u64>();
+            let mut repris = 0;
             let schema = self.index.schema();
             self.journal.rejouer(|e| {
+                if deja > 0 {
+                    deja -= 1;
+                    return Ok(());
+                }
                 let mut doc = build_document(&schema, &e)?;
                 if let Ok(f) = schema.get_field(F_ORDRE) {
                     doc.add_u64(f, docs);
@@ -347,13 +354,19 @@ impl Bucket {
         if self.non_commites == 0 {
             return Ok(());
         }
-        let suivant = self.journal.numero + 1;
+        let (suivant, marque) = (self.journal.numero + 1, self.marque_suivante());
         let mut commit = self.ouvrir_writer(mem_budget)?.prepare_commit()?;
-        commit.set_payload(&journal::marque(suivant));
+        commit.set_payload(&marque);
         commit.commit()?;
         self.journal.passer_a(suivant);
         self.non_commites = 0;
         Ok(())
+    }
+
+    /// Ce que note le prochain commit : le journal qui le suivra, et le nombre
+    /// de documents de l'index.
+    fn marque_suivante(&self) -> String {
+        journal::marque(self.journal.numero + 1, self.docs)
     }
 
     /// Commit, puis liberation du verrou sur le repertoire une fois les
@@ -373,6 +386,12 @@ impl Bucket {
             }
         }
     }
+}
+
+/// Vrai si l'index n'a pas change entre deux lectures de `meta.json`.
+fn memes_metas(a: &IndexMeta, b: &IndexMeta) -> bool {
+    let segments = |m: &IndexMeta| -> HashSet<_> { m.segments.iter().map(|s| s.id()).collect() };
+    a.payload == b.payload && a.opstamp == b.opstamp && segments(a) == segments(b)
 }
 
 /// Dates du premier et du dernier evenement, lues dans les colonnes.
@@ -1507,7 +1526,7 @@ mod tests {
             let mut state = store.state.lock().unwrap();
             let bucket = hot(&mut state);
             bucket.envoyer_lot().unwrap();
-            let suivant = journal::marque(bucket.journal.numero + 1);
+            let suivant = bucket.marque_suivante();
             let mut commit = bucket.writer.as_mut().unwrap().prepare_commit().unwrap();
             commit.set_payload(&suivant);
             commit.commit().unwrap();
@@ -1554,7 +1573,7 @@ mod tests {
         store.write_event("main", &e).unwrap();
         photographier(&dir.join("a"), &dir.join("b"));
         // Une ecriture coupee net laisse une fin illisible.
-        let journal = dir.join("b/main/db/hot_quar_v1_1/journal.1");
+        let journal = dir.join("b/main/db/hot_quar_v1_1/journal.2");
         let mut octets = std::fs::read(&journal).unwrap();
         let entier = octets.clone();
         octets.extend_from_slice(&entier[..50]);
@@ -1750,6 +1769,88 @@ mod tests {
         assert_eq!(l.len(), total);
         l.sort_by_key(|e| e.time);
         assert!(l.iter().enumerate().all(|(i, e)| e.raw == format!("n{i}")));
+    }
+
+    /// Un commit manque range ses segments dans la memoire de tantivy ; une
+    /// fusion qui se termine ensuite les enregistre, sous l'ancien numero de
+    /// journal.
+    #[test]
+    fn un_commit_manque_puis_enregistre_par_une_fusion_n_est_pas_rejoue() {
+        // Des le premier commit du bucket, puis avec des commits avant lui.
+        for avant in [0, 1, 3] {
+            let dir = test_dir(&format!("commit-par-fusion-{avant}"));
+            let _ = std::fs::remove_dir_all(&dir);
+            let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+            for _ in 0..avant {
+                store.write_event("main", &sample_event()).unwrap();
+                store.commit().unwrap();
+            }
+            for _ in 0..5 {
+                store.write_event("main", &sample_event()).unwrap();
+            }
+            {
+                let mut state = store.state.lock().unwrap();
+                let b = hot(&mut state);
+                let ancien = b.index.load_metas().unwrap().payload;
+                let marque = b.marque_suivante();
+                let (meta, copie) = (b.path.join("meta.json"), b.path.join("meta.copie"));
+                // Un dossier a sa place : `meta.json` ne peut pas etre remplace.
+                std::fs::rename(&meta, &copie).unwrap();
+                std::fs::create_dir(&meta).unwrap();
+                b.envoyer_lot().unwrap();
+                let w = b.writer.as_mut().unwrap();
+                let mut commit = w.prepare_commit().unwrap();
+                commit.set_payload(&marque);
+                assert!(commit.commit().is_err());
+                std::fs::remove_dir(&meta).unwrap();
+                std::fs::rename(&copie, &meta).unwrap();
+                if avant > 0 {
+                    let l = b.index.searchable_segment_ids().unwrap();
+                    b.writer.as_mut().unwrap().merge(&l).wait().unwrap();
+                    let metas = b.index.load_metas().unwrap();
+                    assert_eq!(metas.payload, ancien);
+                    let n: u32 = metas.segments.iter().map(|s| s.num_docs()).sum();
+                    assert_eq!(n, avant + 5);
+                } else {
+                    // Rien n'est encore note : l'effet de la fusion, sans elle.
+                    let w = b.writer.as_mut().unwrap();
+                    w.prepare_commit().unwrap().commit().unwrap();
+                    assert_eq!(b.index.load_metas().unwrap().payload, None);
+                }
+                b.abandonner_writer();
+            }
+            // Meme apres un arret brutal : seul le disque compte.
+            let photo = test_dir(&format!("commit-par-fusion-{avant}-photo"));
+            let _ = std::fs::remove_dir_all(&photo);
+            photographier(&dir, &photo);
+            let releve = IndexStore::open(&photo, BucketConfig::default()).unwrap();
+            for s in [&store, &releve] {
+                assert_eq!(compter(s), avant as usize + 5);
+                s.write_event("main", &sample_event()).unwrap();
+                assert_eq!(compter(s), avant as usize + 6);
+            }
+        }
+    }
+
+    #[test]
+    fn la_reprise_lit_les_marques_de_chaque_version() {
+        let dir = test_dir("marques");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lire = |m: Option<&str>, docs| journal::reprise(m, &dir, docs);
+        assert_eq!(lire(Some(&journal::marque(7, 40)), 40), (7, 0));
+        assert_eq!(lire(Some(&journal::marque(7, 40)), 45), (7, 5));
+        // Avant le nombre de documents, puis avant le journal.
+        assert_eq!(lire(Some("journal 7"), 45), (7, 0));
+        assert_eq!(lire(Some("jeton 7"), 45), (0, 0));
+        assert_eq!(lire(None, 45), (0, 0));
+        assert_eq!(lire(None, 0), (1, 0));
+        // Un journal 0 laisse par une version d'avant se relit en entier.
+        std::fs::write(dir.join("journal.0"), "").unwrap();
+        assert_eq!(lire(None, 0), (0, 0));
+        assert_eq!(lire(None, 45), (0, 0));
+        std::fs::rename(dir.join("journal.0"), dir.join("journal.1")).unwrap();
+        assert_eq!(lire(None, 5), (1, 5));
     }
 
     #[test]
