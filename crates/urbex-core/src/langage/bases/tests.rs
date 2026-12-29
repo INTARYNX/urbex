@@ -628,7 +628,7 @@ fn postgres_rend_ce_que_rendent_ses_lignes() {
          grand, jour, heure, heure_tz, actif, teinte, fixe, extra, \"Nom Etrange\" FROM ventes",
     )
     .unwrap();
-    comparer_federes(&ici);
+    comparer_federes(&ici, "public.ventes", false);
     ecrire_et_relire(&ici, "sorties", false);
     let n: i64 = c
         .query_one("SELECT count(*) FROM ventes", &[])
@@ -661,6 +661,20 @@ fn sql_server_rend_ce_que_rendent_ses_lignes() {
     c.lot(&DONNEES_SQL_SERVER.replace("ventes", &table))
         .unwrap();
     let faux = comparer(&p, &table, true);
+    let hotes = format!(
+        "CREATE VIEW {table}_hotes AS SELECT id, code AS host, ville, teinte, montant, heure_tz \
+         FROM {table}"
+    );
+    let datees = format!(
+        "CREATE VIEW {table}_datees AS SELECT id, ville, code, montant, libre, [double], simple, \
+         grand, jour, heure, heure_tz, actif, teinte, fixe, extra, [Nom Etrange] FROM {table}"
+    );
+    // Une vue se cree seule dans son lot.
+    c.lot(&hotes).unwrap();
+    c.lot(&datees).unwrap();
+    comparer_federes(&p, &format!("dbo.{table}"), true);
+    c.lot(&format!("DROP VIEW {table}_hotes, {table}_datees"))
+        .unwrap();
     ecrire_et_relire(&p, &format!("{table}_sorties"), true);
     let n = c.lire(&format!("SELECT count(*) FROM {table}"), 1).unwrap();
     c.lot(&format!("DROP TABLE {table}")).unwrap();
@@ -883,8 +897,9 @@ fn pareils(a: &Rendu, b: &Rendu) -> bool {
 
 /// `index=federated:v` rend la meme chose que la table lue en entier et filtree
 /// par urbex, avec ou sans periode, et la base recoit bien le travail.
-fn comparer_federes(ici: &[String]) {
-    let partagee = std::sync::Arc::new(Mutex::new(joindre_base(ici, false, 60).unwrap()));
+fn comparer_federes(ici: &[String], entiere: &str, sql_server: bool) {
+    let partagee = std::sync::Arc::new(Mutex::new(joindre_base(ici, sql_server, 60).unwrap()));
+    let (datees, hotes) = (format!("{entiere}_datees"), format!("{entiere}_hotes"));
     let serveur = |traduit, date: &str, zone: &str| Serveur {
         reelle: Some(partagee.clone()),
         traduit,
@@ -892,8 +907,8 @@ fn comparer_federes(ici: &[String]) {
             fournisseur: "boutique".into(),
             connexion: "c".into(),
             table: match date {
-                "_time" => "public.ventes".into(),
-                _ => "public.ventes_datees".into(),
+                "_time" => entiere.into(),
+                _ => datees.clone(),
             },
             date: date.into(),
             texte: String::new(),
@@ -1020,7 +1035,7 @@ fn comparer_federes(ici: &[String]) {
         executer(&s, q, periodes[1], 1000).unwrap();
         let sql = s.demandes.lock().unwrap().join(" ");
         assert!(
-            sql.contains("floor(") && sql.contains("GROUP BY"),
+            sql.to_lowercase().contains("floor(") && sql.contains("GROUP BY"),
             "{date} : {sql}"
         );
     }
@@ -1030,7 +1045,7 @@ fn comparer_federes(ici: &[String]) {
         faux.len(),
         faux[..faux.len().min(8)].join("\n")
     );
-    comparer_les_origines(&serveur);
+    comparer_les_origines(&serveur, &datees, &hotes);
     // Un index inconnu ne rend rien, et deux sources ne se melangent pas.
     let s = serveur(true, "", "");
     let jouer = |q: &str| executer(&s, q, TOUJOURS, 1000);
@@ -1044,7 +1059,7 @@ fn comparer_federes(ici: &[String]) {
     let l = &r.lignes[0];
     for (champ, attendu) in [
         ("host", "boutique"),
-        ("source", "public.ventes_datees"),
+        ("source", datees.as_str()),
         ("sourcetype", "db"),
     ] {
         assert_eq!(l[champ].texte(), attendu);
@@ -1053,14 +1068,15 @@ fn comparer_federes(ici: &[String]) {
 
 /// `host`, `source` et `sourcetype` filtres et regroupes par la base, qu'ils
 /// viennent d'une colonne ou soient les memes pour toute la table.
-fn comparer_les_origines(serveur: &dyn Fn(bool, &str, &str) -> Serveur) {
+fn comparer_les_origines(serveur: &dyn Fn(bool, &str, &str) -> Serveur, datees: &str, hotes: &str) {
+    let par_source = format!("source={datees}");
     let tables = [
         // La table, les colonnes designees pour `host` et `sourcetype`.
-        ("public.ventes_datees", "", ""),
-        ("public.ventes_datees", "ville", "teinte"),
-        ("public.ventes_datees", "id", "absente"),
-        ("public.ventes_hotes", "", "teinte"),
-        ("public.ventes_hotes", "ville", ""),
+        (datees, "", ""),
+        (datees, "ville", "teinte"),
+        (datees, "id", "absente"),
+        (hotes, "", "teinte"),
+        (hotes, "ville", ""),
     ];
     let conditions = [
         "",
@@ -1073,7 +1089,7 @@ fn comparer_les_origines(serveur: &dyn Fn(bool, &str, &str) -> Serveur) {
         "(host=lyon OR host=abc)",
         "sourcetype=db",
         "sourcetype=rouge",
-        "source=public.ventes_datees",
+        par_source.as_str(),
         "source=autre",
     ];
     let suites = [
