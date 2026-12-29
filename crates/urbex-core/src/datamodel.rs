@@ -6,7 +6,7 @@
 //! `datamodels.conf` ne porte que les reglages d'acceleration.
 
 use crate::config::ConfFile;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -67,6 +67,8 @@ impl Objet {
 #[derive(Debug, Clone)]
 pub struct Modele {
     pub nom: String,
+    /// Application qui le porte, ou `system`.
+    pub app: String,
     pub acceleration: bool,
     /// Debut de ce qui est resume (`acceleration.earliest_time`) ; vide : tout.
     pub depuis: String,
@@ -87,7 +89,7 @@ fn liste<'a>(v: &'a mut Value, cle: &str) -> &'a mut Vec<Value> {
 }
 
 /// Un booleen JSON ; certains modeles l'ecrivent en texte.
-pub(crate) fn vrai(v: &Value) -> bool {
+pub fn vrai(v: &Value) -> bool {
     v.as_bool()
         .unwrap_or_else(|| matches!(v.as_str(), Some("true" | "1")))
 }
@@ -124,6 +126,25 @@ fn completer_champ(c: &mut Value, lignee: &str) -> Champ {
         proprietaire,
         requis,
     }
+}
+
+/// Vrai si une barre `|` separe deux commandes, hors guillemets et
+/// sous-recherches.
+fn a_un_tube(s: &str) -> bool {
+    let (mut cite, mut fonds, mut brut) = (false, 0, false);
+    for c in s.chars() {
+        match c {
+            _ if brut => brut = false,
+            '\\' => brut = true,
+            '"' => cite = !cite,
+            _ if cite => {}
+            '[' => fonds += 1,
+            ']' => fonds -= 1,
+            '|' if fonds == 0 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn citer(s: &str) -> String {
@@ -266,11 +287,29 @@ impl Modele {
         j["objectNameList"] = objets.iter().map(|o| o.nom.clone()).collect();
         Ok(Modele {
             nom: nom.to_string(),
+            app: "search".into(),
             acceleration: false,
             depuis: String::new(),
             objets,
             json: j,
         })
+    }
+
+    /// Refuse ce que Splunk refuse d'enregistrer.
+    pub fn verifier(&self) -> Result<()> {
+        for (i, o) in self.objets.iter().enumerate() {
+            let permis = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+            if o.nom.is_empty() || !o.nom.chars().all(permis) {
+                bail!("Error in 'DataModel': Dataset ID '{}' contains invalid characters. Use only letters, digits, underscores, or hyphens.", o.nom);
+            }
+            if self.objets[..i].iter().any(|p| p.nom == o.nom) {
+                bail!("Error in 'DataModel': Cannot add dataset '{}' because a dataset with that ID already exists.", o.nom);
+            }
+            if o.contraintes.iter().any(|c| a_un_tube(c)) {
+                bail!("Dataset constraints cannot contain pipes.");
+            }
+        }
+        Ok(())
     }
 
     pub fn objet(&self, nom: &str) -> Option<&Objet> {
@@ -396,6 +435,28 @@ mod tests {
         assert_eq!(noms[0], ("_time", "BaseEvent"));
         assert_eq!(noms[4..], [("status", "Acces"), ("duree", "Acces.Erreurs")]);
         assert_eq!(j["constraints"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn un_modele_invalide_est_refuse() {
+        let essai = |objets: &str| {
+            let m = Modele::lire("M", &format!(r#"{{"objects":[{objets}]}}"#)).unwrap();
+            m.verifier().map_err(|e| e.to_string())
+        };
+        let o = |nom: &str, c: &str| {
+            json!({ "objectName": nom, "parentName": "BaseEvent", "constraints": [{ "search": c }] })
+                .to_string()
+        };
+        for c in ["index=a", "x=\"a|b\"", "x=1 [search y | head 1]"] {
+            assert_eq!(essai(&o("A", c)), Ok(()), "{c}");
+        }
+        let e = essai(&o("A", "index=a | head 1")).unwrap_err();
+        assert!(e.contains("cannot contain pipes"));
+        assert!(essai(&o("A b", "x"))
+            .unwrap_err()
+            .contains("invalid characters"));
+        let double = format!("{0},{0}", o("A", "x"));
+        assert!(essai(&double).unwrap_err().contains("already exists"));
     }
 
     #[test]

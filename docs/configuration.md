@@ -547,7 +547,7 @@ le résumé ne change que la vitesse.
 - Dans un cluster, les événements des indexeurs sont relus : leurs résumés ne sont pas
   encore distribués.
 
-L'état se lit sur `/services/admin/summarization/tstats:DM_search_<modèle>`.
+L'état se lit sur `/services/admin/summarization/tstats:DM_<application>_<modèle>`.
 
 ### Bases de données externes
 

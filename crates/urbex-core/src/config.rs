@@ -159,6 +159,8 @@ pub struct ConfTree {
     files: BTreeMap<PathBuf, ConfFile>,
     /// Data models : nom -> contenu JSON le plus prioritaire.
     pub modeles: BTreeMap<String, String>,
+    /// Application de chaque data model, ou `system`.
+    pub apps_des_modeles: BTreeMap<String, String>,
 }
 
 /// Fichiers d'une extension dans un repertoire, absent compris.
@@ -329,6 +331,9 @@ impl ConfTree {
                 let contenu =
                     std::fs::read_to_string(root.join(&rel).join("data/models").join(&nom))?;
                 let nom = nom.trim_end_matches(".json").to_string();
+                let app = rel.parent().and_then(|p| p.file_name());
+                let app = app.unwrap_or_default().to_string_lossy().into_owned();
+                tree.apps_des_modeles.insert(nom.clone(), app);
                 tree.modeles.insert(nom, contenu);
             }
         }

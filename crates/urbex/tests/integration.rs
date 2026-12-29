@@ -1766,7 +1766,7 @@ fn un_data_model_accelere_se_resume() {
     n.collecter("/services/collector", &corps);
     let cle = n.connecter("admin", SECRET);
     assert!(attendre(20, || n.compter(&cle, "search index=main") == 50));
-    let etat = "/services/admin/summarization/tstats:DM_search_Web";
+    let etat = "/services/admin/summarization/tstats:DM_web_Web";
     let lire = |n: &Noeud, cle: &str| {
         let (_, v) = n.api(cle, "GET", etat, "");
         v["entry"][0]["content"].clone()
@@ -1800,6 +1800,98 @@ fn un_data_model_accelere_se_resume() {
     for q in [seuls, "| tstats count from datamodel=Web"] {
         assert_eq!(n.chercher(&bob, q), [json!({ "count": "0" })]);
     }
+}
+
+#[test]
+fn un_data_model_se_cree_et_se_change_par_l_api() {
+    let livre = r#"{"displayName":"Livre","objects":[]}"#;
+    let fichiers = [("apps/web/default/data/models/Livre.json", livre)];
+    let n = Noeud::preparer("modeles", &fichiers).demarrer();
+    n.collecter(
+        "/services/collector",
+        "{\"event\":\"code=500\"}{\"event\":\"code=200\"}",
+    );
+    let cle = n.connecter("admin", SECRET);
+    assert!(attendre(20, || n.compter(&cle, "search index=main") == 2));
+    let base = "/servicesNS/nobody/search/datamodel/model";
+    let decrire = |contrainte: &str| {
+        json!({"displayName": "Accès", "objects": [
+            {"objectName": "Acces", "parentName": "BaseEvent",
+             "constraints": [{"search": contrainte}], "fields": [{"fieldName": "code"}]}]})
+        .to_string()
+        .bytes()
+        .map(|o| format!("%{o:02X}"))
+        .collect::<String>()
+    };
+    let corps = |c: &str| format!("name=Web&description={}", decrire(c));
+
+    // Le front y lit le genre des champs.
+    let jobs = "/services/search/jobs";
+    let corps_job = "search=search%20index%3Dmain&exec_mode=blocking";
+    let (_, v) = n.api(&cle, "POST", jobs, corps_job);
+    let sid = v["sid"].as_str().unwrap();
+    let (_, v) = n.api(&cle, "GET", &format!("{jobs}/{sid}/summary"), "");
+    assert_eq!(v["fields"]["code"]["numeric_count"], 2);
+    assert_eq!(v["fields"]["host"]["numeric_count"], 0);
+
+    // Une verification n'ecrit rien.
+    let essai = format!("{}&provisional=true", corps("index=main"));
+    assert_eq!(n.api(&cle, "POST", base, &essai).0, 201);
+    assert_eq!(n.noms(&cle, base), ["Livre"]);
+    for (corps, texte) in [
+        (corps("index=main | head 1"), "cannot contain pipes"),
+        ("name=Web".into(), "description"),
+        ("name=Web&description=%7B".into(), "valid json"),
+        (corps("index=main").replace("Web", "a%20b"), "Invalid name"),
+    ] {
+        let (code, v) = n.api(&cle, "POST", base, &corps);
+        assert_eq!(code, 400);
+        assert!(v.to_string().contains(texte), "{v}");
+    }
+    let prive = "/servicesNS/admin/search/datamodel/model";
+    assert_eq!(n.api(&cle, "POST", prive, &corps("index=main")).0, 400);
+
+    let (code, v) = n.api(&cle, "POST", base, &corps("index=main"));
+    assert_eq!(code, 201);
+    let acl = &v["entry"][0]["acl"];
+    assert_eq!(
+        (&acl["removable"], &acl["app"]),
+        (&json!(true), &json!("search"))
+    );
+    assert_eq!(n.api(&cle, "POST", base, &corps("index=main")).0, 409);
+    let q = "| tstats count from datamodel=Web";
+    assert_eq!(n.chercher(&cle, q), [json!({ "count": "2" })]);
+
+    // Sans redemarrage, et sans toucher a l'autre reglage.
+    let un = format!("{base}/Web");
+    let accel = "acceleration=%7B%22enabled%22%3Atrue%2C%22earliest_time%22%3A%22-1mon%22%7D";
+    assert_eq!(n.api(&cle, "POST", &un, accel).0, 200);
+    let corps = format!("description={}", decrire("index=main code=500"));
+    let (_, v) = n.api(&cle, "POST", &un, &corps);
+    let c = &v["entry"][0]["content"];
+    let lu = json_de(c["acceleration"].as_str().unwrap());
+    assert_eq!(lu, json!({ "enabled": true, "earliest_time": "-1mon" }));
+    assert_eq!(
+        json_de(c["description"].as_str().unwrap())["displayName"],
+        "Accès"
+    );
+    assert_eq!(n.chercher(&cle, q), [json!({ "count": "1" })]);
+
+    // Un simple compte lit, sans rien changer.
+    let users = "/services/authentication/users";
+    let bob = "name=bob&password=motdepasse&roles=user";
+    assert_eq!(n.api(&cle, "POST", users, bob).0, 201);
+    let bob = n.connecter("bob", "motdepasse");
+    assert_eq!(n.noms(&bob, base), ["Livre", "Web"]);
+    assert_eq!(n.api(&bob, "POST", &un, accel).0, 403);
+    assert_eq!(n.api(&bob, "DELETE", &un, "").0, 403);
+
+    assert_eq!(n.api(&cle, "DELETE", &format!("{base}/Livre"), "").0, 400);
+    assert_eq!(n.api(&cle, "DELETE", &un, "").0, 200);
+    assert_eq!(n.noms(&cle, base), ["Livre"]);
+    assert!(!n
+        .lire_etc("apps/search/local/datamodels.conf")
+        .contains("[Web]"));
 }
 
 /// Le front envoie un CSV par une recherche : valeurs encodees, lignes separees

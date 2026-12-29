@@ -182,8 +182,6 @@ pub fn router(app: Arc<AppState>) -> Router {
             "/services/data/indexes/{nom}/roll-hot-buckets",
             post(rouler),
         )
-        .route("/services/datamodel/model", get(modeles))
-        .route("/services/datamodel/model/{nom}", get(modele))
         .route("/services/admin/summarization", get(resumes))
         .route("/services/admin/summarization/{nom}", get(resume))
         .route("/services/search/tags", get(tags))
@@ -202,6 +200,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(crate::administration::router())
         .merge(crate::apps::router())
         .merge(crate::objets::router())
+        .merge(crate::modeles::router())
         .merge(crate::bases::router())
         .merge(crate::conf::router())
         .merge(crate::entrees::router())
@@ -764,41 +763,6 @@ async fn rouler(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Repon
 
 // -------------------------------------------------------- connaissances
 
-fn entrees_modeles(app: &AppState) -> Vec<Entree> {
-    let c = app.contexte.connaissances();
-    c.modeles
-        .0
-        .values()
-        .map(|m| {
-            let acceleration = json!({
-                "enabled": m.acceleration,
-                "earliest_time": m.depuis,
-            })
-            .to_string();
-            Entree {
-                proprietaire: crate::objets::PERSONNE.into(),
-                app: "search".into(),
-                ..Entree::systeme(
-                    m.nom.clone(),
-                    json!({
-                        "description": m.json.to_string(),
-                        "acceleration": acceleration,
-                        "disabled": false,
-                    }),
-                )
-            }
-        })
-        .collect()
-}
-
-async fn modeles(State(app): App, a: Appel) -> Reponse {
-    Ok(a.liste("/services/datamodel/model", entrees_modeles(&app)))
-}
-
-async fn modele(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
-    un(&a, "/services/datamodel/model", entrees_modeles(&app), &nom)
-}
-
 /// Etat des resumes de chaque data model accelere, nomme comme par Splunk.
 async fn entrees_resumes(app: &AppState, a: &Appel) -> std::result::Result<Vec<Entree>, Response> {
     let store = app.store.clone();
@@ -811,16 +775,18 @@ async fn entrees_resumes(app: &AppState, a: &Appel) -> std::result::Result<Vec<E
     for e in etats {
         par_modele.entry(e.modele.clone()).or_default().push(e);
     }
+    let modeles = &app.contexte.connaissances().modeles;
     let entree = |(modele, l): (String, Vec<Etat>)| {
         let somme = |f: fn(&Etat) -> u64| l.iter().map(f).sum::<u64>();
         let evenements = somme(|e| e.etendue.evenements);
         let faits = somme(|e| e.etendue.resumes);
         let refus = |e: &Etat| Some(format!("{}: {}", e.racine, e.refus.as_ref()?));
         let refus: Vec<String> = l.iter().filter_map(refus).collect();
-        let id = format!("DM_search_{modele}");
+        let de = modeles.0.get(&modele).map_or("search", |m| &m.app);
+        let id = format!("DM_{de}_{modele}");
         Entree {
             proprietaire: crate::objets::PERSONNE.into(),
-            app: "search".into(),
+            app: de.into(),
             ..Entree::systeme(
                 format!("tstats:{id}"),
                 json!({
