@@ -216,7 +216,7 @@ fn comparaison(nom: &str, c: &Champ, op: &str, val: &str) -> Option<Value> {
 }
 
 /// Valeurs d'un document, par chemin ; un tableau en donne plusieurs.
-fn aplatir(v: &Value, chemin: &str, out: &mut BTreeMap<String, Vec<String>>) {
+pub(super) fn aplatir(v: &Value, chemin: &str, out: &mut BTreeMap<String, Vec<String>>) {
     match v {
         Value::Null => {}
         Value::Object(o) => {
@@ -234,6 +234,46 @@ fn aplatir(v: &Value, chemin: &str, out: &mut BTreeMap<String, Vec<String>>) {
                 out.entry(chemin.to_string()).or_default().push(texte);
             }
         }
+    }
+}
+
+/// D'ou un evenement tient ce que son document ne dit pas. `host` et
+/// `sourcetype` : le champ qui les porte, et leur valeur a defaut.
+pub(super) struct Origines<'a> {
+    pub index: &'a str,
+    pub source: &'a str,
+    /// Champ de `_raw`, vide s'il n'est pas designe.
+    pub texte: &'a str,
+    pub host: (&'a str, &'a str),
+    pub sourcetype: (&'a str, &'a str),
+}
+
+pub(super) fn evenement_de(document: &Value, time: i64, o: &Origines) -> Event {
+    let mut champs = BTreeMap::new();
+    aplatir(document, "", &mut champs);
+    let texte = |nom: &str| champs.get(nom).and_then(|l| l.first()).cloned();
+    let raw = texte(o.texte).unwrap_or_else(|| document.to_string());
+    let origine = |(porteur, sinon)| texte(porteur).unwrap_or_else(|| String::from(sinon));
+    let (host, sourcetype) = (origine(o.host), origine(o.sourcetype));
+    let fields = champs
+        .into_iter()
+        .filter(|(k, _)| !super::federe::RESERVES.contains(&k.as_str()))
+        .map(|(k, mut l)| {
+            let v = match l.len() {
+                1 => FieldValue::Str(l.remove(0)),
+                _ => FieldValue::Multi(l.into_iter().map(FieldValue::Str).collect()),
+            };
+            (k, v)
+        })
+        .collect();
+    Event {
+        time,
+        index: o.index.to_string(),
+        host,
+        source: o.source.to_string(),
+        sourcetype,
+        raw,
+        fields,
     }
 }
 
@@ -1002,9 +1042,6 @@ impl Indexe {
 
     /// L'evenement d'un document ; `None` s'il n'a pas de date lisible.
     fn evenement(&self, hit: &Value) -> Option<Event> {
-        let document = &hit["_source"];
-        let mut champs = BTreeMap::new();
-        aplatir(document, "", &mut champs);
         let time = match self.date() {
             None => 0,
             Some(c) => {
@@ -1018,33 +1055,14 @@ impl Indexe {
                 }
             }
         };
-        let texte = |nom: &str| champs.get(nom).and_then(|l| l.first()).cloned();
-        let raw = texte(&self.source.texte).unwrap_or_else(|| document.to_string());
-        let origine = |champ: &str| {
-            let (porteur, sinon) = self.origine(champ);
-            texte(porteur).unwrap_or_else(|| sinon.to_string())
+        let origines = Origines {
+            index: &self.index,
+            source: &self.source.motif,
+            texte: &self.source.texte,
+            host: self.origine("host"),
+            sourcetype: self.origine("sourcetype"),
         };
-        let (host, sourcetype) = (origine("host"), origine("sourcetype"));
-        let fields = champs
-            .into_iter()
-            .filter(|(k, _)| !super::federe::RESERVES.contains(&k.as_str()))
-            .map(|(k, mut l)| {
-                let v = match l.len() {
-                    1 => FieldValue::Str(l.remove(0)),
-                    _ => FieldValue::Multi(l.into_iter().map(FieldValue::Str).collect()),
-                };
-                (k, v)
-            })
-            .collect();
-        Some(Event {
-            time,
-            index: self.index.clone(),
-            host,
-            source: self.source.motif.clone(),
-            sourcetype,
-            raw,
-            fields,
-        })
+        Some(evenement_de(&hit["_source"], time, &origines))
     }
 }
 

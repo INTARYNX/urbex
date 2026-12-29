@@ -40,6 +40,8 @@ x509-parser.workspace = true
 maxminddb = "0.34.1"
 roxmltree = { version = "0.21", default-features = false, features = ["std", "positions"] }
 
+mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "sync"] }
+
 [target.'cfg(windows)'.dependencies.windows-sys]
 workspace = true
 features = [

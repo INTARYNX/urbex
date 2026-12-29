@@ -904,7 +904,10 @@ impl Moteur<'_> {
 }
 
 mod ailleurs;
+mod collections;
 mod documents;
+#[cfg(test)]
+mod essais_collections;
 #[cfg(test)]
 mod essais_documents;
 mod federe;

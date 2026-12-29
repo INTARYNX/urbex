@@ -198,7 +198,7 @@ demandent le serveur, et `savedsearch` n'existe pas dans le serveur MCP.
 ## Index fédérés
 
 `index=federated:<nom>` lit une table SQL (PostgreSQL, SQL Server, ClickHouse), des index
-OpenSearch et Elasticsearch, ou l'index d'un autre Splunk ou urbex, comme un index : la recherche s'écrit en UPL, avec les commandes habituelles.
+OpenSearch et Elasticsearch, une collection MongoDB, ou l'index d'un autre Splunk ou urbex, comme un index : la recherche s'écrit en UPL, avec les commandes habituelles.
 
 ```ini
 # federated.conf
@@ -293,6 +293,46 @@ federated.rawfield = message
 - Jamais confiés à la source : `sumsq`, `var`, les centiles, les calculs sur les
   flottants, `bin` sur un nombre.
 - Essayé sur OpenSearch 2.19 et Elasticsearch 8.17.
+
+### MongoDB
+
+```ini
+# federated.conf
+[provider://carnet]
+type = mongodb
+hostPort = mongo.interne:27017  # plusieurs séparés par des virgules, avec replicaSet
+identity = lecture_mongo        # stanza d'identities.conf ; sans elle, pas de compte
+# replicaSet = rs0              # sans lui, urbex ne parle qu'au serveur désigné
+# authDatabase = admin          # base où le compte est déclaré
+# useSSL = false                # TLS par défaut
+# sslRootCAPath = D:/ca.pem
+
+# indexes.conf
+[federated:journal]
+federated.provider = carnet
+federated.dataset = collection:application.journal
+federated.timefield = date      # une date, ou un nombre de secondes
+federated.rawfield = message
+```
+
+- Un document devient un événement, comme avec OpenSearch. Dans son texte, une date s'écrit en
+  ISO 8601, un `ObjectId` en hexadécimal, et `200.0` s'écrit `200`. `source` vaut
+  `application.journal`.
+- Les droits sont ceux d'une source OpenSearch : l'index fédéré, et l'identité du fournisseur.
+- **MongoDB filtre** par la période et par les champs, et urbex refiltre ce qu'il rend : un champ
+  peut changer de type d'un document à l'autre, `code=200` retient aussi le texte `"200.0"`. Les
+  négations (`NOT`) se jugent dans urbex.
+- Les mots seuls sont cherchés dans le champ `federated.rawfield`, sans rien manquer. Sans ce
+  champ, ils se jugent dans urbex, sur les événements lus.
+- **urbex fait tous les calculs**, `stats` compris, sur les **100 000 événements les plus récents**
+  au plus, avec un avertissement s'il en restait.
+- urbex connaît les champs par les 500 premiers et les 500 derniers documents. Une condition sur
+  un champ qu'aucun d'eux ne porte se juge dans urbex.
+- Un index MongoDB sur le champ de date est nécessaire dès que la collection est grande.
+- Une condition peut manquer un document dont la valeur est dans un tableau de tableaux, ou dont
+  un nom de champ contient un point.
+- Pas encore : les adresses `mongodb+srv://`, et une date gardée en texte.
+- Essayé sur MongoDB 8.0.
 
 ### Un autre Splunk, ou un autre urbex
 
@@ -408,4 +448,4 @@ traduites, et exige la même réponse. Les serveurs se donnent dans `URBEX_TEST_
 `URBEX_TEST_SQLSERVER` et `URBEX_TEST_CLICKHOUSE` (port HTTP), sous la forme `hôte:port:compte:mot_de_passe:base` ; sans elles, ces
 tests ne font rien. Sur PostgreSQL et ClickHouse, le test crée sa propre base ; sur SQL Server, une table
 dans la base donnée. Il les supprime. La CI joue à chaque poussée ces comparaisons
-sur PostgreSQL, SQL Server, ClickHouse, OpenSearch et Elasticsearch, dans des containers.
+sur PostgreSQL, SQL Server, ClickHouse, OpenSearch, Elasticsearch et MongoDB (`URBEX_TEST_MONGODB`), dans des containers.

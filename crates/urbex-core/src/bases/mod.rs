@@ -5,6 +5,7 @@ pub mod clickhouse;
 pub(crate) mod dates;
 pub mod dialecte;
 pub mod federation;
+pub mod mongodb;
 pub mod objets;
 pub mod opensearch;
 pub mod postgres;
@@ -294,6 +295,11 @@ impl Bases {
         self.federes.documents.get(nom)
     }
 
+    /// Un index federe d'une collection MongoDB.
+    pub fn collection(&self, nom: &str) -> Option<&mongodb::Collection> {
+        self.federes.collections.get(nom)
+    }
+
     /// Un index federe d'un autre Splunk.
     pub fn splunk(&self, nom: &str) -> Option<&splunk::Splunk> {
         self.federes.splunks.get(nom)
@@ -316,6 +322,40 @@ impl Bases {
             .map_err(|e| anyhow!("Cannot connect to '{}': {e:#}", s.fournisseur))
     }
 
+    /// Le mot de passe en clair de l'identite d'un fournisseur, si le compte a
+    /// le droit de s'en servir.
+    fn ouvrir_l_identite(
+        &self,
+        identite: &str,
+        mot_de_passe: &str,
+        fournisseur: &str,
+        roles: Option<&BTreeSet<String>>,
+    ) -> Result<String> {
+        if !identite.is_empty() && !self.permis("identities", identite, roles) {
+            bail!("You do not have permission to use the identity of '{fournisseur}'.");
+        }
+        match mot_de_passe {
+            "" => Ok(String::new()),
+            v => secrets::dechiffrer(&self.secret, v)
+                .map_err(|e| anyhow!("identities.conf [{identite}] : {e}")),
+        }
+    }
+
+    /// Ouvre une collection MongoDB, avec les memes droits.
+    pub fn joindre_collection(
+        &self,
+        c: &mongodb::Collection,
+        roles: Option<&BTreeSet<String>>,
+        delai: u64,
+    ) -> Result<mongodb::Client> {
+        let mot_de_passe =
+            self.ouvrir_l_identite(&c.identite, &c.mot_de_passe, &c.fournisseur, roles)?;
+        let mut c = c.clone();
+        c.autorite = c.autorite.or_else(|| self.autorite.clone());
+        mongodb::Client::ouvrir(&c, &mot_de_passe, delai)
+            .map_err(|e| anyhow!("Cannot connect to '{}': {e:#}", c.fournisseur))
+    }
+
     /// Ouvre la source d'un moteur de texte avec son compte. Comme pour une
     /// base, il faut le droit sur l'identite dont elle se sert.
     pub fn joindre_documents(
@@ -324,17 +364,8 @@ impl Bases {
         roles: Option<&BTreeSet<String>>,
         delai: u64,
     ) -> Result<opensearch::Client> {
-        if !d.identite.is_empty() && !self.permis("identities", &d.identite, roles) {
-            bail!(
-                "You do not have permission to use the identity of '{}'.",
-                d.fournisseur
-            );
-        }
-        let mot_de_passe = match d.mot_de_passe.as_str() {
-            "" => String::new(),
-            v => secrets::dechiffrer(&self.secret, v)
-                .map_err(|e| anyhow!("identities.conf [{}] : {e}", d.identite))?,
-        };
+        let mot_de_passe =
+            self.ouvrir_l_identite(&d.identite, &d.mot_de_passe, &d.fournisseur, roles)?;
         let mut d = d.clone();
         d.autorite = d.autorite.or_else(|| self.autorite.clone());
         opensearch::Client::ouvrir(&d, &mot_de_passe, delai)

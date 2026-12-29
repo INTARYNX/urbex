@@ -1,6 +1,6 @@
 # Sources distantes : conception
 
-État : conception acceptée le 2026-12-29 ; étapes 1 à 4 faites, et `type = splunk`. Ce qui marche est décrit dans
+État : conception acceptée le 2026-12-29 ; étapes 1 à 5 faites, et la lecture de MongoDB. Ce qui marche est décrit dans
 [langage.md](langage.md#index-fédérés) ; ce document garde les choix et la suite.
 
 ## 1. But
@@ -144,7 +144,10 @@ recherches utilisables. Les comparaisons de champs et les calculs restent exacts
    on lui envoie le début de la recherche, écrit en SPL, au lieu de traduire un plan. Relevé
    sur Splunk 10.9, fédéré avec lui-même : `index` garde le nom distant,
    `splunk_federated_provider` s'ajoute, `metadata` est refusé.
-6. Ensuite, selon le besoin : MongoDB, Loki, VictoriaLogs.
+6. **MongoDB** : lecture et filtrage faits. Sans schéma, un filtre envoyé doit couvrir tous les
+   types qu'un champ peut prendre. Reste : faire calculer `stats` et `timechart` par
+   `$group`, qui juge les documents eux-mêmes et peut donc vérifier leurs types au passage.
+7. Ensuite, selon le besoin : Loki, VictoriaLogs.
 
 Chaque source se teste comme les bases aujourd'hui : les mêmes recherches, traduites puis
 non traduites, doivent donner la même réponse.

@@ -3,6 +3,7 @@
 //! elle rend plus de lignes et urbex acheve.
 
 use super::ailleurs::Ailleurs;
+use super::collections::Rangement;
 use super::documents::Indexe;
 use super::{condition, traduire, DELAI, MAX_LIGNES};
 use crate::bases::dates::ecrite;
@@ -98,6 +99,8 @@ pub(in crate::langage) enum Lieu {
     Table(Box<Distant>),
     /// Des index d'un moteur de texte.
     Documents(Box<Indexe>),
+    /// Une collection MongoDB.
+    Collection(Box<Rangement>),
     /// Un index d'un autre Splunk.
     Splunk(Box<Ailleurs>),
 }
@@ -600,7 +603,7 @@ impl Moteur<'_> {
 
     fn lieu_de_documents(&self, r: &R, nom: &str, index: &str) -> Result<Lieu> {
         let Some(source) = self.backend.documents(nom) else {
-            return Ok(Lieu::Rien);
+            return self.lieu_de_collection(r, nom, index);
         };
         let client = self.backend.source_de_documents(&source, DELAI as u64)?;
         let regles = source.clone();
@@ -625,6 +628,35 @@ impl Moteur<'_> {
             }
         }
         Ok(Lieu::Documents(Box::new(d)))
+    }
+
+    fn lieu_de_collection(&self, r: &R, nom: &str, index: &str) -> Result<Lieu> {
+        let Some(source) = self.backend.collection(nom) else {
+            return Ok(Lieu::Rien);
+        };
+        let client = self.backend.joindre_collection(&source, DELAI as u64)?;
+        let regles = source.clone();
+        let mut d = Rangement::new(index, source, client, |champs| {
+            let lu = |designe: &str, sinon: &str| !designe.is_empty() || champs.contains(sinon);
+            self.calcules(&Regles {
+                fournisseur: &regles.fournisseur,
+                source: &regles.nom(),
+                sorte: "mongodb",
+                hote_lu: lu(&regles.hote_champ, "host"),
+                sorte_lue: lu(&regles.sourcetype, "sourcetype"),
+            })
+        })?;
+        let mut conditions = Vec::new();
+        exigees(r, &mut conditions);
+        for c in conditions {
+            if matches!(c, R::Champ { nom, op: "=", val } if nom == "index" && val == index) {
+                continue;
+            }
+            if !d.filtrer(c) {
+                return Ok(Lieu::Rien);
+            }
+        }
+        Ok(Lieu::Collection(Box::new(d)))
     }
 
     /// Les evenements d'une source distante, pour les calculs d'urbex.
