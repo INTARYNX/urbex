@@ -14,7 +14,7 @@ use crate::langage::agregats::{Plan, Reduit};
 use crate::langage::enrichir::produits_de;
 use crate::langage::recherche::R;
 use crate::langage::utiles::Noms;
-use crate::langage::valeur::{Ligne, Nb};
+use crate::langage::valeur::{Ligne, Nb, Val};
 use crate::langage::Moteur;
 use crate::time::{fuseau_du_serveur, Fuseau};
 use anyhow::{anyhow, bail, Result};
@@ -37,6 +37,55 @@ const RESERVES: &[&str] = &[
     "eventtype",
     "tag",
 ];
+
+/// Champs que tout evenement porte, et qu'une base peut donner.
+const ORIGINES: [&str; 3] = ["host", "source", "sourcetype"];
+
+/// D'ou un de ces champs tient sa valeur.
+enum Origine {
+    /// La meme pour toute la table.
+    Constante(String),
+    /// Le texte d'une colonne, et la valeur des lignes qui n'en ont pas.
+    Lue(Colonne, String),
+}
+
+/// La meme condition, portee sur un autre champ.
+fn renommee(r: &R, de: &str, vers: &str) -> R {
+    let tous = |l: &[R]| l.iter().map(|r| renommee(r, de, vers)).collect();
+    match r {
+        R::Et(l) => R::Et(tous(l)),
+        R::Ou(l) => R::Ou(tous(l)),
+        R::Non(r) => R::Non(Box::new(renommee(r, de, vers))),
+        R::Champ { nom, op, val } if nom == de => R::Champ {
+            nom: vers.to_string(),
+            op,
+            val: val.clone(),
+        },
+        R::Exact { nom, motif } if nom == de => R::Exact {
+            nom: vers.to_string(),
+            motif: motif.clone(),
+        },
+        r => r.clone(),
+    }
+}
+
+/// Vrai si une ligne qui n'a que ce champ passe la condition.
+fn vraie_pour(r: &R, champ: &str, valeur: &str) -> bool {
+    let mut l = Ligne::new();
+    l.insert(champ.to_string(), Val::txt(valeur));
+    r.accepte(&l)
+}
+
+/// Ce que la table fait d'une condition.
+enum Sort {
+    /// Toutes ses lignes la remplissent.
+    Toutes,
+    /// Aucune.
+    Aucune,
+    Sql(String),
+    /// urbex la juge sur les lignes lues.
+    Ici,
+}
 
 /// Ou chercher ce que demande une recherche.
 pub(in crate::langage) enum Lieu {
@@ -62,6 +111,8 @@ pub(in crate::langage) struct Distant {
     exact: bool,
     /// Colonnes qui sont des champs : ce qui s'y applique peut partir.
     colonnes: HashSet<String>,
+    /// Parmi [`ORIGINES`], ceux qu'aucune regle ne recalcule.
+    origines: HashSet<&'static str>,
 }
 
 /// Les index que la recherche nomme, partout dans la condition.
@@ -176,6 +227,73 @@ impl Distant {
             }
         }
         exact
+    }
+
+    /// `None` si le champ n'est pas de ceux que la base peut donner.
+    fn origine(&self, champ: &str) -> Option<Origine> {
+        if !self.origines.contains(champ) {
+            return None;
+        }
+        let (designe, sinon) = match champ {
+            "host" => (&self.federe.hote, self.federe.fournisseur.as_str()),
+            "sourcetype" => (&self.federe.sourcetype, SORTE),
+            _ => return Some(Origine::Constante(self.federe.table.clone())),
+        };
+        let nom = if designe.is_empty() { champ } else { designe };
+        match self.source.colonne(nom) {
+            None => Some(Origine::Constante(sinon.to_string())),
+            // Un autre type ne s'ecrit pas forcement comme la base le rend.
+            Some(c) => {
+                (c.classe == Classe::Texte).then(|| Origine::Lue(c.clone(), sinon.to_string()))
+            }
+        }
+    }
+
+    /// La part que la table prend d'une condition qui lit ces champs.
+    fn juger(&self, r: &R, lus: &HashSet<String>) -> Sort {
+        let sql = |r: &R| condition(&self.source, r).map_or(Sort::Ici, Sort::Sql);
+        if lus.iter().all(|l| self.colonnes.contains(l)) {
+            return sql(r);
+        }
+        let mut lus = lus.iter();
+        let (Some(champ), None) = (lus.next(), lus.next()) else {
+            return Sort::Ici;
+        };
+        match self.origine(champ) {
+            Some(Origine::Constante(v)) if vraie_pour(r, champ, &v) => Sort::Toutes,
+            Some(Origine::Constante(_)) => Sort::Aucune,
+            // Sur la colonne, les lignes sans valeur ne passent pas : il faut que
+            // leur valeur de repli ne passe pas non plus.
+            Some(Origine::Lue(c, sinon)) if !vraie_pour(r, champ, &sinon) => {
+                sql(&renommee(r, champ, &c.nom))
+            }
+            _ => Sort::Ici,
+        }
+    }
+
+    /// La source des calculs qui lisent ces champs ; `None` si la base ne les a
+    /// pas tous.
+    fn source_de(&self, lus: &Noms) -> Option<Source> {
+        let mut source = match lus.contains("_time") {
+            true => self.avec_temps()?,
+            false => self.source.clone(),
+        };
+        let d = source.dialecte;
+        for champ in ORIGINES.into_iter().filter(|c| lus.contains(*c)) {
+            let expression = match self.origine(champ)? {
+                Origine::Constante(v) => d.texte_ou(None, &v),
+                Origine::Lue(c, sinon) => d.texte_ou(Some(&c), &sinon),
+            };
+            let colonne = Colonne {
+                long: true,
+                ..Colonne::new(champ, Classe::Texte)
+            };
+            source = source.avec_colonne(&expression, colonne);
+        }
+        let connu = |c: &String| {
+            c == "_time" || ORIGINES.contains(&c.as_str()) || self.colonnes.contains(c)
+        };
+        lus.iter().all(connu).then_some(source)
     }
 
     /// La source avec `_time` en secondes, pour les calculs dans le temps.
@@ -368,7 +486,12 @@ impl Moteur<'_> {
                     && calcules.as_ref().is_some_and(|l| !l.contains(c))
             })
             .collect();
+        let origines = ORIGINES
+            .into_iter()
+            .filter(|c| calcules.as_ref().is_some_and(|l| !l.contains(*c)))
+            .collect();
         let mut distant = Distant {
+            origines,
             index: index.clone(),
             federe,
             base,
@@ -393,14 +516,15 @@ impl Moteur<'_> {
             }
             let mut lus = HashSet::new();
             c.lus(&mut lus);
-            let sql = lus
-                .iter()
-                .all(|l| traduit && distant.colonnes.contains(l))
-                .then(|| condition(&distant.source, c))
-                .flatten();
-            match sql {
-                Some(sql) => distant.source.filtrer(sql),
-                None => distant.exact = false,
+            let sort = match traduit {
+                true => distant.juger(c, &lus),
+                false => Sort::Ici,
+            };
+            match sort {
+                Sort::Toutes => {}
+                Sort::Aucune => return Ok(Lieu::Rien),
+                Sort::Sql(sql) => distant.source.filtrer(sql),
+                Sort::Ici => distant.exact = false,
             }
         }
         Ok(Lieu::Table(Box::new(distant)))
@@ -440,18 +564,13 @@ impl Moteur<'_> {
         lus: Option<Noms>,
     ) -> Result<Option<Reduit>> {
         let Some(lus) = lus else { return Ok(None) };
-        let connus = lus.iter().all(|c| c == "_time" || d.colonnes.contains(c));
         // Sans agregat, seule l'etendue d'un champ se demande a la base.
         let releve = plan.aggs.is_empty() && (plan.colonnes || plan.etendue.is_none());
-        if !d.exact || !connus || releve || !d.base.traduit() {
+        if !d.exact || releve || !d.base.traduit() {
             return Ok(None);
         }
-        let source = match lus.contains("_time") {
-            true => match d.avec_temps() {
-                Some(s) => s,
-                None => return Ok(None),
-            },
-            false => d.source.clone(),
+        let Some(source) = d.source_de(&lus) else {
+            return Ok(None);
         };
         let Some(t) = traduire(&source, plan) else {
             return Ok(None);

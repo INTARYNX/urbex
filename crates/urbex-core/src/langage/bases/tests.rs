@@ -615,6 +615,12 @@ fn postgres_rend_ce_que_rendent_ses_lignes() {
     let mut ici = p.clone();
     ici[4] = base.clone();
     let faux = comparer(&ici, "ventes", false);
+    // `host` et `sourcetype` lus dans des colonnes, avec des valeurs absentes.
+    c.batch_execute(
+        "CREATE VIEW ventes_hotes AS SELECT id, code AS host, ville, teinte, montant, heure_tz \
+         FROM ventes",
+    )
+    .unwrap();
     // La meme table sans sa colonne `_time`, qui retiendrait les calculs dans
     // le temps.
     c.batch_execute(
@@ -1024,6 +1030,7 @@ fn comparer_federes(ici: &[String]) {
         faux.len(),
         faux[..faux.len().min(8)].join("\n")
     );
+    comparer_les_origines(&serveur);
     // Un index inconnu ne rend rien, et deux sources ne se melangent pas.
     let s = serveur(true, "", "");
     let jouer = |q: &str| executer(&s, q, TOUJOURS, 1000);
@@ -1042,4 +1049,81 @@ fn comparer_federes(ici: &[String]) {
     ] {
         assert_eq!(l[champ].texte(), attendu);
     }
+}
+
+/// `host`, `source` et `sourcetype` filtres et regroupes par la base, qu'ils
+/// viennent d'une colonne ou soient les memes pour toute la table.
+fn comparer_les_origines(serveur: &dyn Fn(bool, &str, &str) -> Serveur) {
+    let tables = [
+        // La table, les colonnes designees pour `host` et `sourcetype`.
+        ("public.ventes_datees", "", ""),
+        ("public.ventes_datees", "ville", "teinte"),
+        ("public.ventes_datees", "id", "absente"),
+        ("public.ventes_hotes", "", "teinte"),
+        ("public.ventes_hotes", "ville", ""),
+    ];
+    let conditions = [
+        "",
+        "host=paris",
+        "host=PAR*",
+        "host!=lyon",
+        "NOT host=200",
+        "host=boutique",
+        "host=200 montant>0",
+        "(host=lyon OR host=abc)",
+        "sourcetype=db",
+        "sourcetype=rouge",
+        "source=public.ventes_datees",
+        "source=autre",
+    ];
+    let suites = [
+        "| stats count",
+        "| stats count sum(montant) by host",
+        "| stats dc(host) count(sourcetype) by source",
+        "| stats count by sourcetype host",
+        "| top host",
+        "| timechart span=6h count by host",
+    ];
+    let mut faux = Vec::new();
+    for (table, hote, sorte) in tables {
+        for condition in conditions {
+            for suite in suites {
+                let q = format!("search index=federated:v {condition} {suite}");
+                let jouer = |traduit| {
+                    let mut s = serveur(traduit, "heure_tz", "");
+                    let f = s.federe.as_mut().unwrap();
+                    f.table = table.into();
+                    f.hote = hote.into();
+                    f.sourcetype = sorte.into();
+                    let r = executer(&s, &q, TOUJOURS, 1_000_000)
+                        .unwrap_or_else(|e| panic!("{table} {q} : {e:#}"));
+                    let demandes = s.demandes.lock().unwrap().join(" ");
+                    ((r.champs.clone(), lignes(&r)), demandes)
+                };
+                let (a, sql) = jouer(true);
+                let (b, _) = jouer(false);
+                if !pareils(&a, &b) {
+                    faux.push(format!(
+                        "{table} {hote} {sorte} {q}\n  {sql}\n  traduit {:?}\n  lu {:?}",
+                        a.1.iter().take(3).collect::<Vec<_>>(),
+                        b.1.iter().take(3).collect::<Vec<_>>()
+                    ));
+                }
+                // Un regroupement sans filtre part toujours dans la base, sauf
+                // d'une colonne qui n'est pas du texte.
+                if condition.is_empty() && hote != "id" {
+                    assert!(
+                        sql.contains("count(*)"),
+                        "{table} {hote} {sorte} {q} : {sql}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        faux.is_empty(),
+        "{} ecarts\n{}",
+        faux.len(),
+        faux[..faux.len().min(5)].join("\n")
+    );
 }

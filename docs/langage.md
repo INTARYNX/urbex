@@ -219,8 +219,10 @@ colonnes de `_raw`, `host` et `sourcetype`. Sans la première, `_raw` est la lig
 - La base filtre ce qu'elle sait juger comme urbex, période comprise, et calcule `stats`,
   `top`, `rare`, `chart` et `timechart` quand elle a tout filtré. Le job porte le SQL envoyé.
 - urbex calcule lui-même, sur les **100 000 lignes les plus récentes** au plus, avec un
-  avertissement : les regroupements par `host`,
-  `source` ou `sourcetype`, les mots seuls, et tout ce qui suit un `eval` ou un `where`.
+  avertissement : les mots seuls, et tout ce qui suit un `eval` ou un `where`.
+- La base filtre et regroupe aussi par `host`, `source` et `sourcetype`, sauf si la
+  colonne désignée n'est pas du texte. Un filtre qui retiendrait les lignes sans valeur
+  (`host!=web1`) se juge dans urbex, et les calculs avec lui.
 - Les calculs dans le temps restent dans urbex si les dates sont sans fuseau dans un
   fuseau nommé (`Europe/Paris`), ou si la table a sa propre colonne `_time` à côté de la
   date.

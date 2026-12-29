@@ -79,6 +79,10 @@ pub trait Dialecte: Sync {
 
     fn mesure(&self, m: Mesure, c: &Colonne) -> Option<String>;
 
+    /// Texte de la colonne, `sinon` si elle est nulle ou vide ou s'il n'y en a
+    /// pas.
+    fn texte_ou(&self, c: Option<&Colonne>, sinon: &str) -> String;
+
     /// Secondes depuis 1970 d'une date, a la milliseconde inferieure.
     /// `decalage` : minutes d'avance des dates qui ne portent pas leur fuseau.
     fn epoque(&self, c: &Colonne, decalage: i32) -> Option<String>;
@@ -307,6 +311,14 @@ impl Dialecte for Postgres {
             Mesure::Min => format!("(min({nom}){filtre})::text"),
             _ => format!("(max({nom}){filtre})::text"),
         })
+    }
+
+    fn texte_ou(&self, c: Option<&Colonne>, sinon: &str) -> String {
+        let sinon = self.litteral(sinon);
+        match c {
+            Some(c) => format!("coalesce(nullif({}::text, ''), {sinon})", self.nom(&c.nom)),
+            None => format!("{sinon}::text"),
+        }
     }
 
     fn epoque(&self, c: &Colonne, decalage: i32) -> Option<String> {
@@ -552,6 +564,18 @@ impl Dialecte for SqlServer {
             Mesure::Min => format!("MIN({nom})"),
             Mesure::Max => format!("MAX({nom})"),
         })
+    }
+
+    fn texte_ou(&self, c: Option<&Colonne>, sinon: &str) -> String {
+        let sinon = format!("CAST({} AS nvarchar(max))", self.litteral(sinon));
+        match c {
+            // `= N''` tiendrait des espaces pour vides.
+            Some(c) => {
+                let nom = self.nom(&c.nom);
+                format!("CASE WHEN DATALENGTH({nom}) > 0 THEN CAST({nom} AS nvarchar(max)) ELSE {sinon} END")
+            }
+            None => sinon,
+        }
     }
 
     fn epoque(&self, c: &Colonne, decalage: i32) -> Option<String> {
