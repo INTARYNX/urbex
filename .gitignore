@@ -14,3 +14,6 @@
 
 # Reponses enregistrees d'un Splunk : produites localement
 /compat/reference.json
+
+# Recherche personnelle, gardee hors du depot
+/docs/dossier-splunk.md
