@@ -862,37 +862,64 @@ async fn eventtype(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Re
 
 const TABLES: &str = "/services/data/lookup-table-files";
 
-fn entrees_tables(app: &AppState) -> Vec<Entree> {
+fn entrees_tables(app: &AppState, a: &Appel) -> Vec<Entree> {
+    let ecrit = a.id.can("output_file");
+    let retire = a.id.can("upload_lookup_files");
     app.contexte
         .table_names()
         .into_iter()
         .filter_map(|nom| {
             let t = app.contexte.table(&nom)?;
+            // `etc/apps/<app>/lookups/<nom>.csv`, ou `etc/system/lookups/...`.
+            let fichier = app.contexte.fichier_de_table(&nom)?;
+            let de = fichier.parent()?.parent()?.file_name()?.to_str()?;
+            let meta = fichier.metadata().ok();
+            let date = meta.as_ref().and_then(|m| m.modified().ok());
+            let date = date.and_then(|d| d.duration_since(std::time::UNIX_EPOCH).ok());
+            let chemin = fichier.to_string_lossy();
+            let mut contenu = json!({
+                "fields_array": t.columns,
+                "disabled": false,
+                "eai:appName": de,
+                "eai:data": chemin,
+                "eai:userName": crate::objets::PERSONNE,
+                "eai:acl": {
+                    "app": de,
+                    "owner": crate::objets::PERSONNE,
+                    "sharing": if de == "system" { "system" } else { "global" },
+                    "can_list": true,
+                    "can_write": ecrit,
+                    "modifiable": ecrit,
+                    "removable": retire,
+                    "perms": null,
+                },
+            });
+            if let (Some(m), Some(d)) = (meta, date) {
+                contenu["size"] = m.len().into();
+                contenu["lastModifiedTime"] = d.as_secs().into();
+            }
             Some(Entree {
                 proprietaire: crate::objets::PERSONNE.into(),
-                app: "search".into(),
-                ..Entree::systeme(
-                    format!("{nom}.csv"),
-                    json!({ "fields_array": t.columns, "disabled": false }),
-                )
+                app: de.into(),
+                ..Entree::systeme(format!("{nom}.csv"), contenu)
             })
         })
         .collect()
 }
 
 async fn tables(State(app): App, a: Appel) -> Reponse {
-    Ok(a.liste(TABLES, entrees_tables(&app)))
+    Ok(a.liste(TABLES, entrees_tables(&app, &a)))
 }
 
 async fn table(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
-    un(&a, TABLES, entrees_tables(&app), &nom)
+    un(&a, TABLES, entrees_tables(&app, &a), &nom)
 }
 
 async fn supprimer_table(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
     a.exiger(&app, "upload_lookup_files")?;
     let table = nom.strip_suffix(".csv").unwrap_or(&nom);
     match app.contexte.remove_table(table) {
-        Ok(true) => Ok(a.liste(TABLES, entrees_tables(&app))),
+        Ok(true) => Ok(a.liste(TABLES, entrees_tables(&app, &a))),
         Ok(false) => Err(a.inconnu(&nom)),
         Err(e) => Err(a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"))),
     }

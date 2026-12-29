@@ -2243,17 +2243,22 @@ impl Moteur<'_> {
                 tab.lignes = tab
                     .lignes
                     .into_iter()
-                    .flat_map(|l| match l.get(&champ) {
-                        Some(Val::Mv(v)) => v
-                            .iter()
-                            .take(max)
-                            .map(|x| {
-                                let mut r = l.clone();
-                                r.insert(champ.clone(), Val::txt(x));
-                                r
-                            })
-                            .collect(),
-                        _ => vec![l],
+                    .flat_map(|mut l| {
+                        if !matches!(l.get(&champ), Some(Val::Mv(_))) {
+                            return vec![l];
+                        }
+                        // La liste quitte la ligne : la recopier avec chaque
+                        // valeur couterait le carre de sa longueur.
+                        let liste = l.insert(champ.clone(), Val::Txt(String::new()));
+                        let Some(Val::Mv(v)) = liste else {
+                            return vec![l];
+                        };
+                        let lignes = v.iter().take(max).map(|x| {
+                            let mut r = l.clone();
+                            r.insert(champ.clone(), Val::txt(x));
+                            r
+                        });
+                        lignes.collect()
                     })
                     .collect();
             }

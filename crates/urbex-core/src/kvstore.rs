@@ -234,6 +234,11 @@ impl KvStore {
         Ok(out)
     }
 
+    /// Fichier d'une table, si le magasin est sur disque.
+    pub fn fichier(&self, nom: &str) -> Option<PathBuf> {
+        Some(self.dossier(nom)?.join(nom_fichier(nom)))
+    }
+
     /// Repertoire du fichier d'une table.
     fn dossier(&self, nom: &str) -> Option<PathBuf> {
         self.fichiers
