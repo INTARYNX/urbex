@@ -192,6 +192,18 @@ Splunk calcule une partie des statistiques sur les indexeurs. Urbex y transporte
 `modeles.rs` lit les data models. `tstats … from datamodel=` parcourt tous les objets
 descendants de la racine, comme les résumés de Splunk.
 
+**Les résumés de data models** (`langage/resumes.rs`) sont des fichiers du répertoire de
+chaque bucket, `resume.<empreinte>.<de>-<a>` : ils couvrent les événements de rang
+d'arrivée `de` à `a`, 500 000 au plus, et disparaissent avec le bucket. Ils ne comptent
+pas dans sa taille et ne sont pas répliqués. Chaque champ y est un dictionnaire de
+valeurs et un numéro par événement, compressés et contrôlés : une recherche ne lit que
+les colonnes utiles, réunit les événements que rien d'utile ne distingue et les pèse.
+
+La recherche lit en direct les rangs que rien ne couvre, et fusionne les deux. L'empreinte
+résume la contrainte, les objets et les connaissances (`props`, tags, eventtypes) : au
+moindre changement le résumé n'est plus lu, puis `crates/urbex/src/resumes.rs`
+l'efface et le refait. Un fichier abîmé se lit en direct.
+
 ## 6. Le cluster
 
 Un pair annonce au manager, à chaque battement, la liste de ses buckets fermés. Le

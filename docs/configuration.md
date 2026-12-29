@@ -513,9 +513,41 @@ de la recopier. Les macros privées d'un compte, dans `etc/users`, sont lues.
 
 Un modèle est un fichier JSON de Splunk, `data/models/<Nom>.json` : objets
 `BaseEvent` et `BaseSearch`, héritage, contraintes, champs, calculs `Eval`, `Rex`
-et `Lookup`. Les objets `BaseTransaction` sont refusés. Rien n'est
-accéléré : `summariesonly=t` ne rend rien, sauf si `datamodels.conf` porte
-`acceleration = 1`, auquel cas les événements sont relus.
+et `Lookup`. Les objets `BaseTransaction` sont refusés.
+
+### Accélération
+
+```ini
+# datamodels.conf
+[Web]
+acceleration = true
+acceleration.earliest_time = -1mon
+```
+
+urbex tient alors, dans chaque bucket, un résumé des objets `BaseEvent` du modèle :
+leurs champs en colonnes, sans `_raw`. `tstats … from datamodel=` lit ces résumés, et les
+événements eux-mêmes là où il n'y en a pas encore. **Le résultat est toujours complet** ;
+le résumé ne change que la vitesse.
+
+- Un bucket fermé est résumé en entier. Un bucket ouvert l'est par tranches de 20 000
+  nouveaux événements. Le passage a lieu toutes les 30 secondes et occupe au plus un
+  quart des cœurs. Les réglages `cron_schedule`, `max_time`, `max_concurrent` et
+  `backfill_time` sont sans effet.
+- Changer le modèle, `props.conf`, `transforms.conf`, les tags ou les types d'événements
+  périme les résumés : ils ne sont plus lus, puis ils sont refaits.
+- Une table de lookup est lue à la construction du résumé, comme dans Splunk : la changer
+  ensuite ne change pas les événements déjà résumés.
+- `summariesonly=t` ne compte que ce qui est résumé, donc rien sans accélération. Si les
+  résumés ne savent pas répondre à la recherche, les événements sont lus.
+- Ne sont pas résumés : les objets `BaseSearch`, et un objet dont la contrainte contient une
+  sous-recherche, une période, un index fédéré ou des commandes, ou dont un calcul
+  dépend de `now()`, `time()` ou `random()`. `summary.last_error` en donne la raison.
+- Lisent toujours les événements : `first`, `last`, `list`, et un rôle dont `srchFilter`
+  porte sur autre chose que `host`, `source`, `sourcetype` ou `index`.
+- Dans un cluster, les événements des indexeurs sont relus : leurs résumés ne sont pas
+  encore distribués.
+
+L'état se lit sur `/services/admin/summarization/tstats:DM_search_<modèle>`.
 
 ### Bases de données externes
 

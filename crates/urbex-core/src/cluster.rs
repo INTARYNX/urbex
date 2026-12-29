@@ -13,6 +13,7 @@
 use crate::backend::{Compte, DemandeDeComptes, InfoBucket, SearchRequest};
 use crate::config::ConfFile;
 use crate::http::HttpClient;
+use crate::index::est_un_resume;
 use crate::tls::Confiance;
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
@@ -246,7 +247,10 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> 
         let path = entry?.path();
         if path.is_dir() {
             collect_files(root, &path, out)?;
-        } else if path.is_file() {
+        } else if path.is_file()
+            // Chaque pair refait les siens.
+            && !path.file_name().is_some_and(|n| est_un_resume(&n.to_string_lossy()))
+        {
             out.push(path.strip_prefix(root)?.to_path_buf());
         }
     }

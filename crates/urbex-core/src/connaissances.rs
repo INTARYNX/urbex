@@ -283,18 +283,24 @@ pub struct Connaissances {
     pub props: Props,
     /// Stanzas de `macros.conf`.
     pub macros: BTreeMap<String, Cles>,
+    /// Change avec tout ce qui donne ses champs a un evenement.
+    pub empreinte: u64,
 }
 
 impl Connaissances {
     pub fn lire(arbre: &crate::config::ConfTree) -> Connaissances {
         let transforms = arbre.merged("transforms.conf");
-        Connaissances {
+        let mut c = Connaissances {
             modeles: Modeles::charger(&arbre.modeles, &arbre.merged("datamodels.conf")),
             tags: Tags::lire(&arbre.merged("tags.conf")),
             eventtypes: lire_eventtypes(&arbre.merged("eventtypes.conf")),
             props: Props::lire(&arbre.merged("props.conf"), &transforms),
             macros: arbre.merged("macros.conf").stanzas,
-        }
+            empreinte: 0,
+        };
+        let champs = format!("{:?}{:?}{:?}", c.tags, c.eventtypes, c.props);
+        c.empreinte = crate::cluster::hash64(champs.as_bytes());
+        c
     }
 }
 

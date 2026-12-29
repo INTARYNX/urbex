@@ -169,10 +169,9 @@ fn ligne_a_ligne(nom: &str, args: &str) -> bool {
 }
 
 impl Moteur<'_> {
-    /// Execute la recherche de tete et les commandes qui peuvent la suivre au
-    /// fil de la lecture. Rend le resultat et le nombre de commandes faites.
-    pub(super) fn au_fil(&mut self, commandes: &[(String, String)]) -> Result<(Tab, usize)> {
-        let mut r = recherche::analyser(&self.substituer(&commandes[0].1)?)
+    /// Prepare la recherche de tete, et regle la periode qu'elle impose.
+    pub(super) fn tete(&mut self, args: &str) -> Result<Recherche> {
+        let mut r = recherche::analyser(&self.substituer(args)?)
             .map_err(|e| anyhow::anyhow!("Error in 'search' command: {e}"))?;
         r.r = r.r.avec_index(&self.backend.index_defaut());
         if let Some(c) = self.backend.context() {
@@ -181,6 +180,13 @@ impl Moteur<'_> {
         // Les bornes ecrites dans la recherche priment sur la periode.
         self.periode.earliest = r.earliest.or(self.periode.earliest);
         self.periode.latest = r.latest.or(self.periode.latest);
+        Ok(r)
+    }
+
+    /// Execute la recherche de tete et les commandes qui peuvent la suivre au
+    /// fil de la lecture. Rend le resultat et le nombre de commandes faites.
+    pub(super) fn au_fil(&mut self, commandes: &[(String, String)]) -> Result<(Tab, usize)> {
+        let r = self.tete(&commandes[0].1)?;
 
         let mut suite: Vec<(&str, String)> = Vec::new();
         for (nom, args) in &commandes[1..] {
@@ -425,7 +431,7 @@ impl Moteur<'_> {
     /// Lit une recherche page par page. `traiter` recoit les lignes acceptees
     /// d'un lot, en parallele ; `recevoir` ses resultats, dans l'ordre, et
     /// rend faux pour s'arreter la. Rend le nombre d'evenements acceptes.
-    fn parcourir<T: Send>(
+    pub(super) fn parcourir<T: Send>(
         &self,
         r: &Recherche,
         lecture: Lecture,
@@ -458,6 +464,7 @@ impl Moteur<'_> {
             limit: lecture.page,
             leger,
             genre: lecture.genre,
+            part: self.part.clone(),
             ..Default::default()
         };
         let produits = self.produits();

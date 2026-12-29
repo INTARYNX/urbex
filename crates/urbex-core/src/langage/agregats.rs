@@ -263,23 +263,29 @@ impl Agregat {
 
     /// Ajoute une ligne a un accumulateur.
     pub fn pousser(&self, a: &mut Accu, l: &Ligne) {
+        self.pousser_fois(a, l, 1);
+    }
+
+    /// Ajoute a un accumulateur une ligne qui vaut pour `fois` lignes egales.
+    fn pousser_fois(&self, a: &mut Accu, l: &Ligne, fois: u64) {
         let t = || l.get("_time").and_then(Val::f64).unwrap_or(0.0);
         match &self.arg {
             Arg::Rien => {
-                a.n += 1;
+                a.n += fois;
                 if self.f == F::Sparkline {
-                    a.temps.push(t());
+                    let t = t();
+                    a.temps.extend((0..fois).map(|_| t));
                 }
             }
             Arg::Champ(c) => {
                 if let Some(v) = l.get(c) {
-                    a.pousser(v, t());
+                    a.pousser(v, t(), fois);
                 }
             }
             Arg::Eval(e) => match e.calc(l) {
-                Val::Bool(true) => a.n += 1,
+                Val::Bool(true) => a.n += fois,
                 Val::Bool(false) => {}
-                v => a.pousser(&v, t()),
+                v => a.pousser(&v, t(), fois),
             },
         }
     }
@@ -386,27 +392,27 @@ impl Accu {
         }
     }
 
-    fn pousser(&mut self, v: &Val, t: f64) {
+    fn pousser(&mut self, v: &Val, t: f64, fois: u64) {
         match v {
             Val::Nul => {}
-            Val::Mv(l) => l.iter().for_each(|s| self.un(s, Nb::lire(s), t)),
-            Val::Num(n) => self.un(&n.texte(), Some(n.clone()), t),
+            Val::Mv(l) => l.iter().for_each(|s| self.un(s, Nb::lire(s), t, fois)),
+            Val::Num(n) => self.un(&n.texte(), Some(n.clone()), t, fois),
             v => {
                 let s = v.texte();
-                self.un(&s, Nb::lire(&s), t);
+                self.un(&s, Nb::lire(&s), t, fois);
             }
         }
     }
 
-    fn un(&mut self, s: &str, nb: Option<Nb>, t: f64) {
-        self.n += 1;
+    fn un(&mut self, s: &str, nb: Option<Nb>, t: f64, fois: u64) {
+        self.n += fois;
         let Some(f) = self.f else { return };
         match f {
             F::Count => return,
             F::List => {
-                if self.liste.len() < MAX_LISTE {
-                    self.liste.push(s.to_string());
-                }
+                let place = MAX_LISTE.saturating_sub(self.liste.len());
+                let copies = std::iter::repeat_n(s.to_string(), place.min(fois as usize));
+                self.liste.extend(copies);
                 return;
             }
             F::First => {
@@ -421,8 +427,8 @@ impl Accu {
             }
             f if f.compte_les_valeurs() => {
                 match self.comptes.get_mut(s) {
-                    Some(n) => *n += 1,
-                    None => drop(self.comptes.insert(s.to_string(), 1)),
+                    Some(n) => *n += fois,
+                    None => drop(self.comptes.insert(s.to_string(), fois)),
                 }
                 return;
             }
@@ -449,15 +455,19 @@ impl Accu {
             }
             return;
         };
-        self.nombres += 1;
         if f.est_un_centile() {
-            self.centiles.push(nb.v);
+            self.centiles
+                .extend(std::iter::repeat_n(nb.v, fois as usize));
         }
-        self.somme.ajouter(nb.v);
-        self.carres += nb.v * nb.v;
-        let d = nb.v - self.moy;
-        self.moy += d / self.nombres as f64;
-        self.ecarts += d * (nb.v - self.moy);
+        // Un par un : les arrondis sont ceux d'autant de lignes.
+        for _ in 0..fois {
+            self.nombres += 1;
+            self.somme.ajouter(nb.v);
+            self.carres += nb.v * nb.v;
+            let d = nb.v - self.moy;
+            self.moy += d / self.nombres as f64;
+            self.ecarts += d * (nb.v - self.moy);
+        }
         match nb.dec {
             Some(d) => self.dec = self.dec.max(d),
             None => self.exact |= nb.v.fract() != 0.0,
@@ -805,6 +815,18 @@ impl Plan {
         }
     }
 
+    /// Vrai si le resultat depend de l'ordre des lignes, et pas seulement de
+    /// leurs dates.
+    pub fn suit_l_ordre(&self) -> bool {
+        let ordre = |a: &Agregat| matches!(a.f, F::First | F::Last | F::List);
+        self.aggs.iter().any(ordre)
+    }
+
+    /// Vrai si le calcul lit `_time` sans le nommer.
+    pub fn lit_l_heure(&self) -> bool {
+        self.pas().is_some() || self.aggs.iter().any(|a| a.f.est_date())
+    }
+
     /// Pas de l'axe du temps.
     pub fn pas(&self) -> Option<&Pas> {
         match &self.cle {
@@ -857,11 +879,14 @@ impl Plan {
     }
 
     pub fn reduire(&self, lignes: &[Ligne]) -> Reduit {
-        let mut r = Reduit {
-            lignes: lignes.len(),
-            ..Default::default()
-        };
-        for l in lignes {
+        self.reduire_pesees(lignes.iter().map(|l| (l, 1)))
+    }
+
+    /// Le meme calcul, quand chaque ligne vaut pour plusieurs lignes egales.
+    pub fn reduire_pesees<'a>(&self, lignes: impl Iterator<Item = (&'a Ligne, u64)>) -> Reduit {
+        let mut r = Reduit::default();
+        for (l, fois) in lignes {
+            r.lignes += fois as usize;
             if let Some(v) = self.etendue.as_ref().and_then(|c| l.get(c)?.f64()) {
                 r.elargir(v, v);
             }
@@ -881,7 +906,7 @@ impl Plan {
                     .entry(k)
                     .or_insert_with(|| self.aggs.iter().map(Agregat::accu).collect());
                 for (a, x) in self.aggs.iter().zip(g) {
-                    a.pousser(x, l);
+                    a.pousser_fois(x, l, fois);
                 }
             }
         }

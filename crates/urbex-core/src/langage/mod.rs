@@ -20,13 +20,14 @@ mod modeles;
 mod pivot;
 mod predire;
 mod recherche;
+pub mod resumes;
 mod serveur;
 pub mod temps;
 mod utiles;
 mod valeur;
 mod xpath;
 
-use crate::backend::Backend;
+use crate::backend::{Backend, Part, TOUT};
 use crate::event::{Event, FieldValue};
 use crate::time::{au_fuseau, fuseau_du_compte, Fuseau};
 use anyhow::{bail, Result};
@@ -142,6 +143,8 @@ pub(crate) struct Moteur<'a> {
     periode: Periode,
     limite: usize,
     niveau: usize,
+    /// Evenements du magasin a lire.
+    part: &'a Part,
 }
 
 const TRANSFORMANTES: &[&str] = &[
@@ -234,6 +237,7 @@ pub fn executer(
         periode,
         limite,
         niveau: 0,
+        part: &TOUT,
     };
     let tab = m.pipeline(requete, None)?;
     let mut r = finir(tab);
@@ -396,6 +400,20 @@ pub(crate) fn evenement(l: &Ligne) -> Event {
     }
 }
 
+/// Valeur de `_time`, avec les seules decimales de sa milliseconde.
+fn heure(ms: i64) -> Val {
+    let t = ms as f64 / 1000.0;
+    let dec = [(1000, 0), (100, 1), (10, 2)]
+        .iter()
+        .find(|(p, _)| ms % p == 0)
+        .map_or(3, |p| p.1);
+    Val::Num(if dec == 0 {
+        Nb::exact(t)
+    } else {
+        Nb::avec(t, dec)
+    })
+}
+
 /// Champs indexes et metadonnees d'un evenement.
 pub(crate) fn ligne_de_base(e: &Event, garde: impl Fn(&str) -> bool) -> Ligne {
     let mut l = Ligne::new();
@@ -407,19 +425,7 @@ pub(crate) fn ligne_de_base(e: &Event, garde: impl Fn(&str) -> bool) -> Ligne {
         };
         l.insert(k.clone(), v);
     }
-    let t = e.time as f64 / 1000.0;
-    let dec = [(1000, 0), (100, 1), (10, 2)]
-        .iter()
-        .find(|(p, _)| e.time % p == 0)
-        .map_or(3, |p| p.1);
-    l.insert(
-        "_time".into(),
-        Val::Num(if dec == 0 {
-            Nb::exact(t)
-        } else {
-            Nb::avec(t, dec)
-        }),
-    );
+    l.insert("_time".into(), heure(e.time));
     for (k, v) in [
         ("_raw", &e.raw),
         ("host", &e.host),

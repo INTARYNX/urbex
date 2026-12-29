@@ -1,8 +1,22 @@
 //! Partage d'un travail entre les coeurs de la machine.
 
 use crate::time::{au_fuseau, fuseau_du_compte};
+use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+
+thread_local! {
+    /// Nombre de fils permis a ce qui se lance d'ici ; 0 : tous.
+    static AU_PLUS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Execute `f` sans occuper plus de `n` coeurs a la fois.
+pub fn sur_peu_de_fils<T>(n: usize, f: impl FnOnce() -> T) -> T {
+    let avant = AU_PLUS.replace(n);
+    let r = f();
+    AU_PLUS.set(avant);
+    r
+}
 
 /// Applique `f` a des lots d'au moins `minimum` elements, en parallele, et rend
 /// les resultats dans l'ordre. Sans element, `f` recoit un lot vide.
@@ -12,6 +26,10 @@ pub fn sur_les_lots<T: Sync, R: Send>(
     f: impl Fn(&[T]) -> R + Sync,
 ) -> Vec<R> {
     let fils = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let fils = match AU_PLUS.get() {
+        0 => fils,
+        n => fils.min(n),
+    };
     // Des lots plus nombreux que les fils : un coeur lent ne retarde pas tout.
     let taille = l.len().div_ceil(fils * 3).max(minimum);
     if l.len() <= taille {

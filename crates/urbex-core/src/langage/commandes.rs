@@ -1828,7 +1828,7 @@ pub(super) fn sparkline(a: &Accu, etendue: Option<(f64, f64)>, periode: super::P
 }
 
 /// Les tsidx datent les evenements a la seconde ; `i` decoupe le temps.
-fn dater(lignes: &mut Vec<Ligne>, i: Option<&Intervalle>) {
+pub(super) fn dater(lignes: &mut Vec<Ligne>, i: Option<&Intervalle>) {
     for l in lignes {
         if let Some(t) = l.get("_time").and_then(Val::f64) {
             let t = Val::nb(t.floor());
@@ -3058,16 +3058,22 @@ impl Moteur<'_> {
         };
         m.periode.earliest = r.earliest.or(self.periode.earliest);
         m.periode.latest = r.latest.or(self.periode.latest);
+        let resumes_seuls = o.bool("summariesonly", false);
         if o.bool("prestats", false) {
             let mut lignes = match source.transpose()? {
                 None => m.lire(&r, Lecture::default())?,
-                Some(s) => m.lignes_du_modele(&s, &r, &o)?,
+                Some(s) => {
+                    let plan = Plan::par_champs(aggs, champs);
+                    m.sur_le_modele(&s, resumes_seuls)?.lignes(&m, &r, &plan)?
+                }
             };
             dater(&mut lignes, None);
             return Ok(Tab::de(Vec::new(), lignes));
         }
-        let source = source.transpose()?;
-        let du_modele = source.map(|s| m.lignes_du_modele(&s, &r, &o)).transpose()?;
+        let du_modele = source
+            .transpose()?
+            .map(|s| m.sur_le_modele(&s, resumes_seuls))
+            .transpose()?;
         let par_temps = champs.iter().any(|c| c == "_time");
         // Les calculs gardent l'heure de l'evenement : seul le groupe a la tranche.
         let mut groupes = champs.clone();
@@ -3086,26 +3092,10 @@ impl Moteur<'_> {
         };
         let mut tab = match du_modele {
             None => m.reduire_les_comptes(&r, Lecture::default(), preparer, dater),
-            Some(lignes) => super::flux::reduire_avec(preparer, |plan, i| {
-                let mut lignes = lignes.clone();
-                dater(&mut lignes, i);
-                Ok(plan.reduire(&lignes))
-            }),
+            Some(d) => super::flux::reduire_avec(preparer, |plan, i| d.reduire(&m, &r, plan, i)),
         }?;
         rendre_l_heure(&mut tab);
         Ok(tab)
-    }
-
-    /// Lignes de `tstats from datamodel=`, filtrees par son `where`.
-    fn lignes_du_modele(
-        &mut self,
-        source: &str,
-        r: &recherche::Recherche,
-        o: &Options,
-    ) -> Result<Vec<Ligne>> {
-        let mut l = self.evenements_du_modele(source, o.bool("summariesonly", false))?;
-        l.retain(|l| r.accepte(l));
-        Ok(l)
     }
 
     fn metadonnees(&self, nom: &str, args: &str) -> Result<Tab> {

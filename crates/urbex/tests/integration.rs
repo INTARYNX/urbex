@@ -1742,6 +1742,66 @@ fn les_connaissances_sont_lues_et_appliquees() {
     assert_eq!(n.compter(&cle, q), 2);
 }
 
+#[test]
+fn un_data_model_accelere_se_resume() {
+    let modele = r#"{"objects":[{"objectName":"Acces","parentName":"BaseEvent","constraints":[{"search":"index=main"}],"fields":[{"fieldName":"code"}]}]}"#;
+    let mut n = Noeud::preparer(
+        "resumes",
+        &[
+            ("apps/web/default/data/models/Web.json", modele),
+            (
+                "apps/web/default/datamodels.conf",
+                "[Web]\nacceleration = true\n",
+            ),
+            (
+                "system/local/authorize.conf",
+                "[role_ailleurs]\nsearch = enabled\nsrchIndexesAllowed = autre\n",
+            ),
+        ],
+    )
+    .demarrer();
+    let corps: String = (0..50)
+        .map(|i| format!("{{\"event\":\"code={}\"}}", i % 2))
+        .collect();
+    n.collecter("/services/collector", &corps);
+    let cle = n.connecter("admin", SECRET);
+    assert!(attendre(20, || n.compter(&cle, "search index=main") == 50));
+    let etat = "/services/admin/summarization/tstats:DM_search_Web";
+    let lire = |n: &Noeud, cle: &str| {
+        let (_, v) = n.api(cle, "GET", etat, "");
+        v["entry"][0]["content"].clone()
+    };
+    assert_eq!(lire(&n, &cle)["summary.complete"], 0.0);
+    let seuls = "| tstats summariesonly=t count from datamodel=Web where Acces.code=1";
+    assert_eq!(n.chercher(&cle, seuls), [json!({ "count": "0" })]);
+
+    // Un bucket ferme se resume en entier, des le demarrage.
+    n.api(
+        &cle,
+        "POST",
+        "/services/data/indexes/main/roll-hot-buckets",
+        "",
+    );
+    n.arreter();
+    n.relancer();
+    let cle = n.connecter("admin", SECRET);
+    assert!(attendre(20, || lire(&n, &cle)["summary.complete"] == 1.0));
+    let e = lire(&n, &cle);
+    assert_eq!(e["summary.buckets"], 1);
+    assert!(e["summary.size"].as_u64().unwrap() > 0);
+    assert_eq!(e["summary.last_error"], "");
+    assert_eq!(n.chercher(&cle, seuls), [json!({ "count": "25" })]);
+
+    // Un resume ne montre pas un index interdit au role.
+    let corps = format!("name=bob&password={SECRET}&roles=ailleurs");
+    let users = "/services/authentication/users";
+    assert_eq!(n.api(&cle, "POST", users, &corps).0, 201);
+    let bob = n.connecter("bob", SECRET);
+    for q in [seuls, "| tstats count from datamodel=Web"] {
+        assert_eq!(n.chercher(&bob, q), [json!({ "count": "0" })]);
+    }
+}
+
 /// Le front envoie un CSV par une recherche : valeurs encodees, lignes separees
 /// par `!`, cellules par `;`. Une grande table fait une grande recherche.
 #[test]

@@ -87,7 +87,8 @@ Particularités :
 - `highlight`, `iconify` et `abstract` ne changent rien aux données.
 - `datamodel`, `from datamodel:` et `tstats … from datamodel=` lisent les modèles de
   Splunk et nomment les champs `Racine.Fils.champ`. Leur comportement a été relevé
-  sur Splunk avec deux modèles d'essai, hors du corpus. Il n'y a pas d'accélération.
+  sur Splunk avec deux modèles d'essai, hors du corpus. L'accélération est décrite dans
+  [configuration.md](configuration.md#accélération).
 - `dbinspect` décrit les buckets d'urbex, un par indexeur et par copie de cluster ; ils
   sont numérotés à partir de 1. Sans `index=`, il lit `main` ; `index=*` couvre aussi les
   index internes. Un index interdit au rôle n'apparaît pas, mais `srchFilter` ne

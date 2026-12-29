@@ -16,7 +16,9 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use urbex_core::auth::Identity;
-use urbex_core::backend::{Backend, Compte, DemandeDeComptes, InfoBucket, RefJob, SearchRequest};
+use urbex_core::backend::{
+    Backend, Compte, DemandeDeComptes, InfoBucket, RefJob, ResumeDeBucket, SearchRequest,
+};
 use urbex_core::bases::objets::{Consultation, Sortie};
 use urbex_core::bases::opensearch::{Client, Documents};
 use urbex_core::bases::Base;
@@ -464,6 +466,20 @@ impl Backend for Grappe {
             }
         }
         Ok(Some(comptes))
+    }
+
+    /// Ceux de ce noeud : les evenements des indexeurs se lisent.
+    fn resumes(&self, req: &SearchRequest, empreinte: &str) -> anyhow::Result<Vec<ResumeDeBucket>> {
+        let Some(req) = self.restreindre(req) else {
+            return Ok(Vec::new());
+        };
+        self.signaler_les_illisibles(&req);
+        self.store.resumes(&req, empreinte)
+    }
+
+    fn seul(&self) -> bool {
+        let (uris, avis) = self.noeud.indexeurs();
+        uris.is_empty() && avis.is_none()
     }
 }
 

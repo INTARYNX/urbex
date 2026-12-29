@@ -10,6 +10,7 @@ use crate::event::Event;
 use crate::langage::Resultat;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Index a lire, selon leur `datatype`.
@@ -46,6 +47,47 @@ pub struct SearchRequest {
     pub genre: Genre,
     /// Taille de page visee.
     pub limit: usize,
+    /// Ne vaut que dans ce processus : un indexeur lit tout le sien.
+    #[serde(skip)]
+    pub part: Part,
+}
+
+/// Les evenements d'un magasin qu'il reste a lire. Un bucket s'y designe par sa
+/// cle, un evenement par son rang d'arrivee dans le bucket.
+#[derive(Debug, Clone, Default)]
+pub struct Part {
+    /// (bucket, n) : ses `n` premiers evenements sont connus par un resume.
+    pub couverts: Vec<(u64, u64)>,
+    /// (bucket, de, a) : rien d'autre que ces rangs, `a` exclu.
+    pub seul: Option<(u64, u64, u64)>,
+}
+
+/// Tous les evenements.
+pub static TOUT: Part = Part {
+    couverts: Vec::new(),
+    seul: None,
+};
+
+impl Part {
+    /// Rangs a lire dans un bucket de `docs` evenements ; `None` si aucun.
+    pub fn rangs(&self, cle: u64, docs: u64) -> Option<(u64, u64)> {
+        if let Some((c, de, a)) = self.seul {
+            return (c == cle).then_some((de, a));
+        }
+        match self.couverts.iter().find(|c| c.0 == cle) {
+            Some((_, n)) => (*n < docs).then_some((*n, u64::MAX)),
+            None => Some((0, u64::MAX)),
+        }
+    }
+}
+
+/// Resume d'un data model sur le debut d'un bucket.
+#[derive(Debug, Clone)]
+pub struct ResumeDeBucket {
+    /// Cle du bucket.
+    pub cle: u64,
+    /// Fichiers qui se suivent depuis le rang 0, et le rang ou chacun s'arrete.
+    pub fichiers: Vec<(PathBuf, u64)>,
 }
 
 /// Condition sur les mots d'un evenement. Elle peut en laisser passer trop,
@@ -152,6 +194,19 @@ pub trait Backend: Sync {
     fn compter(&self, demande: &DemandeDeComptes) -> Result<Option<Vec<Compte>>> {
         let _ = demande;
         Ok(None)
+    }
+
+    /// Resumes d'un data model dans les buckets que vise la demande ; aucun si
+    /// le magasin n'en tient pas.
+    fn resumes(&self, req: &SearchRequest, empreinte: &str) -> Result<Vec<ResumeDeBucket>> {
+        let _ = (req, empreinte);
+        Ok(Vec::new())
+    }
+
+    /// Faux si des evenements viennent aussi d'un autre serveur, dont on ne
+    /// connait pas les resumes.
+    fn seul(&self) -> bool {
+        true
     }
 
     /// Ressources annexes : tables de correspondance, data models, tags.
