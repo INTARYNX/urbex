@@ -115,6 +115,17 @@ impl HttpClient {
         self.request("DELETE", path, None, &[])
     }
 
+    /// Envoie un corps JSON par PUT.
+    #[cfg(test)]
+    pub(crate) fn put_json(&self, path: &str, body: &str) -> Result<HttpResponse> {
+        self.request("PUT", path, Some("application/json"), body.as_bytes())
+    }
+
+    /// Envoie une requete DELETE avec un corps JSON.
+    pub fn delete_json(&self, path: &str, body: &str) -> Result<HttpResponse> {
+        self.request("DELETE", path, Some("application/json"), body.as_bytes())
+    }
+
     /// Etablit la connexion (TLS si besoin) et envoie la requete.
     fn request(
         &self,

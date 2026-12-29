@@ -4,7 +4,7 @@
 //! seul leur resultat reste en memoire.
 
 use super::agregats::{Plan, Reduit};
-use super::bases::{est_federee, faire_foi, Lieu};
+use super::bases::{est_federee, faire_foi, Distante, Lieu};
 use super::commandes::{self, sur_erreur};
 use super::enrichir::{produits, Prets, Produits};
 use super::graphes::Intervalle;
@@ -475,16 +475,17 @@ impl Moteur<'_> {
                 req.metadata_any.push((champ.to_string(), v));
             }
         }
-        let mut distant = None;
+        let mut distant: Option<Box<dyn Distante>> = None;
         match self.lieu(&r.r)? {
             Lieu::Local => {}
             Lieu::Rien => return Ok(0),
             Lieu::Table(d) => distant = Some(d),
+            Lieu::Documents(d) => distant = Some(d),
         }
         let mut lus = 0;
         loop {
             let mut events = match &mut distant {
-                Some(d) => self.lire_la_table(d, req.earliest, req.latest)?,
+                Some(d) => self.lire_la_source(&mut **d, req.earliest, req.latest)?,
                 None => self.backend.search(&req)?,
             };
             // Une regle peut tirer ces champs du texte.

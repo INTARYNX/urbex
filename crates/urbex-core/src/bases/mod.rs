@@ -6,6 +6,7 @@ pub(crate) mod dates;
 pub mod dialecte;
 pub mod federation;
 pub mod objets;
+pub mod opensearch;
 pub mod postgres;
 pub mod sql;
 pub mod sqlserver;
@@ -169,7 +170,7 @@ pub struct Bases {
     sorties: ConfFile,
     consultations: ConfFile,
     /// Index federes, par nom sans `federated:`.
-    federes: BTreeMap<String, federation::Federe>,
+    federes: federation::Federes,
     /// Roles lecteurs, par objet : `db_connections/<nom>`, `identities/<nom>`,
     /// `db_outputs/<nom>`, `db_lookups/<nom>`, `db_inputs/<nom>`.
     lecteurs: Roles,
@@ -228,8 +229,17 @@ impl Bases {
         let conf = arbre.merged("db_connections.conf");
         let identites = arbre.merged("identities.conf");
         let (lecteurs, ecrivains) = lire_droits(etc)?;
+        let federes = || {
+            federation::lire(
+                &arbre.merged("federated.conf"),
+                &arbre.merged("indexes.conf"),
+                &conf,
+                &arbre.merged("identities.conf"),
+            )
+        };
         if conf.noms().next().is_none() && identites.noms().next().is_none() {
             return Ok(Bases {
+                federes: federes(),
                 lecteurs,
                 ecrivains,
                 ..Default::default()
@@ -243,15 +253,18 @@ impl Bases {
         for d in dirs {
             secrets::proteger(&secret, &d.join("identities.conf"), "password")?;
         }
+        // Les mots de passe qu'ils lisent sont maintenant chiffres.
+        let federes = federation::lire(
+            &arbre.merged("federated.conf"),
+            &arbre.merged("indexes.conf"),
+            &conf,
+            &ConfTree::load_etc(etc)?.merged("identities.conf"),
+        );
         Ok(Bases {
             connexions: lire_connexions(&conf, &identites),
             sorties: arbre.merged("db_outputs.conf"),
             consultations: arbre.merged("db_lookups.conf"),
-            federes: federation::lire(
-                &arbre.merged("federated.conf"),
-                &arbre.merged("indexes.conf"),
-                &conf,
-            ),
+            federes,
             lecteurs,
             ecrivains,
             secret,
@@ -261,7 +274,37 @@ impl Bases {
 
     /// Un index federe declare.
     pub fn federe(&self, nom: &str) -> Option<&federation::Federe> {
-        self.federes.get(nom)
+        self.federes.tables.get(nom)
+    }
+
+    /// Un index federe d'un moteur de texte.
+    pub fn documents(&self, nom: &str) -> Option<&opensearch::Documents> {
+        self.federes.documents.get(nom)
+    }
+
+    /// Ouvre la source d'un moteur de texte avec son compte. Comme pour une
+    /// base, il faut le droit sur l'identite dont elle se sert.
+    pub fn joindre_documents(
+        &self,
+        d: &opensearch::Documents,
+        roles: Option<&BTreeSet<String>>,
+        delai: u64,
+    ) -> Result<opensearch::Client> {
+        if !d.identite.is_empty() && !self.permis("identities", &d.identite, roles) {
+            bail!(
+                "You do not have permission to use the identity of '{}'.",
+                d.fournisseur
+            );
+        }
+        let mot_de_passe = match d.mot_de_passe.as_str() {
+            "" => String::new(),
+            v => secrets::dechiffrer(&self.secret, v)
+                .map_err(|e| anyhow!("identities.conf [{}] : {e}", d.identite))?,
+        };
+        let mut d = d.clone();
+        d.autorite = d.autorite.or_else(|| self.autorite.clone());
+        opensearch::Client::ouvrir(&d, &mot_de_passe, delai)
+            .map_err(|e| anyhow!("Cannot connect to '{}': {e:#}", d.fournisseur))
     }
 
     /// Vrai si l'un de ces roles peut creer, changer ou retirer cet objet.
@@ -427,6 +470,28 @@ fn lire_connexions(conf: &ConfFile, identites: &ConfFile) -> BTreeMap<String, Co
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_source_d_un_moteur_de_texte_demande_le_droit_sur_son_identite() {
+        let d = opensearch::Documents {
+            fournisseur: "j".into(),
+            identite: "lecture".into(),
+            hote: "127.0.0.1".into(),
+            port: 1,
+            ..Default::default()
+        };
+        let b = Bases::default();
+        let roles = |r: &str| BTreeSet::from([r.to_string()]);
+        let ouvrir = |r: &str, d| b.joindre_documents(d, Some(&roles(r)), 1).is_ok();
+        assert!(!ouvrir("user", &d));
+        assert!(ouvrir("db_connect_user", &d));
+        assert!(b.joindre_documents(&d, None, 1).is_ok());
+        let sans = opensearch::Documents {
+            identite: String::new(),
+            ..d.clone()
+        };
+        assert!(ouvrir("user", &sans));
+    }
     use crate::config::parse_conf;
 
     #[test]

@@ -2,6 +2,7 @@
 
 use crate::bases::federation::Federe;
 use crate::bases::objets::{Consultation, Sortie};
+use crate::bases::opensearch::{Client, Documents};
 use crate::bases::Base;
 use crate::connaissances::Cles;
 use crate::context::Contexte;
@@ -215,6 +216,19 @@ pub trait Backend: Sync {
     /// La table d'un index federe, par son nom sans `federated:`.
     fn federe(&self, nom: &str) -> Option<Federe> {
         self.context()?.bases().federe(nom).cloned()
+    }
+
+    /// L'index federe d'un moteur de texte, par son nom sans `federated:`.
+    fn documents(&self, nom: &str) -> Option<Documents> {
+        self.context()?.bases().documents(nom).cloned()
+    }
+
+    /// Sa source, ouverte avec son compte.
+    fn source_de_documents(&self, d: &Documents, delai: u64) -> Result<Client> {
+        match self.context() {
+            Some(c) => c.bases().joindre_documents(d, None, delai),
+            None => Client::ouvrir(d, "", delai),
+        }
     }
 
     /// Vrai si le compte peut lire cet index ; hors serveur, rien ne le limite.

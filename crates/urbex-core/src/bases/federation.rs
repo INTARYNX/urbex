@@ -2,12 +2,13 @@
 //! `[federated:<nom>]` d'`indexes.conf` ce qu'on y lit.
 
 use super::fuseau_de_java;
-use crate::config::ConfFile;
+use super::opensearch::Documents;
+use crate::config::{booleen, ConfFile};
 use crate::time::{fuseau_du_serveur, Fuseau};
 use anyhow::{anyhow, Result};
 use std::collections::BTreeMap;
 
-/// Une table lue comme un index. Seules les sources `type = db` le sont.
+/// Une table lue comme un index, d'une source `type = db`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Federe {
     pub fournisseur: String,
@@ -39,14 +40,21 @@ impl Federe {
     }
 }
 
-/// Les index federes lisibles, par nom sans `federated:`. Une declaration
-/// inutilisable est signalee au journal et laissee de cote.
+/// Les index federes lisibles, par nom sans `federated:`.
+#[derive(Debug, Clone, Default)]
+pub struct Federes {
+    pub tables: BTreeMap<String, Federe>,
+    pub documents: BTreeMap<String, Documents>,
+}
+
+/// Une declaration inutilisable est signalee au journal et laissee de cote.
 pub fn lire(
     sources: &ConfFile,
     indexes: &ConfFile,
     connexions: &ConfFile,
-) -> BTreeMap<String, Federe> {
-    let mut out = BTreeMap::new();
+    identites: &ConfFile,
+) -> Federes {
+    let mut out = Federes::default();
     for stanza in indexes.noms() {
         let Some(nom) = stanza.strip_prefix("federated:") else {
             continue;
@@ -55,11 +63,46 @@ pub fn lire(
         let fournisseur = v("federated.provider");
         let source = format!("provider://{fournisseur}");
         let s = |cle: &str| sources.valeur(&source, cle).unwrap_or_default().trim();
+        let motif = v("federated.dataset").strip_prefix("index:");
+        if let (Some(motif), genre @ ("opensearch" | "elasticsearch")) = (motif, s("type")) {
+            let adresse = s("hostPort");
+            let (hote, port) = adresse.rsplit_once(':').unwrap_or((adresse, "9200"));
+            let (Ok(port), false, false) = (port.parse(), hote.is_empty(), motif.is_empty()) else {
+                tracing::warn!(
+                    "indexes.conf [{stanza}] ignoree : 'hostPort' ou jeu de donnees absent"
+                );
+                continue;
+            };
+            let identite = s("identity");
+            let i = |cle: &str| identites.valeur(identite, cle).unwrap_or_default().trim();
+            let ssl = s("useSSL");
+            let autorite = s("sslRootCAPath");
+            let documents = Documents {
+                tout_lire: false,
+                fournisseur: fournisseur.to_string(),
+                genre: genre.to_string(),
+                hote: hote.to_string(),
+                port,
+                ssl: ssl.is_empty() || booleen(ssl),
+                autorite: (!autorite.is_empty()).then(|| autorite.into()),
+                identite: identite.to_string(),
+                utilisateur: i("username").to_string(),
+                mot_de_passe: i("password").to_string(),
+                motif: motif.to_string(),
+                date: v("federated.timefield").to_string(),
+                texte: v("federated.rawfield").to_string(),
+                hote_champ: v("federated.hostfield").to_string(),
+                sourcetype: v("federated.sourcetypefield").to_string(),
+            };
+            out.documents.insert(nom.to_string(), documents);
+            continue;
+        }
         let table = v("federated.dataset").strip_prefix("table:");
         let (Some(table), "db") = (table.filter(|t| !t.is_empty()), s("type")) else {
             tracing::warn!(
                 "indexes.conf [{stanza}] ignoree : il faut un fournisseur 'type = db' \
-                 et 'federated.dataset = table:<nom>'"
+                 et 'federated.dataset = table:<nom>', ou un fournisseur 'opensearch' ou \
+                 'elasticsearch' et 'index:<motif>'"
             );
             continue;
         };
@@ -77,7 +120,7 @@ pub fn lire(
                 .trim()
                 .to_string(),
         };
-        out.insert(nom.to_string(), federe);
+        out.tables.insert(nom.to_string(), federe);
     }
     out
 }
@@ -86,6 +129,31 @@ pub fn lire(
 mod tests {
     use super::*;
     use crate::config::parse_conf;
+
+    #[test]
+    fn un_moteur_de_texte_se_declare_par_son_adresse() {
+        let sources = parse_conf(
+            "[provider://j]\ntype = opensearch\nhostPort = loin:9201\nidentity = lecture\n\
+             [provider://k]\ntype = elasticsearch\nhostPort = ici\nuseSSL = false\n",
+        );
+        let indexes = parse_conf(
+            "[federated:a]\nfederated.provider = j\nfederated.dataset = index:logs-*\n\
+             [federated:b]\nfederated.provider = k\nfederated.dataset = index:app\n\
+             [federated:c]\nfederated.provider = k\nfederated.dataset = table:t\n",
+        );
+        let comptes = parse_conf("[lecture]\nusername = u\npassword = p\n");
+        let l = lire(&sources, &indexes, &ConfFile::default(), &comptes).documents;
+        assert_eq!(l.keys().collect::<Vec<_>>(), ["a", "b"]);
+        let (a, b) = (&l["a"], &l["b"]);
+        assert_eq!(
+            (&a.hote[..], a.port, a.ssl, &a.utilisateur[..]),
+            ("loin", 9201, true, "u")
+        );
+        assert_eq!(
+            (&b.hote[..], b.port, b.ssl, &b.motif[..]),
+            ("ici", 9200, false, "app")
+        );
+    }
 
     #[test]
     fn un_index_federe_designe_une_table_d_une_connexion() {
@@ -98,9 +166,14 @@ mod tests {
              [federated:autre]\nfederated.provider = loin\nfederated.dataset = index:main\n\
              [federated:sans]\nfederated.provider = absent\nfederated.dataset = table:t\n",
         );
-        let l = lire(&sources, &indexes, &ConfFile::default());
-        assert_eq!(l.keys().collect::<Vec<_>>(), ["ventes"]);
-        let v = &l["ventes"];
+        let l = lire(
+            &sources,
+            &indexes,
+            &ConfFile::default(),
+            &ConfFile::default(),
+        );
+        assert_eq!(l.tables.keys().collect::<Vec<_>>(), ["ventes"]);
+        let v = &l.tables["ventes"];
         assert_eq!(
             (&v.connexion[..], &v.table[..], &v.date[..]),
             ("c", "public.ventes", "jour")

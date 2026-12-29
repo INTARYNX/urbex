@@ -196,8 +196,8 @@ demandent le serveur, et `savedsearch` n'existe pas dans le serveur MCP.
 
 ## Index fédérés
 
-`index=federated:<nom>` lit une table SQL (PostgreSQL, SQL Server, ClickHouse) comme un index : la
-recherche s'écrit en UPL, avec les commandes habituelles.
+`index=federated:<nom>` lit une table SQL (PostgreSQL, SQL Server, ClickHouse) ou des index
+OpenSearch et Elasticsearch comme un index : la recherche s'écrit en UPL, avec les commandes habituelles.
 
 ```ini
 # federated.conf
@@ -214,6 +214,8 @@ federated.timefield = passee    # date des evenements
 
 `federated.rawfield`, `federated.hostfield` et `federated.sourcetypefield` désignent les
 colonnes de `_raw`, `host` et `sourcetype`. Sans la première, `_raw` est la ligne en JSON.
+
+Ce qui suit, jusqu'à la section sur les moteurs de texte, vaut pour les tables SQL.
 
 - Il faut deux droits : l'index, et la connexion avec son identité.
 - La base filtre ce qu'elle sait juger comme urbex, période comprise, et calcule `stats`,
@@ -232,6 +234,42 @@ colonnes de `_raw`, `host` et `sourcetype`. Sans la première, `_raw` est la lig
 - Une recherche lit un seul index fédéré ; `append` en réunit plusieurs. `index=*` ne les
   comprend pas. Un nom inconnu ou interdit ne rend rien.
 - `tstats`, `metadata` et les data models ne sont pas prévus sur ces index.
+
+### OpenSearch et Elasticsearch
+
+```ini
+# federated.conf
+[provider://journaux]
+type = opensearch               # ou elasticsearch
+hostPort = search.interne:9200
+identity = lecture_journaux     # stanza d'identities.conf ; sans elle, pas de compte
+# useSSL = false                # HTTPS par défaut
+# sslRootCAPath = D:/ca.pem     # autorité du certificat de la source
+
+# indexes.conf
+[federated:prod_logs]
+federated.provider = journaux
+federated.dataset = index:logs-*
+federated.timefield = @timestamp
+federated.rawfield = message
+```
+
+- Un document devient un événement : ses champs s'appellent par leur chemin (`http.verbe`),
+  un tableau donne un champ multivaleur, et `_raw` est le champ désigné, sinon le document en
+  JSON. `source` vaut le motif lu, `host` le champ désigné (sinon `host`, sinon le fournisseur).
+- Il faut deux droits : l'index fédéré, et l'identité du fournisseur, comme pour une base
+  (`admin`, `db_connect_admin` et `db_connect_user` sans réglage dans `metadata`). **Une source
+  sans identité n'est protégée que par le droit sur l'index.** Donner à urbex un compte qui ne
+  fait que lire.
+- La source filtre par la période et par les champs de sa correspondance ; urbex refiltre
+  ce qu'elle rend. Les négations (`!=`, `NOT`), les réseaux (`10.0.0.0/8`) et les champs
+  recalculés par `props.conf` se jugent dans urbex.
+- **Les mots seuls emploient la recherche de texte de la source**, et le job le signale.
+  Elle ne découpe pas les mots comme Splunk : `bar` peut manquer `foo_bar`, et une partie
+  d'une adresse ou d'un nom composé peut manquer de même.
+- **urbex calcule tout** (`stats`, `timechart`…) sur les **100 000 événements les plus
+  récents** au plus, avec un avertissement : restreindre la recherche ou la période.
+- Essayé sur OpenSearch 2.19 et Elasticsearch 8.17.
 
 ## Bases de données : `dbxquery`, `dbxlookup` et `dbxoutput`
 
