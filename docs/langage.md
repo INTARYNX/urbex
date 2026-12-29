@@ -407,4 +407,5 @@ dans un message `INFO`.
 traduites, et exige la même réponse. Les serveurs se donnent dans `URBEX_TEST_POSTGRES` et
 `URBEX_TEST_SQLSERVER` et `URBEX_TEST_CLICKHOUSE` (port HTTP), sous la forme `hôte:port:compte:mot_de_passe:base` ; sans elles, ces
 tests ne font rien. Sur PostgreSQL et ClickHouse, le test crée sa propre base ; sur SQL Server, une table
-dans la base donnée. Il les supprime.
+dans la base donnée. Il les supprime. La CI joue à chaque poussée ces comparaisons
+sur PostgreSQL, SQL Server, ClickHouse, OpenSearch et Elasticsearch, dans des containers.
