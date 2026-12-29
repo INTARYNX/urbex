@@ -328,6 +328,7 @@ pub fn recharger(app: &AppState) -> Result<()> {
     {
         let mut courantes = app.contexte.bases.write().unwrap();
         bases.autorite = courantes.autorite.take();
+        bases.verifier = courantes.verifier;
         *courantes = bases;
     }
     app.contexte

@@ -173,6 +173,7 @@ métriques.
 | `search` | la recherche, **avec sa commande** : `search index=main` ou `\| tstats …` |
 | `earliest_time`, `latest_time` | période : `-24h`, `@d`, `now`, secondes depuis 1970 |
 | `exec_mode` | `normal`, `blocking` (répond à la fin) ou `oneshot` (rend les résultats, avec dans `messages` les avertissements qu'aurait le job) |
+| `tz` | fuseau de la recherche, au lieu de celui du compte : `Europe/Paris`, ou la forme POSIX (`CET-1CEST,M3.5.0,M10.5.0/3`), seule que Splunk accepte |
 
 La réponse est `201` avec un `sid`. Comme chez Splunk, `index=main` seul est refusé :
 ajouter `search` est le travail de l'interface ou de la ligne de commande.

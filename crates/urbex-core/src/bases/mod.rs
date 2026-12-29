@@ -8,6 +8,7 @@ pub mod federation;
 pub mod objets;
 pub mod opensearch;
 pub mod postgres;
+pub mod splunk;
 pub mod sql;
 pub mod sqlserver;
 
@@ -178,6 +179,9 @@ pub struct Bases {
     secret: String,
     /// Autorite des certificats, `[sslConfig] sslRootCAPath`.
     pub autorite: Option<PathBuf>,
+    /// `[sslConfig] sslVerifyServerCert` : vaut entre serveurs Splunk, donc
+    /// aussi pour une source `type = splunk`.
+    pub verifier: bool,
 }
 
 /// Roles qui ont un droit, par objet.
@@ -237,7 +241,11 @@ impl Bases {
                 &arbre.merged("identities.conf"),
             )
         };
-        if conf.noms().next().is_none() && identites.noms().next().is_none() {
+        let sources = arbre.merged("federated.conf");
+        let sans_secret = sources
+            .noms()
+            .all(|n| sources.valeur(n, "password").is_none_or(str::is_empty));
+        if conf.noms().next().is_none() && identites.noms().next().is_none() && sans_secret {
             return Ok(Bases {
                 federes: federes(),
                 lecteurs,
@@ -251,14 +259,17 @@ impl Bases {
             dirs.extend(l.filter_map(|e| Some(e.ok()?.path().join("local"))));
         }
         for d in dirs {
-            secrets::proteger(&secret, &d.join("identities.conf"), "password")?;
+            for f in ["identities.conf", "federated.conf"] {
+                secrets::proteger(&secret, &d.join(f), "password")?;
+            }
         }
         // Les mots de passe qu'ils lisent sont maintenant chiffres.
+        let proteges = ConfTree::load_etc(etc)?;
         let federes = federation::lire(
-            &arbre.merged("federated.conf"),
+            &proteges.merged("federated.conf"),
             &arbre.merged("indexes.conf"),
             &conf,
-            &ConfTree::load_etc(etc)?.merged("identities.conf"),
+            &proteges.merged("identities.conf"),
         );
         Ok(Bases {
             connexions: lire_connexions(&conf, &identites),
@@ -269,6 +280,7 @@ impl Bases {
             ecrivains,
             secret,
             autorite: None,
+            verifier: false,
         })
     }
 
@@ -280,6 +292,28 @@ impl Bases {
     /// Un index federe d'un moteur de texte.
     pub fn documents(&self, nom: &str) -> Option<&opensearch::Documents> {
         self.federes.documents.get(nom)
+    }
+
+    /// Un index federe d'un autre Splunk.
+    pub fn splunk(&self, nom: &str) -> Option<&splunk::Splunk> {
+        self.federes.splunks.get(nom)
+    }
+
+    /// Ouvre un autre Splunk avec le compte de service du fournisseur : comme
+    /// chez Splunk, le droit sur l'index federe suffit.
+    pub fn joindre_splunk(&self, s: &splunk::Splunk) -> Result<splunk::Client> {
+        let mot_de_passe = secrets::dechiffrer(&self.secret, &s.mot_de_passe)
+            .map_err(|e| anyhow!("federated.conf [provider://{}] : {e}", s.fournisseur))?;
+        // Une autorite propre a la source n'a de sens que verifiee.
+        let verifier = s.verifier.unwrap_or(self.verifier || s.autorite.is_some());
+        let autorite = s.autorite.as_ref().or(self.autorite.as_ref());
+        let lire = |f: &PathBuf| std::fs::read(f).map_err(|e| anyhow!("{} : {e}", f.display()));
+        let confiance = crate::tls::Confiance {
+            autorite: autorite.filter(|_| verifier).map(lire).transpose()?,
+            verifier,
+        };
+        splunk::Client::ouvrir(s, &mot_de_passe, &confiance)
+            .map_err(|e| anyhow!("Cannot connect to '{}': {e:#}", s.fournisseur))
     }
 
     /// Ouvre la source d'un moteur de texte avec son compte. Comme pour une

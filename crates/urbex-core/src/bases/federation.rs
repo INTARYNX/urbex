@@ -3,9 +3,10 @@
 
 use super::fuseau_de_java;
 use super::opensearch::Documents;
+use super::splunk::Splunk;
 use crate::config::{booleen, ConfFile};
 use crate::time::{fuseau_du_serveur, Fuseau};
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use std::collections::BTreeMap;
 
 /// Une table lue comme un index, d'une source `type = db`.
@@ -45,6 +46,27 @@ impl Federe {
 pub struct Federes {
     pub tables: BTreeMap<String, Federe>,
     pub documents: BTreeMap<String, Documents>,
+    pub splunks: BTreeMap<String, Splunk>,
+}
+
+/// Un type absent vaut `splunk`, comme chez Splunk.
+pub fn est_splunk(genre: &str) -> bool {
+    matches!(genre, "" | "splunk")
+}
+
+/// L'index d'un Splunk que designe un jeu de donnees ; sans prefixe, c'est un
+/// index. Les autres genres de Splunk ne sont pas lus.
+pub fn index_de_splunk(jeu: &str) -> Result<&str> {
+    let nom = match jeu.split_once(':') {
+        None => jeu,
+        Some(("index", nom)) => nom,
+        Some((genre, _)) => bail!("The dataset type '{genre}' is not supported: use index:<name>."),
+    };
+    let permis = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    if nom.is_empty() || nom.starts_with('-') || !nom.chars().all(permis) {
+        bail!("Invalid remote index name: '{nom}'.");
+    }
+    Ok(nom)
 }
 
 /// Une declaration inutilisable est signalee au journal et laissee de cote.
@@ -63,6 +85,38 @@ pub fn lire(
         let fournisseur = v("federated.provider");
         let source = format!("provider://{fournisseur}");
         let s = |cle: &str| sources.valeur(&source, cle).unwrap_or_default().trim();
+        if sources.stanzas.contains_key(&source) && est_splunk(s("type")) {
+            let adresse = s("hostPort");
+            let (hote, port) = adresse.rsplit_once(':').unwrap_or((adresse, "8089"));
+            let index = index_de_splunk(v("federated.dataset"));
+            let compte = s("serviceAccount");
+            let (Ok(port), Ok(index), false, false) =
+                (port.parse(), index, hote.is_empty(), compte.is_empty())
+            else {
+                tracing::warn!(
+                    "indexes.conf [{stanza}] ignoree : 'hostPort', 'serviceAccount' ou \
+                     'federated.dataset = index:<nom>' absent ou invalide"
+                );
+                continue;
+            };
+            let sinon = |v: &str, d: &str| if v.is_empty() { d } else { v }.to_string();
+            let splunk = Splunk {
+                fournisseur: fournisseur.to_string(),
+                hote: hote.to_string(),
+                port,
+                ssl: s("useSSL").is_empty() || booleen(s("useSSL")),
+                autorite: (!s("sslRootCAPath").is_empty()).then(|| s("sslRootCAPath").into()),
+                verifier: Some(s("sslVerifyServerCert"))
+                    .filter(|v| !v.is_empty())
+                    .map(booleen),
+                compte: compte.to_string(),
+                mot_de_passe: s("password").to_string(),
+                application: sinon(s("appContext"), "search"),
+                index: index.to_string(),
+            };
+            out.splunks.insert(nom.to_string(), splunk);
+            continue;
+        }
         let motif = v("federated.dataset").strip_prefix("index:");
         if let (Some(motif), genre @ ("opensearch" | "elasticsearch")) = (motif, s("type")) {
             let adresse = s("hostPort");
@@ -153,6 +207,35 @@ mod tests {
             (&b.hote[..], b.port, b.ssl, &b.motif[..]),
             ("ici", 9200, false, "app")
         );
+    }
+
+    #[test]
+    fn un_splunk_se_declare_comme_chez_splunk() {
+        let sources = parse_conf(
+            "[provider://a]\nhostPort = loin:9089\nserviceAccount = u\npassword = p\nappContext = web\n\
+             [provider://b]\ntype = splunk\nhostPort = ici\nserviceAccount = u\nuseSSL = 0\n\
+             [provider://sans]\ntype = splunk\nhostPort = ici\n",
+        );
+        let indexes = parse_conf(
+            "[federated:x]\nfederated.provider = a\nfederated.dataset = index:main\n\
+             [federated:y]\nfederated.provider = b\nfederated.dataset = _internal\n\
+             [federated:z]\nfederated.provider = a\nfederated.dataset = savedsearch:s\n\
+             [federated:w]\nfederated.provider = a\nfederated.dataset = index:a OR index=b\n\
+             [federated:v]\nfederated.provider = sans\nfederated.dataset = index:main\n",
+        );
+        let vide = ConfFile::default();
+        let l = lire(&sources, &indexes, &vide, &vide).splunks;
+        assert_eq!(l.keys().collect::<Vec<_>>(), ["x", "y"]);
+        let (x, y) = (&l["x"], &l["y"]);
+        assert_eq!(
+            (&x.hote[..], x.port, x.ssl, &x.application[..], &x.index[..]),
+            ("loin", 9089, true, "web", "main")
+        );
+        assert_eq!(
+            (&y.hote[..], y.port, y.ssl, &y.application[..], &y.index[..]),
+            ("ici", 8089, false, "search", "_internal")
+        );
+        assert!(!format!("{x:?}").contains("p\""));
     }
 
     #[test]

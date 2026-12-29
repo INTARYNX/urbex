@@ -3,7 +3,9 @@
 //! `TIME_FORMAT` decrit la date ; sans lui, les formes courantes sont
 //! cherchees dans le texte. Les regles ont ete relevees sur Splunk.
 
-use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc};
+use chrono::{
+    DateTime, Datelike, FixedOffset, NaiveDate, NaiveDateTime, Offset, TimeZone, Timelike, Utc,
+};
 use chrono_tz::OffsetName;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -14,6 +16,22 @@ pub enum Fuseau {
     /// Minutes a l'est de Greenwich.
     Fixe(i32),
     Nomme(chrono_tz::Tz),
+}
+
+/// Un changement d'heure, dit comme dans une regle POSIX.
+#[derive(Debug, Clone)]
+struct Bascule {
+    instant: DateTime<Utc>,
+    mois: u32,
+    semaine: u32,
+    /// Dernier jour de ce nom dans le mois.
+    derniere: bool,
+    /// 0 pour dimanche.
+    jour: u32,
+    /// Heure murale d'avant, en secondes.
+    heure: i32,
+    avant: i32,
+    apres: i32,
 }
 
 /// Abreviations reconnues dans un texte, en minutes.
@@ -188,6 +206,157 @@ impl Fuseau {
             Ok(m) => Some(Fuseau::Fixe(m)),
             Err(_) => s.parse().ok().map(Fuseau::Nomme),
         }
+    }
+
+    /// Forme POSIX (`CET-1CEST,M3.5.0,M10.5.0/3`), seule que Splunk accepte
+    /// pour une recherche ; `None` si aucune regle ne dit les changements
+    /// d'heure de toutes ces annees.
+    pub fn posix(self, de: i32, a: i32) -> Option<String> {
+        let ecart = |secondes: i32| {
+            let (signe, s) = (if secondes < 0 { "-" } else { "" }, secondes.abs());
+            let (h, m) = (s / 3600, s % 3600 / 60);
+            match m {
+                0 => format!("{signe}{h}"),
+                _ => format!("{signe}{h}:{m:02}"),
+            }
+        };
+        let nom = |t: DateTime<Utc>| {
+            // Beaucoup de fuseaux n'ont pas d'abreviation.
+            let brut = match self.abreviation(t) {
+                b if b.is_empty() => self.date(t).format("%z").to_string(),
+                b => b,
+            };
+            let brut = brut.strip_suffix("00").unwrap_or(&brut);
+            match brut.len() >= 3 && brut.chars().all(|c| c.is_ascii_alphabetic()) {
+                true => brut.to_string(),
+                false => format!("<{brut}>"),
+            }
+        };
+        // Une courte periode ne dit pas si un jour est le quatrieme ou le
+        // dernier du mois.
+        let de = de.min(a - 10);
+        let mut regles: Vec<Vec<Bascule>> = Vec::new();
+        for an in de..=a {
+            regles.push(self.bascules(an)?);
+        }
+        let debut = Utc.with_ymd_and_hms(a, 1, 1, 0, 0, 0).single()?;
+        let premier = self.date(debut).offset().local_minus_utc();
+        if regles.iter().all(Vec::is_empty) {
+            return (premier % 60 == 0).then(|| nom(debut) + &ecart(-premier));
+        }
+        let fixe = |i: usize| -> Option<Bascule> {
+            let l: Option<Vec<&Bascule>> = regles
+                .iter()
+                .map(|r| r.get(i).filter(|_| r.len() == 2))
+                .collect();
+            let l = l?;
+            let derniere = l.iter().all(|b| b.derniere);
+            let semaine = if derniere { 5 } else { l[0].semaine };
+            let memes = l.iter().all(|b| {
+                (b.mois, b.jour, b.heure, b.avant, b.apres)
+                    == (l[0].mois, l[0].jour, l[0].heure, l[0].avant, l[0].apres)
+                    && (derniere || (b.semaine == semaine && semaine < 5))
+            });
+            memes.then(|| Bascule {
+                semaine,
+                ..l[l.len() - 1].clone()
+            })
+        };
+        let (x, y) = (fixe(0)?, fixe(1)?);
+        let (ete, hiver) = if x.apres > x.avant { (x, y) } else { (y, x) };
+        if ete.apres != hiver.avant || ete.avant != hiver.apres || ete.apres <= ete.avant {
+            return None;
+        }
+        let regle = |b: &Bascule| {
+            let heure = match b.heure {
+                7200 => String::new(),
+                h => format!("/{}", ecart(h)),
+            };
+            format!(",M{}.{}.{}{heure}", b.mois, b.semaine, b.jour)
+        };
+        // Une heure d'ete vaut une heure de plus, sauf mention contraire.
+        let avance = match ete.apres - hiver.apres {
+            3600 => String::new(),
+            _ => ecart(-ete.apres),
+        };
+        Some(format!(
+            "{}{}{}{avance}{}{}",
+            nom(hiver.instant),
+            ecart(-hiver.apres),
+            nom(ete.instant),
+            regle(&ete),
+            regle(&hiver),
+        ))
+    }
+
+    /// Changements d'heure d'une annee.
+    fn bascules(self, an: i32) -> Option<Vec<Bascule>> {
+        let Fuseau::Nomme(_) = self else {
+            return Some(Vec::new());
+        };
+        let decalage = |t: DateTime<Utc>| self.date(t).offset().local_minus_utc();
+        let mut out = Vec::new();
+        let mut t = Utc.with_ymd_and_hms(an, 1, 1, 0, 0, 0).single()?;
+        let fin = Utc.with_ymd_and_hms(an + 1, 1, 1, 0, 0, 0).single()?;
+        let pas = chrono::Duration::days(5);
+        while t < fin {
+            let suivant = (t + pas).min(fin);
+            let (avant, apres) = (decalage(t), decalage(suivant));
+            if avant != apres {
+                let (mut a, mut b) = (t, suivant);
+                while b - a > chrono::Duration::minutes(1) {
+                    let milieu = a + chrono::Duration::minutes((b - a).num_minutes() / 2);
+                    match decalage(milieu) == avant {
+                        true => a = milieu,
+                        false => b = milieu,
+                    }
+                }
+                let murale = b.naive_utc() + chrono::Duration::seconds(i64::from(avant));
+                out.push(Bascule {
+                    instant: b,
+                    mois: murale.month(),
+                    semaine: (murale.day() - 1) / 7 + 1,
+                    derniere: (murale + chrono::Duration::days(7)).month() != murale.month(),
+                    jour: murale.weekday().num_days_from_sunday(),
+                    heure: murale.num_seconds_from_midnight() as i32,
+                    avant,
+                    apres,
+                });
+            }
+            t = suivant;
+        }
+        Some(out)
+    }
+
+    /// Fuseau demande avec une recherche (`tz`) : un nom, ou la forme POSIX.
+    pub fn d_une_recherche(v: &str) -> Option<Fuseau> {
+        static FIXE: OnceLock<Regex> = OnceLock::new();
+        static A_REGLES: OnceLock<Vec<(String, chrono_tz::Tz)>> = OnceLock::new();
+        let v = v.trim().trim_start_matches("TZ=");
+        let fixe = FIXE.get_or_init(|| {
+            Regex::new(r"^(?:[A-Za-z]{3,}|<[^>]+>)([+-]?)(\d{1,2})(?::(\d\d))?$")
+                .expect("expression")
+        });
+        if let Some(c) = fixe.captures(v) {
+            let minutes = |i: usize| c.get(i).map_or(Some(0), |m| m.as_str().parse::<i32>().ok());
+            let total = minutes(2)? * 60 + minutes(3)?;
+            // La forme POSIX compte vers l'ouest.
+            let signe = if &c[1] == "-" { 1 } else { -1 };
+            return (total <= 14 * 60).then_some(Fuseau::Fixe(signe * total));
+        }
+        if !v.contains(',') {
+            return Fuseau::lire(v);
+        }
+        let connus = A_REGLES.get_or_init(|| {
+            let an = Utc::now().year();
+            let regles = chrono_tz::TZ_VARIANTS.iter().filter_map(|tz| {
+                let p = Fuseau::Nomme(*tz).posix(an - 1, an)?;
+                p.contains(',').then_some((p, *tz))
+            });
+            regles.collect()
+        });
+        let trouve = connus.iter().find(|(p, _)| p == v);
+        trouve.map(|(_, tz)| Fuseau::Nomme(*tz))
     }
 
     /// Fuseau de la machine : la variable `TZ`, sinon celui du systeme.
@@ -798,6 +967,51 @@ pub fn commence_par_une_date(debut: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_fuseau_s_ecrit_et_se_relit_en_posix() {
+        for (nom, attendu) in [
+            ("UTC", "GMT0"),
+            ("Europe/Paris", "CET-1CEST,M3.5.0,M10.5.0/3"),
+            ("America/New_York", "EST5EDT,M3.2.0,M11.1.0"),
+            ("Australia/Sydney", "AEST-10AEDT,M10.1.0,M4.1.0/3"),
+            ("Asia/Tokyo", "JST-9"),
+            ("Asia/Kolkata", "IST-5:30"),
+            ("America/Sao_Paulo", "<-03>3"),
+            (
+                "Australia/Lord_Howe",
+                "<+1030>-10:30<+11>-11,M10.1.0,M4.1.0",
+            ),
+        ] {
+            let f = Fuseau::Nomme(nom.parse().unwrap());
+            let de = if nom == "America/Sao_Paulo" {
+                2020
+            } else {
+                2015
+            };
+            let p = f.posix(de, 2036);
+            assert_eq!(p.as_deref(), Some(attendu), "{nom}");
+            let relu = Fuseau::d_une_recherche(attendu).unwrap();
+            for t in [1_767_000_000, 1_782_000_000, 1_792_889_999, 1_792_890_001] {
+                let t = DateTime::from_timestamp(t, 0).unwrap();
+                assert_eq!(f.date(t), relu.date(t), "{nom}");
+            }
+        }
+        assert_eq!(
+            Fuseau::Fixe(210).posix(2026, 2026).as_deref(),
+            Some("<+0330>-3:30")
+        );
+        // Le Maroc change d'heure autour du ramadan : aucune regle ne le dit.
+        assert_eq!(
+            Fuseau::Nomme("Africa/Casablanca".parse().unwrap()).posix(2020, 2026),
+            None
+        );
+        assert_eq!(
+            Fuseau::d_une_recherche("TZ=XYZ+3"),
+            Some(Fuseau::Fixe(-180))
+        );
+        assert_eq!(Fuseau::d_une_recherche("n'importe quoi"), None);
+    }
 
     /// 2026-12-27T21:00:00Z, date des releves.
     const REF: i64 = 1_798_405_200_000;

@@ -171,6 +171,10 @@ pub(super) struct Prets<'a> {
 }
 
 impl<'a> Prets<'a> {
+    pub fn utiles(&self) -> Option<&Noms> {
+        self.utiles.as_ref()
+    }
+
     pub fn new(c: &'a Connaissances, mut utiles: Option<Noms>) -> Prets<'a> {
         let voulu = |champ: &str| utiles.as_ref().is_none_or(|l| l.contains(champ));
         // Un tag peut porter sur un eventtype.

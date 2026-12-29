@@ -59,7 +59,7 @@ pub struct Client {
 }
 
 /// Une partie d'adresse : tout ce qui n'est pas simple est code.
-fn adresse(texte: &str) -> String {
+pub(super) fn adresse(texte: &str) -> String {
     let mut out = String::new();
     for b in texte.bytes() {
         match b {

@@ -163,6 +163,7 @@ fn recharger(app: &AppState, a: &Appel) -> Result<(), Response> {
     {
         let mut courantes = app.contexte.bases.write().unwrap();
         bases.autorite = courantes.autorite.take();
+        bases.verifier = courantes.verifier;
         *courantes = bases;
     }
     let conf = arbre.merged(&fichier(ENTREES));

@@ -197,8 +197,8 @@ demandent le serveur, et `savedsearch` n'existe pas dans le serveur MCP.
 
 ## Index fédérés
 
-`index=federated:<nom>` lit une table SQL (PostgreSQL, SQL Server, ClickHouse) ou des index
-OpenSearch et Elasticsearch comme un index : la recherche s'écrit en UPL, avec les commandes habituelles.
+`index=federated:<nom>` lit une table SQL (PostgreSQL, SQL Server, ClickHouse), des index
+OpenSearch et Elasticsearch, ou l'index d'un autre Splunk ou urbex, comme un index : la recherche s'écrit en UPL, avec les commandes habituelles.
 
 ```ini
 # federated.conf
@@ -293,6 +293,53 @@ federated.rawfield = message
 - Jamais confiés à la source : `sumsq`, `var`, les centiles, les calculs sur les
   flottants, `bin` sur un nombre.
 - Essayé sur OpenSearch 2.19 et Elasticsearch 8.17.
+
+### Un autre Splunk, ou un autre urbex
+
+Les clés sont celles de la recherche fédérée de Splunk, en mode standard :
+
+```ini
+# federated.conf
+[provider://siege]
+type = splunk                   # valeur par défaut, comme chez Splunk
+hostPort = splunk.siege:8089
+serviceAccount = lecture_urbex
+password = …                    # chiffré au premier démarrage
+appContext = search
+# sslVerifyServerCert = false   # le certificat livré avec Splunk est auto-signé
+# sslRootCAPath = D:/ca.pem
+# useSSL = false                # HTTPS par défaut
+
+# indexes.conf
+[federated:siege_web]
+federated.provider = siege
+federated.dataset = index:web
+```
+
+`sslVerifyServerCert`, `sslRootCAPath` et `useSSL` sur un fournisseur sont des ajouts d'urbex.
+Sans le premier, celui de `server.conf` vaut.
+
+- **Le serveur distant exécute le début de la recherche**, avec ses propres extractions, champs
+  calculés, eventtypes et tags ; ceux d'urbex n'y touchent pas. Seul le résultat voyage. Le job
+  porte la recherche envoyée.
+- Lui sont confiés, tant qu'ils se suivent : `search` `where` `eval` `regex` `rex` `spath`
+  `strcat` `makemv` `mvexpand` `rangemap` `fields` `table` `rename` `replace` `fillnull` `convert`
+  `bin` `stats` `chart` `timechart` `top` `rare` `eventstats` `streamstats` `transaction` `dedup`
+  `head` `tail` `reverse` `sort`. urbex calcule tout ce qui suit la première autre commande :
+  `lookup` lit donc les tables d'urbex, et une sous-recherche les index d'urbex.
+- urbex reçoit au plus **100 000 lignes**, avec un avertissement s'il en restait. Un `stats` placé
+  avant une commande d'urbex porte, lui, sur tous les événements.
+- Les jours et les heures sont ceux du compte d'urbex : son fuseau part avec la recherche. S'il
+  change d'heure sans règle fixe (Casablanca), urbex fait lui-même les calculs de date.
+- Comme chez Splunk, `index` garde le nom de l'index distant, et `splunk_federated_provider` nomme
+  le fournisseur.
+- Le droit sur l'index fédéré suffit : le compte de service lit pour tous. Lui donner un rôle qui
+  ne lit que les index utiles.
+- Une panne ou un compte refusé fait échouer la recherche, là où Splunk rend un résultat vide avec
+  une erreur dans les messages.
+- Non pris en charge : le mode transparent, et les jeux de données `savedsearch:`, `datamodel:`,
+  `lastjob:` et `metricindex:`.
+- Essayé sur Splunk 10.9.
 
 ## Bases de données : `dbxquery`, `dbxlookup` et `dbxoutput`
 

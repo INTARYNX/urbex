@@ -2,6 +2,7 @@
 //! ecrite en UPL ; la base filtre et calcule quand elle repond comme urbex, sinon
 //! elle rend plus de lignes et urbex acheve.
 
+use super::ailleurs::Ailleurs;
 use super::documents::Indexe;
 use super::{condition, traduire, DELAI, MAX_LIGNES};
 use crate::bases::dates::ecrite;
@@ -97,6 +98,8 @@ pub(in crate::langage) enum Lieu {
     Table(Box<Distant>),
     /// Des index d'un moteur de texte.
     Documents(Box<Indexe>),
+    /// Un index d'un autre Splunk.
+    Splunk(Box<Ailleurs>),
 }
 
 /// Une source distante, pour la lecture de ses evenements.
@@ -142,7 +145,7 @@ pub(in crate::langage) struct Distant {
 }
 
 /// Les index que la recherche nomme, partout dans la condition.
-fn nommes<'a>(r: &'a R, out: &mut Vec<&'a str>) {
+pub(super) fn nommes<'a>(r: &'a R, out: &mut Vec<&'a str>) {
     match r {
         R::Et(l) | R::Ou(l) => l.iter().for_each(|r| nommes(r, out)),
         R::Non(r) => nommes(r, out),
@@ -151,7 +154,7 @@ fn nommes<'a>(r: &'a R, out: &mut Vec<&'a str>) {
     }
 }
 
-fn federe_nomme(v: &str) -> bool {
+pub(super) fn federe_nomme(v: &str) -> bool {
     v.to_ascii_lowercase().starts_with("federated:")
 }
 
@@ -499,6 +502,13 @@ impl Moteur<'_> {
         let nom = &index["federated:".len()..];
         if !self.backend.index_lisible(index) {
             return Ok(Lieu::Rien);
+        }
+        if let Some(source) = self.backend.splunk(nom) {
+            return Ok(Lieu::Splunk(Box::new(Ailleurs {
+                client: self.backend.joindre_splunk(&source)?,
+                source,
+                index: index.clone(),
+            })));
         }
         let Some(federe) = self.backend.federe(nom) else {
             return self.lieu_de_documents(r, nom, index);

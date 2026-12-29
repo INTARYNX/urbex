@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 use urbex_core::audit::AuditEvent;
 use urbex_core::auth::Identity;
 use urbex_core::langage::{self as moteur, Periode, Resultat, MAX_EVENEMENTS};
-use urbex_core::time::au_fuseau;
+use urbex_core::time::{au_fuseau, Fuseau};
 
 use crate::api::AppState;
 use crate::jobs::{Job, JobState};
@@ -93,7 +93,9 @@ async fn executer(
 ) -> Result<Resultat, String> {
     let lire = |nom: &str| params.get(nom).cloned().unwrap_or_default();
     let (requete, de, a) = (lire("search"), lire("earliest_time"), lire("latest_time"));
-    let fuseau = id.as_ref().and_then(|i| app.objets.fuseau(&i.username));
+    // Une recherche peut demander le sien, comme sur Splunk.
+    let demande = params.get("tz").and_then(|v| Fuseau::d_une_recherche(v));
+    let fuseau = demande.or_else(|| app.objets.fuseau(&id.as_ref()?.username));
     let grappe = Grappe::du_serveur(app, id);
     let chercher = move || {
         let periode = Periode::lire(&de, &a);

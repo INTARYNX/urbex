@@ -175,7 +175,10 @@ impl Moteur<'_> {
             .map_err(|e| anyhow::anyhow!("Error in 'search' command: {e}"))?;
         r.r = r.r.avec_index(&self.backend.index_defaut());
         if let Some(c) = self.backend.context() {
-            r.r = r.r.avec_tags(&c.connaissances().tags);
+            // Un autre Splunk juge les tags avec les siens.
+            if !self.chez_un_splunk(&r.r) {
+                r.r = r.r.avec_tags(&c.connaissances().tags);
+            }
         }
         // Les bornes ecrites dans la recherche priment sur la periode.
         self.periode.earliest = r.earliest.or(self.periode.earliest);
@@ -187,6 +190,9 @@ impl Moteur<'_> {
     /// fil de la lecture. Rend le resultat et le nombre de commandes faites.
     pub(super) fn au_fil(&mut self, commandes: &[(String, String)]) -> Result<(Tab, usize)> {
         let r = self.tete(&commandes[0].1)?;
+        if self.chez_un_splunk(&r.r) {
+            return self.au_loin(&r, commandes);
+        }
 
         let mut suite: Vec<(&str, String)> = Vec::new();
         for (nom, args) in &commandes[1..] {
@@ -492,6 +498,21 @@ impl Moteur<'_> {
             Lieu::Rien => return Ok(0),
             Lieu::Table(d) => distant = Some(d),
             Lieu::Documents(d) => distant = Some(d),
+            Lieu::Splunk(_) if mesures => return Ok(0),
+            Lieu::Splunk(s) => {
+                let lignes = self.lire_ailleurs(&s, &r.r, prets.utiles())?;
+                let mut lus = 0;
+                for lot in sur_les_lots(&lignes, LOT, |lot| -> Result<(usize, T)> {
+                    Ok((lot.len(), traiter(&mut Moteur { ..*self }, lot.to_vec())?))
+                }) {
+                    let (n, x) = lot?;
+                    lus += n;
+                    if !recevoir(x)? {
+                        break;
+                    }
+                }
+                return Ok(lus);
+            }
         }
         let mut lus = 0;
         loop {

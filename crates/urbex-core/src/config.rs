@@ -830,6 +830,7 @@ impl ServerSettings {
         settings.connaissances = Connaissances::lire(&tree);
         settings.bases = Bases::charger(etc, &tree)?;
         settings.bases.autorite = settings.autorite.clone();
+        settings.bases.verifier = settings.verifier;
         // Comme chez Splunk, `db_path` ne developpe pas $SPLUNK_HOME.
         settings.geoip = tree
             .merged("limits.conf")
