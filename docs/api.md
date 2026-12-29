@@ -50,6 +50,7 @@ Splunk (`authorization/tokens`) n'existent pas.
 | GET, POST, DELETE | `data/inputs/monitor[/{chemin}]` | `list_inputs` ; `edit_monitor` pour écrire |
 | GET, POST, DELETE | `data/inputs/tcp/raw[/{port}]` | `list_inputs` ; `edit_tcp` |
 | GET, POST, DELETE | `data/inputs/udp[/{port}]` | `list_inputs` ; `edit_udp` |
+| GET, POST, DELETE | `data/inputs/script[/{chemin}]` | `list_inputs` ; `edit_scripted` |
 | GET, POST, DELETE | `data/inputs/http[/{jeton}]` | `list_token_http` ; `edit_token_http` |
 | GET, POST | `data/inputs/http/http` | les mêmes ; réglages de la collecte |
 | POST | `data/inputs/…/{nom}/enable`, `…/disable` | celle qui écrit |
@@ -117,7 +118,8 @@ Une entrée changée par l'API va dans `inputs.conf`, dans l'application qui la 
 `splunk_httpinput` pour un jeton), et vaut aussitôt. Seule l'entrée touchée redémarre ; tous les fichiers
 surveillés vont ensemble. Un jeton créé sans `token` reçoit un GUID. `data/inputs/http/http` accepte
 `disabled`, `port` et `enableSSL`. Un port déjà pris, un index absent ou interne sont refusés. Une entrée
-livrée avec une application se coupe, mais ne se supprime pas. Les ports chiffrés (`tcp-ssl`), scripts,
+livrée avec une application se coupe, mais ne se supprime pas. Un script se crée avec `name` (chemin
+absolu ou `$SPLUNK_HOME/…`, dans un des dossiers permis) et `interval`. Les ports chiffrés (`tcp-ssl`),
 journaux de Windows et `batch` se créent encore dans le fichier.
 
 Un rôle accepte `imported_roles`, `capabilities`, `srchIndexesAllowed`, `srchIndexesDisallowed`,

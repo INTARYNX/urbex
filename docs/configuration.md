@@ -84,7 +84,7 @@ list_indexer_cluster = enabled
 Capacités vérifiées : `search`, `schedule_search`, `edit_user`, `edit_roles`, `indexes_edit`,
 `upload_lookup_files`, `list_indexer_cluster`, `list_introspection`, `edit_search_server`,
 `output_file`, `run_collect`, `admin_all_objects` ; pour les entrées, `list_inputs`,
-`list_token_http`, `edit_monitor`, `edit_tcp`, `edit_udp`, `edit_token_http` ; pour les
+`list_token_http`, `edit_monitor`, `edit_tcp`, `edit_udp`, `edit_scripted`, `edit_token_http` ; pour les
 applications, `install_apps`.
 
 Comptes, rôles, applications, limites des index et entrées se règlent aussi dans l'onglet « Administration » d'urbex-front.

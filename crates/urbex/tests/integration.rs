@@ -891,6 +891,68 @@ fn les_entrees_se_reglent_par_l_api() {
 }
 
 #[test]
+fn les_scripts_se_reglent_par_l_api() {
+    let (nom, programme) = if cfg!(windows) {
+        ("dire.bat", "@echo off\r\necho par un script\r\n")
+    } else {
+        ("dire.sh", "#!/bin/sh\necho par un script\n")
+    };
+    let fichier = format!("apps/essai/bin/{nom}");
+    let n = Noeud::preparer("scripts-api", &[(&fichier, programme)]).demarrer();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let f = n.rep.join("etc").join(&fichier);
+        std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let cle = n.connecter("admin", SECRET);
+    let base = "/services/data/inputs/script";
+    let chemin = format!("%24SPLUNK_HOME%2Fetc%2Fapps%2Fessai%2Fbin%2F{nom}");
+    let corps = format!("name={chemin}&interval=1&sourcetype=dit");
+
+    let users = "/services/authentication/users";
+    let bob = "name=bob&password=motdepasse&roles=user";
+    assert_eq!(n.api(&cle, "POST", users, bob).0, 201);
+    let bob = n.connecter("bob", "motdepasse");
+    assert_eq!(n.api(&bob, "POST", base, &corps).0, 403);
+
+    for (corps, attendu) in [
+        (format!("name={chemin}"), "missing: interval"),
+        (format!("name=.%2Fbin%2F{nom}&interval=1"), "not absolute"),
+        (
+            "name=%24SPLUNK_HOME%2Fetc%2Fsystem%2Fdefault%2Finputs.conf&interval=1".into(),
+            "Invalid input",
+        ),
+        (format!("name={chemin}&interval=souvent"), "Invalid input"),
+        (format!("{corps}&passAuth=admin"), "is not supported"),
+    ] {
+        let (code, v) = n.api(&cle, "POST", base, &corps);
+        assert_eq!(code, 400, "{corps} : {v}");
+        let m = v["messages"][0]["text"].as_str().unwrap();
+        assert!(m.contains(attendu), "{corps} : {m}");
+    }
+
+    let (code, v) = n.api(&cle, "POST", base, &corps);
+    assert_eq!(code, 201, "{v}");
+    let c = &v["entry"][0]["content"];
+    assert_eq!(
+        (&c["group"], &c["interval"]),
+        (&json!("exec commands"), &json!("1"))
+    );
+    assert!(attendre(20, || n.compter(&cle, "search sourcetype=dit") >= 1));
+
+    // Le nom code deux fois ses `/` dans les liens, comme chez Splunk.
+    let un = format!("{base}/{}", chemin.replace('%', "%25"));
+    let (code, v) = n.api(&cle, "POST", &format!("{un}/disable"), "");
+    assert_eq!(
+        (code, &v["entry"][0]["content"]["disabled"]),
+        (200, &json!(true))
+    );
+    assert_eq!(n.api(&cle, "DELETE", &un, "").0, 200);
+    assert_eq!(n.noms(&cle, base), Vec::<String>::new());
+}
+
+#[test]
 fn les_jobs_se_controlent() {
     let n = Noeud::preparer("jobs", &[]).demarrer();
     let cle = n.connecter("admin", SECRET);

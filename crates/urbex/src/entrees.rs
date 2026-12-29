@@ -1,5 +1,5 @@
 //! Entrees de donnees par l'API : fichiers surveilles, ports TCP et UDP,
-//! jetons de la collecte HTTP, sous les routes `data/inputs` de Splunk. Un
+//! scripts, jetons de la collecte HTTP, sous les routes `data/inputs` de Splunk. Un
 //! changement va dans `inputs.conf` et vaut tout de suite.
 
 use crate::api::{guid_neuf, AppState};
@@ -92,6 +92,19 @@ const JETONS: Genre = Genre {
     ],
 };
 
+/// Le programme lance reste borne aux dossiers permis a `[script://]`.
+const SCRIPTS: Genre = Genre {
+    route: "script",
+    prefixes: &["script://"],
+    ecrire: "edit_scripted",
+    lister: "list_inputs",
+    params: &[
+        ("interval", "interval"),
+        ("rename-source", "source"),
+        ("source", "source"),
+    ],
+};
+
 impl Genre {
     fn chemin(&self) -> String {
         format!("{BASE}/{}", self.route)
@@ -102,7 +115,7 @@ impl Genre {
         let reste = self.prefixes.iter().find_map(|p| stanza.strip_prefix(p))?;
         Some(match self.route {
             "http" => stanza,
-            "monitor" => reste,
+            "monitor" | "script" => reste,
             _ => reste.trim_start_matches(':'),
         })
     }
@@ -122,7 +135,7 @@ impl Genre {
 
 pub fn router() -> Router<Arc<AppState>> {
     let mut r = Router::new();
-    for g in [&MONITEURS, &TCP, &UDP, &JETONS] {
+    for g in [&MONITEURS, &TCP, &UDP, &SCRIPTS, &JETONS] {
         let base = g.chemin();
         let basculer = move |ferme: bool| {
             post(
@@ -220,6 +233,8 @@ fn entree(app: &AppState, a: &Appel, g: &Genre, arbre: &ConfTree, stanza: &str) 
         if let Some(n) = app.entrees.lock().unwrap().fichiers(nom) {
             c.insert("filecount".into(), n.into());
         }
+    } else if g.route == "script" {
+        c.insert("group".into(), "exec commands".into());
     } else {
         c.insert("group".into(), "listenerports".into());
         c.insert("SSL".into(), stanza.starts_with("tcp-ssl:").into());
@@ -368,6 +383,16 @@ fn nouvelle(app: &AppState, a: &Appel, g: &Genre, conf: &ConfFile) -> Result<Str
             }
             if booleen(a.param("check-path")) && !existe(nom) {
                 return Err(format!("The path '{nom}' does not exist on the server."));
+            }
+            nom.to_string()
+        }
+        "script" => {
+            // `./bin/x` dependrait de l'application ou la stanza s'ecrit.
+            if !(nom.starts_with(['$', '/', '\\']) || matches!(nom.get(1..3), Some(":\\" | ":/"))) {
+                return Err(format!("The path '{nom}' is not absolute."));
+            }
+            if a.param("interval").is_empty() {
+                return Err("The following required arguments are missing: interval.".into());
             }
             nom.to_string()
         }
