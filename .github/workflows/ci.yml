@@ -82,6 +82,15 @@ jobs:
               -e xpack.security.http.ssl.enabled=false -e "ES_JAVA_OPTS=-Xms1g -Xmx1g"
               docker.elastic.co/elasticsearch/elasticsearch:8.17.0
             pret: curl -sf -u elastic:urbex-test-pass http://127.0.0.1:59201/_cluster/health
+          - base: MongoDB
+            essai: mongodb_rend_ce_que_rendent_ses_documents
+            variable: URBEX_TEST_MONGODB
+            acces: 127.0.0.1:57017:urbex:urbex-test
+            serveur: >-
+              -p 127.0.0.1:57017:27017 -e MONGO_INITDB_ROOT_USERNAME=urbex
+              -e MONGO_INITDB_ROOT_PASSWORD=urbex-test mongo:8.0
+            pret: >-
+              docker exec base mongosh -u urbex -p urbex-test --quiet --host 127.0.0.1 --eval "db.runCommand({ ping: 1 })"
     steps:
       - uses: actions/checkout@v7
 

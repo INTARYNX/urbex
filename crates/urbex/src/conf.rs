@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use urbex_core::bases::federation::{est_splunk, index_de_splunk};
+use urbex_core::bases::mongodb::{designee, serveurs};
 use urbex_core::config::{booleen, ecrire_stanza, load_conf, ConfFile, ConfTree, ServerSettings};
 use urbex_core::connaissances::{decoder, expression_valide};
 use urbex_core::secrets;
@@ -522,7 +523,13 @@ fn verifier(app: &AppState, arbre: &ConfTree, fichier: &str, nom: &str) -> Resul
                 }
                 "db" => drop(voulu("connection")?),
                 "opensearch" | "elasticsearch" => drop(voulu("hostPort")?),
-                t => bail!("The provider type '{t}' is not supported: use splunk, db, opensearch or elasticsearch."),
+                "mongodb" => {
+                    let l = serveurs(voulu("hostPort")?)?;
+                    if l.len() > 1 {
+                        voulu("replicaSet")?;
+                    }
+                }
+                t => bail!("The provider type '{t}' is not supported: use splunk, db, opensearch, elasticsearch or mongodb."),
             }
         }
         "indexes" if nom.starts_with("federated:") => {
@@ -532,8 +539,11 @@ fn verifier(app: &AppState, arbre: &ConfTree, fichier: &str, nom: &str) -> Resul
                 bail!("The provider '{p}' does not exist.");
             }
             let d = voulu("federated.dataset")?;
-            if est_splunk(connus.valeur(&format!("provider://{p}"), "type").unwrap_or_default()) {
+            let genre = connus.valeur(&format!("provider://{p}"), "type").unwrap_or_default();
+            if est_splunk(genre) {
                 index_de_splunk(d)?;
+            } else if genre == "mongodb" {
+                designee(d)?;
             } else if !["table:", "index:"].iter().any(|x| d.starts_with(x)) {
                 bail!("The dataset must be written table:<table> or index:<pattern>.");
             }

@@ -498,6 +498,7 @@ impl Moteur<'_> {
             Lieu::Rien => return Ok(0),
             Lieu::Table(d) => distant = Some(d),
             Lieu::Documents(d) => distant = Some(d),
+            Lieu::Collection(d) => distant = Some(d),
             Lieu::Splunk(_) if mesures => return Ok(0),
             Lieu::Splunk(s) => {
                 let lignes = self.lire_ailleurs(&s, &r.r, prets.utiles())?;

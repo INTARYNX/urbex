@@ -20,6 +20,7 @@ use urbex_core::auth::Identity;
 use urbex_core::backend::{
     Backend, Compte, DemandeDeComptes, InfoBucket, RefJob, ResumeDeBucket, SearchRequest,
 };
+use urbex_core::bases::mongodb::{self, Collection};
 use urbex_core::bases::objets::{Consultation, Sortie};
 use urbex_core::bases::opensearch::{Client, Documents};
 use urbex_core::bases::Base;
@@ -413,6 +414,14 @@ impl Backend for Grappe {
             .ok_or_else(|| anyhow::anyhow!("No federated source is available."))?;
         let roles = self.id.as_ref().map(|id| &id.tous_les_roles);
         contexte.bases().joindre_documents(d, roles, delai)
+    }
+
+    fn joindre_collection(&self, c: &Collection, delai: u64) -> anyhow::Result<mongodb::Client> {
+        let contexte = self
+            .context()
+            .ok_or_else(|| anyhow::anyhow!("No federated source is available."))?;
+        let roles = self.id.as_ref().map(|id| &id.tous_les_roles);
+        contexte.bases().joindre_collection(c, roles, delai)
     }
 
     fn sortie_de_base(&self, nom: &str) -> anyhow::Result<(Sortie, Box<dyn Base>)> {

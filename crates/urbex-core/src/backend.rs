@@ -1,6 +1,7 @@
 //! Ce que le moteur de recherche attend d'un magasin d'evenements.
 
 use crate::bases::federation::Federe;
+use crate::bases::mongodb::{self, Collection};
 use crate::bases::objets::{Consultation, Sortie};
 use crate::bases::opensearch::{Client, Documents};
 use crate::bases::splunk::{self, Splunk};
@@ -307,6 +308,19 @@ pub trait Backend: Sync {
         match self.context() {
             Some(c) => c.bases().joindre_documents(d, None, delai),
             None => Client::ouvrir(d, "", delai),
+        }
+    }
+
+    /// L'index federe d'une collection MongoDB, par son nom sans `federated:`.
+    fn collection(&self, nom: &str) -> Option<Collection> {
+        self.context()?.bases().collection(nom).cloned()
+    }
+
+    /// Sa source, ouverte avec son compte.
+    fn joindre_collection(&self, d: &Collection, delai: u64) -> Result<mongodb::Client> {
+        match self.context() {
+            Some(c) => c.bases().joindre_collection(d, None, delai),
+            None => mongodb::Client::ouvrir(d, "", delai),
         }
     }
 

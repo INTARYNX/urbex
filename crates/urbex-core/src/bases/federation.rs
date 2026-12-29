@@ -2,6 +2,7 @@
 //! `[federated:<nom>]` d'`indexes.conf` ce qu'on y lit.
 
 use super::fuseau_de_java;
+use super::mongodb::{designee, serveurs, Collection};
 use super::opensearch::Documents;
 use super::splunk::Splunk;
 use crate::config::{booleen, ConfFile};
@@ -46,6 +47,7 @@ impl Federe {
 pub struct Federes {
     pub tables: BTreeMap<String, Federe>,
     pub documents: BTreeMap<String, Documents>,
+    pub collections: BTreeMap<String, Collection>,
     pub splunks: BTreeMap<String, Splunk>,
 }
 
@@ -151,12 +153,45 @@ pub fn lire(
             out.documents.insert(nom.to_string(), documents);
             continue;
         }
+        if s("type") == "mongodb" {
+            let jeu = designee(v("federated.dataset"));
+            let (Ok((base, collection)), Ok(_)) = (jeu, serveurs(s("hostPort"))) else {
+                tracing::warn!(
+                    "indexes.conf [{stanza}] ignoree : 'hostPort' ou \
+                     'federated.dataset = collection:<base>.<collection>' absent ou invalide"
+                );
+                continue;
+            };
+            let identite = s("identity");
+            let i = |cle: &str| identites.valeur(identite, cle).unwrap_or_default().trim();
+            let collection = Collection {
+                tout_lire: false,
+                fournisseur: fournisseur.to_string(),
+                adresses: s("hostPort").to_string(),
+                replicas: s("replicaSet").to_string(),
+                base_du_compte: s("authDatabase").to_string(),
+                ssl: s("useSSL").is_empty() || booleen(s("useSSL")),
+                autorite: (!s("sslRootCAPath").is_empty()).then(|| s("sslRootCAPath").into()),
+                identite: identite.to_string(),
+                utilisateur: i("username").to_string(),
+                mot_de_passe: i("password").to_string(),
+                base: base.to_string(),
+                collection: collection.to_string(),
+                date: v("federated.timefield").to_string(),
+                texte: v("federated.rawfield").to_string(),
+                hote_champ: v("federated.hostfield").to_string(),
+                sourcetype: v("federated.sourcetypefield").to_string(),
+            };
+            out.collections.insert(nom.to_string(), collection);
+            continue;
+        }
         let table = v("federated.dataset").strip_prefix("table:");
         let (Some(table), "db") = (table.filter(|t| !t.is_empty()), s("type")) else {
             tracing::warn!(
                 "indexes.conf [{stanza}] ignoree : il faut un fournisseur 'type = db' \
                  et 'federated.dataset = table:<nom>', ou un fournisseur 'opensearch' ou \
-                 'elasticsearch' et 'index:<motif>'"
+                 'elasticsearch' et 'index:<motif>', ou 'mongodb' et \
+                 'collection:<base>.<collection>'"
             );
             continue;
         };
@@ -207,6 +242,35 @@ mod tests {
             (&b.hote[..], b.port, b.ssl, &b.motif[..]),
             ("ici", 9200, false, "app")
         );
+    }
+
+    #[test]
+    fn une_collection_se_declare_par_sa_base_et_son_nom() {
+        let sources = parse_conf(
+            "[provider://m]\ntype = mongodb\nhostPort = a:27018,b\nreplicaSet = rs\nidentity = l\n\
+             [provider://n]\ntype = mongodb\nuseSSL = false\nhostPort = ici\n",
+        );
+        let indexes = parse_conf(
+            "[federated:a]\nfederated.provider = m\nfederated.dataset = collection:app.logs.web\n\
+             federated.timefield = ts\n\
+             [federated:b]\nfederated.provider = n\nfederated.dataset = collection:app.x\n\
+             [federated:c]\nfederated.provider = n\nfederated.dataset = index:app\n",
+        );
+        let comptes = parse_conf("[l]\nusername = u\npassword = p\n");
+        let l = lire(&sources, &indexes, &ConfFile::default(), &comptes).collections;
+        assert_eq!(l.keys().collect::<Vec<_>>(), ["a", "b"]);
+        let a = &l["a"];
+        assert_eq!(
+            (
+                &a.nom()[..],
+                &a.replicas[..],
+                a.ssl,
+                &a.utilisateur[..],
+                &a.date[..]
+            ),
+            ("app.logs.web", "rs", true, "u", "ts")
+        );
+        assert!(!l["b"].ssl);
     }
 
     #[test]
