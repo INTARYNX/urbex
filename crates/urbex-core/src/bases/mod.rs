@@ -1,8 +1,9 @@
 //! Bases de donnees externes, configurees comme dans DB Connect :
 //! `db_connections.conf`, `identities.conf` et les droits de `metadata/*.meta`.
 
-mod dates;
+pub(crate) mod dates;
 pub mod dialecte;
+pub mod federation;
 pub mod objets;
 pub mod postgres;
 pub mod sql;
@@ -166,6 +167,8 @@ pub struct Bases {
     connexions: BTreeMap<String, Connexion>,
     sorties: ConfFile,
     consultations: ConfFile,
+    /// Index federes, par nom sans `federated:`.
+    federes: BTreeMap<String, federation::Federe>,
     /// Roles lecteurs, par objet : `db_connections/<nom>`, `identities/<nom>`,
     /// `db_outputs/<nom>`, `db_lookups/<nom>`, `db_inputs/<nom>`.
     lecteurs: Roles,
@@ -243,11 +246,21 @@ impl Bases {
             connexions: lire_connexions(&conf, &identites),
             sorties: arbre.merged("db_outputs.conf"),
             consultations: arbre.merged("db_lookups.conf"),
+            federes: federation::lire(
+                &arbre.merged("federated.conf"),
+                &arbre.merged("indexes.conf"),
+                &conf,
+            ),
             lecteurs,
             ecrivains,
             secret,
             autorite: None,
         })
+    }
+
+    /// Un index federe declare.
+    pub fn federe(&self, nom: &str) -> Option<&federation::Federe> {
+        self.federes.get(nom)
     }
 
     /// Vrai si l'un de ces roles peut creer, changer ou retirer cet objet.

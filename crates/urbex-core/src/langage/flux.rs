@@ -4,6 +4,7 @@
 //! seul leur resultat reste en memoire.
 
 use super::agregats::{Plan, Reduit};
+use super::bases::{est_federee, faire_foi, Lieu};
 use super::commandes::{self, sur_erreur};
 use super::enrichir::{produits, Prets, Produits};
 use super::graphes::Intervalle;
@@ -216,7 +217,17 @@ impl Moteur<'_> {
                     },
                     |plan, _| {
                         let lecture = Lecture::default();
-                        if suite.is_empty() {
+                        if suite.is_empty() && est_federee(&r.r) {
+                            let r = self.avec_filtre(&r)?;
+                            if let Lieu::Table(mut d) = self.lieu(&r.r, &self.produits())? {
+                                let champs = self.utiles_au_plan(&[], plan);
+                                let fait = self.calculer_dans_la_table(&mut d, plan, champs)?;
+                                if let Some(total) = fait {
+                                    lus = total.lignes;
+                                    return Ok(total);
+                                }
+                            }
+                        } else if suite.is_empty() {
                             if let Some(total) = self.compter(&r, lecture, plan, None, None)? {
                                 lus = total.lignes;
                                 return Ok(total);
@@ -464,14 +475,25 @@ impl Moteur<'_> {
                 req.metadata_any.push((champ.to_string(), v));
             }
         }
+        let mut distant = None;
+        match self.lieu(&r.r, &produits)? {
+            Lieu::Local => {}
+            Lieu::Rien => return Ok(0),
+            Lieu::Table(d) => distant = Some(d),
+        }
         let mut lus = 0;
         loop {
-            let mut events = self.backend.search(&req)?;
+            let mut events = match &mut distant {
+                Some(d) => self.lire_la_table(d, req.earliest, req.latest)?,
+                None => self.backend.search(&req)?,
+            };
             // Une regle peut tirer ces champs du texte.
-            if req.leger && !prets.sans_texte(&events) {
+            if distant.is_none() && req.leger && !prets.sans_texte(&events) {
                 req.leger = false;
                 events = self.backend.search(&req)?;
             }
+            // La base elle-meme ne passe pas d'un fil a l'autre.
+            let table = distant.as_ref().map(|d| (d.colonnes(), d.datee()));
             let lots = sur_les_lots(&events, LOT, |lot| -> Result<(usize, T)> {
                 let mut m = Moteur { ..*self };
                 let mut lignes = if mesures {
@@ -479,6 +501,14 @@ impl Moteur<'_> {
                 } else {
                     m.enrichir(&prets, lot)?
                 };
+                if let Some((colonnes, datee)) = table {
+                    for (l, e) in lignes.iter_mut().zip(lot) {
+                        faire_foi(colonnes, e, l);
+                        if !datee {
+                            l.remove("_time");
+                        }
+                    }
+                }
                 lignes.retain(|l| r.accepte(l));
                 Ok((lignes.len(), traiter(&mut m, lignes)?))
             });
@@ -489,7 +519,11 @@ impl Moteur<'_> {
                     return Ok(lus);
                 }
             }
-            let Some(dernier) = events.last().filter(|_| events.len() >= req.limit) else {
+            // Une table se lit en une fois.
+            let dernier = events
+                .last()
+                .filter(|_| distant.is_none() && events.len() >= req.limit);
+            let Some(dernier) = dernier else {
                 return Ok(lus);
             };
             req.latest = Some(dernier.time - 1);

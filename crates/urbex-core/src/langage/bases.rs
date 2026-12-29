@@ -887,5 +887,7 @@ impl Moteur<'_> {
     }
 }
 
+mod federe;
 #[cfg(test)]
 mod tests;
+pub(super) use federe::{est_federee, faire_foi, Lieu};

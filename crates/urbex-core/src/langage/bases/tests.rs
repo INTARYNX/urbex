@@ -7,6 +7,7 @@
 use super::*;
 use crate::backend::{Backend, SearchRequest};
 use crate::bases::dialecte::{Dialecte, Postgres as LanguePostgres, SqlServer as LangueSqlServer};
+use crate::bases::federation::Federe;
 use crate::bases::objets::{Consultation, Sortie};
 use crate::bases::postgres::Postgres;
 use crate::bases::sqlserver::SqlServer;
@@ -71,6 +72,8 @@ struct Serveur {
     objets: String,
     /// Fuseau de la base, dont les dates sont alors converties.
     fuseau: Option<Fuseau>,
+    /// L'index `federated:v`.
+    federe: Option<Federe>,
 }
 
 /// Une vraie base, dont la traduction peut etre coupee.
@@ -129,6 +132,9 @@ impl Backend for Serveur {
                 sql_server: self.sql_server,
             }),
         })
+    }
+    fn federe(&self, nom: &str) -> Option<Federe> {
+        self.federe.clone().filter(|_| nom == "v")
     }
     fn sortie_de_base(&self, nom: &str) -> Result<(Sortie, Box<dyn Base>)> {
         let mut s = Sortie::lire(&parse_conf(&self.objets), nom)?;
@@ -603,6 +609,7 @@ fn postgres_rend_ce_que_rendent_ses_lignes() {
     let mut ici = p.clone();
     ici[4] = base.clone();
     let faux = comparer(&ici, "ventes", false);
+    comparer_federes(&ici);
     ecrire_et_relire(&ici, "sorties", false);
     let n: i64 = c
         .query_one("SELECT count(*) FROM ventes", &[])
@@ -853,4 +860,130 @@ fn pareils(a: &Rendu, b: &Rendu) -> bool {
                     .zip(y)
                     .all(|(x, y)| x.0 == y.0 && proches(&x.1, &y.1))
         })
+}
+
+/// `index=federated:v` rend la meme chose que la table lue en entier et filtree
+/// par urbex, avec ou sans periode, et la base recoit bien le travail.
+fn comparer_federes(ici: &[String]) {
+    let partagee = std::sync::Arc::new(Mutex::new(joindre_base(ici, false, 60).unwrap()));
+    let serveur = |traduit, date: &str, zone: &str| Serveur {
+        reelle: Some(partagee.clone()),
+        traduit,
+        federe: Some(Federe {
+            fournisseur: "boutique".into(),
+            connexion: "c".into(),
+            table: "public.ventes".into(),
+            date: date.into(),
+            texte: String::new(),
+            hote: String::new(),
+            sourcetype: String::new(),
+            timezone: zone.into(),
+        }),
+        ..Default::default()
+    };
+    let conditions = [
+        "",
+        "ville=paris",
+        "ville=PAR*",
+        "ville!=Lyon",
+        "code=200",
+        "montant>=10",
+        "actif=true id<300",
+        "(ville=lyon OR code=abc)",
+        "NOT ville=paris",
+        "teinte=rouge montant<50",
+        "absent=1",
+        "host=boutique",
+        "sourcetype=db ville=lyon",
+        "Lyon",
+        "id IN (1, 2, 3)",
+    ];
+    let suites = [
+        "| stats count",
+        "| stats count sum(montant) avg(libre) by ville",
+        "| stats dc(code) min(id) max(id) by teinte actif",
+        "| stats count by host",
+        "| top ville",
+        "| timechart span=1d count",
+        "| where montant>5 | stats count",
+        // Entre dates egales, la base choisit l'ordre : seules les dates se comparent.
+        "| head 7 | table _time",
+    ];
+    let periodes = [
+        TOUJOURS,
+        Periode {
+            earliest: Some(1_767_225_600.0),
+            latest: Some(1_767_312_000.0),
+        },
+        Periode {
+            earliest: Some(1_767_229_200.5),
+            latest: None,
+        },
+    ];
+    let dates = [
+        ("", ""),
+        ("heure_tz", ""),
+        ("heure", ""),
+        ("heure", "Europe/Paris"),
+        ("jour", "UTC+2"),
+        ("_time", ""),
+    ];
+    let mut faux = Vec::new();
+    let (mut joues, mut groupes) = (0, 0);
+    for (date, zone) in dates {
+        for periode in periodes {
+            for condition in conditions {
+                for suite in suites {
+                    let q = format!("search index=federated:v {condition} {suite}");
+                    let jouer = |traduit| {
+                        let s = serveur(traduit, date, zone);
+                        let r = executer(&s, &q, periode, 1_000_000)
+                            .unwrap_or_else(|e| panic!("{q} : {e:#}"));
+                        let demandes = s.demandes.lock().unwrap().join(" ");
+                        ((r.champs.clone(), lignes(&r)), demandes)
+                    };
+                    let (a, sql) = jouer(true);
+                    let (b, _) = jouer(false);
+                    joues += 1;
+                    groupes += usize::from(sql.contains("count(*)"));
+                    if !pareils(&a, &b) {
+                        faux.push(format!(
+                            "{date} {zone} {:?} {q}\n  {sql}\n  traduit {:?}\n  lu {:?}",
+                            periode.earliest,
+                            a.1.iter().take(3).collect::<Vec<_>>(),
+                            b.1.iter().take(3).collect::<Vec<_>>()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        groupes > joues / 10,
+        "{groupes} calculs envoyes sur {joues}"
+    );
+    assert!(
+        faux.is_empty(),
+        "{} ecarts sur {joues}\n{}",
+        faux.len(),
+        faux[..faux.len().min(8)].join("\n")
+    );
+    // Un index inconnu ne rend rien, et deux sources ne se melangent pas.
+    let s = serveur(true, "", "");
+    let jouer = |q: &str| executer(&s, q, TOUJOURS, 1000);
+    assert!(jouer("search index=federated:absent")
+        .unwrap()
+        .lignes
+        .is_empty());
+    let e = jouer("search index=federated:v OR index=main").unwrap_err();
+    assert!(e.to_string().contains("append"), "{e}");
+    let r = jouer("search index=federated:v id=1").unwrap();
+    let l = &r.lignes[0];
+    for (champ, attendu) in [
+        ("host", "boutique"),
+        ("source", "public.ventes"),
+        ("sourcetype", "db"),
+    ] {
+        assert_eq!(l[champ].texte(), attendu);
+    }
 }

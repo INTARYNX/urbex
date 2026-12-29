@@ -194,6 +194,40 @@ demandent le serveur, et `savedsearch` n'existe pas dans le serveur MCP.
 - En recherche distribuée, le search head demande aux indexeurs leurs événements pour la
   période, les index et les mots cherchés, puis calcule.
 
+## Index fédérés
+
+`index=federated:<nom>` lit une table SQL (PostgreSQL, SQL Server) comme un index : la
+recherche s'écrit en UPL, avec les commandes habituelles.
+
+```ini
+# federated.conf
+[provider://boutique]
+type = db
+connection = ventes_pg          # stanza de db_connections.conf
+
+# indexes.conf
+[federated:commandes]
+federated.provider = boutique
+federated.dataset = table:public.commandes
+federated.timefield = passee    # date des evenements
+```
+
+`federated.rawfield`, `federated.hostfield` et `federated.sourcetypefield` désignent les
+colonnes de `_raw`, `host` et `sourcetype`. Sans la première, `_raw` est la ligne en JSON.
+
+- Il faut deux droits : l'index, et la connexion avec son identité.
+- La base filtre ce qu'elle sait juger comme urbex, période comprise, et calcule `stats`,
+  `top` et `rare` quand elle a tout filtré. Le job porte le SQL envoyé.
+- urbex calcule lui-même, sur les **100 000 lignes les plus récentes** au plus, avec un
+  avertissement : `timechart`, `chart` sur `_time`, les regroupements par `host`,
+  `source` ou `sourcetype`, les mots seuls, et tout ce qui suit un `eval` ou un `where`.
+- Sur les dates sans fuseau d'un fuseau nommé, ou de type `date`, la période est élargie
+  dans la requête puis appliquée par urbex : les calculs ne partent alors pas quand une
+  période est donnée.
+- Une recherche lit un seul index fédéré ; `append` en réunit plusieurs. `index=*` ne les
+  comprend pas. Un nom inconnu ou interdit ne rend rien.
+- `tstats`, `metadata` et les data models ne sont pas prévus sur ces index.
+
 ## Bases de données : `dbxquery`, `dbxlookup` et `dbxoutput`
 
 Ce sont les commandes de Splunk DB Connect, écrites d'après sa documentation et non
