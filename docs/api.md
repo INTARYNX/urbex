@@ -172,7 +172,7 @@ métriques.
 |---|---|
 | `search` | la recherche, **avec sa commande** : `search index=main` ou `\| tstats …` |
 | `earliest_time`, `latest_time` | période : `-24h`, `@d`, `now`, secondes depuis 1970 |
-| `exec_mode` | `normal`, `blocking` (répond à la fin) ou `oneshot` (rend les résultats) |
+| `exec_mode` | `normal`, `blocking` (répond à la fin) ou `oneshot` (rend les résultats, avec dans `messages` les avertissements qu'aurait le job) |
 
 La réponse est `201` avec un `sid`. Comme chez Splunk, `index=main` seul est refusé :
 ajouter `search` est le travail de l'interface ou de la ligne de commande.
@@ -300,6 +300,7 @@ curl --cacert $CA https://127.0.0.1:8088/services/collector/ack \
 ## 7. Échanges entre nœuds
 
 `streams/search`, `streams/count`, `streams/buckets` (pour `dbinspect`),
+`streams/summaries`, `streams/summaries/extent` et `streams/bundle` (data models accélérés),
 `cluster/manager/generation`, `cluster/peer/buckets/…` et
 `POST cluster/manager/peers` servent aux nœuds d'urbex entre eux et exigent
 `pass4SymmKey`. Leur format est propre à urbex : un nœud Splunk ne peut pas

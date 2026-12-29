@@ -72,6 +72,13 @@ impl Contexte {
         guard.get(name).cloned()
     }
 
+    /// Une table, nommee avec ou sans l'extension de son fichier.
+    pub fn trouver_table(&self, nom: &str) -> Option<KvTable> {
+        self.table(nom)
+            .or_else(|| self.table(nom.trim_end_matches(".csv")))
+            .or_else(|| self.table(&format!("{nom}.csv")))
+    }
+
     /// Ecrit une table de correspondance.
     pub fn write_table(&self, table: KvTable) -> Result<()> {
         let mut guard = self

@@ -539,6 +539,8 @@ pub struct IndexStore {
     per_index: HashMap<String, IndexConfig>,
     /// Reglages que l'API a changes depuis le demarrage.
     regles: Mutex<HashMap<String, IndexConfig>>,
+    /// Distingue ce magasin de lui-meme, ouvert une autre fois.
+    instance: u64,
     /// Identifiant du pair, ajoute au nom des buckets d'un cluster.
     guid: Option<String>,
     /// Copies dont une autre est primaire : elles ne sont pas cherchees.
@@ -553,6 +555,14 @@ pub struct IndexStore {
     transferts: RwLock<()>,
     /// Buckets confies a `coldToFrozenScript`.
     gels: Mutex<HashMap<PathBuf, gel::Gel>>,
+}
+
+fn instance() -> u64 {
+    static OUVERTS: AtomicU64 = AtomicU64::new(0);
+    let n = OUVERTS.fetch_add(1, Ordering::Relaxed);
+    let t = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+    let texte = format!("{} {} {n}", t.as_nanos(), std::process::id());
+    crate::cluster::hash64(texte.as_bytes())
 }
 
 impl IndexStore {
@@ -576,6 +586,7 @@ impl IndexStore {
             config,
             per_index,
             regles: Mutex::new(HashMap::new()),
+            instance: instance(),
             guid: None,
             secondaires: Mutex::new(HashSet::new()),
             context: None,
@@ -629,6 +640,11 @@ impl IndexStore {
         let mut c = self.config_for(name);
         changer(&mut c);
         self.regles.lock().unwrap().insert(name.to_string(), c);
+    }
+
+    /// Change a chaque ouverture, comme les cles des buckets.
+    pub fn instance(&self) -> u64 {
+        self.instance
     }
 
     /// Dossier des index sans emplacement declare (`$SPLUNK_DB`).

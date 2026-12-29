@@ -161,7 +161,6 @@ et les recherches sauvegardees, en lecture. Detail :
   et pas de protocole S2S (`[tcpout]`).
 - Un bucket hot n'est copie aux autres pairs qu'une fois ferme.
 - `sslVerifyServerCert` vaut `true` par defaut, `false` chez Splunk.
-- Dans un cluster, `tstats ... from datamodel=` relit les evenements : les resumes des indexeurs ne sont pas lus.
 - `rest` interroge le search head seul, pas ses indexeurs.
 
 La liste complete est dans [docs/etat-du-projet.md](docs/etat-du-projet.md).

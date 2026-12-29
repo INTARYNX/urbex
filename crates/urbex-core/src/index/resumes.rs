@@ -59,7 +59,7 @@ pub struct AResumer {
 }
 
 /// Ce que des resumes couvrent.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Etendue {
     pub buckets: u64,
     pub evenements: u64,
@@ -67,7 +67,30 @@ pub struct Etendue {
     pub octets: u64,
 }
 
+impl std::ops::AddAssign for Etendue {
+    fn add_assign(&mut self, b: Etendue) {
+        self.buckets += b.buckets;
+        self.evenements += b.evenements;
+        self.resumes += b.resumes;
+        self.octets += b.octets;
+    }
+}
+
 impl IndexStore {
+    /// La demande d'un search head, sans les evenements que les resumes lui ont
+    /// deja donnes. Echoue si ce magasin a ete rouvert depuis : les cles de ses
+    /// buckets ont change.
+    pub fn reprendre(&self, mut req: SearchRequest) -> Result<SearchRequest> {
+        if let Some(r) = req.rendus.take() {
+            anyhow::ensure!(
+                r.instance == self.instance() || r.couverts.is_empty(),
+                "the indexer restarted during the search"
+            );
+            req.part.couverts = r.couverts;
+        }
+        Ok(req)
+    }
+
     /// Buckets que vise la demande, avec ce qui en est deja resume.
     pub fn a_resumer(&self, req: &SearchRequest, empreinte: &str) -> Result<Vec<AResumer>> {
         let vises = self.a_chercher(req)?;

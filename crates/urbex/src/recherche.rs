@@ -21,7 +21,7 @@ use urbex_core::time::au_fuseau;
 use crate::api::AppState;
 use crate::jobs::{Job, JobState};
 use crate::noeud::Grappe;
-use crate::rendu::Rendu;
+use crate::rendu::{messages, Rendu};
 use crate::rest::{message, mode, Appel, Entree, Params, Reponse};
 
 /// Nombre d'evenements examines pour le resume des champs.
@@ -263,25 +263,15 @@ fn entree(job: &Job) -> Entree {
         .resultat
         .as_ref()
         .map_or((0, 0), |r| (r.evenements, r.lignes.len()));
-    let mut messages: Vec<Value> = job
+    let mut textes: Vec<Value> = job
         .error
         .iter()
         .map(|e| json!({ "type": "FATAL", "text": e }))
         .collect();
-    let mut avertir = |texte: String| messages.push(json!({ "type": "WARN", "text": texte }));
-    if job.resultat.as_ref().is_some_and(|r| r.tronque) {
-        avertir(format!(
-            "Resultat partiel : seuls les {MAX_EVENEMENTS} evenements les plus recents sont pris en compte."
-        ));
-    }
-    for avis in job.resultat.iter().flat_map(|r| &r.avis) {
-        avertir(avis.clone());
-    }
+    textes.extend(job.resultat.iter().flat_map(|r| messages(r)));
     if job.state == JobState::Finalized {
-        avertir("Recherche arretee avant la fin : aucun resultat n'est conserve.".into());
-    }
-    for info in job.resultat.iter().flat_map(|r| &r.infos) {
-        messages.push(json!({ "type": "INFO", "text": info }));
+        let texte = "Recherche arretee avant la fin : aucun resultat n'est conserve.";
+        textes.push(json!({ "type": "WARN", "text": texte }));
     }
     let termine = job.state != JobState::Running;
     Entree {
@@ -307,7 +297,7 @@ fn entree(job: &Job) -> Entree {
             "resultCount": lignes,
             "runDuration": job.elapsed_ms() as f64 / 1000.0,
             "ttl": job.vie / 1000,
-            "messages": messages,
+            "messages": textes,
         })),
     }
 }

@@ -233,7 +233,7 @@ impl Fichier {
 
 // Une valeur garde son genre et ses decimales : `1.50` ne devient pas `1.5`.
 
-fn ecrire(v: &Val) -> Vec<u8> {
+pub(super) fn ecrire(v: &Val) -> Vec<u8> {
     let texte = |o: &mut Vec<u8>, s: &str| {
         o.extend((s.len() as u32).to_le_bytes());
         o.extend(s.as_bytes());
@@ -268,6 +268,10 @@ fn prendre<'a>(o: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
     Ok(a)
 }
 
+pub(super) fn nombre(o: &mut &[u8]) -> Result<i64> {
+    Ok(i64::from_le_bytes(prendre(o, 8)?.try_into()?))
+}
+
 fn entier(o: &mut &[u8]) -> Result<u32> {
     Ok(u32::from_le_bytes(prendre(o, 4)?.try_into()?))
 }
@@ -277,7 +281,7 @@ fn chaine(o: &mut &[u8]) -> Result<String> {
     Ok(std::str::from_utf8(prendre(o, n)?)?.to_string())
 }
 
-fn lire(o: &mut &[u8]) -> Result<Val> {
+pub(super) fn lire(o: &mut &[u8]) -> Result<Val> {
     Ok(match prendre(o, 1)?[0] {
         0 => Val::Nul,
         1 => Val::Bool(prendre(o, 1)?[0] == 1),
