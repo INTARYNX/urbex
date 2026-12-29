@@ -1825,6 +1825,15 @@ fn un_data_model_se_cree_et_se_change_par_l_api() {
     };
     let corps = |c: &str| format!("name=Web&description={}", decrire(c));
 
+    // Le front y lit le genre des champs.
+    let jobs = "/services/search/jobs";
+    let corps_job = "search=search%20index%3Dmain&exec_mode=blocking";
+    let (_, v) = n.api(&cle, "POST", jobs, corps_job);
+    let sid = v["sid"].as_str().unwrap();
+    let (_, v) = n.api(&cle, "GET", &format!("{jobs}/{sid}/summary"), "");
+    assert_eq!(v["fields"]["code"]["numeric_count"], 2);
+    assert_eq!(v["fields"]["host"]["numeric_count"], 0);
+
     // Une verification n'ecrit rien.
     let essai = format!("{}&provisional=true", corps("index=main"));
     assert_eq!(n.api(&cle, "POST", base, &essai).0, 201);

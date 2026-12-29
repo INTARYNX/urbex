@@ -458,6 +458,9 @@ async fn resume(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Repon
             continue;
         }
         let distinctes = valeurs.len();
+        let nombre = |v: &str| v.trim().parse::<f64>().is_ok_and(f64::is_finite);
+        let nombres = valeurs.iter().filter(|(v, _)| nombre(v));
+        let nombres: usize = nombres.map(|(_, n)| n).sum();
         let mut modes: Vec<(String, usize)> = valeurs.into_iter().collect();
         modes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         modes.truncate(tete);
@@ -465,7 +468,9 @@ async fn resume(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Repon
             nom.to_string(),
             json!({
                 "count": effectif,
+                "numeric_count": nombres,
                 "distinct_count": distinctes,
+                "is_exact": true,
                 "modes": modes.iter().map(|(v, n)| json!({ "value": v, "count": n })).collect::<Vec<_>>(),
             }),
         );
