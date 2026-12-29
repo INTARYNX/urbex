@@ -28,6 +28,7 @@ const CAPACITES: &[&str] = &[
     "admin_all_objects",
     "edit_monitor",
     "edit_roles",
+    "edit_scripted",
     "edit_search_server",
     "edit_tcp",
     "edit_token_http",
