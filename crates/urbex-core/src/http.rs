@@ -105,6 +105,11 @@ impl HttpClient {
         self.request("POST", path, Some(content_type), body)
     }
 
+    /// Envoie des octets par PUT.
+    pub fn put(&self, path: &str, body: &[u8]) -> Result<HttpResponse> {
+        self.request("PUT", path, Some("application/octet-stream"), body)
+    }
+
     /// Envoie une requete GET et renvoie la reponse.
     pub fn get(&self, path: &str) -> Result<HttpResponse> {
         self.request("GET", path, None, &[])

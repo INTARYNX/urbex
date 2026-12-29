@@ -17,6 +17,7 @@ mod jobs;
 mod modeles;
 mod noeud;
 mod objets;
+mod paquets;
 mod recherche;
 mod rendu;
 mod rest;
@@ -166,7 +167,7 @@ fn ouvrir(settings: &ServerSettings, etc: &Path, data: &Path) -> Result<Ouvert> 
         settings.bases.clone(),
         Geoip::new(settings.geoip.clone()),
     );
-    let noeud = Arc::new(Noeud::new(settings, urbex_core::config::guid(etc)?)?);
+    let noeud = Arc::new(Noeud::new(settings, urbex_core::config::guid(etc)?, data)?);
     let par_index = settings
         .indexes
         .iter()
@@ -371,7 +372,7 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
     let app = api::AppState::new(
         store.clone(),
         contexte,
-        noeud,
+        noeud.clone(),
         comptes,
         api::Options {
             releveurs: entrees.releveurs.clone(),
@@ -385,9 +386,7 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
     );
     tokio::spawn(api::entretien(app.clone()));
     tokio::spawn(alertes::planificateur(app.clone()));
-    // Un search head lit les evenements de ses indexeurs, pas leurs resumes.
-    let resumes =
-        (settings.cluster.mode != Mode::Peer).then(|| resumes::Entretien::demarrer(store.clone()));
+    let resumes = resumes::Entretien::demarrer(store.clone(), noeud);
 
     let relance = app.relance.clone();
     let mut relancer = false;
@@ -410,9 +409,7 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
     }
     hec.arreter().await;
     entrees.arreter().await;
-    if let Some(r) = resumes {
-        r.arreter();
-    }
+    resumes.arreter();
     store.commit_et_liberer()?;
     Ok(relancer)
 }

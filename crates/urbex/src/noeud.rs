@@ -3,12 +3,13 @@
 
 use crate::api::AppState;
 use crate::objets::Objets;
+use crate::paquets::Paquets;
 use crate::rest::{Appel, Entree, Reponse};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as AxPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,8 +28,10 @@ use urbex_core::config::ServerSettings;
 use urbex_core::connaissances::Cles;
 use urbex_core::context::Contexte;
 use urbex_core::event::Event;
-use urbex_core::index::IndexStore;
+use urbex_core::index::{EtendueDesResumes, IndexStore};
+use urbex_core::langage::resumes::{DemandeDeResumes, Etat, GroupesDeResumes};
 use urbex_core::langage::Resultat;
+use urbex_core::paquet::composer;
 use urbex_core::time::now_millis;
 
 /// Ce qu'un noeud sait des autres.
@@ -46,10 +49,12 @@ pub struct Noeud {
     connus: Mutex<Vec<String>>,
     /// Derniere issue de chaque indexeur interroge.
     etats: Mutex<BTreeMap<String, bool>>,
+    /// Ce que des search heads confient a ce noeud.
+    pub paquets: Paquets,
 }
 
 impl Noeud {
-    pub fn new(s: &ServerSettings, guid: String) -> anyhow::Result<Noeud> {
+    pub fn new(s: &ServerSettings, guid: String, data: &std::path::Path) -> anyhow::Result<Noeud> {
         let schema = if s.tls { "https" } else { "http" };
         let adresse = s.cluster.adresse.clone().unwrap_or_else(|| {
             // Une ecoute sur toutes les adresses n'en designe aucune : le
@@ -72,7 +77,53 @@ impl Noeud {
             connus: Mutex::default(),
             etats: Mutex::default(),
             cluster: s.cluster.clone(),
+            paquets: Paquets::ouvrir(data.join("searchpeers")),
         })
+    }
+
+    /// Envoie aux indexeurs les data models acceleres d'ici, pour qu'ils en
+    /// tiennent les resumes.
+    pub fn confier_les_modeles(&self, c: &Contexte) {
+        let (uris, _) = self.indexeurs();
+        if uris.is_empty() {
+            return;
+        }
+        let paquet = match composer(c) {
+            Ok(p) => p,
+            Err(e) => return tracing::warn!("data models a confier : {e:#}"),
+        };
+        let confier = |uri: &str| self.reseau.confier(uri, &self.guid, paquet.as_ref());
+        for (uri, fait) in interroger(&uris, confier) {
+            if let Err(e) = fait {
+                tracing::debug!("data models non confies a {uri} : {e:#}");
+            }
+        }
+    }
+
+    /// Ajoute a chaque etat les resumes des indexeurs ; rend ceux qui ne
+    /// repondent pas.
+    pub fn completer_les_etats(&self, etats: &mut [Etat]) -> Vec<String> {
+        let mut vises: Vec<&mut Etat> = etats.iter_mut().filter(|e| e.cible.is_some()).collect();
+        let cibles: Vec<_> = vises.iter().filter_map(|e| e.cible.clone()).collect();
+        let (uris, _) = self.indexeurs();
+        if cibles.is_empty() || uris.is_empty() {
+            return Vec::new();
+        }
+        let mut muets = Vec::new();
+        for (uri, recu) in interroger(&uris, |uri| self.reseau.etendues(uri, &cibles)) {
+            match recu {
+                Ok(l) => {
+                    for (etat, e) in vises.iter_mut().zip(l) {
+                        etat.etendue += e;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("resumes de {uri} : {e:#}");
+                    muets.push(uri.clone());
+                }
+            }
+        }
+        muets
     }
 
     /// Indexeurs a interroger, et le message d'un manager injoignable.
@@ -409,7 +460,13 @@ impl Backend for Grappe {
         };
         let mut pages = vec![self.store.search(&req)?];
         self.signaler_les_illisibles(&req);
-        pages.extend(self.distribuer(|uri| self.noeud.reseau.chercher(uri, &req)));
+        pages.extend(self.distribuer(|uri| {
+            let req = SearchRequest {
+                rendus: req.part.rendus_par(uri),
+                ..req.clone()
+            };
+            self.noeud.reseau.chercher(uri, &req)
+        }));
         if pages.len() == 1 {
             return Ok(pages.remove(0));
         }
@@ -468,7 +525,6 @@ impl Backend for Grappe {
         Ok(Some(comptes))
     }
 
-    /// Ceux de ce noeud : les evenements des indexeurs se lisent.
     fn resumes(&self, req: &SearchRequest, empreinte: &str) -> anyhow::Result<Vec<ResumeDeBucket>> {
         let Some(req) = self.restreindre(req) else {
             return Ok(Vec::new());
@@ -477,9 +533,17 @@ impl Backend for Grappe {
         self.store.resumes(&req, empreinte)
     }
 
-    fn seul(&self) -> bool {
-        let (uris, avis) = self.noeud.indexeurs();
-        uris.is_empty() && avis.is_none()
+    fn resumes_distants(&self, d: &DemandeDeResumes) -> Vec<(String, GroupesDeResumes)> {
+        let Some(recherche) = self.restreindre(&d.recherche) else {
+            return Vec::new();
+        };
+        let mut d = d.clone();
+        d.recherche = recherche;
+        let demander = |uri: &str| {
+            let recu = self.noeud.reseau.resumes(uri, &d)?;
+            Ok(recu.map(|g| (uri.to_string(), g)))
+        };
+        self.distribuer(demander).into_iter().flatten().collect()
     }
 }
 
@@ -492,6 +556,17 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/services/streams/search", post(chercher))
         .route("/services/streams/buckets", post(inspecter))
         .route("/services/streams/count", post(compter))
+        .route("/services/streams/summaries", post(rendre_les_resumes))
+        .route(
+            "/services/streams/summaries/extent",
+            post(mesurer_les_resumes),
+        )
+        .route(
+            "/services/streams/bundle/{guid}/{empreinte}",
+            put(recevoir_un_paquet)
+                .post(annoncer_un_paquet)
+                .layer(DefaultBodyLimit::disable()),
+        )
         .route(
             "/services/cluster/manager/peers",
             get(lister_pairs).post(battre),
@@ -522,7 +597,7 @@ async fn chercher(State(app): App, h: HeaderMap, Json(req): Json<SearchRequest>)
         return Err(refuse());
     }
     let store = app.store.clone();
-    let events = tokio::task::spawn_blocking(move || store.search(&req))
+    let events = tokio::task::spawn_blocking(move || store.search(&store.reprendre(req)?))
         .await
         .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?
         .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -558,6 +633,78 @@ async fn compter(State(app): App, h: HeaderMap, Json(d): Json<DemandeDeComptes>)
         .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?
         .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(comptes).into_response())
+}
+
+/// Un indexeur rend ce que ses resumes savent d'un data model.
+async fn rendre_les_resumes(
+    State(app): App,
+    h: HeaderMap,
+    Json(d): Json<DemandeDeResumes>,
+) -> Reponse {
+    if !app.noeud.reconnait(&h) {
+        return Err(refuse());
+    }
+    let store = app.store.clone();
+    let octets = tokio::task::spawn_blocking(move || d.servir(&store))
+        .await
+        .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(octets.into_response())
+}
+
+/// Un indexeur dit ou en sont ses resumes.
+async fn mesurer_les_resumes(
+    State(app): App,
+    h: HeaderMap,
+    Json(cibles): Json<Vec<(SearchRequest, String)>>,
+) -> Reponse {
+    if !app.noeud.reconnait(&h) {
+        return Err(refuse());
+    }
+    let store = app.store.clone();
+    let mesurer = move || -> anyhow::Result<Vec<EtendueDesResumes>> {
+        let l = cibles.iter();
+        l.map(|(req, e)| store.etendue_des_resumes(req, e))
+            .collect()
+    };
+    let l = tokio::task::spawn_blocking(mesurer)
+        .await
+        .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(l).into_response())
+}
+
+/// Un search head annonce son paquet ; rend vrai s'il est deja connu. `none` :
+/// il n'en a plus.
+async fn annoncer_un_paquet(
+    State(app): App,
+    AxPath((guid, empreinte)): AxPath<(String, String)>,
+    h: HeaderMap,
+) -> Reponse {
+    if !app.noeud.reconnait(&h) {
+        return Err(refuse());
+    }
+    if empreinte == "none" {
+        app.noeud.paquets.oublier(&guid);
+    }
+    Ok(Json(app.noeud.paquets.connait(&guid, &empreinte)).into_response())
+}
+
+async fn recevoir_un_paquet(
+    State(app): App,
+    AxPath((guid, empreinte)): AxPath<(String, String)>,
+    h: HeaderMap,
+    octets: Bytes,
+) -> Reponse {
+    if !app.noeud.reconnait(&h) {
+        return Err(refuse());
+    }
+    let noeud = app.noeud.clone();
+    tokio::task::spawn_blocking(move || noeud.paquets.recevoir(&guid, &empreinte, &octets))
+        .await
+        .map_err(|e| echec(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .map_err(|e| echec(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({ "messages": [] })).into_response())
 }
 
 fn manager(app: &AppState, h: &HeaderMap) -> Result<(), Response> {

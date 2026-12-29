@@ -7,6 +7,7 @@ use crate::bases::Base;
 use crate::connaissances::Cles;
 use crate::context::Contexte;
 use crate::event::Event;
+use crate::langage::resumes::{DemandeDeResumes, GroupesDeResumes};
 use crate::langage::Resultat;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -47,9 +48,12 @@ pub struct SearchRequest {
     pub genre: Genre,
     /// Taille de page visee.
     pub limit: usize,
-    /// Ne vaut que dans ce processus : un indexeur lit tout le sien.
+    /// Ne vaut que dans ce processus.
     #[serde(skip)]
     pub part: Part,
+    /// Ce que l'indexeur interroge a deja rendu par ses resumes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rendus: Option<Rendus>,
 }
 
 /// Les evenements d'un magasin qu'il reste a lire. Un bucket s'y designe par sa
@@ -60,15 +64,33 @@ pub struct Part {
     pub couverts: Vec<(u64, u64)>,
     /// (bucket, de, a) : rien d'autre que ces rangs, `a` exclu.
     pub seul: Option<(u64, u64, u64)>,
+    /// Ce que chaque indexeur a deja rendu, par adresse.
+    pub ailleurs: Vec<(String, Rendus)>,
+}
+
+/// Evenements que les resumes d'un indexeur ont deja donnes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rendus {
+    /// Les cles des buckets ne valent que pour ce magasin, ouvert cette fois.
+    pub instance: u64,
+    /// Comme `Part::couverts`.
+    pub couverts: Vec<(u64, u64)>,
 }
 
 /// Tous les evenements.
 pub static TOUT: Part = Part {
     couverts: Vec::new(),
     seul: None,
+    ailleurs: Vec::new(),
 };
 
 impl Part {
+    /// Ce que cet indexeur a deja rendu.
+    pub fn rendus_par(&self, adresse: &str) -> Option<Rendus> {
+        let un = self.ailleurs.iter().find(|(a, _)| a == adresse);
+        un.map(|(_, r)| r.clone())
+    }
+
     /// Rangs a lire dans un bucket de `docs` evenements ; `None` si aucun.
     pub fn rangs(&self, cle: u64, docs: u64) -> Option<(u64, u64)> {
         if let Some((c, de, a)) = self.seul {
@@ -203,10 +225,11 @@ pub trait Backend: Sync {
         Ok(Vec::new())
     }
 
-    /// Faux si des evenements viennent aussi d'un autre serveur, dont on ne
-    /// connait pas les resumes.
-    fn seul(&self) -> bool {
-        true
+    /// Ce que rendent les resumes des indexeurs distants, par adresse. Ceux qui
+    /// ne repondent pas n'y figurent pas : leurs evenements se lisent.
+    fn resumes_distants(&self, demande: &DemandeDeResumes) -> Vec<(String, GroupesDeResumes)> {
+        let _ = demande;
+        Vec::new()
     }
 
     /// Ressources annexes : tables de correspondance, data models, tags.

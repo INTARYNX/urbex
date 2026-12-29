@@ -61,7 +61,11 @@ fn arrondie(mut l: serde_json::Value) -> String {
     for v in l.as_object_mut().unwrap().values_mut() {
         let nombre = v.as_str().filter(|s| s.contains('.'));
         if let Some(x) = nombre.and_then(|s| s.parse::<f64>().ok()) {
-            *v = format!("{x:.12e}").into();
+            // Un entier a un arrondi pres en est un.
+            *v = match (x.round() - x).abs() < 1e-9 * x.abs() {
+                true => format!("{x:.0}").into(),
+                false => format!("{x:.12e}").into(),
+            };
         }
     }
     l.to_string()
@@ -161,7 +165,7 @@ fn magasin(nom: &str) -> IndexStore {
 }
 
 fn resumer_tout(store: &IndexStore) {
-    entretenir(store, &|| false);
+    entretenir(store, &[], &|| false);
 }
 
 fn fichiers(nom: &str) -> Vec<PathBuf> {
@@ -418,7 +422,7 @@ fn summariesonly_ne_lit_que_les_resumes() {
     let q = "| tstats summariesonly=t count from datamodel=Web";
     assert_eq!(lignes(&store, q), [r#"{"count":"0"}"#]);
     // Un entretien interrompu garde ce qu'il a fait.
-    entretenir(&store, &|| fichiers("resumes-seuls").len() == 2);
+    entretenir(&store, &[], &|| fichiers("resumes-seuls").len() == 2);
     let e = etendue(&store);
     assert!(e.resumes > 0 && e.resumes < 90, "{e:?}");
     let attendu = format!(r#"{{"count":"{}"}}"#, e.resumes);
@@ -428,4 +432,260 @@ fn summariesonly_ne_lit_que_les_resumes() {
     }
     resumer_tout(&store);
     assert_eq!(lignes(&store, q), [r#"{"count":"90"}"#]);
+}
+
+#[test]
+fn un_calcul_a_l_heure_locale_suit_le_fuseau_du_compte() {
+    use crate::time::{au_fuseau, Fuseau};
+    let tokyo = Fuseau::lire("Asia/Tokyo");
+    let mut store = magasin("resumes-fuseau");
+    let calcul = MODELE.replace("split(u,\\\"/\\\")", "strftime(_time,\\\"%H\\\")");
+    assert_ne!(calcul, MODELE);
+    let props = "[app]\nEVAL-u = strftime(_time,\"%H\")\n";
+    for (modele, props, servent) in [
+        (calcul.as_str(), "", false),
+        (MODELE, props, false),
+        (MODELE, "", true),
+    ] {
+        store.set_context(contexte(modele, props));
+        resumer_tout(&store);
+        for q in [QUESTIONS[4], QUESTIONS[2]] {
+            assert!(comparer(&store, None, q) > 0);
+            au_fuseau(tokyo, || {
+                assert_eq!(comparer(&store, None, q) > 0, servent, "{q}");
+            });
+        }
+    }
+}
+
+/// Un search head sans evenement, et ses indexeurs. Tout ce qui voyage passe
+/// par sa forme sur le reseau.
+struct Tete<'a> {
+    contexte: Arc<Contexte>,
+    indexeurs: Vec<&'a IndexStore>,
+    resumes: bool,
+    filtre: Option<String>,
+    rendus: AtomicUsize,
+    demandes: AtomicUsize,
+}
+
+impl Backend for Tete<'_> {
+    fn search(&self, req: &SearchRequest) -> Result<Vec<Event>> {
+        // Une page qui contient tout : la fusion des pages n'est pas en cause.
+        let mut out = Vec::new();
+        for (i, s) in self.indexeurs.iter().enumerate() {
+            let mut req = req.clone();
+            req.limit = usize::MAX >> 1;
+            req.rendus = req.part.rendus_par(&i.to_string());
+            let recu: SearchRequest = serde_json::from_str(&serde_json::to_string(&req)?)?;
+            out.extend(s.search(&s.reprendre(recu)?)?);
+        }
+        out.sort_by_key(|e| std::cmp::Reverse(e.time));
+        Ok(out)
+    }
+    fn context(&self) -> Option<Arc<Contexte>> {
+        Some(self.contexte.clone())
+    }
+    fn filtre(&self) -> Option<String> {
+        self.filtre.clone()
+    }
+    fn index_defaut(&self) -> Vec<String> {
+        vec!["main".into()]
+    }
+    fn resumes_distants(&self, d: &DemandeDeResumes) -> Vec<(String, GroupesDeResumes)> {
+        if !self.resumes {
+            return Vec::new();
+        }
+        self.demandes.fetch_add(1, Ordering::Relaxed);
+        let texte = serde_json::to_string(d).unwrap();
+        let un = |(i, s): (usize, &&IndexStore)| {
+            let d: DemandeDeResumes = serde_json::from_str(&texte).unwrap();
+            let g = GroupesDeResumes::relire(&d.servir(s).unwrap()).unwrap();
+            let n = g.rendus.couverts.iter().map(|c| c.1 as usize).sum();
+            self.rendus.fetch_add(n, Ordering::Relaxed);
+            (i.to_string(), g)
+        };
+        self.indexeurs.iter().enumerate().map(un).collect()
+    }
+}
+
+/// Memes resultats avec et sans les resumes des indexeurs ; rend combien
+/// d'evenements ces resumes couvrent.
+fn comparer_a_distance(
+    contexte: &Arc<Contexte>,
+    indexeurs: &[&IndexStore],
+    filtre: Option<&str>,
+    q: &str,
+) -> usize {
+    let jouer = |resumes| {
+        let t = Tete {
+            contexte: contexte.clone(),
+            indexeurs: indexeurs.to_vec(),
+            resumes,
+            filtre: filtre.map(String::from),
+            rendus: AtomicUsize::new(0),
+            demandes: AtomicUsize::new(0),
+        };
+        let r = executer(&t, q, Periode::lire("", ""), 100_000)
+            .map(|r| {
+                let l: Vec<_> = r.lignes.iter().map(|l| arrondie(r.objet(l))).collect();
+                (r.champs.clone(), l)
+            })
+            .map_err(|e| e.to_string());
+        (r, t.rendus.into_inner())
+    };
+    let (attendu, _) = jouer(false);
+    let (obtenu, n) = jouer(true);
+    assert_eq!(obtenu, attendu, "{filtre:?} {q}");
+    n
+}
+
+/// Un indexeur ne connait rien des modeles : le paquet les lui apporte.
+fn indexeur(nom: &str) -> IndexStore {
+    let mut store = magasin(nom);
+    store.set_context(Contexte::empty());
+    store
+}
+
+#[test]
+fn les_resumes_des_indexeurs_rendent_les_memes_resultats() {
+    let (a, b) = (indexeur("distants-a"), indexeur("distants-b"));
+    let tete = contexte(MODELE, "[app]\nEVAL-ms = ms*2\n");
+    let (_, paquet) = crate::paquet::composer(&tete).unwrap().unwrap();
+    let recu = crate::paquet::ouvrir(&paquet).unwrap();
+    // Un seul des deux a fini : l'autre se lit en entier.
+    entretenir(&a, std::slice::from_ref(&recu), &|| false);
+    for q in QUESTIONS {
+        let n = comparer_a_distance(&tete, &[&a, &b], None, q);
+        assert_eq!(n > 0, !q.contains(HORS_PERIODE), "{q}");
+    }
+    entretenir(&b, std::slice::from_ref(&recu), &|| false);
+    assert_eq!(
+        comparer_a_distance(&tete, &[&a, &b], None, QUESTIONS[0]),
+        180
+    );
+    // De nouveaux evenements, que rien ne resume encore.
+    for i in 90..93 {
+        a.write_event("web", &evenement(i)).unwrap();
+    }
+    a.commit_et_liberer().unwrap();
+    for q in QUESTIONS.iter().chain(EN_DIRECT) {
+        comparer_a_distance(&tete, &[&a, &b], None, q);
+    }
+    for filtre in [
+        "host=web1",
+        "NOT sourcetype=app source=*3.log",
+        "status=500",
+    ] {
+        for q in QUESTIONS {
+            comparer_a_distance(&tete, &[&a, &b], Some(filtre), q);
+        }
+    }
+    // Sans paquet, l'indexeur efface ce qui ne sert plus.
+    entretenir(&a, &[], &|| false);
+    assert_eq!(fichiers("distants-a").len(), 0);
+    assert_eq!(
+        comparer_a_distance(&tete, &[&a, &b], None, QUESTIONS[1]),
+        90
+    );
+}
+
+#[test]
+fn une_tranche_a_cheval_se_redemande_a_la_seconde() {
+    use crate::time::{au_fuseau, Fuseau};
+    // Avant 1911, Paris avait 9 minutes et 21 secondes d'avance.
+    let paris = Fuseau::lire("Europe/Paris");
+    let store = indexeur("distants-cheval");
+    for i in 0..40 {
+        let time = -2_000_000_000_000 + i * 600_000;
+        store
+            .write_event(
+                "web",
+                &Event {
+                    time,
+                    ..evenement(i)
+                },
+            )
+            .unwrap();
+    }
+    store.roll("web").unwrap();
+    let tete = contexte(MODELE, "");
+    let (_, paquet) = crate::paquet::composer(&tete).unwrap().unwrap();
+    entretenir(&store, &[crate::paquet::ouvrir(&paquet).unwrap()], &|| {
+        false
+    });
+    au_fuseau(paris, || {
+        // Les 90 + 40 evenements viennent une fois, ou deux s'il faut redemander.
+        for (span, rendus) in [("1h", 130), ("1d", 260), ("1mon", 130)] {
+            let q = format!("| tstats count from datamodel=Web by _time span={span}");
+            let n = comparer_a_distance(&tete, &[&store], None, &q);
+            assert_eq!(n, rendus, "{span}");
+        }
+    });
+}
+
+#[test]
+fn un_indexeur_relance_refuse_une_lecture_partielle() {
+    let store = indexeur("distants-relance");
+    let rendus = crate::backend::Rendus {
+        instance: store.instance(),
+        couverts: vec![(1, 2)],
+    };
+    let req = SearchRequest {
+        rendus: Some(rendus),
+        ..Default::default()
+    };
+    assert_eq!(
+        store.reprendre(req.clone()).unwrap().part.couverts,
+        [(1, 2)]
+    );
+    drop(store);
+    let racine = dossier("distants-relance");
+    let store = IndexStore::open(racine, BucketConfig::default()).unwrap();
+    assert!(store.reprendre(req).is_err());
+    assert!(store.reprendre(SearchRequest::default()).is_ok());
+}
+
+#[test]
+fn un_paquet_porte_les_tables_et_le_fuseau() {
+    use crate::kvstore::KvTable;
+    let modele = MODELE.replace(
+        r#"{"calculationType":"Rex""#,
+        r#"{"calculationType":"Lookup","lookupName":"codes","lookupInputs":[{"inputField":"status","lookupField":"code"}],"outputFields":[{"fieldName":"libelle","lookupOutputFieldName":"nom"}]},
+   {"calculationType":"Rex""#,
+    );
+    let tete = contexte(&modele, "");
+    let table = |csv: &str| KvTable::from_csv("codes", csv).unwrap();
+    tete.write_table(table("code,nom\n200,bon\n500,\"tres, mauvais\"\n"))
+        .unwrap();
+    tete.write_table(KvTable::from_csv("inutile", "a\n1\n").unwrap())
+        .unwrap();
+    let store = indexeur("distants-paquet");
+    let (nom, paquet) = crate::paquet::composer(&tete).unwrap().unwrap();
+    assert_eq!(crate::paquet::composer(&tete).unwrap().unwrap().0, nom);
+    let (c, fuseau) = crate::paquet::ouvrir(&paquet).unwrap();
+    assert_eq!(c.table_names(), ["codes"]);
+    assert_eq!(fuseau, crate::time::fuseau_du_serveur());
+    entretenir(&store, &[(c, fuseau)], &|| false);
+    let q = "| tstats count from datamodel=Web by Acces.libelle";
+    assert_eq!(comparer_a_distance(&tete, &[&store], None, q), 90);
+
+    // Trop grande, elle reste : l'indexeur ne peut rien resumer.
+    let longue: String = (0..500).map(|i| format!("{i},x\n")).collect();
+    tete.write_table(table(&format!("code,nom\n{longue}")))
+        .unwrap();
+    let (autre, paquet) = crate::paquet::composer(&tete).unwrap().unwrap();
+    assert_ne!(autre, nom);
+    let store = indexeur("distants-paquet");
+    entretenir(&store, &[crate::paquet::ouvrir(&paquet).unwrap()], &|| {
+        false
+    });
+    assert_eq!(comparer_a_distance(&tete, &[&store], None, q), 0);
+
+    assert!(crate::paquet::ouvrir(&paquet[..paquet.len() / 2]).is_err());
+    let sans = contexte(MODELE, "");
+    let mut c = (*sans.connaissances()).clone();
+    c.modeles.0.get_mut("Web").unwrap().acceleration = false;
+    sans.changer_connaissances(c);
+    assert!(crate::paquet::composer(&sans).unwrap().is_none());
 }

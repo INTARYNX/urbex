@@ -6,6 +6,9 @@
 //! calcul qu'il ne sait pas rendre a l'identique lit les evenements.
 
 mod colonnes;
+mod distants;
+
+pub use distants::{DemandeDeResumes, GroupesDeResumes};
 
 use super::agregats::{Plan, Reduit};
 use super::commandes::{affectations, dater};
@@ -17,16 +20,20 @@ use super::recherche::{self, Recherche};
 use super::utiles::{de_l_index, lus_par, Noms, METADONNEES};
 use super::valeur::{Ligne, Val};
 use super::{bases, crochets, heure, macros, Bilan, Moteur, Periode};
-use crate::backend::{Part, SearchRequest, TOUT};
+use crate::backend::{Backend, Part, ResumeDeBucket, SearchRequest, TOUT};
 use crate::cluster::hash64;
+use crate::context::Contexte;
 use crate::datamodel::{Modele, Objet};
+use crate::event::Event;
 use crate::index::{AResumer, EtendueDesResumes, IndexStore};
 use crate::parallele::{sur_les_lots, sur_peu_de_fils};
+use crate::time::{au_fuseau, fuseau_courant, Fuseau};
 use anyhow::Result;
 use colonnes::{Colonnes, Fichier};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, LazyLock};
 
 /// A augmenter quand un resume ne se calcule plus pareil.
 const VERSION: u32 = 1;
@@ -92,8 +99,17 @@ fn lus_par_les_objets(objets: &[&Objet]) -> Option<Noms> {
 
 /// Vrai si l'expression change d'un instant a l'autre.
 fn volatile(expression: &str) -> bool {
-    let r = regex::Regex::new(r"\b(now|time|random)\s*\(").unwrap();
-    r.is_match(&expression.to_lowercase())
+    static R: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)\b(now|time|random)\s*\(").unwrap());
+    R.is_match(expression)
+}
+
+/// Vrai si l'expression depend du fuseau du compte.
+fn locale(expression: &str) -> bool {
+    static R: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(strftime|strptime|relative_time)\s*\(").unwrap()
+    });
+    R.is_match(expression)
 }
 
 impl Moteur<'_> {
@@ -117,6 +133,18 @@ impl Moteur<'_> {
         let mut m = Moteur { ..*self };
         let r = m.tete(args)?;
         let calculs = || objets.iter().flat_map(|o| &o.calculs);
+        let connaissances = self.backend.context().map(|c| c.connaissances());
+        // Les `EVAL-` de `props.conf` qui donnent un champ utile.
+        let des_props = || {
+            let l = connaissances.iter().flat_map(|c| &c.props.0);
+            l.flat_map(|(_, r)| &r.calculs)
+                .filter(|(champ, _)| utiles.as_ref().is_none_or(|u| u.contains(champ)))
+                .map(|(_, e)| e.as_str())
+        };
+        let expressions = || {
+            let evals = calculs().filter(|c| c.commande == "eval");
+            evals.map(|c| c.arguments.as_str()).chain(des_props())
+        };
         let empreinte = if !crochets(args).is_empty()
             || objets.iter().any(|o| !crochets(&o.filtre()).is_empty())
             || calculs().any(|c| c.commande == "eval" && !crochets(&c.arguments).is_empty())
@@ -126,11 +154,14 @@ impl Moteur<'_> {
             Err("its constraint sets a time range")
         } else if bases::est_federee(&r.r) {
             Err("its events are in a federated index")
-        } else if calculs().any(|c| c.commande == "eval" && volatile(&c.arguments)) {
+        } else if expressions().any(volatile) {
             Err("a calculated field depends on the current time or on chance")
         } else {
-            let regles = self.backend.context().map(|c| c.connaissances().empreinte);
+            let regles = connaissances.as_ref().map(|c| c.empreinte);
             let mut texte = format!("{VERSION} {regles:?} {args}");
+            if expressions().any(locale) {
+                texte += &format!("\n{:?}", fuseau_courant());
+            }
             for o in &objets {
                 texte += &format!(
                     "\n{:?}",
@@ -228,11 +259,9 @@ impl SurLeModele {
     }
 
     /// `summariesonly=t` n'ecarte les autres evenements que si les resumes
-    /// peuvent repondre. Sans acceleration, il n'en existe aucun ; avec des
-    /// indexeurs distants, tout se lit.
+    /// peuvent repondre. Sans acceleration, il n'en existe aucun.
     fn seulement_les_resumes(&self, m: &Moteur, plan: &Plan) -> bool {
-        self.seuls
-            && (!self.modele.acceleration || m.backend.seul() && self.lisibles(m, plan).is_some())
+        self.seuls && (!self.modele.acceleration || self.lisibles(m, plan).is_some())
     }
 
     /// L'empreinte des resumes, s'ils donnent le meme resultat que la lecture.
@@ -274,59 +303,62 @@ impl SurLeModele {
             return Ok(None);
         }
         let a_la_ms = lus.contains("_time");
-        plan.lus(&mut lus);
-        let a_la_seconde = lus.remove("_time") || plan.lit_l_heure();
-        let par_tranche = lus.remove(TRANCHE);
-        let grain = match i {
-            _ if a_la_ms => 1,
+        // Le filtre se juge la ou est le resume : ses champs n'en sortent pas.
+        let mut du_plan = Noms::new();
+        plan.lus(&mut du_plan);
+        lus.extend(du_plan.iter().cloned());
+        let a_la_seconde = du_plan.remove("_time") || plan.lit_l_heure();
+        let par_tranche = du_plan.remove(TRANCHE);
+        lus.retain(|c| c != "_time" && c != TRANCHE);
+        let grain_rendu = match i {
             Some(Intervalle::Temps(p)) if par_tranche && !a_la_seconde => tranche(p),
             _ if a_la_seconde || par_tranche => 1000,
             _ => 0,
         };
+        let grain = if a_la_ms { 1 } else { grain_rendu };
         let demande = Demande {
             champs: lus.into_iter().collect(),
             grain,
             earliest: req.earliest.unwrap_or(i64::MIN),
             latest: req.latest.unwrap_or(i64::MAX),
         };
+        let peser = |l: Vec<Pesee>| {
+            let (mut lignes, poids): (Vec<_>, Vec<_>) =
+                l.into_iter().map(|p| (p.ligne, p.n)).unzip();
+            dater(&mut lignes, i);
+            traiter(lignes.into_iter().zip(poids).collect())
+        };
+        let distante = DemandeDeResumes::new(
+            req.clone(),
+            empreinte,
+            &demande,
+            &ou,
+            (du_plan.into_iter().collect(), grain_rendu),
+        );
+        let mut distants = m.backend.resumes_distants(&distante);
+        let a_cheval = |p: &Pesee| i.is_some_and(|i| p.a_cheval(i));
+        if grain_rendu > 1000 && distants.iter().any(|(_, g)| g.contient(a_cheval)) {
+            distants = m.backend.resumes_distants(&distante.a_la_seconde());
+        }
         let resumes = m.backend.resumes(&req, empreinte)?;
-        let fichiers: Vec<(usize, &(std::path::PathBuf, u64))> = resumes
-            .iter()
-            .enumerate()
-            .flat_map(|(b, r)| r.fichiers.iter().map(move |f| (b, f)))
-            .collect();
-        let lots = sur_les_lots(&fichiers, 1, |lot| {
-            let un = |(b, (chemin, a)): &(usize, &(std::path::PathBuf, u64))| {
-                let lu = demande.lire(chemin, i).map(|mut l| {
-                    l.retain(|(l, _)| ou.accepte(l));
-                    let (mut lignes, poids): (Vec<_>, Vec<_>) = l.into_iter().unzip();
-                    dater(&mut lignes, i);
-                    traiter(lignes.into_iter().zip(poids).collect())
-                });
-                (*b, *a, chemin.clone(), lu)
-            };
-            lot.iter().map(un).collect::<Vec<_>>()
+        let (mut out, couverts) = lire_les_resumes(&resumes, |chemin| {
+            let mut l = demande.lire(chemin, i)?;
+            l.retain(|p| ou.accepte(&p.ligne));
+            Ok(peser(l))
         });
-        let mut part = Part::default();
-        let mut out = Vec::new();
-        let mut rompu = None;
-        for (b, a, chemin, lu) in lots.into_iter().flatten() {
-            // Ce qui suit un fichier illisible se lit directement.
-            if rompu == Some(b) {
-                continue;
+        let mut part = Part {
+            couverts,
+            ..Default::default()
+        };
+        for (adresse, g) in distants {
+            let (rendus, mut l) = g.separer();
+            part.ailleurs.push((adresse, rendus));
+            for p in &mut l {
+                p.dater(grain_rendu);
             }
-            match lu {
-                Ok(x) => {
-                    let cle = resumes[b].cle;
-                    part.couverts.retain(|c| c.0 != cle);
-                    part.couverts.push((cle, a));
-                    out.push(x);
-                }
-                Err(e) => {
-                    tracing::debug!("resume {} : {e:#}", chemin.display());
-                    rompu = Some(b);
-                }
-            }
+            // Les groupes d'un indexeur se partagent entre les fils.
+            let lots = sur_les_lots(&l, 5_000, |lot| peser(lot.to_vec()));
+            out.extend(lots);
         }
         Ok(Some((out, part)))
     }
@@ -368,6 +400,74 @@ impl SurLeModele {
             |x| Ok(recevoir(x)),
         )?;
         Ok(())
+    }
+}
+
+/// Applique `lire` a chaque fichier. Rend ce qu'il en tire, et les premiers
+/// evenements de chaque bucket que cela couvre.
+fn lire_les_resumes<T: Send>(
+    resumes: &[ResumeDeBucket],
+    lire: impl Fn(&Path) -> Result<T> + Sync,
+) -> (Vec<T>, Vec<(u64, u64)>) {
+    let fichiers: Vec<_> = resumes
+        .iter()
+        .flat_map(|r| r.fichiers.iter().map(|(chemin, a)| (r.cle, chemin, *a)))
+        .collect();
+    let lots = sur_les_lots(&fichiers, 1, |lot| {
+        let lus = lot.iter().map(|(_, chemin, _)| lire(chemin));
+        lus.collect::<Vec<_>>()
+    });
+    let mut couverts: Vec<(u64, u64)> = Vec::new();
+    let mut out = Vec::new();
+    let mut rompu = None;
+    for ((cle, chemin, a), lu) in fichiers.into_iter().zip(lots.into_iter().flatten()) {
+        // Ce qui suit un fichier illisible se lit directement.
+        if rompu == Some(cle) {
+            continue;
+        }
+        match lu {
+            Ok(x) => {
+                couverts.retain(|c| c.0 != cle);
+                couverts.push((cle, a));
+                out.push(x);
+            }
+            Err(e) => {
+                tracing::debug!("resume {} : {e:#}", chemin.display());
+                rompu = Some(cle);
+            }
+        }
+    }
+    (out, couverts)
+}
+
+fn seconde(t: i64) -> Val {
+    Val::nb(t.div_euclid(1000) as f64)
+}
+
+/// Une ligne qui vaut pour `n` evenements, et leurs dates extremes en
+/// millisecondes.
+#[derive(Debug, Clone)]
+struct Pesee {
+    ligne: Ligne,
+    n: u64,
+    min: i64,
+    max: i64,
+}
+
+impl Pesee {
+    /// Vrai si ses evenements tombent dans deux intervalles.
+    fn a_cheval(&self, i: &Intervalle) -> bool {
+        i.placer(&seconde(self.min)) != i.placer(&seconde(self.max))
+    }
+
+    /// Donne a la ligne sa date, avec la precision demandee.
+    fn dater(&mut self, grain: i64) {
+        let t = match grain {
+            0 => return,
+            1 => heure(self.min),
+            _ => seconde(self.min),
+        };
+        self.ligne.insert("_time".into(), t);
     }
 }
 
@@ -418,7 +518,7 @@ fn separer(groupes: &mut [u32], n: &mut u32, cases: u64, code: impl Fn(usize) ->
 impl Demande {
     /// Lignes distinctes d'un resume et leurs nombres, des plus recentes aux
     /// plus anciennes.
-    fn lire(&self, chemin: &Path, i: Option<&Intervalle>) -> Result<Vec<(Ligne, u64)>> {
+    fn lire(&self, chemin: &Path, i: Option<&Intervalle>) -> Result<Vec<Pesee>> {
         let mut f = Fichier::ouvrir(chemin)?;
         let Some((min, max)) = f.dates() else {
             return Ok(Vec::new());
@@ -428,7 +528,12 @@ impl Demande {
         }
         let entier = min >= self.earliest && max <= self.latest;
         if entier && self.grain == 0 && self.champs.is_empty() {
-            return Ok(vec![(Ligne::new(), f.lignes() as u64)]);
+            return Ok(vec![Pesee {
+                ligne: Ligne::new(),
+                n: f.lignes() as u64,
+                min,
+                max,
+            }]);
         }
         let temps = f.temps()?;
         let retenus: Vec<usize> = (0..temps.len())
@@ -475,7 +580,6 @@ impl Demande {
             }
             groupes
         };
-        let seconde = |t: i64| Val::nb(t.div_euclid(1000) as f64);
         let mut groupes = grouper(self.grain);
         // Une tranche a cheval sur deux intervalles : a la seconde, plus aucune.
         let a_cheval =
@@ -491,12 +595,14 @@ impl Demande {
                     l.insert(nom.to_string(), valeurs[k].clone());
                 }
             }
-            match self.grain {
-                0 => {}
-                1 => drop(l.insert("_time".into(), heure(g.min))),
-                _ => drop(l.insert("_time".into(), seconde(g.min))),
-            }
-            (l, g.n)
+            let mut p = Pesee {
+                ligne: l,
+                n: g.n,
+                min: g.min,
+                max: g.max,
+            };
+            p.dater(self.grain);
+            p
         };
         Ok(groupes.iter().map(ligne).collect())
     }
@@ -512,12 +618,30 @@ pub struct Etat {
     /// Pourquoi il ne peut pas etre resume.
     pub refus: Option<String>,
     pub etendue: EtendueDesResumes,
+    /// Ce qu'il faut demander aux indexeurs pour connaitre les leurs.
+    pub cible: Option<(SearchRequest, String)>,
+}
+
+/// Un magasin lu avec les connaissances d'un search head.
+struct Pour<'a> {
+    store: &'a IndexStore,
+    contexte: Option<Arc<Contexte>>,
+}
+
+impl Backend for Pour<'_> {
+    fn search(&self, req: &SearchRequest) -> Result<Vec<Event>> {
+        self.store.search(req)
+    }
+
+    fn context(&self) -> Option<Arc<Contexte>> {
+        self.contexte.clone()
+    }
 }
 
 /// Un moteur sur le magasin lui-meme, sans compte ni indexeur.
-fn moteur<'a>(store: &'a IndexStore, bilan: &'a Bilan) -> Moteur<'a> {
+fn moteur<'a>(backend: &'a dyn Backend, bilan: &'a Bilan) -> Moteur<'a> {
     Moteur {
-        backend: store,
+        backend,
         bilan,
         periode: Periode {
             earliest: None,
@@ -551,29 +675,47 @@ fn a_accelerer(m: &Moteur) -> Vec<(Modele, String, Result<SurLeModele>)> {
 
 /// Met a jour les resumes de tous les modeles acceleres, et efface ceux qui ne
 /// servent plus. `arreter` l'interrompt.
-pub fn entretenir(store: &IndexStore, arreter: &dyn Fn() -> bool) {
+///
+/// `autres` : les search heads que ce magasin sert, avec leurs modeles et leur
+/// fuseau.
+pub fn entretenir(
+    store: &IndexStore,
+    autres: &[(Arc<Contexte>, Fuseau)],
+    arreter: &dyn Fn() -> bool,
+) {
     let bilan = Bilan::default();
-    let m = moteur(store, &bilan);
+    let mut pour = vec![(store.context(), None)];
+    pour.extend(autres.iter().map(|(c, f)| (Some(c.clone()), Some(*f))));
+    let pour: Vec<_> = pour
+        .into_iter()
+        .map(|(contexte, fuseau)| (Pour { store, contexte }, fuseau))
+        .collect();
     let mut utiles = HashSet::new();
     let mut a_faire = Vec::new();
-    for (modele, racine, d) in a_accelerer(&m) {
-        match d.map(|d| (d.empreinte.clone(), d)) {
-            Ok((Ok(empreinte), d)) => {
-                utiles.insert(empreinte.clone());
-                a_faire.push((modele.nom, racine, empreinte, d));
+    for (backend, fuseau) in &pour {
+        let m = moteur(backend, &bilan);
+        for (modele, racine, d) in au_fuseau(*fuseau, || a_accelerer(&m)) {
+            match d.map(|d| (d.empreinte.clone(), d)) {
+                Ok((Ok(empreinte), d)) => {
+                    // La periode a resumer peut differer d'un search head a l'autre.
+                    utiles.insert(empreinte.clone());
+                    a_faire.push((modele.nom, racine, empreinte, d, backend, *fuseau));
+                }
+                Ok((Err(raison), _)) => {
+                    tracing::debug!("data model {}.{racine} non resume : {raison}", modele.nom);
+                }
+                Err(e) => tracing::warn!("data model {}.{racine} : {e:#}", modele.nom),
             }
-            Ok((Err(raison), _)) => {
-                tracing::debug!("data model {}.{racine} non resume : {raison}", modele.nom);
-            }
-            Err(e) => tracing::warn!("data model {}.{racine} : {e:#}", modele.nom),
         }
     }
     store.purger_les_resumes(&utiles);
     // Les recherches passent d'abord : un quart des coeurs suffit.
     let coeurs = std::thread::available_parallelism().map_or(1, |n| n.get());
     sur_peu_de_fils(coeurs.div_ceil(4), || {
-        for (modele, racine, empreinte, d) in a_faire {
-            if let Err(e) = resumer(store, &m, &d, &empreinte, arreter) {
+        for (modele, racine, empreinte, d, backend, fuseau) in a_faire {
+            let m = moteur(backend, &bilan);
+            let fait = au_fuseau(fuseau, || resumer(store, &m, &d, &empreinte, arreter));
+            if let Err(e) = fait {
                 tracing::warn!("resume de {modele}.{racine} : {e:#}");
             }
         }
@@ -673,10 +815,15 @@ pub fn etats(store: &IndexStore) -> Result<Vec<Etat>> {
     let m = moteur(store, &bilan);
     let mut out = Vec::new();
     for (modele, racine, d) in a_accelerer(&m) {
+        let mut cible = None;
         let (refus, etendue) = match d {
             Err(e) => (Some(format!("{e:#}")), Default::default()),
             Ok(d) => match (&d.empreinte, d.demande()) {
-                (Ok(e), Some(req)) => (None, store.etendue_des_resumes(&req, e)?),
+                (Ok(e), Some(req)) => {
+                    let etendue = store.etendue_des_resumes(&req, e)?;
+                    cible = Some((req, e.clone()));
+                    (None, etendue)
+                }
                 (Err(raison), _) => (Some(raison.to_string()), Default::default()),
                 _ => (None, Default::default()),
             },
@@ -686,6 +833,7 @@ pub fn etats(store: &IndexStore) -> Result<Vec<Etat>> {
             racine,
             refus,
             etendue,
+            cible,
         });
     }
     Ok(out)

@@ -9,9 +9,13 @@ use crate::connaissances::Tags;
 use crate::joker::suit_joker;
 use crate::segment::jetons;
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 
-#[derive(Debug, Clone)]
+/// Nomme pour que serde n'y voie pas un texte emprunte.
+type Operateur = &'static str;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum R {
     Tout,
     Et(Vec<R>),
@@ -24,7 +28,8 @@ pub enum R {
     },
     Champ {
         nom: String,
-        op: &'static str,
+        #[serde(deserialize_with = "operateur")]
+        op: Operateur,
         val: String,
     },
     /// Valeur de champ dont la casse compte, `*` compris.
@@ -32,6 +37,13 @@ pub enum R {
         nom: String,
         motif: String,
     },
+}
+
+fn operateur<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
+    let lu = String::deserialize(d)?;
+    let connus = ["=", "!=", "<", "<=", ">", ">="];
+    let op = connus.into_iter().find(|o| *o == lu);
+    op.ok_or_else(|| serde::de::Error::custom("unknown operator"))
 }
 
 impl R {

@@ -26,6 +26,7 @@ pub mod joker;
 pub mod kvstore;
 pub mod langage;
 pub mod metadata;
+pub mod paquet;
 mod parallele;
 pub mod secrets;
 pub mod segment;

@@ -1803,6 +1803,124 @@ fn un_data_model_accelere_se_resume() {
 }
 
 #[test]
+fn les_indexeurs_tiennent_les_resumes_d_un_search_head() {
+    let secret = (
+        "system/local/server.conf",
+        "[general]\npass4SymmKey = secret\n",
+    );
+    let mut a = Noeud::preparer("resumes-a", &[secret]).demarrer();
+    let b = Noeud::preparer("resumes-b", &[secret]).demarrer();
+    for (n, combien) in [(&a, 30), (&b, 20)] {
+        let corps: String = (0..combien)
+            .map(|i| format!("{{\"event\":\"code={} u=u{i}\"}}", i % 2))
+            .collect();
+        n.collecter("/services/collector", &corps);
+        let cle = n.connecter("admin", SECRET);
+        assert!(attendre(20, || n.compter(&cle, "search index=main") == combien));
+        let rouler = "/services/data/indexes/main/roll-hot-buckets";
+        assert_eq!(n.api(&cle, "POST", rouler, "").0, 200);
+    }
+    let modele = r#"{"objects":[{"objectName":"Acces","parentName":"BaseEvent","constraints":[{"search":"index=main"}],"fields":[{"fieldName":"code"},{"fieldName":"u"}]}]}"#;
+    let pairs = format!(
+        "[distributedSearch]\nservers = http://127.0.0.1:{}, http://127.0.0.1:{}\n",
+        a.port, b.port
+    );
+    // Seul le search head connait le modele.
+    let tete = Noeud::preparer(
+        "resumes-tete",
+        &[
+            secret,
+            ("system/local/distsearch.conf", &pairs),
+            ("apps/web/default/data/models/Web.json", modele),
+            (
+                "apps/web/default/datamodels.conf",
+                "[Web]\nacceleration = true\n",
+            ),
+            (
+                "system/local/authorize.conf",
+                "[role_ailleurs]\nsearch = enabled\nsrchIndexesAllowed = autre\n",
+            ),
+        ],
+    )
+    .demarrer();
+    let cle = tete.connecter("admin", SECRET);
+    let etat = || {
+        let chemin = "/services/admin/summarization/tstats:DM_web_Web";
+        let (_, v) = tete.api(&cle, "GET", chemin, "");
+        v["entry"][0]["content"].clone()
+    };
+    assert!(
+        attendre(40, || etat()["summary.complete"] == 1.0),
+        "{}",
+        etat()
+    );
+    assert_eq!(etat()["summary.buckets"], 2);
+    let seuls = "| tstats summariesonly=t count from datamodel=Web by Acces.code";
+    let attendu = [
+        json!({ "Acces.code": "0", "count": "25" }),
+        json!({ "Acces.code": "1", "count": "25" }),
+    ];
+    assert_eq!(tete.chercher(&cle, seuls), attendu);
+
+    // Ce qui arrive ensuite se lit, et rien ne compte deux fois.
+    a.collecter("/services/collector", "{\"event\":\"code=1 u=neuf\"}");
+    let tous = "| tstats count dc(Acces.u) as u from datamodel=Web where Acces.code=1";
+    let total = [json!({ "count": "26", "u": "16" })];
+    assert!(
+        attendre(20, || tete.chercher(&cle, tous) == total),
+        "{:?}",
+        tete.chercher(&cle, tous)
+    );
+    assert_eq!(tete.chercher(&cle, seuls), attendu);
+
+    // Un resume ne montre pas un index interdit au role.
+    let corps = format!("name=bob&password={SECRET}&roles=ailleurs");
+    let users = "/services/authentication/users";
+    assert_eq!(tete.api(&cle, "POST", users, &corps).0, 201);
+    let bob = tete.connecter("bob", SECRET);
+    assert!(tete.chercher(&bob, seuls).is_empty());
+
+    // Sans le secret, un indexeur ne rend ni ne prend rien.
+    let guid = "/services/streams/bundle/G/none";
+    for (methode, route, corps) in [
+        ("POST", "/services/streams/summaries/extent", "[]"),
+        ("POST", guid, "null"),
+        ("PUT", guid, "x"),
+    ] {
+        assert_eq!(b.appel(b.port, methode, route, "faux", corps).0, 401);
+    }
+
+    // Un indexeur garde ses resumes et ses consignes ; muet, il se signale.
+    a.arreter();
+    let erreur = etat()["summary.last_error"].as_str().unwrap().to_string();
+    assert!(erreur.contains("Unable to reach the indexer"), "{erreur}");
+    a.relancer();
+    assert!(attendre(20, || tete.chercher(&cle, seuls) == attendu));
+
+    // Un modele qui n'est plus accelere perd ses resumes partout.
+    let acl = "/servicesNS/nobody/web/datamodel/model/Web";
+    let arreter = "acceleration=%7B%22enabled%22%3Afalse%7D";
+    assert_eq!(tete.api(&cle, "POST", acl, arreter).0, 200);
+    let present = |nom: &str| {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-integration");
+        let mut pile = vec![d.join(nom)];
+        while let Some(d) = pile.pop() {
+            for f in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                if f.file_name().to_string_lossy().starts_with("resume.") {
+                    return true;
+                }
+                if f.path().is_dir() {
+                    pile.push(f.path());
+                }
+            }
+        }
+        false
+    };
+    assert!(present("resumes-b"));
+    assert!(attendre(70, || !present("resumes-a") && !present("resumes-b")));
+}
+
+#[test]
 fn un_data_model_se_cree_et_se_change_par_l_api() {
     let livre = r#"{"displayName":"Livre","objects":[]}"#;
     let fichiers = [("apps/web/default/data/models/Livre.json", livre)];
@@ -2454,6 +2572,10 @@ fn un_search_head_interroge_ses_indexeurs() {
     assert_eq!(c["eventCount"], 2);
     let avis = c["messages"][0]["text"].as_str().unwrap();
     assert!(avis.contains("might be incomplete"), "{avis}");
+    // Une recherche sans job le dit aussi.
+    let corps = "exec_mode=oneshot&search=search%20index%3Dmain";
+    let (_, v) = tete.api(&cle, "POST", "/services/search/jobs", corps);
+    assert_eq!(v["messages"], c["messages"]);
 }
 
 #[test]

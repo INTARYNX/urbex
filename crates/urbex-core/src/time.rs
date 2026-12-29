@@ -175,6 +175,21 @@ impl Fuseau {
             * 1000
     }
 
+    /// Texte que `relire` rend a l'identique, sur une autre machine aussi.
+    pub fn ecrire(self) -> String {
+        match self {
+            Fuseau::Fixe(m) => m.to_string(),
+            Fuseau::Nomme(tz) => tz.name().to_string(),
+        }
+    }
+
+    pub fn relire(s: &str) -> Option<Fuseau> {
+        match s.parse() {
+            Ok(m) => Some(Fuseau::Fixe(m)),
+            Err(_) => s.parse().ok().map(Fuseau::Nomme),
+        }
+    }
+
     /// Fuseau de la machine : la variable `TZ`, sinon celui du systeme.
     fn du_systeme() -> Fuseau {
         if let Some(v) = std::env::var("TZ").ok().filter(|v| !v.trim().is_empty()) {

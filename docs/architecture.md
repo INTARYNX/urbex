@@ -204,6 +204,14 @@ résume la contrainte, les objets et les connaissances (`props`, tags, eventtype
 moindre changement le résumé n'est plus lu, puis `crates/urbex/src/resumes.rs`
 l'efface et le refait. Un fichier abîmé se lit en direct.
 
+Un search head confie ses modèles aux indexeurs : `paquet.rs` réunit la configuration
+fusionnée, les tables de lookup utiles et le fuseau, et l'indexeur range ce paquet dans
+`searchpeers/<guid>.<empreinte>`. Les deux calculent la même empreinte de résumé, faute de
+quoi rien n'est lu. L'indexeur juge le filtre, groupe et compte (`resumes/distants.rs`),
+puis dit quels rangs de quels buckets il a couverts ; la lecture en direct qui suit les
+saute. Ces clés de bucket ne valent que pour un magasin ouvert : un indexeur relancé entre
+les deux refuse la lecture, et la recherche signale un résultat incomplet.
+
 ## 6. Le cluster
 
 Un pair annonce au manager, à chaque battement, la liste de ses buckets fermés. Le

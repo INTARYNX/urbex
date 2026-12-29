@@ -2,7 +2,7 @@
 //! relevees sur Splunk 10.9. L'API et la ligne de commande le partagent.
 
 use serde_json::{json, Value};
-use urbex_core::langage::{Ligne, Resultat};
+use urbex_core::langage::{Ligne, Resultat, MAX_EVENEMENTS};
 
 /// Ce que l'on rend : une tranche d'un resultat.
 pub struct Rendu<'a> {
@@ -12,6 +12,19 @@ pub struct Rendu<'a> {
     /// Un export date en `2026-12-27 16:00:29.000 GMT` et limite les colonnes
     /// CSV d'une recherche d'evenements ; les autres rendus suivent l'ISO 8601.
     export: bool,
+}
+
+/// Avertissements et informations d'une recherche, dans la forme du job.
+pub fn messages(r: &Resultat) -> Vec<Value> {
+    let tronque = r.tronque.then(|| {
+        format!(
+            "Resultat partiel : seuls les {MAX_EVENEMENTS} evenements les plus recents sont pris en compte."
+        )
+    });
+    let avis = tronque.iter().chain(&r.avis).map(|t| ("WARN", t));
+    avis.chain(r.infos.iter().map(|t| ("INFO", t)))
+        .map(|(genre, texte)| json!({ "type": genre, "text": texte }))
+        .collect()
 }
 
 impl<'a> Rendu<'a> {
@@ -52,17 +65,23 @@ impl<'a> Rendu<'a> {
         json!({
             "preview": false,
             "init_offset": self.debut,
-            "messages": [],
+            "messages": messages(self.r),
             "fields": self.r.champs.iter().map(|n| json!({ "name": n })).collect::<Vec<_>>(),
             "results": self.lignes.iter().map(|l| self.objet(l)).collect::<Vec<_>>(),
             "highlighted": {},
         })
     }
 
-    /// Un objet JSON par ligne, comme l'export de Splunk.
+    /// Un objet JSON par ligne, comme l'export de Splunk, qui ne donne les
+    /// messages que d'une recherche sans resultat.
     pub fn json_lignes(&self) -> String {
         if self.lignes.is_empty() {
-            return "{\"preview\":false,\"lastrow\":true}\n".into();
+            let messages = messages(self.r);
+            if messages.is_empty() {
+                return "{\"preview\":false,\"lastrow\":true}\n".into();
+            }
+            let o = json!({ "preview": false, "messages": messages, "lastrow": true });
+            return format!("{o}\n");
         }
         let mut out = String::new();
         for (i, l) in self.lignes.iter().enumerate() {
@@ -140,6 +159,16 @@ impl<'a> Rendu<'a> {
             out += "</fieldOrder>\n";
         }
         out += "</meta>\n";
+        // Splunk ne les donne qu'a l'export.
+        let messages = messages(self.r);
+        if self.export && !messages.is_empty() {
+            out += "<messages>\n";
+            for m in &messages {
+                let [genre, texte] = ["type", "text"].map(|c| xml(m[c].as_str().unwrap_or("")));
+                out += &format!("  <msg type=\"{genre}\">{texte}</msg>\n");
+            }
+            out += "</messages>\n\n";
+        }
         for (i, l) in self.lignes.iter().enumerate() {
             out += &format!("\t<result offset='{}'>\n", self.debut + i);
             for c in &self.r.champs {
@@ -296,6 +325,19 @@ mod tests {
             ),
             (Some(1), 1)
         );
+        let mut muette = jouer("| makeresults count=0");
+        muette.avis.push("peer <1>".into());
+        muette.infos.push("vu".into());
+        let attendus =
+            json!([{ "type": "WARN", "text": "peer <1>" }, { "type": "INFO", "text": "vu" }]);
+        let e = Rendu::export(&muette);
+        assert_eq!(Rendu::tranche(&muette, 0, 5).json()["messages"], attendus);
+        let ligne: Value = serde_json::from_str(&e.json_lignes()).unwrap();
+        assert_eq!(ligne["messages"], attendus);
+        assert!(e.xml().contains(
+            "</meta>\n<messages>\n  <msg type=\"WARN\">peer &lt;1&gt;</msg>\n  <msg type=\"INFO\">vu</msg>\n</messages>\n"
+        ));
+        assert!(!Rendu::tranche(&muette, 0, 5).xml().contains("<msg"));
         // Une tranche hors du resultat est vide.
         assert!(Rendu::tranche(&r, 9, usize::MAX).json()["results"]
             .as_array()

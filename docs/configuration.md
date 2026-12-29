@@ -541,11 +541,24 @@ le résumé ne change que la vitesse.
   résumés ne savent pas répondre à la recherche, les événements sont lus.
 - Ne sont pas résumés : les objets `BaseSearch`, et un objet dont la contrainte contient une
   sous-recherche, une période, un index fédéré ou des commandes, ou dont un calcul
-  dépend de `now()`, `time()` ou `random()`. `summary.last_error` en donne la raison.
+  dépend de `now()`, `time()` ou `random()`, `EVAL-` de `props.conf` compris. `summary.last_error` en donne la raison.
 - Lisent toujours les événements : `first`, `last`, `list`, et un rôle dont `srchFilter`
   porte sur autre chose que `host`, `source`, `sourcetype` ou `index`.
-- Dans un cluster, les événements des indexeurs sont relus : leurs résumés ne sont pas
-  encore distribués.
+- Un champ calculé avec `strftime`, `strptime` ou `relative_time` est résumé à l'heure du
+  serveur : un compte réglé sur un autre fuseau lit les événements.
+
+Avec des indexeurs distants (cluster ou `distsearch.conf`), **seul le search head a besoin
+du modèle**. Il confie à chaque indexeur ses modèles accélérés, ses extractions, tags, types
+d'événements et macros, et les tables de lookup dont ils dépendent, jusqu'à 32 Mio chacune.
+Aucun mot de passe n'en fait partie. Chaque indexeur tient alors ses résumés, et rend au
+search head des groupes déjà filtrés et comptés.
+
+- Un indexeur garde ces consignes après un redémarrage. Il les oublie si le search head
+  cesse d'accélérer, ou reste muet sept jours.
+- Les résumés ne sont pas copiés d'un pair à l'autre : si un pair tombe, les événements de
+  ses copies sont lus, puis résumés par le pair qui prend le relais.
+- `summary.complete` réunit tous les indexeurs ; `summary.last_error` nomme ceux qui ne
+  répondent pas.
 
 L'état se lit sur `/services/admin/summarization/tstats:DM_<application>_<modèle>`.
 

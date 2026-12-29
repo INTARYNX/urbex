@@ -4,7 +4,9 @@
 
 use crate::config::{booleen, ConfFile};
 use crate::datamodel::Modeles;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Tags de `tags.conf` : `[champ=valeur]` puis `tag = enabled`. La valeur est
 /// comparee telle quelle, casse comprise et sans joker.
@@ -285,26 +287,67 @@ pub struct Connaissances {
     pub macros: BTreeMap<String, Cles>,
     /// Change avec tout ce qui donne ses champs a un evenement.
     pub empreinte: u64,
+    /// Les textes dont tout ceci est lu.
+    pub sources: Arc<Sources>,
+}
+
+/// Configuration fusionnee des connaissances, telle qu'un search head l'envoie
+/// a ses indexeurs.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Sources {
+    /// Stanzas de chaque `.conf`.
+    confs: BTreeMap<String, BTreeMap<String, Cles>>,
+    /// Data models, en JSON.
+    pub modeles: BTreeMap<String, String>,
+    apps_des_modeles: BTreeMap<String, String>,
+}
+
+impl Sources {
+    fn conf(&self, nom: &str) -> ConfFile {
+        ConfFile {
+            stanzas: self.confs.get(nom).cloned().unwrap_or_default(),
+        }
+    }
 }
 
 impl Connaissances {
     pub fn lire(arbre: &crate::config::ConfTree) -> Connaissances {
-        let transforms = arbre.merged("transforms.conf");
+        let lire = |nom: &str| (nom.to_string(), arbre.merged(nom).stanzas);
+        Connaissances::des_sources(Sources {
+            confs: [
+                "transforms.conf",
+                "datamodels.conf",
+                "tags.conf",
+                "eventtypes.conf",
+                "props.conf",
+                "macros.conf",
+            ]
+            .map(lire)
+            .into(),
+            modeles: arbre.modeles.clone(),
+            apps_des_modeles: arbre.apps_des_modeles.clone(),
+        })
+    }
+
+    pub fn des_sources(s: Sources) -> Connaissances {
+        let transforms = s.conf("transforms.conf");
         let mut c = Connaissances {
-            modeles: Modeles::charger(&arbre.modeles, &arbre.merged("datamodels.conf")),
-            tags: Tags::lire(&arbre.merged("tags.conf")),
-            eventtypes: lire_eventtypes(&arbre.merged("eventtypes.conf")),
-            props: Props::lire(&arbre.merged("props.conf"), &transforms),
-            macros: arbre.merged("macros.conf").stanzas,
+            modeles: Modeles::charger(&s.modeles, &s.conf("datamodels.conf")),
+            tags: Tags::lire(&s.conf("tags.conf")),
+            eventtypes: lire_eventtypes(&s.conf("eventtypes.conf")),
+            props: Props::lire(&s.conf("props.conf"), &transforms),
+            macros: s.conf("macros.conf").stanzas,
             empreinte: 0,
+            sources: Arc::default(),
         };
-        for (nom, app) in &arbre.apps_des_modeles {
+        for (nom, app) in &s.apps_des_modeles {
             if let Some(m) = c.modeles.0.get_mut(nom) {
                 m.app = app.clone();
             }
         }
         let champs = format!("{:?}{:?}{:?}", c.tags, c.eventtypes, c.props);
         c.empreinte = crate::cluster::hash64(champs.as_bytes());
+        c.sources = Arc::new(s);
         c
     }
 }

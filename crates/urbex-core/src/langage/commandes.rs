@@ -2735,9 +2735,7 @@ impl Moteur<'_> {
 
     fn table(&self, nom: &str) -> Result<KvTable> {
         let c = self.contexte()?;
-        c.table(nom)
-            .or_else(|| c.table(nom.trim_end_matches(".csv")))
-            .or_else(|| c.table(&format!("{nom}.csv")))
+        c.trouver_table(nom)
             .ok_or_else(|| anyhow!("Could not find the lookup table '{nom}'."))
     }
 

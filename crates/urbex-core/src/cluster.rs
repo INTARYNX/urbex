@@ -13,7 +13,8 @@
 use crate::backend::{Compte, DemandeDeComptes, InfoBucket, SearchRequest};
 use crate::config::ConfFile;
 use crate::http::HttpClient;
-use crate::index::est_un_resume;
+use crate::index::{est_un_resume, EtendueDesResumes};
+use crate::langage::resumes::{DemandeDeResumes, GroupesDeResumes};
 use crate::tls::Confiance;
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
@@ -398,6 +399,45 @@ impl Reseau {
     /// Comptes d'un indexeur ; `None` s'il ne sait pas les donner.
     pub fn compter(&self, uri: &str, d: &DemandeDeComptes) -> Result<Option<Vec<Compte>>> {
         self.json(uri, "/services/streams/count", d)
+    }
+
+    /// Ce que rendent les resumes d'un indexeur ; `None` s'il est trop ancien
+    /// pour en tenir.
+    pub fn resumes(&self, uri: &str, d: &DemandeDeResumes) -> Result<Option<GroupesDeResumes>> {
+        let chemin = "/services/streams/summaries";
+        let r = self
+            .client(uri)?
+            .post_json(chemin, &serde_json::to_string(d)?)?;
+        match r.status {
+            404 => Ok(None),
+            200..300 => GroupesDeResumes::relire(&r.body).map(Some),
+            s => bail!("{uri}{chemin} repond {s} : {}", r.body_text()),
+        }
+    }
+
+    /// Etendue des resumes d'un indexeur, pour chaque data model demande.
+    pub fn etendues(
+        &self,
+        uri: &str,
+        cibles: &[(SearchRequest, String)],
+    ) -> Result<Vec<EtendueDesResumes>> {
+        self.json(uri, "/services/streams/summaries/extent", &cibles)
+    }
+
+    /// Confie un paquet de connaissances a un indexeur, s'il ne l'a pas deja.
+    /// Sans paquet, il oublie l'ancien.
+    pub fn confier(&self, uri: &str, guid: &str, paquet: Option<&(String, Vec<u8>)>) -> Result<()> {
+        let empreinte = paquet.map_or("none", |p| &p.0);
+        let chemin = format!("/services/streams/bundle/{guid}/{empreinte}");
+        let connu: bool = self.json(uri, &chemin, &())?;
+        if let Some((_, octets)) = paquet.filter(|_| !connu) {
+            let r = self.client(uri)?.put(&chemin, octets)?;
+            if !(200..300).contains(&r.status) {
+                bail!("{uri} refuse le paquet ({}) : {}", r.status, r.body_text());
+            }
+            tracing::info!("data models confies a {uri} ({} octets)", octets.len());
+        }
+        Ok(())
     }
 
     /// Copie un bucket vers un pair.

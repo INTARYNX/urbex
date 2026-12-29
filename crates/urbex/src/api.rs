@@ -766,7 +766,13 @@ async fn rouler(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Repon
 /// Etat des resumes de chaque data model accelere, nomme comme par Splunk.
 async fn entrees_resumes(app: &AppState, a: &Appel) -> std::result::Result<Vec<Entree>, Response> {
     let store = app.store.clone();
-    let etats = tokio::task::spawn_blocking(move || etat_des_resumes::etats(&store))
+    let noeud = app.noeud.clone();
+    let lire = move || -> anyhow::Result<_> {
+        let mut l = etat_des_resumes::etats(&store)?;
+        let muets = noeud.completer_les_etats(&mut l);
+        Ok((l, muets))
+    };
+    let (etats, muets) = tokio::task::spawn_blocking(lire)
         .await
         .map_err(anyhow::Error::from)
         .and_then(|r| r)
@@ -781,7 +787,9 @@ async fn entrees_resumes(app: &AppState, a: &Appel) -> std::result::Result<Vec<E
         let evenements = somme(|e| e.etendue.evenements);
         let faits = somme(|e| e.etendue.resumes);
         let refus = |e: &Etat| Some(format!("{}: {}", e.racine, e.refus.as_ref()?));
-        let refus: Vec<String> = l.iter().filter_map(refus).collect();
+        let mut refus: Vec<String> = l.iter().filter_map(refus).collect();
+        let muet = |uri: &String| format!("Unable to reach the indexer {uri}");
+        refus.extend(muets.iter().map(muet));
         let de = modeles.0.get(&modele).map_or("search", |m| &m.app);
         let id = format!("DM_{de}_{modele}");
         Entree {
