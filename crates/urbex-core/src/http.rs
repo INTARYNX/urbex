@@ -36,6 +36,8 @@ pub struct HttpClient {
     pub host: String,
     pub port: u16,
     pub token: Option<String>,
+    /// En-tetes propres au serveur appele, sans saut de ligne.
+    pub entetes: Vec<(String, String)>,
     pub timeout: Duration,
     pub tls: bool,
     pub confiance: Confiance,
@@ -74,6 +76,7 @@ impl HttpClient {
             host,
             port,
             token: None,
+            entetes: Vec::new(),
             timeout: Duration::from_secs(30),
             tls: use_tls,
             confiance: Confiance::default(),
@@ -156,6 +159,9 @@ impl HttpClient {
         }
         if let Some(token) = &self.token {
             request.push_str(&format!("Authorization: Splunk {token}\r\n"));
+        }
+        for (nom, valeur) in &self.entetes {
+            request.push_str(&format!("{nom}: {valeur}\r\n"));
         }
         request.push_str("Connection: close\r\n\r\n");
         // La requete est ecrite en un seul bloc, corps binaire compris : le

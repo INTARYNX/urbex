@@ -515,13 +515,13 @@ accéléré : `summariesonly=t` ne rend rien, sauf si `datamodels.conf` porte
 
 ### Bases de données externes
 
-Les fichiers sont ceux de DB Connect. urbex ouvre aujourd'hui PostgreSQL et
-SQL Server.
+Les fichiers sont ceux de DB Connect. urbex ouvre aujourd'hui PostgreSQL, SQL
+Server et ClickHouse.
 
 ```
 # db_connections.conf
 [boutique]
-connection_type = postgres    # ou generic_mssql, mssql
+connection_type = postgres    # ou generic_mssql, mssql, clickhouse
 identity = lecteur
 host = db.exemple.fr
 port = 5432                   # 1433 par défaut pour SQL Server
@@ -546,6 +546,10 @@ password = secret
   de passe, sans contrôler le certificat.
 - SQL Server : compte SQL seulement, pas de compte Windows ni d'instance nommée ; donner le
   port de l'instance.
+- ClickHouse : par son interface HTTP, port 8123, ou 8443 avec `jdbcUseSSL`. Lecture seule :
+  `dbxoutput` est refusé. urbex demande `readonly=2`, mais donnez-lui un compte sans droit
+  d'écriture ni fonctions de table (`url`, `file`). Ses dates et heures sont des instants :
+  `timezone` ne sert qu'aux colonnes `Date`.
 - `disabled = 1` ferme une connexion.
 - `timezone` donne le fuseau des dates qui n'en portent pas (`timestamp`, `datetime`…). Il sert à dater
   les événements d'une entrée. Une colonne qui porte son fuseau (`timestamptz`, `datetimeoffset`) l'ignore.

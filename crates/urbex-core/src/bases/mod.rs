@@ -1,6 +1,7 @@
 //! Bases de donnees externes, configurees comme dans DB Connect :
 //! `db_connections.conf`, `identities.conf` et les droits de `metadata/*.meta`.
 
+pub mod clickhouse;
 pub(crate) mod dates;
 pub mod dialecte;
 pub mod federation;
@@ -372,8 +373,10 @@ impl Bases {
                 sqlserver::SqlServer::ouvrir(c, &mot_de_passe, ca, delai, ecriture)
                     .map(|b| Box::new(b) as _)
             }
+            "clickhouse" => clickhouse::ClickHouse::ouvrir(c, &mot_de_passe, ca, delai)
+                .map(|b| Box::new(b) as _),
             autre => bail!(
-                "The connection type '{autre}' is not supported: use postgres or generic_mssql."
+                "The connection type '{autre}' is not supported: use postgres, generic_mssql or clickhouse."
             ),
         };
         let base = base.map_err(|e| anyhow!("Cannot connect to '{nom}': {e:#}"))?;

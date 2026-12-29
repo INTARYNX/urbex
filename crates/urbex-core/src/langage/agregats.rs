@@ -350,8 +350,6 @@ pub struct Resume {
     pub nombres: u64,
     pub somme: f64,
     pub carres: f64,
-    /// De la population entiere.
-    pub variance: f64,
     pub decimales: i32,
     pub min: Option<String>,
     pub max: Option<String>,
@@ -376,7 +374,8 @@ impl Accu {
             } else {
                 0.0
             },
-            ecarts: r.variance * r.nombres as f64,
+            // Une base ne calcule ni `var` ni `stdev`.
+            ecarts: 0.0,
             dec: r.decimales,
             min: nb(&r.min),
             max: nb(&r.max),

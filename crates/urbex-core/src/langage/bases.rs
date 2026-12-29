@@ -178,7 +178,6 @@ struct Places {
     nombres: Option<usize>,
     somme: Option<usize>,
     decimales: Option<usize>,
-    variance: Option<usize>,
     carres: Option<usize>,
     bornes: Option<(usize, usize)>,
 }
@@ -234,10 +233,6 @@ fn places(s: &Source, x: &mut Choix, f: F, arg: &Arg) -> Option<Places> {
         p.carres = Some(rang(Mesure::Carres)?);
         return Some(p);
     }
-    if !matches!(f, F::Sum | F::Avg | F::Par(_)) {
-        p.variance = Some(rang(Mesure::Variance)?);
-    }
-    // Reunir deux variances demande aussi leurs moyennes.
     p.somme = Some(rang(Mesure::Somme)?);
     Some(p)
 }
@@ -265,23 +260,12 @@ fn etendue_de(s: &Source, x: &mut Choix, champ: &str) -> Option<Places> {
     })
 }
 
-/// Agregats qu'une base peut calculer.
+/// Agregats qu'une base peut calculer. `var` et `stdev` n'en sont pas : reunir
+/// les resultats de plusieurs groupes en change le dernier chiffre.
 fn connue(f: F) -> bool {
     matches!(
         f,
-        F::Count
-            | F::Dc
-            | F::Sum
-            | F::Avg
-            | F::Min
-            | F::Max
-            | F::Range
-            | F::Stdev
-            | F::Stdevp
-            | F::Var
-            | F::Varp
-            | F::Sumsq
-            | F::Par(_)
+        F::Count | F::Dc | F::Sum | F::Avg | F::Min | F::Max | F::Range | F::Sumsq | F::Par(_)
     )
 }
 
@@ -394,7 +378,6 @@ impl Traduit {
                 nombres: nb(p.nombres) as u64,
                 somme: nb(p.somme),
                 carres: nb(p.carres),
-                variance: nb(p.variance),
                 decimales: nb(p.decimales) as i32,
                 min: lire(p.bornes.map(|b| b.0)),
                 max: lire(p.bornes.map(|b| b.1)),
