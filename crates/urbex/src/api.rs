@@ -49,6 +49,10 @@ pub struct AppState {
     /// Les entrees de `inputs.conf`, hors collecte HTTP.
     pub entrees: Arc<Mutex<Vives>>,
     pub hec: Arc<Service>,
+    /// Reglages qui attendent un redemarrage.
+    pub attente: Mutex<crate::conf::Attente>,
+    /// Demande de redemarrage.
+    pub relance: Arc<tokio::sync::Notify>,
     /// Adresse publique du serveur, pour les liens des webhooks.
     pub adresse: String,
     sessions: Mutex<HashMap<String, Session>>,
@@ -83,6 +87,8 @@ impl AppState {
             objets: Arc::new(Objets::new(o.etc)),
             alertes: Arc::new(Alertes::ouvrir(o.data)),
             releveurs: o.releveurs,
+            attente: Mutex::default(),
+            relance: Arc::default(),
             entrees: o.entrees,
             hec: o.hec,
             adresse: o.adresse,
@@ -194,6 +200,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(crate::apps::router())
         .merge(crate::objets::router())
         .merge(crate::bases::router())
+        .merge(crate::conf::router())
         .merge(crate::entrees::router())
         .merge(crate::vues::router())
         .merge(crate::alertes::router())

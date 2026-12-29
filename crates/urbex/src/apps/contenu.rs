@@ -1,5 +1,6 @@
 //! Ce qu'une application apporte, lu dans son dossier avant ou apres sa pose.
 
+use crate::conf::{de_recherche, AU_DEMARRAGE};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -18,6 +19,7 @@ const LUS: &[&str] = &[
     "db_outputs",
     "distsearch",
     "eventtypes",
+    "federated",
     "identities",
     "indexes",
     "inputs",
@@ -31,25 +33,6 @@ const LUS: &[&str] = &[
     "transforms",
     "user-prefs",
     "web",
-];
-
-/// Lus une seule fois, au demarrage du serveur.
-const AU_DEMARRAGE: &[&str] = &["distsearch", "indexes", "limits", "server", "web"];
-
-/// Debuts des cles de `props.conf` appliquees a chaque recherche ; les autres
-/// decoupent et datent les evenements, et ne valent qu'au demarrage.
-const DE_RECHERCHE: &[&str] = &[
-    "auto_kv_json",
-    "category",
-    "description",
-    "disabled",
-    "eval-",
-    "extract-",
-    "fieldalias-",
-    "kv_mode",
-    "lookup-",
-    "pulldown_type",
-    "report-",
 ];
 
 const VUES: &str = "data/ui/views";
@@ -156,10 +139,7 @@ pub fn au_demarrage(arbre: &ConfTree) -> bool {
         c.stanzas.values().any(|s| !s.is_empty())
     };
     let props = arbre.merged("props.conf");
-    let indexe = |k: &String| {
-        let k = k.to_lowercase();
-        !DE_RECHERCHE.iter().any(|d| k.starts_with(d))
-    };
+    let indexe = |k: &String| !de_recherche(k);
     AU_DEMARRAGE.iter().any(|n| ecrit(n))
         || props.stanzas.values().flat_map(|s| s.keys()).any(indexe)
 }

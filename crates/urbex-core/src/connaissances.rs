@@ -42,6 +42,12 @@ impl Tags {
     }
 }
 
+/// Dit pourquoi une expression reguliere ne se compile pas ; vide, elle convient.
+pub fn expression_valide(expr: &str) -> Result<(), String> {
+    let r = fancy_regex::Regex::new(expr);
+    r.map(drop).map_err(|e| e.to_string())
+}
+
 /// Decode `%3A` ; une sequence invalide reste telle quelle.
 pub fn decoder(s: &str) -> String {
     let b = s.as_bytes();

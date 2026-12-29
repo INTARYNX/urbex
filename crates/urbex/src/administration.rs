@@ -41,6 +41,7 @@ const CAPACITES: &[&str] = &[
     "list_introspection",
     "list_token_http",
     "output_file",
+    "restart_splunkd",
     "run_collect",
     "schedule_search",
     "search",

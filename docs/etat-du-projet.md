@@ -13,7 +13,7 @@ d'intégration dans `urbex`, 7 pour le forwarder, 23 pour le serveur MCP. La CI
 |---|---|
 | Langage UPL | 2 200 recherches identiques à Splunk sur 2 217 ([langage.md](langage.md)) |
 | Bases de données | `dbxquery` traduit en SQL, `dbxlookup`, `dbxoutput`, entrées planifiées, configuration par l'API sans redémarrage ; PostgreSQL, SQL Server, ClickHouse (lecture) ; tables et index OpenSearch ou Elasticsearch lus comme des index ([langage.md](langage.md#index-fédérés)) |
-| Fichiers `.conf`, tags, eventtypes, data models | formats de Splunk |
+| Fichiers `.conf`, tags, eventtypes, data models | formats de Splunk ; réglage et redémarrage par l'API ([api.md](api.md#fichiers-conf)) |
 | API REST, HEC, jobs, alertes | routes et réponses de Splunk, sous-ensemble ([api.md](api.md)) |
 | Entrées `inputs.conf` | fichiers, `batch`, TCP, UDP, scripts, HEC ; réglage par l'API sans redémarrage ([configuration.md](configuration.md)) |
 | Applications | archives installées, mises à jour, coupées et retirées par l'API, sans redémarrage sauf exception ([api.md](api.md#applications)) |

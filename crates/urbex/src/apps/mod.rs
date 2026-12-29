@@ -306,8 +306,8 @@ fn remplacer(app: &AppState, atelier: &Atelier, nom: &str, neuve: Option<&Path>)
 
 /// Relit la configuration : roles, bases, connaissances, tables et entrees.
 /// Echoue, sans rien changer, si le serveur ne pourrait plus demarrer avec.
-fn recharger(app: &AppState) -> Result<()> {
-    const REFUS: &str = "The configuration of this app cannot be loaded";
+pub fn recharger(app: &AppState) -> Result<()> {
+    const REFUS: &str = "This configuration cannot be loaded";
     let etc = app.objets.etc();
     let arbre = ConfTree::load_etc(etc).context(REFUS)?;
     ServerSettings::load(etc, app.store.racine()).context(REFUS)?;

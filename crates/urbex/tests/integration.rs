@@ -161,6 +161,11 @@ impl Noeud {
 
     fn arreter(&mut self) {
         if let Some(mut e) = self.enfant.take() {
+            // Un serveur relance par l'API est l'enfant du premier.
+            #[cfg(windows)]
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &e.id().to_string()])
+                .output();
             let _ = e.kill();
             let _ = e.wait();
         }
@@ -2788,4 +2793,146 @@ fn une_application_s_installe_se_coupe_et_se_retire() {
     n.relancer();
     let admin = n.connecter("admin", SECRET);
     assert!(n.noms(&admin, apps).contains(&"neuve".to_string()));
+}
+
+/// Les `.conf` se lisent et se changent par `configs/conf-*`, comme chez
+/// Splunk ; ce qui empecherait de demarrer est refuse sans rien changer.
+#[test]
+fn les_fichiers_conf_se_reglent_par_l_api() {
+    let n = Noeud::preparer(
+        "conf-api",
+        &[(
+            "apps/livree/default/macros.conf",
+            "[livree]\ndefinition = index=main\n",
+        )],
+    )
+    .demarrer();
+    let cle = n.connecter("admin", SECRET);
+    let conf = |methode: &str, chemin: &str, corps: &str| {
+        n.api(
+            &cle,
+            methode,
+            &format!("/servicesNS/nobody/{chemin}"),
+            corps,
+        )
+    };
+    let contenu = |v: &Value| v["entry"][0]["content"].clone();
+
+    // Une macro vaut aussitot.
+    let macros = "search/configs/conf-macros";
+    let (code, r) = conf(
+        "POST",
+        macros,
+        "name=trois&definition=makeresults%20count%3D3",
+    );
+    assert_eq!(code, 201, "{r}");
+    assert_eq!(r["entry"][0]["acl"]["removable"], true);
+    assert_eq!(conf("POST", macros, "name=trois&definition=x").0, 409);
+    assert_eq!(conf("POST", macros, "name=vide").0, 400);
+    assert_eq!(conf("GET", &format!("{macros}/vide"), "").0, 404);
+    let (_, r) = n.api(
+        &cle,
+        "POST",
+        "/services/search/jobs",
+        "exec_mode=oneshot&search=%7C%20%60trois%60%20%7C%20stats%20count",
+    );
+    assert_eq!(r["results"][0]["count"], "3", "{r}");
+
+    // Livree par une application, elle se change sans se supprimer ; videe,
+    // une cle revient a sa valeur livree.
+    let livree = "livree/configs/conf-macros/livree";
+    let (_, r) = conf("POST", livree, "definition=index%3Dautre");
+    assert_eq!(contenu(&r)["definition"], "index=autre");
+    assert_eq!(r["entry"][0]["acl"]["removable"], false);
+    assert_eq!(conf("DELETE", livree, "").0, 409);
+    let (_, r) = conf("POST", livree, "definition=");
+    assert_eq!(contenu(&r)["definition"], "index=main");
+
+    // Un nom a `/`, code deux fois comme le veut Splunk.
+    let props = "search/configs/conf-props";
+    let (code, r) = conf("POST", props, "name=source%3A%3A/var/x*&TRUNCATE=5");
+    assert_eq!(code, 201, "{r}");
+    let source = format!("{props}/source%3A%3A%252Fvar%252Fx*");
+    assert_eq!(contenu(&conf("GET", &source, "").1)["TRUNCATE"], "5");
+    assert_eq!(conf("DELETE", &source, "").0, 200);
+    // Un tag de chemin s'ecrit aussi par `properties`, comme chez Splunk.
+    let tag = "source=%252Fvar%252Fx";
+    let corps = format!("name={tag}&prod=enabled");
+    assert_eq!(conf("POST", "search/configs/conf-tags", &corps).0, 201);
+    let fiche = format!("search/properties/tags/{tag}");
+    let (code, r) = conf("POST", &fiche, "prod=disabled&web=enabled");
+    assert_eq!(code, 200, "{r}");
+    let r = conf("GET", &format!("search/configs/conf-tags/{tag}"), "").1;
+    assert_eq!(contenu(&r)["web"], "enabled");
+    assert_eq!(contenu(&r)["prod"], "disabled");
+    let (code, r) = conf("POST", props, "name=faux&EXTRACT-a=(%3F%3Cx%3E");
+    assert_eq!(code, 400, "{r}");
+    assert!(!n.lire_etc("apps/search/local/props.conf").contains("faux"));
+
+    // Un secret s'ecrit, et ne se relit pas.
+    let courriel = "system/configs/conf-alert_actions/email";
+    let (code, r) = conf("POST", courriel, "auth_password=tres-secret&from=a%40b.fr");
+    assert_eq!(code, 200, "{r}");
+    assert!(!r.to_string().contains("tres-secret"));
+    let ecrit = n.lire_etc("system/local/alert_actions.conf");
+    assert!(ecrit.contains("auth_password = $7$"), "{ecrit}");
+    conf("POST", courriel, "auth_password=********");
+    assert_eq!(n.lire_etc("system/local/alert_actions.conf"), ecrit);
+
+    // Ce qui empecherait de demarrer est refuse.
+    let avant = n.lire_etc("system/local/web.conf");
+    let web = "system/configs/conf-web/settings";
+    for faux in ["sans-port", "127.0.0.1:0"] {
+        let (code, r) = conf("POST", web, &format!("mgmtHostPort={faux}"));
+        assert_eq!(code, 400, "{r}");
+    }
+    let grappe = "system/configs/conf-server/clustering";
+    assert_eq!(conf("POST", grappe, "mode=peer").0, 400);
+    assert_eq!(n.lire_etc("system/local/web.conf"), avant);
+
+    let (_, r) = n.api(&cle, "GET", "/services/properties?count=0", "");
+    assert!(r.to_string().contains("\"props\""), "{r}");
+    // Un fichier inconnu est vide, et ne s'ecrit pas.
+    let inconnu = "search/configs/conf-passwords";
+    assert_eq!(conf("GET", inconnu, "").1["entry"], json!([]));
+    assert_eq!(conf("POST", inconnu, "name=x&y=z").0, 400);
+
+    // Sans le droit, rien ne se lit.
+    let (code, r) = n.api(
+        &cle,
+        "POST",
+        "/services/authentication/users",
+        &format!("name=lecteur&password={SECRET}&roles=user"),
+    );
+    assert_eq!(code, 201, "{r}");
+    let lecteur = n.connecter("lecteur", SECRET);
+    let lire = |chemin: &str| n.api(&lecteur, "GET", chemin, "").0;
+    assert_eq!(lire("/services/configs/conf-server"), 403);
+    let relance = "/services/server/control/restart";
+    assert_eq!(n.api(&lecteur, "POST", relance, "").0, 403);
+}
+
+/// Un reglage lu au demarrage s'annonce, puis vaut apres le redemarrage que
+/// demande l'API.
+#[test]
+fn le_serveur_redemarre_par_l_api() {
+    let n = Noeud::preparer("redemarrage", &[]).demarrer();
+    let cle = n.connecter("admin", SECRET);
+    let general = "/servicesNS/nobody/system/configs/conf-server/general";
+    let attend = || n.api(&cle, "GET", "/services/messages", "").1["entry"].clone();
+    assert_eq!(attend(), json!([]));
+    let (code, r) = n.api(&cle, "POST", general, "serverName=renomme");
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(attend()[0]["name"], "restart_required");
+    let (code, r) = n.api(&cle, "POST", "/services/server/control/restart", "");
+    assert_eq!(code, 200, "{r}");
+
+    let journal = || std::fs::read_to_string(n.rep.join("journal.txt")).unwrap();
+    let revenu = attendre(30, || journal().matches("gestion").count() == 2);
+    assert!(revenu, "{}", journal());
+    let cle = n.connecter("admin", SECRET);
+    let (_, r) = n.api(&cle, "GET", "/services/server/info", "");
+    assert_eq!(r["entry"][0]["content"]["serverName"], "renomme", "{r}");
+    let (_, r) = n.api(&cle, "GET", "/services/messages", "");
+    assert_eq!(r["entry"], json!([]));
 }
