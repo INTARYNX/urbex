@@ -1,6 +1,6 @@
 # Sources distantes : conception
 
-État : conception acceptée le 2026-12-29 ; étapes 1 à 3 faites. Ce qui marche est décrit dans
+État : conception acceptée le 2026-12-29 ; étapes 1 à 3 faites, et la lecture filtrée de l'étape 4. Ce qui marche est décrit dans
 [langage.md](langage.md#index-fédérés) ; ce document garde les choix et la suite.
 
 ## 1. But
@@ -135,6 +135,8 @@ recherches utilisables. Les comparaisons de champs et les calculs restent exacts
    SQL Server). Les pilotes existent : on éprouve l'interface sans nouvelle source.
 3. **ClickHouse** : un pilote HTTP et un dialecte.
 4. **OpenSearch / Elasticsearch**, qui couvre aussi les journaux d'ELK, Graylog et Wazuh.
+   Fait : la lecture et le filtrage (`sslRootCAPath` et `useSSL` sur le fournisseur). Reste :
+   les calculs faits par la source (`composite`), et le trait `agreger`.
 5. Ensuite, selon le besoin : MongoDB, Loki, VictoriaLogs, et `type = splunk`, pour
    croiser un Splunk existant avec les autres sources.
 

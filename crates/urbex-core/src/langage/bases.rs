@@ -901,7 +901,10 @@ impl Moteur<'_> {
     }
 }
 
+mod documents;
+#[cfg(test)]
+mod essais_documents;
 mod federe;
 #[cfg(test)]
 mod tests;
-pub(super) use federe::{est_federee, faire_foi, Lieu};
+pub(super) use federe::{est_federee, faire_foi, Distante, Lieu};

@@ -2,6 +2,7 @@
 //! ecrite en UPL ; la base filtre et calcule quand elle repond comme urbex, sinon
 //! elle rend plus de lignes et urbex acheve.
 
+use super::documents::Indexe;
 use super::{condition, traduire, DELAI, MAX_LIGNES};
 use crate::bases::dates::ecrite;
 use crate::bases::federation::Federe;
@@ -25,7 +26,7 @@ use std::collections::HashSet;
 const SORTE: &str = "db";
 
 /// Champs que l'evenement porte sans les tenir d'une colonne du meme nom.
-const RESERVES: &[&str] = &[
+pub(super) const RESERVES: &[&str] = &[
     "_time",
     "_raw",
     "index",
@@ -39,7 +40,7 @@ const RESERVES: &[&str] = &[
 ];
 
 /// Champs que tout evenement porte, et qu'une base peut donner.
-const ORIGINES: [&str; 3] = ["host", "source", "sourcetype"];
+pub(super) const ORIGINES: [&str; 3] = ["host", "source", "sourcetype"];
 
 /// D'ou un de ces champs tient sa valeur.
 enum Origine {
@@ -94,6 +95,31 @@ pub(in crate::langage) enum Lieu {
     /// Index federe inconnu ou interdit : rien, sans message, comme Splunk.
     Rien,
     Table(Box<Distant>),
+    /// Des index d'un moteur de texte.
+    Documents(Box<Indexe>),
+}
+
+/// Une source distante, pour la lecture de ses evenements.
+pub(in crate::langage) trait Distante {
+    /// Les evenements retenus, du plus recent au plus ancien, `max` au plus, et
+    /// vrai s'il en restait. `debut` et `fin` sont inclus.
+    fn lire(
+        &mut self,
+        max: usize,
+        debut: Option<i64>,
+        fin: Option<i64>,
+    ) -> Result<(Vec<Event>, bool)>;
+    /// Vrai si les evenements portent une date.
+    fn datee(&self) -> bool;
+    /// Champs dont la source fait foi.
+    fn colonnes(&self) -> &HashSet<String>;
+    fn index(&self) -> &str;
+    /// Ce qui est envoye a la source.
+    fn annonce(&self, debut: Option<i64>, fin: Option<i64>) -> String;
+    /// Ce qui peut manquer a la reponse.
+    fn reserve(&self) -> Option<String> {
+        None
+    }
 }
 
 /// La table d'un index federe, et ce que la base fera de la recherche.
@@ -364,7 +390,9 @@ impl Distant {
             fields,
         })
     }
+}
 
+impl Distante for Distant {
     /// Les evenements retenus, du plus recent au plus ancien, `max` au plus, et
     /// vrai s'il en restait. `debut` et `fin` sont inclus.
     fn lire(
@@ -390,13 +418,24 @@ impl Distant {
         Ok((events.filter(dans_la_periode).collect(), reste))
     }
 
-    /// Vrai si les evenements portent une date.
-    pub(in crate::langage) fn datee(&self) -> bool {
+    fn datee(&self) -> bool {
         self.date.is_some()
     }
 
-    pub(in crate::langage) fn colonnes(&self) -> &HashSet<String> {
+    fn colonnes(&self) -> &HashSet<String> {
         &self.colonnes
+    }
+
+    fn index(&self) -> &str {
+        &self.index
+    }
+
+    fn annonce(&self, _: Option<i64>, _: Option<i64>) -> String {
+        format!(
+            "SQL sent to '{}': {}",
+            self.federe.connexion,
+            self.source.lignes()
+        )
     }
 }
 
@@ -410,27 +449,33 @@ pub(in crate::langage) fn faire_foi(colonnes: &HashSet<String>, e: &Event, l: &m
     }
 }
 
+/// Ce qui decide des regles de `props.conf` qui visent une source distante.
+struct Regles<'a> {
+    fournisseur: &'a str,
+    source: &'a str,
+    /// `sourcetype` des lignes qu'aucun champ ne nomme.
+    sorte: &'a str,
+    /// Vrai si `host`, ou `sourcetype`, change d'une ligne a l'autre.
+    hote_lu: bool,
+    sorte_lue: bool,
+}
+
 impl Moteur<'_> {
     /// Champs que les regles de `props.conf` peuvent donner aux lignes d'une
     /// table ; `None` si leurs noms ne se connaissent qu'a l'execution.
-    fn calcules(&self, federe: &Federe, colonnes: &[Colonne]) -> Option<HashSet<String>> {
+    fn calcules(&self, table: &Regles) -> Option<HashSet<String>> {
         let Some(c) = self.backend.context() else {
             return Some(HashSet::new());
         };
         let c = c.connaissances();
         // Une origine qui vient d'une colonne change d'une ligne a l'autre.
-        let lu = |designe: &str, sinon: &str| {
-            !designe.is_empty() || colonnes.iter().any(|c| c.nom == sinon)
-        };
-        let hote_lu = lu(&federe.hote, "host");
-        let sorte_lue = lu(&federe.sourcetype, "sourcetype");
         let visent = c.props.0.iter().filter(|(stanza, _)| {
             if let Some(m) = stanza.strip_prefix("host::") {
-                hote_lu || suit_joker(&federe.fournisseur, m)
+                table.hote_lu || suit_joker(table.fournisseur, m)
             } else if let Some(m) = stanza.strip_prefix("source::") {
-                chemin(m, &federe.table)
+                chemin(m, table.source)
             } else {
-                sorte_lue || stanza == SORTE
+                table.sorte_lue || stanza == table.sorte
             }
         });
         produits_de(&visent.map(|(_, r)| r).collect::<Vec<_>>())
@@ -452,12 +497,11 @@ impl Moteur<'_> {
             bail!("urbex does not accept a wildcard in a federated index name: '{index}'.");
         }
         let nom = &index["federated:".len()..];
-        let Some(federe) = self
-            .backend
-            .federe(nom)
-            .filter(|_| self.backend.index_lisible(index))
-        else {
+        if !self.backend.index_lisible(index) {
             return Ok(Lieu::Rien);
+        }
+        let Some(federe) = self.backend.federe(nom) else {
+            return self.lieu_de_documents(r, nom, index);
         };
         let mut base = self.backend.base(&federe.connexion, DELAI as u64)?;
         let d = base.dialecte();
@@ -479,7 +523,17 @@ impl Moteur<'_> {
             Some(c) if c.classe == Classe::Convertie => fuseau_du_serveur(),
             _ => zone_base,
         };
-        let calcules = self.calcules(&federe, &source.colonnes);
+        // Une origine qui vient d'une colonne change d'une ligne a l'autre.
+        let lu = |designe: &str, sinon: &str| {
+            !designe.is_empty() || source.colonnes.iter().any(|c| c.nom == sinon)
+        };
+        let calcules = self.calcules(&Regles {
+            fournisseur: &federe.fournisseur,
+            source: &federe.table,
+            sorte: SORTE,
+            hote_lu: lu(&federe.hote, "host"),
+            sorte_lue: lu(&federe.sourcetype, "sourcetype"),
+        });
         let colonnes = source
             .colonnes
             .iter()
@@ -534,26 +588,58 @@ impl Moteur<'_> {
         Ok(Lieu::Table(Box::new(distant)))
     }
 
-    /// Les evenements d'une table, pour les calculs d'urbex.
-    pub(in crate::langage) fn lire_la_table(
+    fn lieu_de_documents(&self, r: &R, nom: &str, index: &str) -> Result<Lieu> {
+        let Some(source) = self.backend.documents(nom) else {
+            return Ok(Lieu::Rien);
+        };
+        let client = self.backend.source_de_documents(&source, DELAI as u64)?;
+        let regles = source.clone();
+        let mut d = Indexe::new(index, source, client, |champs| {
+            let lu = |designe: &str, sinon: &str| !designe.is_empty() || champs.contains_key(sinon);
+            self.calcules(&Regles {
+                fournisseur: &regles.fournisseur,
+                source: &regles.motif,
+                sorte: &regles.genre,
+                hote_lu: lu(&regles.hote_champ, "host"),
+                sorte_lue: lu(&regles.sourcetype, "sourcetype"),
+            })
+        })?;
+        let mut conditions = Vec::new();
+        exigees(r, &mut conditions);
+        for c in conditions {
+            if matches!(c, R::Champ { nom, op: "=", val } if nom == "index" && val == index) {
+                continue;
+            }
+            if !d.filtrer(c) {
+                return Ok(Lieu::Rien);
+            }
+        }
+        Ok(Lieu::Documents(Box::new(d)))
+    }
+
+    /// Les evenements d'une source distante, pour les calculs d'urbex.
+    pub(in crate::langage) fn lire_la_source(
         &self,
-        d: &mut Distant,
+        d: &mut dyn Distante,
         debut: Option<i64>,
         fin: Option<i64>,
     ) -> Result<Vec<Event>> {
         let max = MAX_LIGNES.min(self.limite);
-        self.dire_le_sql(&d.federe.connexion, &d.source.lignes());
+        self.backend.informer(d.annonce(debut, fin));
+        if let Some(t) = d.reserve() {
+            self.backend.avertir(t);
+        }
         let (events, reste) = d.lire(max, debut, fin)?;
         if reste {
             self.backend.avertir(format!(
                 "{}: only the {max} most recent rows were read. Results may be incomplete: filter the search or narrow the time range.",
-                d.index
+                d.index()
             ));
         }
-        if d.date.is_none() && (debut.is_some() || fin.is_some()) {
+        if !d.datee() && (debut.is_some() || fin.is_some()) {
             self.backend.avertir(format!(
                 "{}: no federated.timefield, the time range is ignored.",
-                d.index
+                d.index()
             ));
         }
         Ok(events)
