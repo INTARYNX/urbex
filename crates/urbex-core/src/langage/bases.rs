@@ -242,6 +242,29 @@ fn places(s: &Source, x: &mut Choix, f: F, arg: &Arg) -> Option<Places> {
     Some(p)
 }
 
+/// Premiere et derniere valeur d'un champ, pour l'etendue d'un tableau dans le
+/// temps. Sans les decimales d'un `min`, que SQL Server ne sait pas toujours
+/// donner.
+fn etendue_de(s: &Source, x: &mut Choix, champ: &str) -> Option<Places> {
+    let Some(c) = s.colonne(champ) else {
+        return Some(Places {
+            n: x.rang("0".into()),
+            ..Default::default()
+        });
+    };
+    // Une date n'a pas d'etendue numerique.
+    if !c.classe.numerique() {
+        return None;
+    }
+    let mut rang = |m| Some(x.rang(s.dialecte.mesure(m, c)?));
+    Some(Places {
+        n: rang(Mesure::Compte)?,
+        nombres: Some(rang(Mesure::Nombres)?),
+        bornes: Some((rang(Mesure::Min)?, rang(Mesure::Max)?)),
+        ..Default::default()
+    })
+}
+
 /// Agregats qu'une base peut calculer.
 fn connue(f: F) -> bool {
     matches!(
@@ -269,6 +292,8 @@ struct Traduit {
     cles: usize,
     agregats: Vec<Places>,
     lignes: usize,
+    /// Bornes du champ dont `timechart` veut l'etendue, avec ses agregats.
+    etendue: Option<Places>,
 }
 
 /// Largeur des intervalles demandes a la base, en secondes : celle du pas s'il
@@ -295,9 +320,6 @@ fn groupe(s: &Source, champ: &str) -> Option<Groupe> {
 fn traduire(s: &Source, plan: &Plan) -> Option<Traduit> {
     let mut x = Choix::default();
     let seul_releve = plan.aggs.is_empty();
-    if plan.etendue.is_some() && !seul_releve {
-        return None;
-    }
     let mut par: Vec<Groupe> = Vec::new();
     let groupe = |champ: &str| groupe(s, champ);
     match &plan.cle {
@@ -336,12 +358,13 @@ fn traduire(s: &Source, plan: &Plan) -> Option<Traduit> {
         agregats.push(places(s, &mut x, a.f, &a.arg)?);
     }
     let lignes = x.rang("count(*)".into());
+    let etendue = match &plan.etendue {
+        Some(c) if !seul_releve => Some(etendue_de(s, &mut x, c)?),
+        _ => None,
+    };
     if seul_releve {
         if let Some(c) = &plan.etendue {
-            let p = places(s, &mut x, F::Min, &Arg::Champ(c.clone()))?;
-            // Une date n'a pas d'etendue numerique.
-            p.nombres.or_else(|| s.colonne(c).is_none().then_some(0))?;
-            agregats.push(p);
+            agregats.push(etendue_de(s, &mut x, c)?);
         }
         for c in s.colonnes.iter().filter(|_| plan.colonnes) {
             agregats.push(places(s, &mut x, F::Count, &Arg::Champ(c.nom.clone()))?);
@@ -356,6 +379,7 @@ fn traduire(s: &Source, plan: &Plan) -> Option<Traduit> {
         cles,
         agregats,
         lignes,
+        etendue,
     })
 }
 
@@ -397,6 +421,13 @@ impl Traduit {
                     }
                 }
                 continue;
+            }
+            if let Some((a, b)) = self.etendue.as_ref().and_then(|p| p.bornes) {
+                let lire = |i: usize| l[self.cles + i].as_deref()?.parse::<f64>().ok();
+                if let (Some(a), Some(b)) = (lire(a), lire(b)) {
+                    let (debut, fin) = r.etendue.unwrap_or((a, b));
+                    r.etendue = Some((debut.min(a), fin.max(b)));
+                }
             }
             let Some(cle) = cle(s, plan, &l[..self.cles]) else {
                 continue;
@@ -887,5 +918,7 @@ impl Moteur<'_> {
     }
 }
 
+mod federe;
 #[cfg(test)]
 mod tests;
+pub(super) use federe::{est_federee, faire_foi, Lieu};

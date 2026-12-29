@@ -341,6 +341,10 @@ impl Backend for Grappe {
         Ok((self.noeud.nom.clone(), corps))
     }
 
+    fn index_lisible(&self, index: &str) -> bool {
+        self.id.as_ref().is_none_or(|id| id.droits.lit(index))
+    }
+
     fn base(&self, nom: &str, delai: u64) -> anyhow::Result<Box<dyn Base>> {
         let contexte = self
             .context()

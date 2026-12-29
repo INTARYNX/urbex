@@ -1,5 +1,6 @@
 //! Ce que le moteur de recherche attend d'un magasin d'evenements.
 
+use crate::bases::federation::Federe;
 use crate::bases::objets::{Consultation, Sortie};
 use crate::bases::Base;
 use crate::connaissances::Cles;
@@ -209,6 +210,17 @@ pub trait Backend: Sync {
         c.map(|c| c.bases())
             .unwrap_or_default()
             .ouvrir(nom, None, delai)
+    }
+
+    /// La table d'un index federe, par son nom sans `federated:`.
+    fn federe(&self, nom: &str) -> Option<Federe> {
+        self.context()?.bases().federe(nom).cloned()
+    }
+
+    /// Vrai si le compte peut lire cet index ; hors serveur, rien ne le limite.
+    fn index_lisible(&self, index: &str) -> bool {
+        let _ = index;
+        true
     }
 
     /// Une sortie de `db_outputs.conf` et sa base, avec les droits du compte.

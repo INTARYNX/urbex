@@ -932,7 +932,9 @@ pub fn stats(lignes: &[Ligne], aggs: &[Agregat], by: &[String]) -> Vec<(Vec<Stri
 
 /// Compare deux cles de regroupement de `chart`.
 pub fn trier_series(l: &mut [String]) {
-    l.sort_by(|a, b| comparer(a, b));
+    // `200` et `200.0` sont egaux en nombres : le texte les departage, sinon leur
+    // ordre changerait d'une recherche a l'autre.
+    l.sort_by(|a, b| comparer(a, b).then_with(|| a.cmp(b)));
 }
 
 /// Separe `<agregats> by <champs>`.

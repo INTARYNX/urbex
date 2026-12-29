@@ -7,11 +7,13 @@
 use super::*;
 use crate::backend::{Backend, SearchRequest};
 use crate::bases::dialecte::{Dialecte, Postgres as LanguePostgres, SqlServer as LangueSqlServer};
+use crate::bases::federation::Federe;
 use crate::bases::objets::{Consultation, Sortie};
 use crate::bases::postgres::Postgres;
 use crate::bases::sqlserver::SqlServer;
 use crate::bases::{Colonne, Connexion, Convertie};
 use crate::config::parse_conf;
+use crate::context::Contexte;
 use crate::event::Event;
 use crate::langage::{executer, Periode, Resultat};
 use crate::time::Fuseau;
@@ -71,6 +73,10 @@ struct Serveur {
     objets: String,
     /// Fuseau de la base, dont les dates sont alors converties.
     fuseau: Option<Fuseau>,
+    /// L'index `federated:v`.
+    federe: Option<Federe>,
+    /// `props.conf` et `transforms.conf`.
+    regles: Option<std::sync::Arc<Contexte>>,
 }
 
 /// Une vraie base, dont la traduction peut etre coupee.
@@ -129,6 +135,12 @@ impl Backend for Serveur {
                 sql_server: self.sql_server,
             }),
         })
+    }
+    fn context(&self) -> Option<std::sync::Arc<Contexte>> {
+        self.regles.clone()
+    }
+    fn federe(&self, nom: &str) -> Option<Federe> {
+        self.federe.clone().filter(|_| nom == "v")
     }
     fn sortie_de_base(&self, nom: &str) -> Result<(Sortie, Box<dyn Base>)> {
         let mut s = Sortie::lire(&parse_conf(&self.objets), nom)?;
@@ -603,6 +615,20 @@ fn postgres_rend_ce_que_rendent_ses_lignes() {
     let mut ici = p.clone();
     ici[4] = base.clone();
     let faux = comparer(&ici, "ventes", false);
+    // `host` et `sourcetype` lus dans des colonnes, avec des valeurs absentes.
+    c.batch_execute(
+        "CREATE VIEW ventes_hotes AS SELECT id, code AS host, ville, teinte, montant, heure_tz \
+         FROM ventes",
+    )
+    .unwrap();
+    // La meme table sans sa colonne `_time`, qui retiendrait les calculs dans
+    // le temps.
+    c.batch_execute(
+        "CREATE VIEW ventes_datees AS SELECT id, ville, code, montant, libre, double, simple, \
+         grand, jour, heure, heure_tz, actif, teinte, fixe, extra, \"Nom Etrange\" FROM ventes",
+    )
+    .unwrap();
+    comparer_federes(&ici, "public.ventes", false);
     ecrire_et_relire(&ici, "sorties", false);
     let n: i64 = c
         .query_one("SELECT count(*) FROM ventes", &[])
@@ -635,6 +661,20 @@ fn sql_server_rend_ce_que_rendent_ses_lignes() {
     c.lot(&DONNEES_SQL_SERVER.replace("ventes", &table))
         .unwrap();
     let faux = comparer(&p, &table, true);
+    let hotes = format!(
+        "CREATE VIEW {table}_hotes AS SELECT id, code AS host, ville, teinte, montant, heure_tz \
+         FROM {table}"
+    );
+    let datees = format!(
+        "CREATE VIEW {table}_datees AS SELECT id, ville, code, montant, libre, [double], simple, \
+         grand, jour, heure, heure_tz, actif, teinte, fixe, extra, [Nom Etrange] FROM {table}"
+    );
+    // Une vue se cree seule dans son lot.
+    c.lot(&hotes).unwrap();
+    c.lot(&datees).unwrap();
+    comparer_federes(&p, &format!("dbo.{table}"), true);
+    c.lot(&format!("DROP VIEW {table}_hotes, {table}_datees"))
+        .unwrap();
     ecrire_et_relire(&p, &format!("{table}_sorties"), true);
     let n = c.lire(&format!("SELECT count(*) FROM {table}"), 1).unwrap();
     c.lot(&format!("DROP TABLE {table}")).unwrap();
@@ -853,4 +893,253 @@ fn pareils(a: &Rendu, b: &Rendu) -> bool {
                     .zip(y)
                     .all(|(x, y)| x.0 == y.0 && proches(&x.1, &y.1))
         })
+}
+
+/// `index=federated:v` rend la meme chose que la table lue en entier et filtree
+/// par urbex, avec ou sans periode, et la base recoit bien le travail.
+fn comparer_federes(ici: &[String], entiere: &str, sql_server: bool) {
+    let partagee = std::sync::Arc::new(Mutex::new(joindre_base(ici, sql_server, 60).unwrap()));
+    let (datees, hotes) = (format!("{entiere}_datees"), format!("{entiere}_hotes"));
+    let serveur = |traduit, date: &str, zone: &str| Serveur {
+        reelle: Some(partagee.clone()),
+        traduit,
+        federe: Some(Federe {
+            fournisseur: "boutique".into(),
+            connexion: "c".into(),
+            table: match date {
+                "_time" => entiere.into(),
+                _ => datees.clone(),
+            },
+            date: date.into(),
+            texte: String::new(),
+            hote: String::new(),
+            sourcetype: String::new(),
+            timezone: zone.into(),
+        }),
+        ..Default::default()
+    };
+    let conditions = [
+        "",
+        "ville=paris",
+        "ville=PAR*",
+        "ville!=Lyon",
+        "code=200",
+        "montant>=10",
+        "actif=true id<300",
+        "(ville=lyon OR code=abc)",
+        "NOT ville=paris",
+        "teinte=rouge montant<50",
+        "absent=1",
+        "host=boutique",
+        "sourcetype=db ville=lyon",
+        "Lyon",
+        "id IN (1, 2, 3)",
+    ];
+    let suites = [
+        "| stats count",
+        "| stats count sum(montant) avg(libre) by ville",
+        "| stats dc(code) min(id) max(id) by teinte actif",
+        "| stats count by host",
+        "| top ville",
+        "| timechart span=1d count",
+        "| timechart span=1h count sum(montant) by teinte",
+        "| timechart count",
+        "| timechart span=1w avg(montant) max(id)",
+        "| timechart span=1mon count",
+        "| chart count over _time span=30m by actif",
+        "| where montant>5 | stats count",
+        // Entre dates egales, la base choisit l'ordre : seules les dates se comparent.
+        "| head 7 | table _time",
+    ];
+    let periodes = [
+        TOUJOURS,
+        Periode {
+            earliest: Some(1_767_225_600.0),
+            latest: Some(1_767_312_000.0),
+        },
+        Periode {
+            earliest: Some(1_767_229_200.5),
+            latest: None,
+        },
+    ];
+    let dates = [
+        ("", ""),
+        ("heure_tz", ""),
+        ("heure", ""),
+        ("heure", "Europe/Paris"),
+        ("jour", "UTC+2"),
+        ("_time", ""),
+    ];
+    let mut faux = Vec::new();
+    let (mut joues, mut groupes) = (0, 0);
+    for (date, zone) in dates {
+        for periode in periodes {
+            for condition in conditions {
+                for suite in suites {
+                    let q = format!("search index=federated:v {condition} {suite}");
+                    let jouer = |traduit| {
+                        let s = serveur(traduit, date, zone);
+                        let r = executer(&s, &q, periode, 1_000_000)
+                            .unwrap_or_else(|e| panic!("{q} : {e:#}"));
+                        let demandes = s.demandes.lock().unwrap().join(" ");
+                        ((r.champs.clone(), lignes(&r)), demandes)
+                    };
+                    let (a, sql) = jouer(true);
+                    let (b, _) = jouer(false);
+                    joues += 1;
+                    groupes += usize::from(sql.contains("count(*)"));
+                    if !pareils(&a, &b) {
+                        faux.push(format!(
+                            "{date} {zone} {:?} {q}\n  {sql}\n  traduit {:?}\n  lu {:?}",
+                            periode.earliest,
+                            a.1.iter().take(3).collect::<Vec<_>>(),
+                            b.1.iter().take(3).collect::<Vec<_>>()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        groupes > joues / 10,
+        "{groupes} calculs envoyes sur {joues}"
+    );
+    // Les regles livrees, qui visent d'autres sourcetypes, ne retiennent rien.
+    let mut arbre = crate::config::ConfTree::default();
+    for (nom, texte) in [
+        (
+            "props.conf",
+            include_str!("../../../../../etc/system/default/props.conf"),
+        ),
+        (
+            "transforms.conf",
+            include_str!("../../../../../etc/system/default/transforms.conf"),
+        ),
+    ] {
+        let chemin = std::path::Path::new("system/default").join(nom);
+        arbre.insert(chemin, parse_conf(texte));
+    }
+    let livrees = Contexte::new(
+        crate::connaissances::Connaissances::lire(&arbre),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+    );
+    // Les calculs dans le temps partent bien dans la base.
+    for (date, zone) in [("heure_tz", ""), ("heure", "UTC+2"), ("_time", "")] {
+        let s = Serveur {
+            regles: Some(livrees.clone()),
+            ..serveur(true, date, zone)
+        };
+        let q = "search index=federated:v | timechart span=1h count by ville";
+        executer(&s, q, periodes[1], 1000).unwrap();
+        let sql = s.demandes.lock().unwrap().join(" ");
+        assert!(
+            sql.to_lowercase().contains("floor(") && sql.contains("GROUP BY"),
+            "{date} : {sql}"
+        );
+    }
+    assert!(
+        faux.is_empty(),
+        "{} ecarts sur {joues}\n{}",
+        faux.len(),
+        faux[..faux.len().min(8)].join("\n")
+    );
+    comparer_les_origines(&serveur, &datees, &hotes);
+    // Un index inconnu ne rend rien, et deux sources ne se melangent pas.
+    let s = serveur(true, "", "");
+    let jouer = |q: &str| executer(&s, q, TOUJOURS, 1000);
+    assert!(jouer("search index=federated:absent")
+        .unwrap()
+        .lignes
+        .is_empty());
+    let e = jouer("search index=federated:v OR index=main").unwrap_err();
+    assert!(e.to_string().contains("append"), "{e}");
+    let r = jouer("search index=federated:v id=1").unwrap();
+    let l = &r.lignes[0];
+    for (champ, attendu) in [
+        ("host", "boutique"),
+        ("source", datees.as_str()),
+        ("sourcetype", "db"),
+    ] {
+        assert_eq!(l[champ].texte(), attendu);
+    }
+}
+
+/// `host`, `source` et `sourcetype` filtres et regroupes par la base, qu'ils
+/// viennent d'une colonne ou soient les memes pour toute la table.
+fn comparer_les_origines(serveur: &dyn Fn(bool, &str, &str) -> Serveur, datees: &str, hotes: &str) {
+    let par_source = format!("source={datees}");
+    let tables = [
+        // La table, les colonnes designees pour `host` et `sourcetype`.
+        (datees, "", ""),
+        (datees, "ville", "teinte"),
+        (datees, "id", "absente"),
+        (hotes, "", "teinte"),
+        (hotes, "ville", ""),
+    ];
+    let conditions = [
+        "",
+        "host=paris",
+        "host=PAR*",
+        "host!=lyon",
+        "NOT host=200",
+        "host=boutique",
+        "host=200 montant>0",
+        "(host=lyon OR host=abc)",
+        "sourcetype=db",
+        "sourcetype=rouge",
+        par_source.as_str(),
+        "source=autre",
+    ];
+    let suites = [
+        "| stats count",
+        "| stats count sum(montant) by host",
+        "| stats dc(host) count(sourcetype) by source",
+        "| stats count by sourcetype host",
+        "| top host",
+        "| timechart span=6h count by host",
+    ];
+    let mut faux = Vec::new();
+    for (table, hote, sorte) in tables {
+        for condition in conditions {
+            for suite in suites {
+                let q = format!("search index=federated:v {condition} {suite}");
+                let jouer = |traduit| {
+                    let mut s = serveur(traduit, "heure_tz", "");
+                    let f = s.federe.as_mut().unwrap();
+                    f.table = table.into();
+                    f.hote = hote.into();
+                    f.sourcetype = sorte.into();
+                    let r = executer(&s, &q, TOUJOURS, 1_000_000)
+                        .unwrap_or_else(|e| panic!("{table} {q} : {e:#}"));
+                    let demandes = s.demandes.lock().unwrap().join(" ");
+                    ((r.champs.clone(), lignes(&r)), demandes)
+                };
+                let (a, sql) = jouer(true);
+                let (b, _) = jouer(false);
+                if !pareils(&a, &b) {
+                    faux.push(format!(
+                        "{table} {hote} {sorte} {q}\n  {sql}\n  traduit {:?}\n  lu {:?}",
+                        a.1.iter().take(3).collect::<Vec<_>>(),
+                        b.1.iter().take(3).collect::<Vec<_>>()
+                    ));
+                }
+                // Un regroupement sans filtre part toujours dans la base, sauf
+                // d'une colonne qui n'est pas du texte.
+                if condition.is_empty() && hote != "id" {
+                    assert!(
+                        sql.contains("count(*)"),
+                        "{table} {hote} {sorte} {q} : {sql}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        faux.is_empty(),
+        "{} ecarts\n{}",
+        faux.len(),
+        faux[..faux.len().min(5)].join("\n")
+    );
 }

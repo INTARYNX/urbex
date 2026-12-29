@@ -87,6 +87,28 @@ impl Source {
         false
     }
 
+    /// La meme source, avec une colonne calculee de plus, ou a la place de celle
+    /// du meme nom.
+    pub fn avec_colonne(&self, expression: &str, colonne: Colonne) -> Source {
+        let nom = self.dialecte.nom(&colonne.nom);
+        let mut s = self.clone();
+        let gardees = if s.colonne(&colonne.nom).is_some() {
+            s.colonnes.retain(|c| c.nom != colonne.nom);
+            let l = s.colonnes.iter();
+            let l = l.map(|c| format!("q.{}", self.dialecte.nom(&c.nom)));
+            l.collect::<Vec<_>>().join(", ")
+        } else {
+            "q.*".to_string()
+        };
+        // Le saut de ligne ferme un commentaire final.
+        s.texte = format!(
+            "SELECT {gardees}, {expression} AS {nom} FROM ({}\n) AS q",
+            s.texte
+        );
+        s.colonnes.push(colonne);
+        s
+    }
+
     /// Une colonne ; `None` si la requete ne la rend pas.
     pub fn colonne(&self, champ: &str) -> Option<&Colonne> {
         self.colonnes.iter().find(|c| c.nom == champ)

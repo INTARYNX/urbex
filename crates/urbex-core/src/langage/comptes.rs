@@ -121,6 +121,10 @@ impl Moteur<'_> {
         i: Option<&Intervalle>,
         arrondir: Arrondi,
     ) -> Result<Option<Reduit>> {
+        // Les comptes du magasin ignorent les tables federees.
+        if super::bases::est_federee(&r.r) {
+            return Ok(None);
+        }
         // Un filtre refuse l'est par la lecture normale.
         let filtree;
         let r = if lecture.sans_filtre {
