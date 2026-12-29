@@ -637,6 +637,33 @@ pub struct ServerSettings {
     pub analyse: Analyse,
 }
 
+/// Un GUID tire au hasard.
+pub fn guid_neuf() -> String {
+    let mut o = [0u8; 16];
+    getrandom::fill(&mut o).expect("source d'aleatoire disponible");
+    o[6] = o[6] & 0x0f | 0x40;
+    o[8] = o[8] & 0x3f | 0x80;
+    let h: String = o.iter().map(|b| format!("{b:02X}")).collect();
+    let (a, b, c, d, e) = (&h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]);
+    format!("{a}-{b}-{c}-{d}-{e}")
+}
+
+/// Identifiant du noeud ou du forwarder, tire au premier demarrage et garde dans
+/// `etc/instance.cfg`.
+pub fn guid(etc: &Path) -> anyhow::Result<String> {
+    let fichier = etc.join("instance.cfg");
+    if fichier.is_file() {
+        if let Some(g) = load_conf(&fichier)?.get("general", "guid") {
+            return Ok(g.to_string());
+        }
+    }
+    let g = guid_neuf();
+    std::fs::create_dir_all(etc)?;
+    std::fs::write(&fichier, format!("[general]\nguid = {g}\n"))
+        .with_context(|| format!("ecriture de {}", fichier.display()))?;
+    Ok(g)
+}
+
 impl Default for ServerSettings {
     fn default() -> Self {
         ServerSettings {

@@ -9,12 +9,14 @@
 //! Rien ne s'accumule : une entree attend que son envoi soit accepte avant de
 //! lire la suite, et la position d'un fichier n'avance qu'ensuite.
 
+mod annonce;
 mod config;
 
 use anyhow::{anyhow, bail, Result};
 use clap::{Parser, Subcommand};
 use config::Config;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use urbex_core::entrees::fichiers::Refus;
@@ -77,12 +79,14 @@ fn main() -> Result<()> {
     let uris = config.sortie.uris.join(", ");
     tracing::info!("envoi vers {uris}");
     let envoi = Arc::new(Envoi::new(config.sortie)?);
+    let identite = annonce::Identite::new(config.nom, config.guid);
     let fils = config
         .entrees
-        .demarrer(envoi, config.analyse, &data, &Arret::default())?;
+        .demarrer(envoi.clone(), config.analyse, &data, &Arret::default())?;
     if fils.is_empty() {
         bail!("aucune entree n'a pu demarrer");
     }
+    std::thread::spawn(move || annonce::annoncer(&envoi, &identite));
     for f in fils {
         let _ = f.join();
     }
@@ -153,6 +157,8 @@ struct Envoi {
     sortie: config::Sortie,
     clients: Vec<HttpClient>,
     etat: Mutex<Etat>,
+    /// Octets acceptes depuis la derniere annonce.
+    octets: AtomicU64,
 }
 
 impl Envoi {
@@ -175,6 +181,7 @@ impl Envoi {
             sortie,
             clients,
             etat,
+            octets: AtomicU64::default(),
         })
     }
 
@@ -199,24 +206,14 @@ impl Envoi {
         }
         e.pannes[n] = (!repond).then(Instant::now);
     }
-}
 
-impl Sortie for Envoi {
-    fn envoyer(&self, d: &Donnees) -> Result<()> {
-        let (chemin, genre, corps) = match d.evenements.is_empty() {
-            true => (chemin(&d.meta), "text/plain", d.texte.clone()),
-            false => (
-                "/services/collector/event".to_string(),
-                "application/json",
-                objets(d),
-            ),
-        };
+    fn poster(&self, chemin: &str, genre: &str, corps: &str) -> Result<()> {
         // Une panne l'emporte sur un refus : l'indexeur absent accepterait
         // peut-etre.
         let (mut panne, mut refus) = (None, None);
         for n in self.ordre() {
             let uri = &self.sortie.uris[n];
-            match self.clients[n].post(&chemin, genre, corps.as_bytes()) {
+            match self.clients[n].post(chemin, genre, corps.as_bytes()) {
                 Ok(r) if (200..300).contains(&r.status) => {
                     self.noter(n, true);
                     return Ok(());
@@ -241,6 +238,26 @@ impl Sortie for Envoi {
             (None, Some(r)) => Refus(r).into(),
             (None, None) => anyhow!("aucun indexeur"),
         })
+    }
+}
+
+const EVENEMENTS: &str = "/services/collector/event";
+
+impl Sortie for Envoi {
+    fn envoyer(&self, d: &Donnees) -> Result<()> {
+        let taille = match d.evenements.is_empty() {
+            true => {
+                self.poster(&chemin(&d.meta), "text/plain", &d.texte)?;
+                d.texte.len()
+            }
+            false => {
+                let corps = objets(d);
+                self.poster(EVENEMENTS, "application/json", &corps)?;
+                corps.len()
+            }
+        };
+        self.octets.fetch_add(taille as u64, Ordering::Relaxed);
+        Ok(())
     }
 
     fn taille_lot(&self) -> usize {
