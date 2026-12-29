@@ -68,6 +68,8 @@ impl Objet {
 pub struct Modele {
     pub nom: String,
     pub acceleration: bool,
+    /// Debut de ce qui est resume (`acceleration.earliest_time`) ; vide : tout.
+    pub depuis: String,
     pub objets: Vec<Objet>,
     /// Description completee, telle que Splunk la rend.
     pub json: Value,
@@ -265,6 +267,7 @@ impl Modele {
         Ok(Modele {
             nom: nom.to_string(),
             acceleration: false,
+            depuis: String::new(),
             objets,
             json: j,
         })
@@ -272,6 +275,11 @@ impl Modele {
 
     pub fn objet(&self, nom: &str) -> Option<&Objet> {
         self.objets.iter().find(|o| o.nom == nom)
+    }
+
+    /// Objets que `tstats` sait lire.
+    pub fn racines(&self) -> impl Iterator<Item = &Objet> {
+        self.objets.iter().filter(|o| o.parent == "BaseEvent")
     }
 
     pub fn enfants<'a>(&'a self, o: &'a Objet) -> impl Iterator<Item = &'a Objet> {
@@ -336,6 +344,8 @@ impl Modeles {
                     modele.acceleration = conf
                         .valeur(nom, "acceleration")
                         .is_some_and(crate::config::booleen);
+                    let depuis = conf.valeur(nom, "acceleration.earliest_time");
+                    modele.depuis = depuis.unwrap_or_default().to_string();
                     m.insert(nom.clone(), modele);
                 }
                 Err(e) => tracing::warn!("data model '{nom}' ignore : {e:#}"),

@@ -15,6 +15,18 @@ struct Rang {
     noeuds: Vec<String>,
 }
 
+fn rangs(lignes: Vec<Ligne>) -> Vec<Rang> {
+    let un = |plat: Ligne| Rang {
+        sortie: ["_time", "_raw", "host", "source", "sourcetype", "index"]
+            .iter()
+            .filter_map(|c| Some((c.to_string(), plat.get(*c)?.clone())))
+            .collect(),
+        plat,
+        noeuds: Vec::new(),
+    };
+    lignes.into_iter().map(un).collect()
+}
+
 fn est_de_base(champ: &str) -> bool {
     CHAMPS_DE_BASE.contains(&champ)
 }
@@ -36,17 +48,7 @@ impl Moteur<'_> {
             "BaseSearch" => format!("{} | search {filtre}", super::completer(&o.recherche)),
             autre => bail!("Data model objects based on '{autre}' are not supported by urbex."),
         };
-        let lignes = self.sous(&requete)?.lignes.into_iter();
-        Ok(lignes
-            .map(|plat| Rang {
-                sortie: ["_time", "_raw", "host", "source", "sourcetype", "index"]
-                    .iter()
-                    .filter_map(|c| Some((c.to_string(), plat.get(*c)?.clone())))
-                    .collect(),
-                plat,
-                noeuds: Vec::new(),
-            })
-            .collect())
+        Ok(rangs(self.sous(&requete)?.lignes))
     }
 
     /// Applique les calculs de l'objet, puis ajoute ses champs a la sortie.
@@ -135,30 +137,15 @@ impl Moteur<'_> {
         Ok(())
     }
 
-    /// Lignes de `tstats from datamodel=Modele[.Racine]`.
-    pub(super) fn evenements_du_modele(
+    /// Evenements d'une racine, avec les champs et l'appartenance de tous ses
+    /// descendants.
+    pub(super) fn deployer(
         &mut self,
-        source: &str,
-        resumes: bool,
+        m: &Modele,
+        racine: &Objet,
+        lignes: Vec<Ligne>,
     ) -> Result<Vec<Ligne>> {
-        let (nom, objet) = source.split_once('.').unwrap_or((source, ""));
-        let modeles = self.modeles();
-        let m = modeles.trouver(nom)?;
-        let racine = m
-            .objets
-            .iter()
-            .filter(|o| o.parent == "BaseEvent")
-            .find(|o| objet.is_empty() || o.nom == objet)
-            .ok_or_else(|| {
-                anyhow!(
-                    "Error in 'DataModelCache': Invalid or unaccelerable root object for datamodel"
-                )
-            })?;
-        // Sans acceleration, il n'existe aucun resume.
-        if resumes && !m.acceleration {
-            return Ok(Vec::new());
-        }
-        let mut rangs = self.racine(racine, "")?;
+        let mut rangs = rangs(lignes);
         let tous = vec![true; rangs.len()];
         self.descendre(m, racine, &mut rangs, &tous)?;
         Ok(rangs
@@ -169,6 +156,22 @@ impl Moteur<'_> {
                 l
             })
             .collect())
+    }
+
+    /// Le modele et l'objet racine que nomme `tstats from datamodel=`.
+    pub(super) fn racine_de_tstats(&self, source: &str) -> Result<(Modele, Objet)> {
+        let (nom, objet) = source.split_once('.').unwrap_or((source, ""));
+        let modeles = self.modeles();
+        let m = modeles.trouver(nom)?;
+        let racine = m
+            .racines()
+            .find(|o| objet.is_empty() || o.nom == objet)
+            .ok_or_else(|| {
+                anyhow!(
+                    "Error in 'DataModelCache': Invalid or unaccelerable root object for datamodel"
+                )
+            })?;
+        Ok((m.clone(), racine.clone()))
     }
 
     /// Evenements d'un objet : `Lignee.champ`, ou `champ` si `plat`.

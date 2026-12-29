@@ -14,8 +14,11 @@ mod comptes;
 mod cycle;
 mod gel;
 mod journal;
+mod resumes;
 
-use crate::backend::{Backend, Compte, DemandeDeComptes, Genre, InfoBucket, Mots, SearchRequest};
+use crate::backend::{
+    Backend, Compte, DemandeDeComptes, Genre, InfoBucket, Mots, ResumeDeBucket, SearchRequest,
+};
 use crate::config::{IndexConfig, Volume};
 use crate::context::Contexte;
 use crate::event::{Event, FieldValue};
@@ -24,6 +27,8 @@ use crate::segment;
 use anyhow::{bail, Context, Result};
 pub use gel::ScriptDeGel;
 use journal::Journal;
+pub(crate) use resumes::est_un_resume;
+pub use resumes::{AResumer, Etendue as EtendueDesResumes};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Bound;
@@ -409,13 +414,15 @@ fn bornes(index: &Index) -> Option<(i64, i64)> {
     b
 }
 
-/// Taille des fichiers d'un repertoire, en octets.
+/// Taille des fichiers d'un repertoire, en octets, sans les resumes : ils ne
+/// comptent pas dans la taille d'un index.
 fn taille(dir: &Path) -> u64 {
     let Ok(entrees) = std::fs::read_dir(dir) else {
         return 0;
     };
     entrees
         .flatten()
+        .filter(|e| !resumes::est_un_resume(&e.file_name().to_string_lossy()))
         .filter_map(|e| e.metadata().ok())
         .map(|m| m.len())
         .sum()
@@ -1108,7 +1115,7 @@ fn motif_sans_casse(v: &str) -> String {
 }
 
 /// Construit la requete tantivy pour un ensemble de contraintes.
-fn build_query(schema: &Schema, req: &SearchRequest) -> Box<dyn Query> {
+fn build_query(schema: &Schema, req: &SearchRequest, rangs: (u64, u64)) -> Box<dyn Query> {
     let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
     for (field, valeurs) in &req.metadata_any {
         let Ok(f) = schema.get_field(field) else {
@@ -1132,6 +1139,15 @@ fn build_query(schema: &Schema, req: &SearchRequest) -> Box<dyn Query> {
             Box::new(FastFieldRangeQuery::new(
                 borne(req.earliest),
                 borne(req.latest),
+            )),
+        ));
+    }
+    if let (Ok(f), true) = (schema.get_field(F_ORDRE), rangs != (0, u64::MAX)) {
+        clauses.push((
+            Occur::Must,
+            Box::new(FastFieldRangeQuery::new(
+                Bound::Included(Term::from_field_u64(f, rangs.0)),
+                Bound::Excluded(Term::from_field_u64(f, rangs.1)),
             )),
         ));
     }
@@ -1351,7 +1367,8 @@ impl Backend for IndexStore {
             let Some(chercheur) = self.ouvrir_vise(vise) else {
                 continue;
             };
-            let trouves = chercheur.search(&build_query(chercheur.schema(), req), &Dates)?;
+            let requete = build_query(chercheur.schema(), req, vise.rangs);
+            let trouves = chercheur.search(&requete, &Dates)?;
             reperes.extend(trouves.into_iter().map(|(time, adresse)| Repere {
                 time,
                 bucket: i,
@@ -1429,6 +1446,10 @@ impl Backend for IndexStore {
 
     fn compter(&self, d: &DemandeDeComptes) -> Result<Option<Vec<Compte>>> {
         self.comptes(d)
+    }
+
+    fn resumes(&self, req: &SearchRequest, empreinte: &str) -> Result<Vec<ResumeDeBucket>> {
+        self.resumes_des_buckets(req, empreinte)
     }
 
     /// Ajoute des evenements a un index de resume (commande collect).

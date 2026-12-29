@@ -19,6 +19,7 @@ mod objets;
 mod recherche;
 mod rendu;
 mod rest;
+mod resumes;
 mod statique;
 mod vues;
 
@@ -383,6 +384,9 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
     );
     tokio::spawn(api::entretien(app.clone()));
     tokio::spawn(alertes::planificateur(app.clone()));
+    // Un search head lit les evenements de ses indexeurs, pas leurs resumes.
+    let resumes =
+        (settings.cluster.mode != Mode::Peer).then(|| resumes::Entretien::demarrer(store.clone()));
 
     let relance = app.relance.clone();
     let mut relancer = false;
@@ -405,6 +409,9 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
     }
     hec.arreter().await;
     entrees.arreter().await;
+    if let Some(r) = resumes {
+        r.arreter();
+    }
     store.commit_et_liberer()?;
     Ok(relancer)
 }

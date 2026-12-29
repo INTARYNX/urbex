@@ -24,9 +24,11 @@ const DELAISSE: u64 = 10_000;
 /// Bucket que vise une recherche.
 pub(super) struct Vise {
     pub index: String,
-    cle: u64,
+    pub cle: u64,
     chemin: PathBuf,
     pub fin: i64,
+    /// Rangs d'arrivee a lire, le second exclu.
+    pub rangs: (u64, u64),
 }
 
 impl Bucket {
@@ -113,7 +115,9 @@ fn copier(de: &Path, vers: &Path) -> Result<()> {
         std::fs::create_dir_all(&tmp)?;
         for f in std::fs::read_dir(de)? {
             let f = f?;
-            if verrou(&f.file_name().to_string_lossy()) {
+            // Un resume se refait : le copier pourrait manquer celui qu'on remplace.
+            let nom = f.file_name().to_string_lossy().to_string();
+            if verrou(&nom) || resumes::est_un_resume(&nom) {
                 continue;
             }
             let mut source = File::open(f.path())?;
@@ -147,7 +151,7 @@ fn fichiers(dir: &Path) -> Option<BTreeMap<String, u64>> {
     for f in std::fs::read_dir(dir).ok()? {
         let f = f.ok()?;
         let nom = f.file_name().to_string_lossy().to_string();
-        if !verrou(&nom) {
+        if !verrou(&nom) && !resumes::est_un_resume(&nom) {
             l.insert(nom, f.metadata().ok()?.len());
         }
     }
@@ -822,6 +826,9 @@ impl IndexStore {
         let state = self.state.lock().unwrap();
         for name in names {
             for b in state.get(&name).into_iter().flatten() {
+                let Some(rangs) = req.part.rangs(b.cle, b.docs) else {
+                    continue;
+                };
                 // Un bucket hors de la periode n'est pas ouvert.
                 if !secondaires.contains(&(name.clone(), b.id.clone()))
                     && req.earliest.is_none_or(|t| b.end_ms >= t)
@@ -832,6 +839,7 @@ impl IndexStore {
                         cle: b.cle,
                         chemin: b.path.clone(),
                         fin: b.end_ms,
+                        rangs,
                     });
                 }
             }

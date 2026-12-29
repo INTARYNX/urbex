@@ -46,7 +46,7 @@ Par rôle :
 - **Entrées** : file d'attente sur disque de la collecte HTTP, archives autres que `.gz`.
 - **Forwarder** : `[tcpout]` (protocole S2S).
 - **Indexeur** : copie des buckets hot, SmartStore.
-- **Search head** : objets `BaseTransaction`, accélération, tags et eventtypes propres à un compte, pièces PDF des
+- **Search head** : objets `BaseTransaction`, résumés de data models lus sur les indexeurs, tags et eventtypes propres à un compte, pièces PDF des
   messages d'alerte, export au fil de l'eau, `rest` sur les indexeurs, commandes listées dans [langage.md](langage.md).
 - **Bases de données** : Oracle.
 - **Partout** : clé privée chiffrée (`sslPassword`), jetons JWT, LDAP et SAML,

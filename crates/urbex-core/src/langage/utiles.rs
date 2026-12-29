@@ -30,7 +30,7 @@ fn present(champ: &str) -> bool {
 
 /// Ajoute les champs que lit une commande. Faux si elle peut tous les lire,
 /// ou si elle depend des noms presents.
-fn lus_par(nom: &str, args: &str, lus: &mut Noms) -> bool {
+pub(super) fn lus_par(nom: &str, args: &str, lus: &mut Noms) -> bool {
     match nom {
         "search" | "where" | "head" if !crochets(args).is_empty() => false,
         "search" => recherche::analyser(args).is_ok_and(|r| {

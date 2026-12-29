@@ -40,7 +40,7 @@ fn calculable(a: &Agregat, secondes: bool) -> bool {
 
 /// Largeur, en millisecondes, de tranches dont aucune n'est a cheval sur deux
 /// intervalles ; `ajuster` arrondit d'abord les dates a la seconde.
-fn tranche(p: &Pas) -> i64 {
+pub(super) fn tranche(p: &Pas) -> i64 {
     match p.unite {
         Unite::Fixe(u) if (u * p.n).fract() == 0.0 && u * p.n < 1e9 => (u * p.n) as i64 * 1000,
         Unite::Fixe(_) => 1000,

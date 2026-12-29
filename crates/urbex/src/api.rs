@@ -26,6 +26,7 @@ use urbex_core::context::Contexte;
 use urbex_core::entrees::releveurs::Releveurs;
 use urbex_core::entrees::vives::Vives;
 use urbex_core::index::IndexStore;
+use urbex_core::langage::resumes::{self as etat_des_resumes, Etat};
 use urbex_core::time::now_millis;
 use urbex_core::time::Fuseau;
 
@@ -183,6 +184,8 @@ pub fn router(app: Arc<AppState>) -> Router {
         )
         .route("/services/datamodel/model", get(modeles))
         .route("/services/datamodel/model/{nom}", get(modele))
+        .route("/services/admin/summarization", get(resumes))
+        .route("/services/admin/summarization/{nom}", get(resume))
         .route("/services/search/tags", get(tags))
         .route("/services/search/tags/{tag}", get(un_tag))
         .route("/services/search/fields/{champ}/tags", get(tags_du_champ))
@@ -767,7 +770,11 @@ fn entrees_modeles(app: &AppState) -> Vec<Entree> {
         .0
         .values()
         .map(|m| {
-            let acceleration = json!({ "enabled": m.acceleration }).to_string();
+            let acceleration = json!({
+                "enabled": m.acceleration,
+                "earliest_time": m.depuis,
+            })
+            .to_string();
             Entree {
                 proprietaire: crate::objets::PERSONNE.into(),
                 app: "search".into(),
@@ -790,6 +797,53 @@ async fn modeles(State(app): App, a: Appel) -> Reponse {
 
 async fn modele(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
     un(&a, "/services/datamodel/model", entrees_modeles(&app), &nom)
+}
+
+/// Etat des resumes de chaque data model accelere, nomme comme par Splunk.
+async fn entrees_resumes(app: &AppState, a: &Appel) -> std::result::Result<Vec<Entree>, Response> {
+    let store = app.store.clone();
+    let etats = tokio::task::spawn_blocking(move || etat_des_resumes::etats(&store))
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|r| r)
+        .map_err(|e| a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")))?;
+    let mut par_modele: BTreeMap<String, Vec<Etat>> = BTreeMap::new();
+    for e in etats {
+        par_modele.entry(e.modele.clone()).or_default().push(e);
+    }
+    let entree = |(modele, l): (String, Vec<Etat>)| {
+        let somme = |f: fn(&Etat) -> u64| l.iter().map(f).sum::<u64>();
+        let evenements = somme(|e| e.etendue.evenements);
+        let faits = somme(|e| e.etendue.resumes);
+        let refus = |e: &Etat| Some(format!("{}: {}", e.racine, e.refus.as_ref()?));
+        let refus: Vec<String> = l.iter().filter_map(refus).collect();
+        let id = format!("DM_search_{modele}");
+        Entree {
+            proprietaire: crate::objets::PERSONNE.into(),
+            app: "search".into(),
+            ..Entree::systeme(
+                format!("tstats:{id}"),
+                json!({
+                    "summary.id": id,
+                    "summary.buckets": somme(|e| e.etendue.buckets),
+                    "summary.complete": faits as f64 / evenements.max(1) as f64,
+                    "summary.size": somme(|e| e.etendue.octets),
+                    "summary.last_error": refus.join("; "),
+                }),
+            )
+        }
+    };
+    Ok(par_modele.into_iter().map(entree).collect())
+}
+
+async fn resumes(State(app): App, a: Appel) -> Reponse {
+    let l = entrees_resumes(&app, &a).await?;
+    Ok(a.liste("/services/admin/summarization", l))
+}
+
+async fn resume(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
+    let l = entrees_resumes(&app, &a).await?;
+    un(&a, "/services/admin/summarization", l, &nom)
 }
 
 async fn tags(State(app): App, a: Appel) -> Reponse {
