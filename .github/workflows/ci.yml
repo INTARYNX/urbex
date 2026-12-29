@@ -5,6 +5,9 @@ on:
     branches: [master, main]
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -12,7 +15,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Installer Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -30,3 +33,83 @@ jobs:
 
       - name: Tests
         run: cargo test --workspace
+
+  # Chaque recherche est jouee par la base, puis calculee par urbex : les deux
+  # reponses doivent etre les memes. Un serveur injoignable fait echouer le test.
+  bases:
+    name: ${{ matrix.base }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - base: PostgreSQL
+            essai: postgres_rend_ce_que_rendent_ses_lignes
+            variable: URBEX_TEST_POSTGRES
+            acces: 127.0.0.1:55432:postgres:urbex-test:postgres
+            serveur: -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=urbex-test postgres:17
+            pret: docker exec base pg_isready -h 127.0.0.1 -q
+          - base: ClickHouse
+            essai: clickhouse_rend_ce_que_rendent_ses_lignes
+            variable: URBEX_TEST_CLICKHOUSE
+            acces: 127.0.0.1:58123:urbex:urbex-test:default
+            serveur: -p 127.0.0.1:58123:8123 -e CLICKHOUSE_USER=urbex -e CLICKHOUSE_PASSWORD=urbex-test clickhouse/clickhouse-server:26.12
+            pret: curl -sf http://127.0.0.1:58123/ping
+          - base: SQL Server
+            essai: sql_server_rend_ce_que_rendent_ses_lignes
+            variable: URBEX_TEST_SQLSERVER
+            acces: 127.0.0.1:51433:sa:Urbex-test-1:master
+            serveur: >-
+              -p 127.0.0.1:51433:1433 -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=Urbex-test-1
+              -e MSSQL_MEMORY_LIMIT_MB=2048 mcr.microsoft.com/mssql/server:2022-latest
+            pret: >-
+              docker exec base /opt/mssql-tools18/bin/sqlcmd -C -b -S 127.0.0.1 -U sa -P Urbex-test-1 -Q "SELECT 1"
+          - base: OpenSearch
+            essai: opensearch_rend_ce_que_rendent_ses_documents
+            variable: URBEX_TEST_OPENSEARCH
+            acces: 127.0.0.1:59200
+            serveur: >-
+              -p 127.0.0.1:59200:9200 -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true
+              -e "OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g" opensearchproject/opensearch:2
+            pret: curl -sf http://127.0.0.1:59200/_cluster/health
+          - base: Elasticsearch
+            essai: elasticsearch_rend_ce_que_rendent_ses_documents
+            variable: URBEX_TEST_ELASTICSEARCH
+            acces: 127.0.0.1:59201:elastic:urbex-test-pass
+            serveur: >-
+              -p 127.0.0.1:59201:9200 -e discovery.type=single-node -e ELASTIC_PASSWORD=urbex-test-pass
+              -e xpack.security.http.ssl.enabled=false -e "ES_JAVA_OPTS=-Xms1g -Xmx1g"
+              docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+            pret: curl -sf -u elastic:urbex-test-pass http://127.0.0.1:59201/_cluster/health
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Installer Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: bases
+
+      - name: Demarrer ${{ matrix.base }}
+        run: docker run -d --name base ${{ matrix.serveur }}
+
+      - name: Compiler
+        run: cargo test -p urbex-core --lib --no-run
+
+      - name: Attendre ${{ matrix.base }}
+        run: timeout 180 sh -c 'until ${{ matrix.pret }}; do sleep 1; done'
+
+      # Un test renomme ne serait pas joue : on exige qu'il y en ait un.
+      - name: Comparer
+        shell: bash
+        run: |
+          export ${{ matrix.variable }}='${{ matrix.acces }}'
+          cargo test -p urbex-core --lib ${{ matrix.essai }} | tee sortie.txt
+          grep -q "1 passed" sortie.txt
+
+      - name: Journal de ${{ matrix.base }}
+        if: failure()
+        run: docker logs --tail 100 base
