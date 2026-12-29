@@ -404,6 +404,33 @@ fn un_role_limite_les_capacites_et_les_index() {
 }
 
 #[test]
+fn les_forwarders_se_voient_dans_internal() {
+    let n = Noeud::preparer("forwarders", &[]).demarrer();
+    let cle = n.connecter("admin", SECRET);
+    let ligne = |guid: &str, kb: f64| {
+        let t = format!(
+            "12-29-2026 10:00:00.000 +0000 INFO  Metrics - group=tcpin_connections, \
+             connectionType=http, sourceIp=10.0.0.7, destPort=8088, kb={kb:.3}, version=0.1.0, \
+             os=Linux, hostname=web-01, guid={guid}, fwdType=urbex, ssl=true"
+        );
+        json!({ "event": t, "index": "_internal", "sourcetype": "splunkd", "host": "web-01" })
+            .to_string()
+    };
+    let corps = ligne("A-1", 1.5) + &ligne("A-1", 2.0) + &ligne("B-2", 0.0);
+    assert_eq!(n.collecter("/services/collector/event", &corps).0, 200);
+    let q = "search index=_internal sourcetype=splunkd group=tcpin_connections fwdType=* \
+             | stats latest(hostname) as hostname latest(sourceIp) as ip latest(fwdType) as type \
+             latest(ssl) as ssl sum(kb) as kb by guid";
+    assert!(attendre(20, || n.chercher(&cle, q).len() == 2));
+    assert_eq!(
+        n.chercher(&cle, q)[0],
+        json!({"guid": "A-1", "hostname": "web-01", "ip": "10.0.0.7", "type": "urbex",
+               "ssl": "true", "kb": "3.500"})
+    );
+    assert_eq!(n.compter(&cle, "search index=*"), 0);
+}
+
+#[test]
 fn la_collecte_repond_comme_splunk() {
     let n = Noeud::preparer("collecte", &[]).demarrer();
     let evt = "/services/collector/event";

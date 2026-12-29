@@ -5,8 +5,8 @@
 Urbex vise le comportement de Splunk Enterprise 10 : mêmes fichiers, mêmes routes,
 langage compatible. Ce qui était propre à urbex a été retiré ou converti.
 
-**326 tests** : 232 dans `urbex-core` et 1 de comparaison à Splunk, 37 unitaires et 26
-d'intégration dans `urbex`, 7 pour le forwarder, 23 pour le serveur MCP. La CI
+**343 tests** : 241 dans `urbex-core` et 1 de comparaison à Splunk, 39 unitaires et 30
+d'intégration dans `urbex`, 9 pour le forwarder, 23 pour le serveur MCP. La CI
 (`.github/workflows/ci.yml`) rejoue tests, `clippy` et `fmt`.
 
 | Domaine | État |
@@ -17,7 +17,7 @@ d'intégration dans `urbex`, 7 pour le forwarder, 23 pour le serveur MCP. La CI
 | API REST, HEC, jobs, alertes | routes et réponses de Splunk, sous-ensemble ([api.md](api.md)) |
 | Entrées `inputs.conf` | fichiers, `batch`, TCP, UDP, scripts, HEC ; réglage par l'API sans redémarrage ([configuration.md](configuration.md)) |
 | Applications | archives installées, mises à jour, coupées et retirées par l'API, sans redémarrage sauf exception ([api.md](api.md#applications)) |
-| Forwarder | mêmes entrées, envoie en HEC vers urbex ou Splunk |
+| Forwarder | mêmes entrées, envoie en HEC vers urbex ou Splunk, visible dans `_internal` des deux ([operations.md](operations.md#voir-les-forwarders)) |
 | Cluster, recherche distribuée | rôles de Splunk, protocole propre à urbex |
 | Serveur MCP | en plus de Splunk |
 | Interface web | dans un autre dépôt ; elle vise urbex et Splunk sans distinction |

@@ -31,8 +31,17 @@ fn lancer(rep: &Path) -> Forwarder {
     )
 }
 
-/// Repond `codes` tour a tour, puis 200 ; rend (chemin, jeton, corps).
+/// Repond `codes` tour a tour, puis 200 ; rend (chemin, jeton, corps). Les
+/// annonces du forwarder sont acceptees a part.
 fn indexeur(ecoute: TcpListener, codes: Vec<u16>) -> Receiver<(String, String, String)> {
+    recevoir(ecoute, codes, false)
+}
+
+fn recevoir(
+    ecoute: TcpListener,
+    codes: Vec<u16>,
+    annonces: bool,
+) -> Receiver<(String, String, String)> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let mut codes = codes.into_iter();
@@ -56,11 +65,18 @@ fn indexeur(ecoute: TcpListener, codes: Vec<u16>) -> Receiver<(String, String, S
             }
             let mut corps = vec![0; taille];
             l.read_exact(&mut corps).unwrap();
-            let code = codes.next().unwrap_or(200);
+            let corps = String::from_utf8(corps).unwrap();
+            let annonce = corps.contains("group=tcpin_connections");
+            let code = match annonce {
+                true => 200,
+                false => codes.next().unwrap_or(200),
+            };
             let r =
                 format!("HTTP/1.1 {code} X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
             l.get_mut().write_all(r.as_bytes()).unwrap();
-            let corps = String::from_utf8(corps).unwrap();
+            if annonce && !annonces {
+                continue;
+            }
             if tx.send((chemin, jeton, corps)).is_err() {
                 return;
             }
@@ -175,4 +191,50 @@ fn une_panne_de_l_indexeur_ne_perd_ni_ne_repete_rien() {
         texte,
         "2026-12-26 10:00:00 un\n2026-12-26 10:00:01 deux\n  suite\n"
     );
+}
+
+#[test]
+fn le_forwarder_s_annonce_sous_le_meme_guid() {
+    let rep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-forwarder/annonce");
+    let _ = std::fs::remove_dir_all(&rep);
+    let local = rep.join("etc/system/local");
+    std::fs::create_dir_all(&local).unwrap();
+    let launch = rep.join("etc/splunk-launch.conf");
+    std::fs::write(launch, "SPLUNK_BINDIP=127.0.0.1\n").unwrap();
+    std::fs::write(
+        local.join("server.conf"),
+        "[general]\nserverName = web-01\n",
+    )
+    .unwrap();
+    let ecoute = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = ecoute.local_addr().unwrap().port();
+    let journal = rep.join("vide.log");
+    std::fs::write(&journal, "").unwrap();
+    std::fs::write(
+        local.join("inputs.conf"),
+        format!("[monitor://{}]\n", journal.display()),
+    )
+    .unwrap();
+    std::fs::write(
+        local.join("outputs.conf"),
+        format!("[httpout]\nhttpEventCollectorToken = abc\nuri = http://127.0.0.1:{port}\n"),
+    )
+    .unwrap();
+    let recus = recevoir(ecoute, Vec::new(), true);
+    let mut guids = Vec::new();
+    for _ in 0..2 {
+        let _f = lancer(&rep);
+        let (chemin, _, corps) = recus.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(chemin, "/services/collector/event");
+        for morceau in [
+            "\"index\":\"_internal\"",
+            "hostname=web-01,",
+            "sourceIp=127.0.0.1,",
+        ] {
+            assert!(corps.contains(morceau), "{morceau} : {corps}");
+        }
+        let guid = corps.split("guid=").nth(1).unwrap().split(',').next();
+        guids.push(guid.unwrap().to_string());
+    }
+    assert_eq!((guids[0].len(), &guids[0]), (36, &guids[1]));
 }

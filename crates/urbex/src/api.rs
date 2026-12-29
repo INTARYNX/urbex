@@ -276,16 +276,7 @@ fn cle_aleatoire() -> String {
     octets.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Un GUID tire au hasard.
-pub fn guid_neuf() -> String {
-    let mut o = [0u8; 16];
-    getrandom::fill(&mut o).expect("source d'aleatoire disponible");
-    o[6] = o[6] & 0x0f | 0x40;
-    o[8] = o[8] & 0x3f | 0x80;
-    let h: String = o.iter().map(|b| format!("{b:02X}")).collect();
-    let (a, b, c, d, e) = (&h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]);
-    format!("{a}-{b}-{c}-{d}-{e}")
-}
+pub use urbex_core::config::guid_neuf;
 
 /// Nom et mot de passe d'un en-tete `Basic`.
 pub fn basic(h: &HeaderMap) -> Option<(String, String)> {

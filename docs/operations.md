@@ -127,6 +127,24 @@ dans la file de l'indexeur : un arrêt brutal, avant l'enregistrement suivant de
 Le forwarder vérifie le certificat de l'indexeur : copier son `etc/auth/cacert.pem` et
 le donner dans `sslRootCAPath`.
 
+### Voir les forwarders
+
+Toutes les 30 s, chaque `urbex-forwarder` envoie dans `_internal` la ligne que Splunk écrit pour ses
+propres forwarders. La même recherche les montre sur urbex et sur Splunk, tous ensemble :
+
+```
+search index=_internal group=tcpin_connections fwdType=* | stats latest(_time) latest(sourceIp) latest(version) sum(kb) by hostname
+```
+
+- `hostname` est le `serverName` de `server.conf` ; `guid`, tiré au premier démarrage, est gardé dans
+  `etc/instance.cfg`. Copier une installation sans effacer ce fichier fait passer deux machines pour une.
+- `kb` compte ce que l'indexeur a accepté ; `connectionType=http` distingue ces lignes de celles de Splunk.
+- `sourceIp` est l'adresse que la machine se connaît : derrière une traduction d'adresses, c'est la privée.
+- Un jeton limité à certains index doit permettre aussi `_internal`. Sinon les données passent, mais la
+  machine reste invisible, et son journal le dit une fois.
+
+Urbex-front montre cette liste, et prépare les fichiers d'une nouvelle machine.
+
 ## 6. Alertes
 
 Le search head joue les recherches planifiées une fois par minute au plus, avec les
@@ -152,7 +170,8 @@ search index=_audit info=denied | table _time user capability
 ```
 
 `GET /services/data/indexes` donne la taille et le nombre d'événements de chaque index.
-Les traces du serveur vont sur stderr ; il n'y a pas d'index `_internal`.
+Les traces du serveur vont sur stderr ; `_internal`, gardé 30 jours, ne
+reçoit que les nouvelles des forwarders.
 
 ## 8. Serveur MCP
 

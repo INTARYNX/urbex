@@ -5,7 +5,7 @@
 use anyhow::{anyhow, bail, Result};
 use std::path::Path;
 use std::time::Duration;
-use urbex_core::config::{booleen, ConfTree, ServerSettings};
+use urbex_core::config::{booleen, guid, guid_neuf, ConfTree, ServerSettings};
 use urbex_core::entrees::Entrees;
 use urbex_core::ingest::Analyse;
 use urbex_core::tls::Confiance;
@@ -25,6 +25,9 @@ pub struct Sortie {
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// Nom et GUID sous lesquels ce forwarder s'annonce.
+    pub nom: String,
+    pub guid: String,
     pub entrees: Entrees,
     pub analyse: Analyse,
     pub sortie: Sortie,
@@ -71,7 +74,13 @@ impl Config {
         if let Some(b) = v("sslVerifyServerCert") {
             serveur.verifier = booleen(b);
         }
+        let guid = guid(etc).unwrap_or_else(|e| {
+            tracing::warn!("GUID provisoire, change a chaque demarrage : {e:#}");
+            guid_neuf()
+        });
         Ok(Config {
+            nom: serveur.nom.clone(),
+            guid,
             entrees,
             analyse: serveur.analyse.clone(),
             sortie: Sortie {

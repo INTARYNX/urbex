@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex};
 use tracing_subscriber::EnvFilter;
 use urbex_core::auth::{Comptes, Identity};
 use urbex_core::cluster::Mode;
-use urbex_core::config::{load_conf, ConfTree, ServerSettings};
+use urbex_core::config::{ConfTree, ServerSettings};
 use urbex_core::context::Contexte;
 use urbex_core::entrees::releveurs::Releveurs;
 use urbex_core::entrees::vives::Vives;
@@ -146,22 +146,6 @@ fn deux_tirets(arg: String) -> String {
     }
 }
 
-/// Identifiant du noeud, tire au premier demarrage et garde dans
-/// `etc/instance.cfg`.
-fn guid(etc: &Path) -> Result<String> {
-    let fichier = etc.join("instance.cfg");
-    if fichier.is_file() {
-        if let Some(g) = load_conf(&fichier)?.get("general", "guid") {
-            return Ok(g.to_string());
-        }
-    }
-    let g = api::guid_neuf();
-    std::fs::create_dir_all(etc)?;
-    std::fs::write(&fichier, format!("[general]\nguid = {g}\n"))
-        .with_context(|| format!("ecriture de {}", fichier.display()))?;
-    Ok(g)
-}
-
 struct Ouvert {
     store: Arc<IndexStore>,
     contexte: Arc<Contexte>,
@@ -180,7 +164,7 @@ fn ouvrir(settings: &ServerSettings, etc: &Path, data: &Path) -> Result<Ouvert> 
         settings.bases.clone(),
         Geoip::new(settings.geoip.clone()),
     );
-    let noeud = Arc::new(Noeud::new(settings, guid(etc)?)?);
+    let noeud = Arc::new(Noeud::new(settings, urbex_core::config::guid(etc)?)?);
     let par_index = settings
         .indexes
         .iter()
