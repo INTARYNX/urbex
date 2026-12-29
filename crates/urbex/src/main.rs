@@ -14,6 +14,7 @@ mod conf;
 mod entrees;
 mod hec;
 mod jobs;
+mod modeles;
 mod noeud;
 mod objets;
 mod recherche;

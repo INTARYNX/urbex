@@ -298,6 +298,11 @@ impl Connaissances {
             macros: arbre.merged("macros.conf").stanzas,
             empreinte: 0,
         };
+        for (nom, app) in &arbre.apps_des_modeles {
+            if let Some(m) = c.modeles.0.get_mut(nom) {
+                m.app = app.clone();
+            }
+        }
         let champs = format!("{:?}{:?}{:?}", c.tags, c.eventtypes, c.props);
         c.empreinte = crate::cluster::hash64(champs.as_bytes());
         c

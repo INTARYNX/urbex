@@ -66,8 +66,8 @@ Splunk (`authorization/tokens`) n'existent pas.
 | GET | `messages[/{nom}]` | `admin_all_objects` |
 | POST | `server/control/restart` | `restart_splunkd` |
 | GET, DELETE | `data/lookup-table-files[/{nom}]` | `upload_lookup_files` pour supprimer ; une table s'écrit par une recherche `outputlookup` |
-| GET | `datamodel/model[/{nom}]` | — |
-| GET | `admin/summarization[/tstats:DM_search_{modèle}]` | — ; état des modèles accélérés : `summary.complete` (de 0 à 1), `summary.size` (octets), `summary.buckets`, `summary.last_error` |
+| GET, POST, DELETE | `datamodel/model[/{nom}]` | écriture : `admin_all_objects`, dans l'espace `nobody` ; `description` et `acceleration` en JSON, `provisional=true` vérifie sans écrire |
+| GET | `admin/summarization[/tstats:DM_{app}_{modèle}]` | — ; état des modèles accélérés : `summary.complete` (de 0 à 1), `summary.size` (octets), `summary.buckets`, `summary.last_error` |
 | GET | `search/tags[/{tag}]`, `search/fields/{champ}/tags` | — |
 | GET | `saved/eventtypes[/{nom}]` | — |
 | GET, POST, DELETE | `saved/searches[/{nom}]` | `schedule_search` pour planifier |
