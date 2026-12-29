@@ -219,13 +219,17 @@ impl Moteur<'_> {
                         let lecture = Lecture::default();
                         if suite.is_empty() && est_federee(&r.r) {
                             let r = self.avec_filtre(&r)?;
-                            if let Lieu::Table(mut d) = self.lieu(&r.r)? {
-                                let champs = self.utiles_au_plan(&[], plan);
-                                let fait = self.calculer_dans_la_table(&mut d, plan, champs)?;
-                                if let Some(total) = fait {
-                                    lus = total.lignes;
-                                    return Ok(total);
+                            let fait = match self.lieu(&r.r)? {
+                                Lieu::Table(mut d) => {
+                                    let champs = self.utiles_au_plan(&[], plan);
+                                    self.calculer_dans_la_table(&mut d, plan, champs)?
                                 }
+                                Lieu::Documents(d) => self.calculer_dans_les_documents(&d, plan)?,
+                                _ => None,
+                            };
+                            if let Some(total) = fait {
+                                lus = total.lignes;
+                                return Ok(total);
                             }
                         } else if suite.is_empty() {
                             if let Some(total) = self.compter(&r, lecture, plan, None, None)? {

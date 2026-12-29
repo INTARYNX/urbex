@@ -645,6 +645,39 @@ impl Moteur<'_> {
         Ok(events)
     }
 
+    /// Le calcul fait par un moteur de texte, sur tous ses documents ; `None`
+    /// s'il faut les lire.
+    pub(in crate::langage) fn calculer_dans_les_documents(
+        &self,
+        d: &Indexe,
+        plan: &Plan,
+    ) -> Result<Option<Reduit>> {
+        let ms = |t: f64| (t * 1000.0).round() as i64;
+        let (debut, fin) = (self.periode.earliest.map(ms), self.periode.latest.map(ms));
+        let fait = d
+            .calculer(plan, debut, fin, self.limite)
+            .map_err(|e| anyhow!("Cannot search '{}': {e:#}", d.index()))?;
+        let Some(c) = fait else {
+            return Ok(None);
+        };
+        self.backend
+            .informer(format!("Aggregation sent for '{}': {}", d.index(), c.envoi));
+        if c.entiers {
+            self.backend.informer(format!(
+                "{}: computed by the source, which truncates decimals sent to an integer field.",
+                d.index()
+            ));
+        }
+        if c.tronque {
+            self.backend.avertir(format!(
+                "{}: only the first {} groups were read. Results may be incomplete.",
+                d.index(),
+                self.limite
+            ));
+        }
+        Ok(Some(c.total))
+    }
+
     /// Le calcul fait par la base, sur toutes ses lignes ; `None` s'il faut les
     /// lire. `lus` : champs que le plan lit.
     pub(in crate::langage) fn calculer_dans_la_table(

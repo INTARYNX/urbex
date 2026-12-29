@@ -470,6 +470,13 @@ impl Accu {
         }
     }
 
+    /// Ajoute une valeur qu'un `dc` calcule ailleurs a vue. Les valeurs se
+    /// reunissent comme ici, quand des groupes ou des series n'en font plus qu'un.
+    pub fn voir(&mut self, valeur: String) {
+        self.n += 1;
+        *self.comptes.entry(valeur).or_default() += 1;
+    }
+
     pub fn compte(&self) -> u64 {
         self.n
     }

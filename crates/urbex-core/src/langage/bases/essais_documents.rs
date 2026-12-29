@@ -46,7 +46,9 @@ const TOUJOURS: Periode = Periode {
 /// 2026-01-01 00:00:00 UTC.
 const DEBUT: i64 = 1_767_225_600;
 
-fn documents(i: i64) -> String {
+/// `propre` : le champ entier `code` ne recoit que des entiers. Sinon il recoit
+/// aussi `007` et `1.9`, que la source indexe comme 7 et 1.
+fn documents(i: i64, propre: bool) -> String {
     let choisir = |l: &[&str], n: i64| l[n as usize % l.len()].to_string();
     let mut champs = vec![
         format!("\"id\":{i}"),
@@ -82,7 +84,10 @@ fn documents(i: i64) -> String {
     mettre(
         "code",
         choisir(
-            &["200", "404", "500", "\"007\"", "\"1.9\"", "-3", "", "7"],
+            match propre {
+                true => &["200", "404", "500", "\"7\"", "1", "-3", "", "7"],
+                false => &["200", "404", "500", "\"007\"", "\"1.9\"", "-3", "", "7"],
+            },
             i,
         ),
     );
@@ -171,6 +176,13 @@ fn texte(r: &Resultat) -> Vec<String> {
 }
 
 fn comparer(variable: &str, genre: &str) {
+    // Les calculs de la source supposent des entiers dans les champs entiers ;
+    // le filtrage, lui, ne le suppose pas.
+    comparer_sur(variable, genre, false);
+    comparer_sur(variable, genre, true);
+}
+
+fn comparer_sur(variable: &str, genre: &str, propre: bool) {
     let Ok(acces) = std::env::var(variable) else {
         return;
     };
@@ -209,7 +221,7 @@ fn comparer(variable: &str, genre: &str) {
         let nom = if i % 3 == 0 { "b" } else { "a" };
         lot += &format!(
             "{{\"index\":{{\"_index\":\"{prefixe}-{nom}\",\"_id\":\"{i}\"}}}}\n{}\n",
-            documents(i)
+            documents(i, propre)
         );
     }
     let r = http.post_json("/_bulk?refresh=true", &lot).unwrap();
@@ -303,16 +315,43 @@ fn comparer(variable: &str, genre: &str) {
         },
     ];
     let suites = [
+        "| stats count",
+        "| stats count count(level) count(court) by tags",
+        "| stats count by court",
+        "| stats count sum(code) avg(code) min(code) max(code) range(code) by ok",
+        "| stats count(message) by level",
+        "| stats count by code",
+        "| chart count over level by ok",
+        "| timechart span=1h count by level",
+        "| timechart span=1d count sum(code)",
+        "| top limit=50 level",
+        "| stats count by host source sourcetype",
+        "| stats count avg(dur) by level",
         "| sort 0 id | table _time id level code dur ip ok court tags service.name message note host source sourcetype",
         "| stats count by level",
         "| stats count sum(code) max(dur) by host service.name",
+        "| stats count by message",
+        "| timechart span=10m count",
+        "| stats dc(level) count by ok",
+        "| stats dc(code) dc(message) count(court) sum(code) by level",
+        "| stats dc(tags) dc(level)",
+        "| chart dc(code) over level by ok",
+        "| timechart span=1h dc(level) by ok",
+        "| timechart span=1d limit=1 dc(code) by level",
     ];
+    // Avec des entiers douteux, seuls les evenements se comparent ; avec des
+    // entiers surs, les calculs, pour qui `texte` ne change rien.
+    let suites: Vec<&str> = suites
+        .into_iter()
+        .filter(|s| propre != s.starts_with("| sort"))
+        .collect();
+    let textes: &[&str] = if propre { &[""] } else { &["", "message"] };
     let mut faux = Vec::new();
     let mut total = 0;
-    for champ_texte in ["", "message"] {
+    for &champ_texte in textes {
         for periode in periodes {
             for condition in conditions {
-                for suite in suites {
+                for &suite in &suites {
                     let q = format!("search index=federated:v {condition} {suite}");
                     let jouer = |tout_lire| {
                         let s = serveur(tout_lire, champ_texte);
@@ -374,6 +413,63 @@ fn comparer(variable: &str, genre: &str) {
     let s = serveur(true, "message");
     let r = executer(&s, "search index=federated:v bar", periodes[1], 1000).unwrap();
     assert!(!r.lignes.is_empty());
+    // La source a calcule quand elle le pouvait, et seulement alors.
+    let calcule = |q: &str| {
+        let s = serveur(false, "");
+        let q = format!("search index=federated:v {q}");
+        executer(&s, &q, periodes[1], 1_000_000).unwrap();
+        let envois = s.envois.lock().unwrap().join(" ");
+        envois
+    };
+    if propre {
+        for (q, attendu) in [
+            ("| stats count", "\"match_all\""),
+            ("| stats dc(level)", "Aggregation sent"),
+            ("| timechart span=1h dc(code) by level", "Aggregation sent"),
+            ("level=error | stats count by level", "\"composite\""),
+            ("| stats count sum(code) avg(code) by ok", "\"sum\""),
+            ("| stats count by source", "Aggregation sent"),
+            ("| stats count by message", "message.keyword"),
+            ("| timechart span=1h count by level", "\"date_histogram\""),
+            ("code>=404 | top level", "\"composite\""),
+        ] {
+            let envois = calcule(q);
+            assert!(envois.contains("Aggregation sent"), "{q} : {envois}");
+            assert!(envois.contains(attendu), "{q} : {envois}");
+        }
+        for q in [
+            // Plusieurs valeurs dans un document.
+            "| stats count by tags",
+            // Des valeurs trop longues, absentes de l'index.
+            "| stats count by court",
+            // Des mots seuls, que la source cherche a sa facon.
+            "refused | stats count",
+            // Des flottants, un texte sans mot cle.
+            "| stats avg(dur)",
+            "| stats count by note",
+            "| stats dc(dur)",
+            "| stats dc(tags)",
+            "ip=10.0.0.1 | stats count",
+            // `host` que l'index ne decrit pas : seul le document le dit.
+            "| stats count by host",
+        ] {
+            let envois = calcule(q);
+            assert!(!envois.contains("Aggregation sent"), "{q} : {envois}");
+        }
+    }
+    // Trop de couples pour un `dc` : urbex lit les evenements, sans le tronquer.
+    if propre {
+        let s = serveur(false, "");
+        executer(
+            &s,
+            "search index=federated:v | stats dc(id)",
+            periodes[1],
+            20,
+        )
+        .unwrap();
+        let envois = s.envois.lock().unwrap().join(" ");
+        assert!(!envois.contains("Aggregation sent"), "{envois}");
+    }
     // Sans le droit ou sans la source, rien.
     let s = serveur(false, "");
     let r = executer(&s, "search index=federated:absent", TOUJOURS, 10).unwrap();
