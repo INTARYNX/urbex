@@ -2579,6 +2579,139 @@ fn un_search_head_interroge_ses_indexeurs() {
 }
 
 #[test]
+fn un_autre_serveur_se_lit_comme_un_index() {
+    let loin = Noeud::preparer(
+        "ailleurs-loin",
+        &[
+            ("system/local/server.conf", "[general]\nserverName = loin\n"),
+            (
+                "system/local/props.conf",
+                "[acces]\nEVAL-double = code * 2\nEXTRACT-m = methode (?<methode>\\w+)\n",
+            ),
+            (
+                "system/local/eventtypes.conf",
+                "[panne]\nsearch = code>=500\n",
+            ),
+            (
+                "system/local/tags.conf",
+                "[eventtype=panne]\ngrave = enabled\n",
+            ),
+        ],
+    )
+    .demarrer();
+    let evenements: String = (0..60)
+        .map(|i| {
+            let code = [200, 404, 500][i % 3];
+            format!(
+                "{{\"time\":{},\"host\":\"web{}\",\"sourcetype\":\"acces\",\"event\":\"code={code} methode GET n={i} msg=\\\"a b{}\\\"\"}}",
+                1_782_000_000 + i * 7200,
+                i % 4,
+                i % 5
+            )
+        })
+        .collect();
+    loin.collecter("/services/collector", &evenements);
+    let fournisseur = format!(
+        "[provider://loin]\nhostPort = 127.0.0.1:{}\nuseSSL = 0\nserviceAccount = admin\npassword = {SECRET}\n\
+         [provider://faux]\nhostPort = 127.0.0.1:{}\nuseSSL = 0\nserviceAccount = admin\npassword = faux-secret\n",
+        loin.port, loin.port
+    );
+    let ici = Noeud::preparer(
+        "ailleurs-ici",
+        &[
+            ("system/local/server.conf", "[general]\nserverName = ici\n"),
+            ("system/local/federated.conf", &fournisseur),
+            (
+                "system/local/indexes.conf",
+                "[federated:loin]\nfederated.provider = loin\nfederated.dataset = index:main\n\
+                 [federated:faux]\nfederated.provider = faux\nfederated.dataset = index:main\n",
+            ),
+            // Les regles d'ici ne touchent pas aux evenements de la-bas.
+            (
+                "system/local/props.conf",
+                "[acces]\nEVAL-double = \"ici\"\n",
+            ),
+        ],
+    )
+    .demarrer();
+    let (cle, la_bas) = (
+        ici.connecter("admin", SECRET),
+        loin.connecter("admin", SECRET),
+    );
+    assert!(attendre(20, || loin.compter(&la_bas, "search index=main") == 60));
+    let sans = |mut l: Vec<Value>| {
+        for v in &mut l {
+            v.as_object_mut()
+                .unwrap()
+                .remove("splunk_federated_provider");
+        }
+        l
+    };
+    for q in [
+        "code=404",
+        "a NOT \"b3\" host=web* | sort n | table n host msg",
+        "tag=grave | stats count by eventtype",
+        "eventtype=panne OR double=400 | stats count sum(double) values(methode) by host",
+        "| timechart span=1d count by code",
+        "| eval jour=strftime(_time, \"%F %H\") | stats dc(jour) as j",
+        "| bin span=1d _time | stats avg(n) by _time",
+        "| stats count by index",
+        "code=500 [search index=main n=5 | fields code] | stats count",
+        "| streamstats count as rang | where rang<4 | table n rang",
+        // Le lookup se fait ici, sur ce que la-bas a rendu.
+        "| head 5 | append [| makeresults | eval n=1] | stats count",
+        "| top limit=2 msg",
+        "code=1 | stats count",
+        "code=1 | table n",
+    ] {
+        let ailleurs = ici.chercher(&cle, &format!("search index=federated:loin {q}"));
+        // La sous-recherche d'ici ne trouve rien : son index est vide.
+        if q.contains("[search index=main") {
+            continue;
+        }
+        let direct = loin.chercher(&la_bas, &format!("search index=main {q}"));
+        assert_eq!(json!(sans(ailleurs)), json!(direct), "{q}");
+    }
+    // Dans un autre fuseau, les jours sont ceux du compte d'ici.
+    let q = "search index=federated:loin | timechart span=1d count";
+    let corps = |tz: &str| {
+        format!(
+            "exec_mode=oneshot&count=0&tz={}&search={}",
+            encoder(tz),
+            encoder(q)
+        )
+    };
+    let jours = |tz: &str| ici.api(&cle, "POST", "/services/search/jobs", &corps(tz)).1;
+    let v = jours("CET-1CEST,M3.5.0,M10.5.0/3");
+    assert_eq!(
+        v["results"][0]["_time"], "2026-06-21T00:00:00.000+02:00",
+        "{v}"
+    );
+    assert_eq!(jours("JST-9")["results"][0]["count"], "8");
+    // Un modele, un tstats ou une sous-recherche lisent aussi de la-bas.
+    let l = ici.chercher(
+        &cle,
+        "| makeresults | append [search index=federated:loin code=200] | stats count(code) as n",
+    );
+    assert_eq!(json!(l), json!([{ "n": "20" }]));
+    let l = ici.chercher(&cle, "| tstats count where index=federated:loin by host");
+    assert_eq!(l.len(), 4, "{l:?}");
+    // La panne se dit, et le mot de passe ne reste pas en clair.
+    let corps = format!(
+        "exec_mode=oneshot&search={}",
+        encoder("search index=federated:faux")
+    );
+    let (code, v) = ici.api(&cle, "POST", "/services/search/jobs", &corps);
+    let texte = v["messages"][0]["text"].as_str().unwrap_or_default();
+    assert!(
+        code == 400 && texte.contains("Cannot search 'federated:faux'"),
+        "{code} {v}"
+    );
+    let conf = std::fs::read_to_string(ici.rep.join("etc/system/local/federated.conf")).unwrap();
+    assert!(!conf.contains(SECRET) && conf.contains("serviceAccount = admin"));
+}
+
+#[test]
 fn le_cluster_copie_ses_buckets_et_survit_a_un_pair() {
     let manager = Noeud::preparer(
         "cluster-manager",

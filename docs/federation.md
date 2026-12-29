@@ -1,6 +1,6 @@
 # Sources distantes : conception
 
-État : conception acceptée le 2026-12-29 ; étapes 1 à 3 faites, et la lecture filtrée de l'étape 4. Ce qui marche est décrit dans
+État : conception acceptée le 2026-12-29 ; étapes 1 à 4 faites, et `type = splunk`. Ce qui marche est décrit dans
 [langage.md](langage.md#index-fédérés) ; ce document garde les choix et la suite.
 
 ## 1. But
@@ -18,7 +18,7 @@ l'utilisateur n'écrit que de l'UPL.
 ## 2. Déclarer une source
 
 On reprend les noms de la recherche fédérée de Splunk : un fournisseur dans
-`federated.conf`, un index fédéré dans `indexes.conf`. Splunk ne connaît que
+`federated.conf`, un index fédéré dans `indexes.conf`. Splunk ne connaît, hors de son cloud, que
 `type = splunk` ; les autres types sont ceux d'urbex.
 
 ```ini
@@ -140,8 +140,11 @@ recherches utilisables. Les comparaisons de champs et les calculs restent exacts
    [langage.md](langage.md#opensearch-et-elasticsearch)). PPL a été écarté : il s'appuie
    sur les mêmes agrégations mais n'en rend que 1 000 groupes sans le dire, et
    Elasticsearch ne l'a pas.
-5. Ensuite, selon le besoin : MongoDB, Loki, VictoriaLogs, et `type = splunk`, pour
-   croiser un Splunk existant avec les autres sources.
+5. Fait : **`type = splunk`**, un autre Splunk ou un autre urbex. Il parle la même langue :
+   on lui envoie le début de la recherche, écrit en SPL, au lieu de traduire un plan. Relevé
+   sur Splunk 10.9, fédéré avec lui-même : `index` garde le nom distant,
+   `splunk_federated_provider` s'ajoute, `metadata` est refusé.
+6. Ensuite, selon le besoin : MongoDB, Loki, VictoriaLogs.
 
 Chaque source se teste comme les bases aujourd'hui : les mêmes recherches, traduites puis
 non traduites, doivent donner la même réponse.

@@ -3,6 +3,7 @@
 use crate::bases::federation::Federe;
 use crate::bases::objets::{Consultation, Sortie};
 use crate::bases::opensearch::{Client, Documents};
+use crate::bases::splunk::{self, Splunk};
 use crate::bases::Base;
 use crate::connaissances::Cles;
 use crate::context::Contexte;
@@ -307,6 +308,17 @@ pub trait Backend: Sync {
             Some(c) => c.bases().joindre_documents(d, None, delai),
             None => Client::ouvrir(d, "", delai),
         }
+    }
+
+    /// L'index federe d'un autre Splunk, par son nom sans `federated:`.
+    fn splunk(&self, nom: &str) -> Option<Splunk> {
+        self.context()?.bases().splunk(nom).cloned()
+    }
+
+    /// Sa source, ouverte avec le compte de service du fournisseur.
+    fn joindre_splunk(&self, s: &Splunk) -> Result<splunk::Client> {
+        let c = self.context();
+        c.map(|c| c.bases()).unwrap_or_default().joindre_splunk(s)
     }
 
     /// Vrai si le compte peut lire cet index ; hors serveur, rien ne le limite.

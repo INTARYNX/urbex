@@ -173,16 +173,13 @@ La liste complete est dans [docs/etat-du-projet.md](docs/etat-du-projet.md).
 - [docs/langage.md](docs/langage.md) — le langage UPL : commandes, mesure contre Splunk, ecarts
 - [docs/architecture.md](docs/architecture.md) — index, indexation, recherche, cluster
 - [docs/etat-du-projet.md](docs/etat-du-projet.md) — ce qui manque, reprise en local
-- [docs/dossier-splunk.md](docs/dossier-splunk.md) — dossier de reference sur Splunk
 
 ## Licences et propriete intellectuelle
 
 Le code de ce depot est distribue sous **licence MIT** (voir [LICENSE](LICENSE)).
 
 Le code de ce depot est propre : il n'utilise ni le code ni les formats
-binaires de Splunk. Le dossier [docs/dossier-splunk.md](docs/dossier-splunk.md)
-documente le fonctionnement observe de Splunk et les sources primairees sur
-lesquelles s appuient les choix de conception. Les brevets de Splunk (plus de 1000 revendiques) couvrent
+binaires de Splunk. Les brevets de Splunk (plus de 1000 revendiques) couvrent
 notamment la generation d'index inverse pilotee par la requete ; l'index
 inverse employe ici est une implementation generique, a verifier avec un
 conseil PI avant toute exploitation. « Splunk » et « SPL » restent des

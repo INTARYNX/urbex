@@ -414,6 +414,12 @@ fn heure(ms: i64) -> Val {
     })
 }
 
+/// `_time` d'un resultat, ecrit `2026-12-20T10:00:00.000+00:00`.
+pub(crate) fn heure_iso(s: &str) -> Option<Val> {
+    let d = chrono::DateTime::parse_from_rfc3339(s).ok()?;
+    Some(heure(d.timestamp_millis()))
+}
+
 /// Champs indexes et metadonnees d'un evenement.
 pub(crate) fn ligne_de_base(e: &Event, garde: impl Fn(&str) -> bool) -> Ligne {
     let mut l = Ligne::new();

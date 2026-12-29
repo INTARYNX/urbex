@@ -903,6 +903,7 @@ impl Moteur<'_> {
     }
 }
 
+mod ailleurs;
 mod documents;
 #[cfg(test)]
 mod essais_documents;

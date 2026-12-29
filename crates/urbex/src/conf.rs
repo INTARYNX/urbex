@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use urbex_core::bases::federation::{est_splunk, index_de_splunk};
 use urbex_core::config::{booleen, ecrire_stanza, load_conf, ConfFile, ConfTree, ServerSettings};
 use urbex_core::connaissances::{decoder, expression_valide};
 use urbex_core::secrets;
@@ -404,8 +405,12 @@ fn cles_recues(app: &AppState, a: &Appel, fichier: &str) -> Result<Cles, Respons
         if secret(k) && v == MASQUE {
             continue;
         }
-        // Le seul secret de ces fichiers qu'urbex sait lire chiffre.
-        if fichier == "alert_actions" && k == "auth_password" && !v.is_empty() {
+        // Les seuls secrets de ces fichiers qu'urbex sait lire chiffres.
+        let chiffrable = matches!(
+            (fichier, k.as_str()),
+            ("alert_actions", "auth_password") | ("federated", "password")
+        );
+        if chiffrable && !v.is_empty() {
             v = secrets::secret(app.objets.etc())
                 .and_then(|s| secrets::chiffrer(&s, &v))
                 .map_err(|e| panne(a, format!("{e:#}")))?;
@@ -507,11 +512,17 @@ fn verifier(app: &AppState, arbre: &ConfTree, fichier: &str, nom: &str) -> Resul
         "eventtypes" => drop(voulu("search")?),
         "tags" if !nom.contains('=') => bail!("A tag stanza is named <field>=<value>."),
         "federated" if nom.starts_with("provider://") => {
-            let t = voulu("type")?;
-            match t {
+            match v("type") {
+                t if est_splunk(t) => {
+                    voulu("hostPort")?;
+                    voulu("serviceAccount")?;
+                    if v("mode").eq_ignore_ascii_case("transparent") {
+                        bail!("The transparent mode is not supported: use mode = standard.");
+                    }
+                }
                 "db" => drop(voulu("connection")?),
                 "opensearch" | "elasticsearch" => drop(voulu("hostPort")?),
-                t => bail!("The provider type '{t}' is not supported: use db, opensearch or elasticsearch."),
+                t => bail!("The provider type '{t}' is not supported: use splunk, db, opensearch or elasticsearch."),
             }
         }
         "indexes" if nom.starts_with("federated:") => {
@@ -521,7 +532,9 @@ fn verifier(app: &AppState, arbre: &ConfTree, fichier: &str, nom: &str) -> Resul
                 bail!("The provider '{p}' does not exist.");
             }
             let d = voulu("federated.dataset")?;
-            if !["table:", "index:"].iter().any(|x| d.starts_with(x)) {
+            if est_splunk(connus.valeur(&format!("provider://{p}"), "type").unwrap_or_default()) {
+                index_de_splunk(d)?;
+            } else if !["table:", "index:"].iter().any(|x| d.starts_with(x)) {
                 bail!("The dataset must be written table:<table> or index:<pattern>.");
             }
         }
