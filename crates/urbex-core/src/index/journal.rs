@@ -3,6 +3,11 @@
 //!
 //! Chaque commit ouvre un journal neuf et note son numero dans les metadonnees
 //! de l'index : ce qui precede ce numero est deja dans l'index.
+//!
+//! Il note aussi le nombre de documents. Si `meta.json` resiste a l'ecriture, le
+//! commit echoue, mais tantivy garde ses segments en memoire : une fusion qui se
+//! termine alors les enregistre sous l'ancien numero. Des documents en trop
+//! disent que le debut du journal est deja dans l'index.
 
 use crate::event::Event;
 use anyhow::{Context, Result};
@@ -28,15 +33,28 @@ pub(super) struct Journal {
     en_cours: Option<JoinHandle<std::io::Result<()>>>,
 }
 
-/// Numero a noter dans un commit, et sa lecture ; 0 pour un index d'avant.
-pub(super) fn marque(numero: u64) -> String {
-    format!("journal {numero}")
+/// Ce que note un commit : le journal qui le suit et les documents de l'index.
+pub(super) fn marque(numero: u64, docs: u64) -> String {
+    format!("journal {numero} docs {docs}")
 }
 
-pub(super) fn numero_de(marque: Option<&str>) -> u64 {
-    marque
-        .and_then(|m| m.strip_prefix("journal ")?.parse().ok())
-        .unwrap_or(0)
+/// Numero du journal a relire, et nombre d'evenements a y passer parce que
+/// l'index, qui a `docs` documents, les contient deja.
+pub(super) fn reprise(marque: Option<&str>, dossier: &Path, docs: u64) -> (u64, u64) {
+    let note = marque.and_then(|m| m.strip_prefix("journal "));
+    let mut mots = note.unwrap_or_default().split(' ');
+    if let Some(numero) = mots.next().and_then(|m| m.parse().ok()) {
+        // Un index d'avant ne note pas ses documents.
+        let notes = mots.nth(1).and_then(|m| m.parse().ok()).unwrap_or(docs);
+        return (numero, docs.saturating_sub(notes));
+    }
+    // Aucun commit note. Un bucket neuf commence au journal 1 : un journal 0
+    // vient d'une version qui ne notait rien, comme un index sans journal.
+    match presents(dossier).first() {
+        None if docs == 0 => (1, 0),
+        None | Some(0) => (0, 0),
+        Some(n) => (*n, docs),
+    }
 }
 
 /// Journaux d'un repertoire, dans l'ordre.
