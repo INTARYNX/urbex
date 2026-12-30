@@ -377,6 +377,7 @@ impl Traduit {
                 n: nb(Some(p.n)) as u64,
                 nombres: nb(p.nombres) as u64,
                 somme: nb(p.somme),
+                restes: [0.0; 2],
                 carres: nb(p.carres),
                 decimales: nb(p.decimales) as i32,
                 min: lire(p.bornes.map(|b| b.0)),

@@ -3,8 +3,8 @@
 use anyhow::{anyhow, bail, Result};
 use mongodb::bson::{doc, Bson, Document};
 use mongodb::options::{
-    AuthMechanism, ClientOptions, Credential, FindOptions, ReadPreference, SelectionCriteria,
-    ServerAddress, Tls, TlsOptions,
+    AggregateOptions, AuthMechanism, ClientOptions, Collation, Credential, FindOptions,
+    ReadPreference, SelectionCriteria, ServerAddress, Tls, TlsOptions,
 };
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -141,6 +141,28 @@ impl Client {
             .map_err(dire)?
             .map(|d| d.map_err(dire))
             .collect::<Result<Vec<_>>>()
+    }
+
+    /// Donne a `voir` chaque resultat d'une agregation, tant qu'il rend vrai ;
+    /// faux s'il l'a arretee.
+    pub fn agreger(
+        &self,
+        etapes: Vec<Document>,
+        mut voir: impl FnMut(Document) -> bool,
+    ) -> Result<bool> {
+        let mut o = AggregateOptions::default();
+        o.allow_disk_use = Some(true);
+        o.batch_size = Some(5_000);
+        o.max_time = Some(self.delai);
+        // Celle de la collection pourrait confondre `a` et `A`.
+        o.collation = Some(Collation::builder().locale("simple").build());
+        let curseur = self.documents.aggregate(etapes).with_options(o).run();
+        for d in curseur.map_err(dire)? {
+            if !voir(d.map_err(dire)?) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Des documents du debut et de la fin de la collection.

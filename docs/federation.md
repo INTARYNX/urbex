@@ -1,6 +1,6 @@
 # Sources distantes : conception
 
-État : conception acceptée le 2026-12-29 ; étapes 1 à 5 faites, et la lecture de MongoDB. Ce qui marche est décrit dans
+État : conception acceptée le 2026-12-29 ; étapes 1 à 6 faites. Ce qui marche est décrit dans
 [langage.md](langage.md#index-fédérés) ; ce document garde les choix et la suite.
 
 ## 1. But
@@ -145,8 +145,9 @@ recherches utilisables. Les comparaisons de champs et les calculs restent exacts
    sur Splunk 10.9, fédéré avec lui-même : `index` garde le nom distant,
    `splunk_federated_provider` s'ajoute, `metadata` est refusé.
 6. **MongoDB** : lecture et filtrage faits. Sans schéma, un filtre envoyé doit couvrir tous les
-   types qu'un champ peut prendre. Reste : faire calculer `stats` et `timechart` par
-   `$group`, qui juge les documents eux-mêmes et peut donc vérifier leurs types au passage.
+   types qu'un champ peut prendre. Fait aussi : `stats`, `chart`, `timechart` et `top` par
+   `$group`. La source ne tranche que ce qui est sûr ; elle regroupe le reste par valeur brute, et
+   urbex juge chaque valeur une fois, pour tous les documents qui la portent.
 7. Ensuite, selon le besoin : Loki, VictoriaLogs.
 
 Chaque source se teste comme les bases aujourd'hui : les mêmes recherches, traduites puis

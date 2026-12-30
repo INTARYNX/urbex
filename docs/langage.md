@@ -324,13 +324,28 @@ federated.rawfield = message
   négations (`NOT`) se jugent dans urbex.
 - Les mots seuls sont cherchés dans le champ `federated.rawfield`, sans rien manquer. Sans ce
   champ, ils se jugent dans urbex, sur les événements lus.
-- **urbex fait tous les calculs**, `stats` compris, sur les **100 000 événements les plus récents**
-  au plus, avec un avertissement s'il en restait.
+- **MongoDB calcule `stats`, `top`, `rare`, `chart` et `timechart`** sur tous ses documents
+  (`$group`). Il juge et additionne ce qui est sûr, regroupe les autres valeurs telles quelles,
+  et urbex les juge avec ses propres règles : un champ qui change de type est donc bien compté.
+  Le job porte la requête envoyée. Sinon urbex lit les **100 000 événements les plus récents** au
+  plus et calcule lui-même, avec un avertissement s'il en restait.
+
+| MongoDB calcule si… | Conditions |
+|---|---|
+| recherche | conditions sur des champs connus, `NOT` et `!=` compris ; mots seuls si `federated.rawfield` est réglé |
+| regroupement | champ connu, `_time`, `index`, `host`, `source`, `sourcetype` |
+| agrégats | `count`, `sum`, `avg`, `min`, `max`, `range`, `per_*`, `dc`, `values`, `mode`, `median`, `perc*`, et `count(eval(…))` |
+| volume | jusqu'à 5 millions de groupes ; un `dc`, un `median` ou un filtre à juger dans urbex fait un groupe par valeur distincte |
+
+- Jamais confiés à MongoDB : `first`, `last`, `list`, `earliest`, `latest`, `var`, `stdev`,
+  `sumsq`, `sparkline`, les champs que `props.conf` recalcule, `chart` avec `bins=` ou `span=` sur
+  un nombre, et tout ce qui suit un `eval` ou un `where`.
 - urbex connaît les champs par les 500 premiers et les 500 derniers documents. Une condition sur
   un champ qu'aucun d'eux ne porte se juge dans urbex.
 - Un index MongoDB sur le champ de date est nécessaire dès que la collection est grande.
-- Une condition peut manquer un document dont la valeur est dans un tableau de tableaux, ou dont
-  un nom de champ contient un point.
+- Une condition ou un calcul peut manquer un document dont la valeur est dans un tableau de
+  tableaux, ou dont un nom de champ contient un point. Si l'échantillon montre un tel champ, urbex
+  ne confie aucun calcul dessus.
 - Pas encore : les adresses `mongodb+srv://`, et une date gardée en texte.
 - Essayé sur MongoDB 8.0.
 

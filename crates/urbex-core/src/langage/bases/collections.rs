@@ -2,16 +2,19 @@
 //! de type d'un document a l'autre : un filtre envoye retient donc aussi les
 //! valeurs d'autres types que son texte pourrait egaler, et urbex refiltre.
 
-use super::documents::{aplatir, evenement_de, Origines};
+use super::documents::{aplatir, evenement_de, Calcul, Origines};
 use super::Distante;
 use crate::bases::mongodb::{document_en_json, Client, Collection};
 use crate::event::Event;
+use crate::langage::agregats::Plan;
 use crate::langage::expr::cidr;
 use crate::langage::recherche::R;
 use crate::langage::valeur::{Ligne, Nb, Val};
 use anyhow::{anyhow, bail, Result};
 use mongodb::bson::{doc, oid::ObjectId, Bson, DateTime, Document};
 use std::collections::{BTreeMap, HashSet};
+
+mod calculs;
 
 /// Ce que la source fait d'une condition.
 enum Filtre {
@@ -50,6 +53,33 @@ pub(in crate::langage) struct Rangement {
     colonnes: HashSet<String>,
     origines: HashSet<&'static str>,
     filtres: Vec<Document>,
+    /// Champs dont le chemin ne mene pas a la valeur, pour la source.
+    detournes: HashSet<String>,
+    /// Tout ce que la recherche exige.
+    conditions: Vec<R>,
+}
+
+/// Releve les champs dont un nom contient un point, ou qui sont dans un tableau
+/// de tableaux : la source les chercherait ailleurs.
+fn relever(v: &Bson, chemin: &str, detourne: bool, out: &mut HashSet<String>) {
+    match v {
+        Bson::Document(d) => {
+            for (k, v) in d {
+                let c = match chemin {
+                    "" => k.clone(),
+                    c => format!("{c}.{k}"),
+                };
+                relever(v, &c, detourne || k.contains('.'), out);
+            }
+        }
+        Bson::Array(l) => {
+            for v in l {
+                relever(v, chemin, detourne || matches!(v, Bson::Array(_)), out);
+            }
+        }
+        _ if detourne => drop(out.insert(chemin.to_string())),
+        _ => {}
+    }
 }
 
 /// La valeur au bout d'un chemin, hors des tableaux.
@@ -175,7 +205,11 @@ impl Rangement {
             }
         };
         let mut champs = BTreeMap::new();
+        let mut detournes = HashSet::new();
         for d in lus {
+            for (k, v) in &d {
+                relever(v, k, k.contains('.'), &mut detournes);
+            }
             aplatir(&document_en_json(d), "", &mut champs);
         }
         let champs: HashSet<String> = champs.into_keys().collect();
@@ -200,6 +234,8 @@ impl Rangement {
             colonnes,
             origines,
             filtres: Vec::new(),
+            detournes,
+            conditions: Vec::new(),
         })
     }
 
@@ -298,6 +334,7 @@ impl Rangement {
         if self.source.tout_lire {
             return true;
         }
+        self.conditions.push(r.clone());
         match self.juger(r) {
             Filtre::Aucun => return false,
             Filtre::Requete(q) => self.filtres.push(q),
@@ -405,6 +442,16 @@ impl Distante for Rangement {
 
     fn index(&self) -> &str {
         &self.index
+    }
+
+    fn calculer(
+        &self,
+        plan: &Plan,
+        debut: Option<i64>,
+        fin: Option<i64>,
+        limite: usize,
+    ) -> Result<Option<Calcul>> {
+        self.calcul(plan, debut, fin, limite)
     }
 
     fn annonce(&self, debut: Option<i64>, fin: Option<i64>) -> String {
