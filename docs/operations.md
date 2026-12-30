@@ -145,6 +145,24 @@ search index=_internal group=tcpin_connections fwdType=* | stats latest(_time) l
 
 Urbex-front montre cette liste, et prépare les fichiers d'une nouvelle machine.
 
+### Distribuer la configuration
+
+Un serveur urbex donne leurs applications aux forwarders, ceux de Splunk comme `urbex-forwarder` :
+
+1. Sur le serveur, poser l'application dans `etc/deployment-apps` et créer une classe
+   ([configuration.md](configuration.md#distribuer--serverclassconf)), à la main ou dans Urbex-front.
+2. Sur la machine, écrire `deploymentclient.conf`
+   ([configuration.md](configuration.md#recevoir-sa-configuration--deploymentclientconf)), puis redémarrer.
+3. Suivre l'installation : `GET /services/deployment/server/clients`, ou Urbex-front.
+
+- **Le protocole n'a pas de compte.** Qui joint le port de gestion peut se donner le nom d'une machine et
+  lire ses applications, jetons compris. Limiter ce port par le pare-feu. Urbex ne vérifie pas la
+  signature de Splunk 10 : si `pass4SymmKey` est posé dans `[deployment]` de `server.conf`, il ne distribue rien.
+- Une application peut contenir des scripts : le droit `edit_deployment_server` permet d'exécuter un
+  programme sur toutes les machines.
+- Supprimer une classe, ou en retirer une machine, retire ses applications de la machine.
+- La liste des machines est gardée dans `$SPLUNK_DB`, sous `deployment/clients.json`.
+
 ## 6. Alertes
 
 Le search head joue les recherches planifiées une fois par minute au plus, avec les

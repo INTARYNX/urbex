@@ -12,6 +12,7 @@ mod api;
 mod apps;
 mod bases;
 mod conf;
+mod deploiement;
 mod entrees;
 mod hec;
 mod jobs;
@@ -409,12 +410,23 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
             session_secs: settings.session_timeout_secs,
         },
     );
+    {
+        // Avant d'ouvrir le port : une liste incomplete ferait tout retirer.
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = app.deploiement.recharger(app.objets.etc()) {
+                tracing::error!("aucune application n'est distribuee : {e:#}");
+            }
+        })
+        .await?;
+    }
     tokio::spawn(api::entretien(app.clone()));
     tokio::spawn(alertes::planificateur(app.clone()));
     tokio::spawn(annuaires::suivre(app.clone()));
     let resumes = resumes::Entretien::demarrer(store.clone(), noeud);
 
     let relance = app.relance.clone();
+    let fin = app.clone();
     let mut relancer = false;
     let gestion = servir(
         settings.bind.clone(),
@@ -433,48 +445,13 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
             relancer = true;
         }
     }
+    fin.deploiement.garder();
+    drop(fin);
     hec.arreter().await;
     entrees.arreter().await;
     resumes.arreter();
     store.commit_et_liberer()?;
     Ok(relancer)
-}
-
-/// Relance ce programme avec la meme commande. Sous Unix il garde son numero de
-/// processus ; sous Windows le premier reste, et attend celui qui le remplace.
-fn relancer() -> Result<()> {
-    let args = std::env::args_os().skip(1);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        let programme = std::env::current_exe()?;
-        // Un binaire remplace par une mise a jour garde ce suffixe.
-        let texte = programme.to_string_lossy();
-        let programme = texte.trim_end_matches(" (deleted)");
-        Err(std::process::Command::new(programme)
-            .args(args)
-            .exec()
-            .into())
-    }
-    #[cfg(not(unix))]
-    {
-        const ENCORE: i32 = 86;
-        const VARIABLE: &str = "URBEX_RELANCE";
-        if std::env::var_os(VARIABLE).is_some() {
-            std::process::exit(ENCORE);
-        }
-        let args: Vec<_> = args.collect();
-        loop {
-            let etat = std::process::Command::new(std::env::current_exe()?)
-                .args(&args)
-                .env(VARIABLE, "1")
-                .status()?;
-            match etat.code() {
-                Some(ENCORE) => continue,
-                code => std::process::exit(code.unwrap_or(1)),
-            }
-        }
-    }
 }
 
 fn afficher(r: &Resultat, max: usize, forme: &str) -> Result<()> {
@@ -594,7 +571,7 @@ async fn main() -> Result<()> {
     match cli.command {
         Command::Start { .. } => {
             if demarrer(settings, etc, data).await? {
-                relancer()?;
+                urbex_core::relance::relancer()?;
             }
         }
         Command::Search {

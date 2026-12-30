@@ -27,6 +27,7 @@ const ROLES: &str = "/services/authorization/roles";
 const CAPACITES: &[&str] = &[
     "admin_all_objects",
     "change_authentication",
+    "edit_deployment_server",
     "edit_monitor",
     "edit_roles",
     "edit_scripted",
@@ -40,6 +41,7 @@ const CAPACITES: &[&str] = &[
     "edit_user",
     "indexes_edit",
     "install_apps",
+    "list_deployment_server",
     "list_indexer_cluster",
     "list_inputs",
     "list_introspection",

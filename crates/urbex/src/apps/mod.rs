@@ -1,7 +1,7 @@
 //! Applications : `etc/apps/<app>`. Une archive s'installe, se met a jour, se
 //! coupe et se retire par l'API ; ce que l'application apporte suit aussitot.
 
-mod archive;
+pub mod archive;
 mod contenu;
 
 use crate::administration::{auditer, reste_gouvernable, SANS_ADMINISTRATEUR};
@@ -155,10 +155,10 @@ fn refus(a: &Appel, e: impl std::fmt::Display) -> Response {
 
 /// Dossier de travail, sur le disque des applications : y passer est un
 /// simple renommage. Il s'efface avec sa variable.
-struct Atelier(PathBuf);
+pub struct Atelier(pub PathBuf);
 
 impl Atelier {
-    fn ouvrir(app: &AppState) -> Result<Atelier> {
+    pub fn ouvrir(app: &AppState) -> Result<Atelier> {
         let d = app.objets.etc().join(".install").join(guid_neuf());
         std::fs::create_dir_all(&d)?;
         Ok(Atelier(d))
@@ -235,7 +235,7 @@ fn installer(app: &AppState, a: &Appel, octets: &[u8]) -> Reponse {
 
 /// Une mise a jour garde ce qui a ete regle sur place : `local`, ses droits,
 /// et les tables que l'archive n'apporte pas.
-fn garder(posee: &Path, neuve: &Path) -> Result<()> {
+pub fn garder(posee: &Path, neuve: &Path) -> Result<()> {
     let local = neuve.join("local");
     if local.exists() {
         std::fs::remove_dir_all(&local)?;

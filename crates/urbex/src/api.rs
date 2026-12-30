@@ -4,6 +4,7 @@
 use crate::administration::{reste_gouvernable, SANS_ADMINISTRATEUR};
 use crate::alertes::Alertes;
 use crate::annuaires::Annuaires;
+use crate::deploiement::Deploiement;
 use crate::hec::Service;
 use crate::jobs::JobManager;
 use crate::noeud::Noeud;
@@ -58,6 +59,7 @@ pub struct AppState {
     /// Les entrees de `inputs.conf`, hors collecte HTTP.
     pub entrees: Arc<Mutex<Vives>>,
     pub hec: Arc<Service>,
+    pub deploiement: Deploiement,
     /// Reglages qui attendent un redemarrage.
     pub attente: Mutex<crate::conf::Attente>,
     /// Demande de redemarrage.
@@ -98,6 +100,7 @@ impl AppState {
             contexte,
             noeud,
             objets: Arc::new(Objets::new(o.etc)),
+            deploiement: Deploiement::new(&o.data),
             alertes: Arc::new(Alertes::ouvrir(o.data)),
             releveurs: o.releveurs,
             attente: Mutex::default(),
@@ -225,6 +228,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(crate::modeles::router())
         .merge(crate::bases::router())
         .merge(crate::conf::router())
+        .merge(crate::deploiement::router())
         .merge(crate::entrees::router())
         .merge(crate::vues::router())
         .merge(crate::alertes::router())
@@ -1001,8 +1005,9 @@ pub async fn entretien(app: Arc<AppState>) {
     horloge.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     for tour in (0..TOURS).cycle() {
         horloge.tick().await;
-        let store = app.store.clone();
+        let (app, store) = (app.clone(), app.store.clone());
         let _ = tokio::task::spawn_blocking(move || {
+            app.deploiement.garder();
             let place = store.suivre_les_gels();
             if tour == 0 {
                 store.nettoyer();
