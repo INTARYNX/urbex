@@ -1,26 +1,26 @@
-# Exploitation et déploiement
+# Operations and deployment
 
-## 1. Les rôles
+## 1. Roles
 
-| Rôle | Ce qu'il fait | Ce qu'il ne fait pas |
+| Role | What it does | What it does not do |
 |---|---|---|
-| **Forwarder** | lit des fichiers, envoie le texte brut | ni découpage, ni date, ni champs |
-| **Indexeur** | découpe, horodate, stocke, réplique, rend les événements cherchés | n'extrait pas de champs à l'indexation |
-| **Search head** | connaît champs, tags, modèles, alertes ; interroge les indexeurs et calcule | ne reçoit pas de données |
-| **Manager** | suit les pairs et décide des copies | ne détient aucune donnée |
+| **Forwarder** | reads files, sends the raw text | no line breaking, no date, no fields |
+| **Indexer** | splits, timestamps, stores, replicates, returns the searched events | does not extract fields at index time |
+| **Search head** | knows fields, tags, models, alerts; queries the indexers and computes | receives no data |
+| **Manager** | follows the peers and decides on copies | holds no data |
 
-`urbex` joue les trois derniers rôles selon `server.conf` ; `urbex-forwarder` est à
-part. Un nœud seul (`mode = disabled`) est à la fois indexeur et search head.
+`urbex` plays the last three roles according to `server.conf`; `urbex-forwarder` is
+separate. A single node (`mode = disabled`) is both indexer and search head.
 
 ```
- forwarders ──HEC──▶ indexeurs (pairs) ◀──recherches── search head ◀── utilisateurs
+ forwarders ──HEC──▶ indexers (peers) ◀───searches──── search head ◀── users
                           │   ▲                            │
-                 annonces │   │ consignes                  │ liste des pairs
+                  reports │   │ orders                     │ list of peers
                           ▼   │                            ▼
                          manager ◀─────────────────────────┘
 ```
 
-## 2. Un nœud seul
+## 2. A single node
 
 ```bash
 export SPLUNK_HOME=/opt/urbex SPLUNK_DB=/opt/urbex/var/lib/splunk
@@ -28,44 +28,43 @@ mkdir -p $SPLUNK_HOME/etc/system/local && cp -r etc $SPLUNK_HOME/
 cat > $SPLUNK_HOME/etc/system/local/user-seed.conf <<'CONF'
 [user_info]
 USERNAME = admin
-PASSWORD = un-mot-de-passe
+PASSWORD = a-password
 CONF
 urbex start
 ```
 
-Le premier démarrage crée une autorité et un certificat dans `etc/auth` : l'API est en
-HTTPS. Pour écouter ailleurs que sur `127.0.0.1`, changer `mgmtHostPort`, supprimer
-`server.pem` s'il existe déjà et redémarrer : il est refait avec la nouvelle adresse.
-Donner `cacert.pem` aux clients, jamais `ca.pem`.
+The first start creates an authority and a certificate in `etc/auth`: the API is HTTPS.
+To listen elsewhere than on `127.0.0.1`, change `mgmtHostPort`, delete `server.pem` if
+it already exists and restart: it is made again with the new address. Give `cacert.pem`
+to clients, never `ca.pem`.
 
-### Sans installation : `urbex portable`
+### Without installing: `urbex portable`
 
-C'est aussi ce que fait `urbex` sans argument, donc un double-clic. Il faut un programme
-construit avec le front (voir le [README](../README.md)).
+This is also what `urbex` without arguments does, hence a double-click. It needs a
+program built with the front (see the [README](../README.md)).
 
 ```bash
-urbex portable --dir /chemin/du/dossier --no-browser
+urbex portable --dir /path/to/folder --no-browser
 ```
 
-- Tout est dans `urbex-data`, à côté du programme, ou dans `--dir` : `etc` et
-  `var/lib/splunk`. Le dossier se copie sur une autre machine, urbex arrêté.
-- Le navigateur s'ouvre connecté en administrateur, par un lien valable une minute et une
-  fois. Relancer le programme rouvre la page sans démarrer un second urbex. La session
-  dure sept jours sans usage, ou jusqu'à l'arrêt d'urbex.
-- Le mot de passe du compte `admin` est tiré au hasard et n'est écrit nulle part. Pour se
-  connecter autrement, en choisir un dans Administration, Comptes.
-- Qui peut lire le dossier peut ouvrir une session : `var/run/urbex/portable.json`
-  contient la clé des liens.
-- Front et API n'écoutent que sur ce poste. Si 8000 ou 8089 est pris, urbex prend le port
-  libre suivant ; un redémarrage demandé depuis Administration garde les mêmes.
-- `etc/system/default` est réécrit à chaque version ; ses propres réglages vont dans
-  `local`.
-- Fermer la fenêtre ou Ctrl+C arrête urbex. Avec `--no-browser`, il démarre sans ouvrir de
-  page.
+- Everything is in `urbex-data`, next to the program, or in `--dir`: `etc` and
+  `var/lib/splunk`. The folder can be copied to another machine, with urbex stopped.
+- The browser opens signed in as administrator, through a link valid for one minute and
+  once. Starting the program again reopens the page without starting a second urbex. The
+  session lasts seven days without use, or until urbex stops.
+- The password of the `admin` account is drawn at random and written nowhere. To sign in
+  another way, choose one in Administration, Accounts.
+- Whoever can read the folder can open a session: `var/run/urbex/portable.json` holds the
+  key of the links.
+- Front and API listen on this computer only. If 8000 or 8089 is taken, urbex takes the
+  next free port; a restart asked from Administration keeps the same ones.
+- `etc/system/default` is rewritten by each version; your own settings go to `local`.
+- Closing the window or Ctrl+C stops urbex. With `--no-browser`, it starts without
+  opening a page.
 
-## 3. Recherche distribuée sans cluster
+## 3. Distributed search without a cluster
 
-Sur le search head :
+On the search head:
 
 ```
 # distsearch.conf
@@ -73,18 +72,17 @@ Sur le search head :
 servers = https://idx1:8089, https://idx2:8089
 ```
 
-Search head et indexeurs partagent `[clustering] pass4SymmKey` dans `server.conf`.
-Splunk utilise ici un échange de clés, qu'urbex n'a pas.
+Search head and indexers share `[clustering] pass4SymmKey` in `server.conf`. Splunk uses
+a key exchange here, which urbex does not have.
 
-Les nœuds vérifient leurs certificats entre eux : copier `etc/auth/ca.pem` et
-`cacert.pem` du premier nœud sur les autres avant leur premier démarrage. Le même
-réglage vaut pour un cluster.
+Nodes check each other's certificates: copy `etc/auth/ca.pem` and `cacert.pem` of the
+first node to the others before their first start. The same applies to a cluster.
 
-Le search head calcule tout : les indexeurs rendent les événements de la période, des
-index et des mots cherchés. Un indexeur muet n'arrête pas la recherche ; le job porte
-un avertissement et son résultat est partiel.
+The search head computes everything: indexers return the events of the time range, the
+indexes and the words searched for. A silent indexer does not stop the search; the job
+carries a warning and its result is partial.
 
-## 4. Cluster d'indexeurs
+## 4. Indexer cluster
 
 ```
 # manager
@@ -94,7 +92,7 @@ replication_factor = 3
 search_factor = 2
 pass4SymmKey = secret
 
-# chaque indexeur
+# each indexer
 [clustering]
 mode = peer
 manager_uri = https://manager:8089
@@ -107,29 +105,28 @@ manager_uri = https://manager:8089
 pass4SymmKey = secret
 ```
 
-- `replication_factor` compte toutes les copies d'un bucket, original compris. Il faut
-  au moins autant de pairs.
-- Chaque pair annonce ses buckets au manager toutes les `heartbeat_period` secondes et
-  reçoit les copies à faire. Après `heartbeat_timeout` secondes de silence, il est
-  réputé absent et ses copies sont refaites ailleurs.
-- Une seule copie de chaque bucket répond aux recherches, les autres attendent.
-- `register_search_address` donne l'adresse à annoncer si `mgmtHostPort` écoute
-  partout.
-- Les anciens noms `master`, `slave` et `master_uri` sont acceptés.
+- `replication_factor` counts all the copies of a bucket, original included. At least as
+  many peers are needed.
+- Each peer reports its buckets to the manager every `heartbeat_period` seconds and
+  receives the copies to make. After `heartbeat_timeout` seconds of silence it is
+  considered gone and its copies are made again elsewhere.
+- A single copy of each bucket answers searches, the others wait.
+- `register_search_address` gives the address to announce when `mgmtHostPort` listens on
+  all interfaces.
+- The old names `master`, `slave` and `master_uri` are accepted.
 
-Limites :
+Limits:
 
-- **Un bucket hot n'est pas copié** : Splunk réplique au fil de l'eau, urbex à la
-  fermeture du bucket. Perdre un pair perd son bucket hot. Un pair ferme les siens à
-  chaque démarrage ; `roll-hot-buckets` le fait à la demande.
-- `search_factor` est lu mais toute copie est cherchable.
-- Juste après un redémarrage du manager, des événements peuvent compter deux fois, le
-  temps que tous les pairs se soient annoncés.
-- Il n'y a qu'un manager. Sans lui, les recherches continuent sur les derniers pairs
-  connus.
+- **A hot bucket is not copied**: Splunk replicates as it goes, urbex when the bucket
+  closes. Losing a peer loses its hot bucket. A peer closes its own at each start;
+  `roll-hot-buckets` does it on demand.
+- `search_factor` is read but every copy is searchable.
+- Right after a restart of the manager, events may count twice, until all peers have
+  reported.
+- There is only one manager. Without it, searches go on with the last known peers.
 
-État : `GET /services/cluster/manager/peers` sur le manager,
-`GET /services/search/distributed/peers` sur le search head.
+State: `GET /services/cluster/manager/peers` on the manager,
+`GET /services/search/distributed/peers` on the search head.
 
 ## 5. Forwarder
 
@@ -137,95 +134,99 @@ Limites :
 SPLUNK_HOME=/opt/urbexforwarder urbex-forwarder start
 ```
 
-Il envoie vers la collecte HTTP d'urbex **ou de Splunk**. La position de lecture de
-chaque fichier est gardée dans `$SPLUNK_HOME/var/lib/splunk/fishbucket` et n'avance
-qu'après l'accord de l'indexeur : une panne ne perd rien, mais un arrêt entre l'accord
-et l'écriture de la position peut renvoyer un lot. Les fichiers eux-mêmes servent de
-file d'attente ; un fichier supprimé avant d'être lu est perdu. Une rotation par
-renommage est suivie. Les ports et les scripts n'ont pas cette réserve : pendant une
-panne, un émetteur TCP ou un script attend, et les messages UDP en trop sont perdus.
+It sends to the HTTP collection of urbex **or of Splunk**. The read position of each file
+is kept in `$SPLUNK_HOME/var/lib/splunk/fishbucket` and only moves forward after the
+indexer agrees: a failure loses nothing, but a stop between the agreement and the writing
+of the position may send a batch again. The files themselves act as a queue; a file
+deleted before being read is lost. Rotation by renaming is followed. Ports and scripts
+have no such reserve: during a failure, a TCP sender or a script waits, and excess UDP
+messages are lost.
 
-Un serveur urbex lit les mêmes entrées. Là, une position avance dès que l'événement est
-dans la file de l'indexeur : un arrêt brutal, avant l'enregistrement suivant de l'index
-(une fois par minute), peut perdre les derniers événements lus. Un arrêt normal n'en perd pas.
+An urbex server reads the same inputs. There, a position moves as soon as the event is in
+the indexer's queue: a brutal stop, before the next save of the index (once a minute),
+may lose the last events read. A normal stop loses none.
 
-Le forwarder vérifie le certificat de l'indexeur : copier son `etc/auth/cacert.pem` et
-le donner dans `sslRootCAPath`.
+The forwarder checks the indexer's certificate: copy its `etc/auth/cacert.pem` and give
+it in `sslRootCAPath`.
 
-### Voir les forwarders
+### Seeing the forwarders
 
-Toutes les 30 s, chaque `urbex-forwarder` envoie dans `_internal` la ligne que Splunk écrit pour ses
-propres forwarders. La même recherche les montre sur urbex et sur Splunk, tous ensemble :
+Every 30 s, each `urbex-forwarder` sends to `_internal` the line Splunk writes for its
+own forwarders. The same search shows them on urbex and on Splunk, all together:
 
 ```
 search index=_internal group=tcpin_connections fwdType=* | stats latest(_time) latest(sourceIp) latest(version) sum(kb) by hostname
 ```
 
-- `hostname` est le `serverName` de `server.conf` ; `guid`, tiré au premier démarrage, est gardé dans
-  `etc/instance.cfg`. Copier une installation sans effacer ce fichier fait passer deux machines pour une.
-- `kb` compte ce que l'indexeur a accepté ; `connectionType=http` distingue ces lignes de celles de Splunk.
-- `sourceIp` est l'adresse que la machine se connaît : derrière une traduction d'adresses, c'est la privée.
-- Un jeton limité à certains index doit permettre aussi `_internal`. Sinon les données passent, mais la
-  machine reste invisible, et son journal le dit une fois.
+- `hostname` is the `serverName` of `server.conf`; `guid`, drawn at the first start, is
+  kept in `etc/instance.cfg`. Copying an installation without deleting this file makes
+  two machines pass for one.
+- `kb` counts what the indexer accepted; `connectionType=http` tells these lines from
+  Splunk's.
+- `sourceIp` is the address the machine knows for itself: behind address translation,
+  that is the private one.
+- A token limited to some indexes must allow `_internal` too. Otherwise data goes
+  through, but the machine stays invisible, and its log says so once.
 
-Urbex-front montre cette liste, et prépare les fichiers d'une nouvelle machine.
+Urbex-front shows this list, and prepares the files of a new machine.
 
-### Distribuer la configuration
+### Distributing the configuration
 
-Un serveur urbex donne leurs applications aux forwarders, ceux de Splunk comme `urbex-forwarder` :
+An urbex server gives their apps to forwarders, Splunk's as well as `urbex-forwarder`:
 
-1. Sur le serveur, poser l'application dans `etc/deployment-apps` et créer une classe
-   ([configuration.md](configuration.md#distribuer--serverclassconf)), à la main ou dans Urbex-front.
-2. Sur la machine, écrire `deploymentclient.conf`
-   ([configuration.md](configuration.md#recevoir-sa-configuration--deploymentclientconf)), puis redémarrer.
-3. Suivre l'installation : `GET /services/deployment/server/clients`, ou Urbex-front.
+1. On the server, put the app in `etc/deployment-apps` and create a server class
+   ([configuration.md](configuration.md#distributing-serverclassconf)), by hand or in
+   Urbex-front.
+2. On the machine, write `deploymentclient.conf`
+   ([configuration.md](configuration.md#receiving-its-configuration-deploymentclientconf)),
+   then restart.
+3. Follow the installation: `GET /services/deployment/server/clients`, or Urbex-front.
 
-- **Le protocole n'a pas de compte.** Qui joint le port de gestion peut se donner le nom d'une machine et
-  lire ses applications, jetons compris. Limiter ce port par le pare-feu. Urbex ne vérifie pas la
-  signature de Splunk 10 : si `pass4SymmKey` est posé dans `[deployment]` de `server.conf`, il ne distribue rien.
-- Une application peut contenir des scripts : le droit `edit_deployment_server` permet d'exécuter un
-  programme sur toutes les machines.
-- Supprimer une classe, ou en retirer une machine, retire ses applications de la machine.
-- La liste des machines est gardée dans `$SPLUNK_DB`, sous `deployment/clients.json`.
+- **The protocol has no account.** Whoever reaches the management port can take the name
+  of a machine and read its apps, tokens included. Restrict that port with the firewall.
+  Urbex does not check Splunk 10's signature: if `pass4SymmKey` is set in `[deployment]`
+  of `server.conf`, it distributes nothing.
+- An app may hold scripts: the `edit_deployment_server` right allows running a program on
+  every machine.
+- Deleting a class, or removing a machine from it, removes its apps from the machine.
+- The list of machines is kept in `$SPLUNK_DB`, under `deployment/clients.json`.
 
-## 6. Alertes
+## 6. Alerts
 
-Le search head joue les recherches planifiées une fois par minute au plus, avec les
-droits de leur propriétaire. Un cron manqué pendant un arrêt n'est pas rattrapé, et une
-recherche est sautée si la précédente tourne encore (`max_concurrent`). Voir
-[api.md](api.md) pour la création et les conditions,
-[configuration.md](configuration.md#101-actions-des-alertes) pour les actions.
+The search head runs scheduled searches at most once a minute, with the rights of their
+owner. A cron missed during a stop is not caught up, and a search is skipped if the
+previous one is still running (`max_concurrent`). See [api.md](api.md) for creation and
+conditions, [configuration.md](configuration.md#101-alert-actions) for actions.
 
-Chaque action laisse une trace, avec l'erreur en cas d'échec :
+Each action leaves a trace, with the error in case of failure:
 
 ```
 search index=_audit action=alert_action info=failed | table _time ss_name alert_action error
 ```
 
-## 7. Audit et supervision
+## 7. Audit and monitoring
 
-Connexions, recherches et refus sont des événements de l'index `_audit`, réservé par
-défaut au rôle `admin` :
+Sign-ins, searches and refusals are events of the `_audit` index, reserved by default to
+the `admin` role:
 
 ```
 search index=_audit action=search | stats count by user
 search index=_audit info=denied | table _time user capability
 ```
 
-`GET /services/data/indexes` donne la taille et le nombre d'événements de chaque index.
-Les traces du serveur vont sur stderr ; `_internal`, gardé 30 jours, ne
-reçoit que les nouvelles des forwarders.
+`GET /services/data/indexes` gives the size and number of events of each index. Server
+traces go to stderr; `_internal`, kept 30 days, only receives the news of the forwarders.
 
-## 8. Serveur MCP
+## 8. MCP server
 
-`urbex-mcp` donne à un assistant un accès en lecture aux index locaux. Il lit les mêmes
-fichiers que le serveur et n'applique pas les rôles : qui peut le lancer peut tout lire.
-Voir [crates/urbex-mcp/README.md](../crates/urbex-mcp/README.md).
+`urbex-mcp` gives an assistant read access to the local indexes. It reads the same files
+as the server and does not apply roles: whoever can start it can read everything. See
+[crates/urbex-mcp/README.md](../crates/urbex-mcp/README.md).
 
-## 9. Bonnes pratiques
+## 9. Good practice
 
-- Sauvegarder `etc` (certificats, comptes, recherches, tableaux de bord) et `$SPLUNK_DB`.
-- Poser `coldToFrozenDir` si les données gelées doivent être gardées.
-- Un bucket gelé remis dans `thaweddb` redevient cherchable au redémarrage.
-- Borner les recherches dans le temps : tout ce qui n'est pas réduit au fil de la lecture
-  se limite à 500 000 lignes, avec un avertissement (voir [langage.md](langage.md)).
+- Back up `etc` (certificates, accounts, searches, dashboards) and `$SPLUNK_DB`.
+- Set `coldToFrozenDir` if frozen data must be kept.
+- A frozen bucket put back into `thaweddb` becomes searchable again at restart.
+- Bound searches in time: whatever is not reduced while reading is limited to 500,000
+  rows, with a warning (see [language.md](language.md)).

@@ -10,8 +10,8 @@ input, a search command or a database, and make that change useful to every modu
 
 ## If you change urbex
 
-- Build with the web front inside: see `Sans installation` in [README.md](README.md). Without `URBEX_FRONT`, the program has no pages.
+- Build with the web front inside: see `Without installing` in [README.md](README.md). Without `URBEX_FRONT`, the program has no pages.
 - Before you finish: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 - Files, routes and answers follow Splunk's. An addition of urbex's own is documented as such.
-- Code comments, test names and commit messages are in French; Rust comments have no accents. Public names and server messages are in English.
+- Documentation, code comments, public names and server messages are in English. Names in the code, test names and commit messages are in French.
 - Document settings in `docs/configuration.md` and routes in `docs/api.md`.

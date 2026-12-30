@@ -4,206 +4,203 @@
 
 **Explore everything. Understand anything.**
 
-Clone de Splunk Enterprise ecrit en Rust, avec **Tantivy** comme moteur d'index.
+A clone of Splunk Enterprise written in Rust, with **Tantivy** as its index engine.
 
-Objectif : reproduire les comportements observables de Splunk — ingestion
-pipelinee avec contre-pression, index inverse par tokens, schema determine a la
-recherche, langage de requete en tubes, execution distribuee, controle d'acces par
-roles, journal d'audit — sans reutiliser ni le code ni les formats binaires de
-l'original.
+The goal is to reproduce the observable behaviour of Splunk (pipelined ingestion with
+back-pressure, inverted index by tokens, schema decided at search time, piped query
+language, distributed execution, role-based access control, audit log) without reusing
+either the code or the binary formats of the original.
 
-## Etat du projet
+## Status
 
-Urbex reprend les fichiers et les routes de Splunk Enterprise 10, et son langage,
-UPL, est compatible avec le SPL. Les comportements sont releves sur un vrai Splunk,
-puis testes (285 tests).
+Urbex takes the files and routes of Splunk Enterprise 10, and its language, UPL, is
+compatible with SPL. Behaviour is observed on a real Splunk, then tested.
 
-| Domaine | Etat |
+| Area | Status |
 |---|---|
-| Langage UPL | 2 200 recherches identiques a Splunk sur 2 217 |
-| Bases de donnees externes | `dbxquery`, traduit en SQL, `dbxlookup` et `dbxoutput` ; PostgreSQL, SQL Server, Oracle |
-| Fichiers `.conf`, tags, eventtypes, data models | formats de Splunk |
-| API REST, jobs, alertes, collecte HEC | routes et reponses de Splunk, sous-ensemble |
-| Comptes et roles, index et filtres par role, audit dans `_audit` | fait |
-| Entrees | fichiers, `batch`, TCP, UDP, scripts, HEC avec accuses de reception |
-| Forwarder | memes entrees, envoie en HEC vers urbex ou Splunk |
-| Recherche distribuee, cluster manager / pairs / search head | fait, protocole propre a urbex |
-| Serveur MCP | en plus de Splunk |
-| Interface web | autre depot, logeable dans le programme |
+| UPL language | 2,200 searches out of 2,217 answer exactly like Splunk |
+| External databases | `dbxquery`, translation to SQL, `dbxlookup` and `dbxoutput`; PostgreSQL, SQL Server, Oracle |
+| `.conf` files, tags, eventtypes, data models | Splunk formats |
+| REST API, jobs, alerts, HEC collection | Splunk routes and answers, a subset |
+| Accounts and roles, indexes and filters per role, audit in `_audit` | done |
+| Inputs | files, `batch`, TCP, UDP, scripts, HEC with acknowledgements |
+| Forwarder | same inputs, sends over HEC to urbex or Splunk |
+| Distributed search, cluster manager / peers / search head | done, with urbex's own protocol |
+| MCP server | on top of what Splunk has |
+| Web interface | separate repository, can be built into the program |
 
 ## Architecture
 
-Les roles sont ceux de Splunk :
+The roles are those of Splunk:
 
-| Role | Travail |
+| Role | Work |
 |---|---|
-| forwarder | lit des fichiers et envoie le texte brut |
-| indexeur | decoupe, horodate, stocke, replique |
-| search head | extrait les champs, applique tags et modeles, calcule, alerte |
-| manager | coordonne les pairs, sans detenir de donnees |
+| forwarder | reads files and sends the raw text |
+| indexer | splits, timestamps, stores, replicates |
+| search head | extracts fields, applies tags and models, computes, alerts |
+| manager | coordinates the peers, holds no data |
 
 ```
-crates/urbex-core/           bibliotheque
-  src/ingest.rs              indexation : decoupage, horodatage, routage
-  src/index.rs               buckets Tantivy, cycle hot/warm/cold/frozen
-  src/cluster.rs             battements, placement et copie des buckets
-  src/connaissances.rs       props, transforms, eventtypes, tags, modeles
-  src/datamodel.rs           data models de Splunk
-  src/config.rs              lecture des .conf et precedence
-  src/auth.rs, audit.rs      comptes, roles, journal
-  src/langage/               moteur UPL
+crates/urbex-core/           library
+  src/ingest.rs              indexing: line breaking, timestamps, routing
+  src/index.rs               Tantivy buckets, hot/warm/cold/frozen cycle
+  src/cluster.rs             heartbeats, placement and copy of buckets
+  src/connaissances.rs       props, transforms, eventtypes, tags, models
+  src/datamodel.rs           Splunk data models
+  src/config.rs              reading of .conf files and precedence
+  src/auth.rs, audit.rs      accounts, roles, log
+  src/langage/               UPL engine
 
-crates/urbex/                indexeur, search head ou manager
-  src/main.rs                ligne de commande
-  src/rest.rs, api.rs        forme des reponses, routes d'administration
-  src/recherche.rs, jobs.rs  recherches et resultats
-  src/objets.rs, alertes.rs  recherches sauvegardees, vues, planificateur
-  src/hec.rs                 collecte HTTP
-  src/noeud.rs               recherche distribuee et cluster
+crates/urbex/                indexer, search head or manager
+  src/main.rs                command line
+  src/rest.rs, api.rs        shape of the answers, administration routes
+  src/recherche.rs, jobs.rs  searches and results
+  src/objets.rs, alertes.rs  saved searches, views, scheduler
+  src/hec.rs                 HTTP collection
+  src/noeud.rs               distributed search and cluster
 
 crates/urbex-forwarder/      forwarder
-crates/urbex-mcp/            serveur MCP (JSON-RPC 2.0 sur stdio)
+crates/urbex-mcp/            MCP server (JSON-RPC 2.0 over stdio)
 ```
 
-### Modele d'index
+Names inside the code are in French.
 
-Un index Splunk = un repertoire de buckets. Chaque bucket est un index Tantivy
-complet (donc un repertoire autonome), ce qui permet de le router, le
-compresser ou le deplacer independamment.
+### Index model
 
-| Etat | Repertoire | Interrogeable |
+A Splunk index is a directory of buckets. Each bucket is a complete Tantivy index
+(hence a self-contained directory), which can be routed, compressed or moved on its own.
+
+| State | Directory | Searchable |
 |---|---|---|
-| hot | `db/hot_v1_N` | oui (ecriture active) |
-| warm | `db/<debut>_<fin>_<guid>` | oui |
-| cold | `colddb/…` | oui |
-| frozen | `coldToFrozenDir`, sinon supprime | non |
+| hot | `db/hot_v1_N` | yes (being written) |
+| warm | `db/<start>_<end>_<guid>` | yes |
+| cold | `colddb/…` | yes |
+| frozen | `coldToFrozenDir`, otherwise deleted | no |
 
-Schema tantivy :
+Tantivy schema:
 
-| Champ | Type | Role |
+| Field | Type | Role |
 |---|---|---|
-| `_time` | i64 (fast + stored) | horodatage, filtre temporel |
-| `host`, `source`, `sourcetype` | texte entier (fast + stored) | metadonnees indexees exactement |
-| `_all` | texte | les mots de l'evenement |
-| `_raw` | texte stored | evenement brut, relecture au post-filtrage |
-| `_fields` | texte stored (JSON) | champs indexes (HEC, `WRITE_META`) |
-| `_valeurs` | texte entier | valeurs que le texte n'ecrit pas ainsi |
+| `_time` | i64 (fast + stored) | timestamp, time filter |
+| `host`, `source`, `sourcetype` | whole text (fast + stored) | metadata indexed exactly |
+| `_all` | text | the words of the event |
+| `_raw` | stored text | raw event, read again after filtering |
+| `_fields` | stored text (JSON) | indexed fields (HEC, `WRITE_META`) |
+| `_valeurs` | whole text | values the text does not spell that way |
 
-La recherche construit un predicat « lispy » : AND des tokens de la requete,
-puis relecture des evenements et filtrage fin sur l'evenement brut. Elle les lit
-par pages, du plus recent au plus ancien, et calcule `stats` ou `timechart` au fil
-de la lecture, sur tous les coeurs.
+A search builds a "lispy" predicate (AND of the tokens of the query), then reads the
+events back and filters precisely on the raw event. It reads them by pages, newest
+first, and computes `stats` or `timechart` while reading, on all cores.
 
-## Langage UPL
+## The UPL language
 
-UPL (Urbex Pipeline Language) enchaine des commandes separees par `|`. Il est
-compatible avec le SPL de Splunk : sur un corpus de 2 217 recherches
-jouees sur un vrai Splunk 10.9, 2 200 reponses sont identiques. Les commandes, les ecarts connus et la methode de mesure sont dans
-[docs/langage.md](docs/langage.md).
+UPL (Urbex Pipeline Language) chains commands separated by `|`. It is compatible with
+Splunk's SPL: on a corpus of 2,217 searches run on a real Splunk 10.9, 2,200 answers
+are identical. Commands, known gaps and the method of measure are in
+[docs/language.md](docs/language.md).
 
-## Sans installation
+## Without installing
 
-**Telecharger** : [versions publiees](https://github.com/INTARYNX/urbex/releases), pour Windows, Linux et
-macOS. Elles ne sont pas encore signees : voir [Code signing policy](docs/code-signing.md).
+**Download**: [releases](https://github.com/INTARYNX/urbex/releases), for Windows, Linux
+and macOS. They are not signed yet: see [Code signing policy](docs/code-signing.md).
 
-Un seul programme : on le lance, le navigateur s'ouvre deja connecte. On y depose un
-journal, un CSV ou un JSON, et on cherche. Reglages et donnees vont dans `urbex-data`,
-a cote ; supprimer ce dossier efface tout. Les ports pris sont remplaces. Pour le construire :
+A single program: start it, and the browser opens already signed in. Drop a log, a CSV
+or a JSON file there, and search. Settings and data go to `urbex-data`, next to it;
+deleting that folder erases everything. Ports already taken are replaced. To build it:
 
 ```bash
 (cd ../urbex-front/web && npm ci && npm run build)
 URBEX_FRONT=$(realpath ../urbex-front/web/dist) cargo build --release -p urbex
-./target/release/urbex          # ou un double-clic
+./target/release/urbex          # or a double-click
 ```
 
-Sous Git Bash, `URBEX_FRONT` s'ecrit avec le lecteur : `D:/git/urbex-front/web/dist`.
-Le reste s'ajoute par des applications : `examples/urbex_sqlserver` d'urbex-front
-surveille SQL Server. Details dans [operations.md](docs/operations.md).
+Under Git Bash, write `URBEX_FRONT` with the drive: `D:/git/urbex-front/web/dist`.
+The rest comes as apps: `examples/urbex_sqlserver` of urbex-front monitors SQL Server.
+Details in [operations.md](docs/operations.md).
 
-## Demarrer
+## Getting started
 
-Aucun compte n'est livre : `user-seed.conf` cree le premier.
+No account is shipped: `user-seed.conf` creates the first one.
 
 ```bash
 cargo build --release
-export SPLUNK_HOME=$PWD/essai SPLUNK_DB=$PWD/essai/var/lib/splunk
-mkdir -p essai/etc/system/local && cp -r etc essai/
-printf '[user_info]\nUSERNAME = admin\nPASSWORD = motdepasse\n' \
-  > essai/etc/system/local/user-seed.conf
+export SPLUNK_HOME=$PWD/trial SPLUNK_DB=$PWD/trial/var/lib/splunk
+mkdir -p trial/etc/system/local && cp -r etc trial/
+printf '[user_info]\nUSERNAME = admin\nPASSWORD = changeme123\n' \
+  > trial/etc/system/local/user-seed.conf
 
 ./target/release/urbex add oneshot tests/data/access.log -sourcetype access_combined
 ./target/release/urbex search 'index=main | stats count by status'
 ./target/release/urbex start
 ```
 
-L'API ecoute en HTTPS sur `127.0.0.1:8089`, avec un certificat cree au premier
-demarrage :
+The API listens over HTTPS on `127.0.0.1:8089`, with a certificate created at the first
+start:
 
 ```bash
-curl --cacert essai/etc/auth/cacert.pem -u admin:motdepasse \
+curl --cacert trial/etc/auth/cacert.pem -u admin:changeme123 \
   https://127.0.0.1:8089/services/search/jobs/export \
   -d output_mode=json --data-urlencode 'search=search index=main | stats count'
 ```
 
-La collecte HTTP (port 8088) s'ouvre dans `inputs.conf`.
+HTTP collection (port 8088) is opened in `inputs.conf`.
 
 ## Forwarder
 
-`inputs.conf` dit quoi lire, `outputs.conf` ou envoyer :
+`inputs.conf` says what to read, `outputs.conf` where to send it:
 
 ```
 [monitor:///var/log/nginx/*.log]
 sourcetype = access_combined
 
 [httpout]
-httpEventCollectorToken = <jeton>
-uri = https://indexeur:8088
+httpEventCollectorToken = <token>
+uri = https://indexer:8088
 sslRootCAPath = $SPLUNK_HOME/etc/auth/cacert.pem
 ```
 
-`urbex-forwarder start` n'avance dans un fichier qu'apres l'accord de l'indexeur.
-`cacert.pem` est celui de l'indexeur, a copier. `[tcpout]` envoie au port des forwarders
-d'un Splunk ou d'un urbex, et urbex recoit les forwarders de Splunk (`[splunktcp://9997]`).
+`urbex-forwarder start` only moves forward in a file once the indexer has agreed.
+`cacert.pem` is the indexer's, to be copied. `[tcpout]` sends to the forwarder port of a
+Splunk or an urbex, and urbex receives Splunk's forwarders (`[splunktcp://9997]`).
 
-Un serveur urbex distribue aussi leur configuration aux forwarders, ceux de Splunk compris :
-voir [docs/operations.md](docs/operations.md#distribuer-la-configuration).
+An urbex server also distributes their configuration to forwarders, Splunk's included:
+see [docs/operations.md](docs/operations.md#distributing-the-configuration).
 
-## Serveur MCP
+## MCP server
 
 ```bash
-./target/release/urbex-mcp --data ./essai/var/lib/splunk --etc ./essai/etc
+./target/release/urbex-mcp --data ./trial/var/lib/splunk --etc ./trial/etc
 ```
 
-Il donne a un assistant la recherche, les index, les champs, les tags, les data models
-et les recherches sauvegardees, en lecture. Detail :
-[crates/urbex-mcp/README.md](crates/urbex-mcp/README.md).
+It gives an assistant read access to search, indexes, fields, tags, data models and
+saved searches. Details: [crates/urbex-mcp/README.md](crates/urbex-mcp/README.md).
 
-## Divergences
+## Differences from Splunk
 
-- Les echanges entre noeuds sont propres a urbex : pas de cluster mixte avec Splunk.
-- Un bucket hot n'est copie aux autres pairs qu'une fois ferme.
-- `sslVerifyServerCert` vaut `true` par defaut, `false` chez Splunk.
-- `rest` interroge le search head seul, pas ses indexeurs.
+- Exchanges between nodes are urbex's own: no cluster mixing with Splunk.
+- A hot bucket is copied to the other peers only once closed.
+- `sslVerifyServerCert` is `true` by default, `false` in Splunk.
+- `rest` queries the search head only, not its indexers.
 
-La liste complete est dans [docs/etat-du-projet.md](docs/etat-du-projet.md).
+The full list is in [docs/status.md](docs/status.md).
 
 ## Documentation
 
-- [docs/configuration.md](docs/configuration.md) — les fichiers et les cles appliquees
-- [docs/api.md](docs/api.md) — l'API REST et la collecte HTTP
-- [docs/operations.md](docs/operations.md) — roles, cluster, forwarder, audit
-- [docs/langage.md](docs/langage.md) — le langage UPL : commandes, mesure contre Splunk, ecarts
-- [docs/architecture.md](docs/architecture.md) — index, indexation, recherche, cluster
-- [docs/etat-du-projet.md](docs/etat-du-projet.md) — ce qui manque, reprise en local
+- [docs/configuration.md](docs/configuration.md): files and keys that are applied
+- [docs/api.md](docs/api.md): REST API and HTTP collection
+- [docs/operations.md](docs/operations.md): roles, cluster, forwarder, audit
+- [docs/language.md](docs/language.md): the UPL language, commands, measure against Splunk, gaps
+- [docs/architecture.md](docs/architecture.md): index, indexing, search, cluster
+- [docs/status.md](docs/status.md): what is missing, working locally
 
-## Licences et propriete intellectuelle
+## Licence and intellectual property
 
-Le code de ce depot est distribue sous **licence MIT** (voir [LICENSE](LICENSE)).
+The code of this repository is distributed under the **MIT licence** (see
+[LICENSE](LICENSE)).
 
-Le code de ce depot est propre : il n'utilise ni le code ni les formats
-binaires de Splunk. Les brevets de Splunk (plus de 1000 revendiques) couvrent
-notamment la generation d'index inverse pilotee par la requete ; l'index
-inverse employe ici est une implementation generique, a verifier avec un
-conseil PI avant toute exploitation. « Splunk » et « SPL » restent des
-marques de leur proprietaire : ce projet n'y est pas lie, et son langage s'appelle
-UPL.
+The code of this repository is its own: it uses neither the code nor the binary formats
+of Splunk. Splunk's patents (more than 1,000 claimed) cover in particular query-driven
+generation of inverted indexes; the inverted index used here is a generic
+implementation, to be checked with IP counsel before any commercial use. "Splunk" and
+"SPL" remain trademarks of their owner: this project is not affiliated, and its
+language is called UPL.
