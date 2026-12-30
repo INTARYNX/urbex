@@ -351,6 +351,8 @@ federated.rawfield = message
   élection, ou sans majorité. Un secondaire peut avoir un peu de retard.
 - urbex rejoint les membres par les noms que donne `rs.conf()` : ils doivent se résoudre depuis
   urbex, et figurer dans leurs certificats.
+- Les recherches partagent leurs connexions, fermées après 5 minutes sans usage. Les droits se
+  vérifient à chaque recherche ; un mot de passe ou un certificat changé en ouvre de nouvelles.
 - Un serveur injoignable se dit après 10 s, avec la cause.
 - Pas encore : les adresses `mongodb+srv://`, un certificat client, et une date gardée en texte.
 - Essayé sur MongoDB 8.0, seul et en replica set de trois membres, sans chiffrement et en TLS.

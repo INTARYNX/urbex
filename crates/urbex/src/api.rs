@@ -1010,6 +1010,7 @@ pub async fn entretien(app: Arc<AppState>) {
             app.deploiement.garder();
             let place = store.suivre_les_gels();
             if tour == 0 {
+                urbex_core::bases::mongodb::fermer_les_oisifs();
                 store.nettoyer();
             }
             if tour == 0 || place {

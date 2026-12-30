@@ -7,11 +7,17 @@ use mongodb::options::{
     ReadPreference, SelectionCriteria, ServerAddress, Tls, TlsOptions,
 };
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Attente d'un serveur joignable.
 const ATTENTE: Duration = Duration::from_secs(10);
+/// Un client sans recherche depuis ce delai est ferme.
+const OISIF: Duration = Duration::from_secs(300);
+/// `KeyNotFound`.
+const CLE_ABSENTE: i32 = 211;
 /// Documents lus a chaque bout de la collection pour en connaitre les champs.
 const ECHANTILLON: i64 = 500;
 
@@ -68,7 +74,8 @@ pub fn serveurs(adresses: &str) -> Result<Vec<ServerAddress>> {
 }
 
 pub struct Client {
-    documents: mongodb::sync::Collection<Document>,
+    source: Collection,
+    mot_de_passe: String,
     delai: Duration,
 }
 
@@ -98,6 +105,8 @@ fn injoignable(message: &str) -> String {
     }
 }
 
+type Curseur = mongodb::sync::Cursor<Document>;
+
 /// Le message du serveur, sans les details du pilote.
 fn dire(e: mongodb::error::Error) -> anyhow::Error {
     use mongodb::error::ErrorKind;
@@ -117,6 +126,9 @@ impl Collection {
         o.app_name = Some("urbex".into());
         o.server_selection_timeout = Some(ATTENTE);
         o.connect_timeout = Some(ATTENTE);
+        o.max_idle_time = Some(OISIF);
+        // Partage entre les recherches : dix, le defaut, les ferait attendre.
+        o.max_pool_size = Some(100);
         match c.replicas.as_str() {
             "" if o.hosts.len() > 1 => {
                 bail!("Several addresses need the name of their replica set (replicaSet).")
@@ -150,14 +162,105 @@ impl Collection {
     }
 }
 
+/// Tout ce dont depend une connexion : un reglage change en ouvre une autre.
+#[derive(PartialEq, Eq, Hash)]
+struct Cle {
+    adresses: String,
+    replicas: String,
+    ssl: bool,
+    /// Le certificat lui-meme : il peut changer sous le meme nom.
+    autorite: Option<(PathBuf, Option<Vec<u8>>)>,
+    compte: [String; 3],
+}
+
+/// Les clients ouverts, avec leur dernier usage. Chacun garde ses connexions,
+/// que les recherches se partagent.
+#[derive(Default)]
+struct Ouverts(HashMap<Cle, (mongodb::sync::Client, Instant)>);
+
+static OUVERTS: LazyLock<Mutex<Ouverts>> = LazyLock::new(Default::default);
+
+impl Ouverts {
+    /// Rien n'est joint ici : le pilote se connecte a la premiere requete.
+    fn prendre(
+        &mut self,
+        c: &Collection,
+        mot_de_passe: &str,
+        maintenant: Instant,
+    ) -> Result<mongodb::sync::Client> {
+        let cle = Cle::de(c, mot_de_passe);
+        if let Some((client, vu)) = self.0.get_mut(&cle) {
+            *vu = maintenant;
+            return Ok(client.clone());
+        }
+        let client = mongodb::sync::Client::with_options(c.acces(mot_de_passe)?).map_err(dire)?;
+        self.0.insert(cle, (client.clone(), maintenant));
+        Ok(client)
+    }
+
+    fn fermer(&mut self, maintenant: Instant) {
+        self.0
+            .retain(|_, (_, vu)| maintenant.saturating_duration_since(*vu) < OISIF);
+    }
+}
+
+impl Cle {
+    fn de(c: &Collection, mot_de_passe: &str) -> Cle {
+        let autorite = c.autorite.as_ref().filter(|_| c.ssl);
+        Cle {
+            adresses: c.adresses.clone(),
+            replicas: c.replicas.clone(),
+            ssl: c.ssl,
+            autorite: autorite.map(|p| (p.clone(), std::fs::read(p).ok())),
+            compte: [&c.base_du_compte, &c.utilisateur, mot_de_passe].map(str::to_string),
+        }
+    }
+}
+
+/// Ferme les clients qui ne servent plus. Une recherche en cours garde le sien.
+pub fn fermer_les_oisifs() {
+    let mut l = OUVERTS.lock().unwrap_or_else(PoisonError::into_inner);
+    l.fermer(Instant::now());
+}
+
 impl Client {
     /// `mot_de_passe` : en clair ; `delai` borne chaque requete, en secondes.
     pub fn ouvrir(c: &Collection, mot_de_passe: &str, delai: u64) -> Result<Client> {
-        let client = mongodb::sync::Client::with_options(c.acces(mot_de_passe)?).map_err(dire)?;
-        Ok(Client {
-            documents: client.database(&c.base).collection(&c.collection),
+        let client = Client {
+            source: c.clone(),
+            mot_de_passe: mot_de_passe.to_string(),
             delai: Duration::from_secs(delai),
-        })
+        };
+        // Un reglage faux se dit ici.
+        client.documents(false)?;
+        Ok(client)
+    }
+
+    /// La collection, par le client partage ; `neuf` le remplace.
+    fn documents(&self, neuf: bool) -> Result<mongodb::sync::Collection<Document>> {
+        let mut l = OUVERTS.lock().unwrap_or_else(PoisonError::into_inner);
+        if neuf {
+            l.0.remove(&Cle::de(&self.source, &self.mot_de_passe));
+        }
+        let client = l.prendre(&self.source, &self.mot_de_passe, Instant::now())?;
+        let base = client.database(&self.source.base);
+        Ok(base.collection(&self.source.collection))
+    }
+
+    /// Lance une requete. Un replica set relance en entier refuse l'heure
+    /// qu'un client a gardee tant qu'il n'a pas elu de primaire : un client
+    /// neuf n'en a pas.
+    fn lancer(
+        &self,
+        requete: impl Fn(&mongodb::sync::Collection<Document>) -> mongodb::error::Result<Curseur>,
+    ) -> Result<Curseur> {
+        use mongodb::error::ErrorKind;
+        match requete(&self.documents(false)?) {
+            Err(e) if matches!(&*e.kind, ErrorKind::Command(c) if c.code == CLE_ABSENTE) => {
+                requete(&self.documents(true)?).map_err(dire)
+            }
+            r => r.map_err(dire),
+        }
     }
 
     /// Les `max` premiers documents d'une recherche, dans l'ordre de `tri`.
@@ -169,9 +272,7 @@ impl Client {
         o.max_time = Some(self.delai);
         // Sans index sur la date, le tri peut depasser la memoire permise.
         o.allow_disk_use = Some(true);
-        let curseur = self.documents.find(filtre).with_options(o).run();
-        curseur
-            .map_err(dire)?
+        self.lancer(|d| d.find(filtre.clone()).with_options(o.clone()).run())?
             .map(|d| d.map_err(dire))
             .collect::<Result<Vec<_>>>()
     }
@@ -189,8 +290,8 @@ impl Client {
         o.max_time = Some(self.delai);
         // Celle de la collection pourrait confondre `a` et `A`.
         o.collation = Some(Collation::builder().locale("simple").build());
-        let curseur = self.documents.aggregate(etapes).with_options(o).run();
-        for d in curseur.map_err(dire)? {
+        let curseur = self.lancer(|d| d.aggregate(etapes.clone()).with_options(o.clone()).run())?;
+        for d in curseur {
             if !voir(d.map_err(dire)?) {
                 return Ok(false);
             }
@@ -298,6 +399,56 @@ mod tests {
         }
         assert_eq!(serveurs("a:1, b").unwrap().len(), 2);
         assert!(serveurs("a:zut").is_err());
+    }
+
+    #[test]
+    fn un_client_sert_tant_que_ses_reglages_ne_changent_pas() {
+        let dossier = std::env::temp_dir().join(format!("urbex-mongo-{}", std::process::id()));
+        std::fs::create_dir_all(&dossier).unwrap();
+        let ca = dossier.join("ca.pem");
+        // Un certificat illisible empeche d'ouvrir : sans TLS, il ne compte pas.
+        let c = Collection {
+            adresses: "127.0.0.1:1".into(),
+            utilisateur: "lecture".into(),
+            base: "a".into(),
+            autorite: Some(ca.clone()),
+            ..Default::default()
+        };
+        let debut = Instant::now();
+        let mut l = Ouverts::default();
+        l.prendre(&c, "x", debut).unwrap();
+        // Une autre collection du meme serveur se lit par le meme client.
+        let autre = Collection {
+            base: "b".into(),
+            fournisseur: "f".into(),
+            ..c.clone()
+        };
+        l.prendre(&autre, "x", debut + OISIF / 2).unwrap();
+        assert_eq!(l.0.len(), 1);
+        l.prendre(&c, "y", debut).unwrap();
+        for change in [
+            |c: &mut Collection| c.utilisateur = "admin".into(),
+            |c: &mut Collection| c.base_du_compte = "b".into(),
+            |c: &mut Collection| c.replicas = "rs0".into(),
+            |c: &mut Collection| c.adresses = "127.0.0.1:2".into(),
+        ] {
+            let mut d = c.clone();
+            change(&mut d);
+            l.prendre(&d, "x", debut).unwrap();
+        }
+        assert_eq!(l.0.len(), 6);
+        let chiffre = Collection {
+            ssl: true,
+            ..c.clone()
+        };
+        assert!(l.prendre(&chiffre, "x", debut).is_err(), "sans autorite");
+        assert_eq!(l.0.len(), 6);
+        // Seul celui qui a servi depuis reste ouvert.
+        l.fermer(debut + OISIF);
+        assert_eq!(l.0.len(), 1);
+        l.fermer(debut + OISIF * 2);
+        assert!(l.0.is_empty());
+        std::fs::remove_dir_all(dossier).unwrap();
     }
 
     #[test]
