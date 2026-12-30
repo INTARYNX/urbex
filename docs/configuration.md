@@ -955,6 +955,15 @@ pour le partage suivant.
 ses fichiers n'est lu, ni ses vues, ni ses entrées, ni `appserver/static`. L'API et l'onglet
 « Administration » d'urbex-front l'écrivent dans son `local/`.
 
+### Menu et accueil d'une application
+
+`data/ui/nav/default.xml` est le menu d'une application, au format de Splunk. urbex-front en fait un
+onglet, avec ses pages. `metadata` (`[nav/default]`, puis `[]`) dit qui le voit.
+
+`[general] default_namespace = mon_app`, dans `user-prefs.conf`, ouvre cette application à la connexion :
+dans `apps/user-prefs/local` pour tous, ou pour un compte par `defaultApp` de
+`/services/authentication/users/<compte>`. Absente ou coupée, c'est la recherche.
+
 ### Fichiers d'une app : `appserver/static`
 
 `etc/apps/<app>/appserver/static/` contient le CSS, les images et les pages que citent les

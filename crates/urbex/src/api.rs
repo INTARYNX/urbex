@@ -244,6 +244,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(crate::deploiement::router())
         .merge(crate::entrees::router())
         .merge(crate::vues::router())
+        .merge(crate::menus::router())
         .merge(crate::alertes::router())
         .merge(crate::recherche::router())
         .merge(crate::noeud::router())
@@ -377,7 +378,7 @@ fn entree_compte(app: &AppState, c: &Compte) -> Entree {
             "email": c.email,
             "roles": c.roles,
             "capabilities": id.droits.capacites,
-            "defaultApp": "search",
+            "defaultApp": app.objets.accueil(&c.nom),
             "type": genre,
             "tz": app.objets.tz(&c.nom),
         }),
@@ -440,6 +441,10 @@ fn remplir(app: &AppState, a: &Appel, c: &mut Compte) -> Result<(), Response> {
     if let Some(v) = tz.filter(|v| Fuseau::lire(v).is_none()) {
         return Err(refus(&format!("Invalid time zone '{v}'.")));
     }
+    let accueil = a.params.get("defaultApp").filter(|v| !v.is_empty());
+    if let Some(v) = accueil.filter(|v| !app.objets.installee(v)) {
+        return Err(refus(&format!("Application does not exist: {v}")));
+    }
     if let Some(secret) = a.params.get("password") {
         if secret.chars().count() < 8 {
             return Err(refus(
@@ -471,10 +476,12 @@ fn remplir(app: &AppState, a: &Appel, c: &mut Compte) -> Result<(), Response> {
 }
 
 fn enregistrer(app: &AppState, a: &Appel, action: &str, nom: &str) -> Result<(), Response> {
-    if let Some(tz) = a.params.get("tz").filter(|_| action != "delete_user") {
-        app.objets
-            .changer_tz(nom, tz)
-            .map_err(|e| a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")))?;
+    for (param, cle) in [("tz", "tz"), ("defaultApp", "default_namespace")] {
+        if let Some(v) = a.params.get(param).filter(|_| action != "delete_user") {
+            app.objets
+                .changer_preference(nom, cle, v)
+                .map_err(|e| a.erreur(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")))?;
+        }
     }
     let c = app.comptes.read().unwrap();
     c.enregistrer(app.objets.etc())
@@ -522,7 +529,8 @@ async fn modifier_compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel)
     if !admin && (nom != a.id.username || a.params.contains_key("roles")) {
         a.exiger(&app, "edit_user")?;
     }
-    // Chacun change son mot de passe, en donnant l'ancien ; son fuseau, sans.
+    // Chacun change son mot de passe, en donnant l'ancien ; son fuseau et
+    // son application d'accueil, sans.
     let delicat = ["password", "email", "realname"];
     if !admin && delicat.iter().any(|c| a.params.contains_key(*c)) {
         let ancien = a.params.get("oldpassword").cloned().unwrap_or_default();
@@ -552,7 +560,7 @@ async fn modifier_compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel)
     Ok(a.objet(StatusCode::OK, COMPTES, entree_compte(&app, &c)))
 }
 
-/// Seul le fuseau d'un compte d'annuaire se regle ici.
+/// D'un compte d'annuaire, seuls le fuseau et l'accueil se reglent ici.
 fn modifier_externe(app: &AppState, a: &Appel, nom: &str) -> Reponse {
     let c = app.comptes.read().unwrap().compte(nom).cloned();
     let mut c = c.ok_or_else(|| a.inconnu(nom))?;
