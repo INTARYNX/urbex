@@ -1,0 +1,98 @@
+//! Envoi par `[tcpout]`, au protocole des forwarders de Splunk.
+
+use crate::annonce::{systeme, PERIODE};
+use anyhow::Result;
+use std::time::Duration;
+use urbex_core::entrees::{Donnees, Sortie};
+use urbex_core::ingest::RawLine;
+use urbex_core::s2s::envoi::{Groupe, Moi, Reglages};
+
+pub struct Envoi(Vec<Groupe>);
+
+impl Envoi {
+    pub fn new(groupes: Vec<Reglages>, nom: String, guid: String) -> Envoi {
+        let moi = Moi {
+            nom,
+            guid,
+            version: env!("CARGO_PKG_VERSION").into(),
+            os: systeme().into(),
+        };
+        Envoi(
+            groupes
+                .into_iter()
+                .map(|g| Groupe::new(g, moi.clone()))
+                .collect(),
+        )
+    }
+
+    /// Reste connecte, meme sans rien a envoyer.
+    pub fn veiller(&self) {
+        std::thread::scope(|s| {
+            for g in &self.0 {
+                s.spawn(move || loop {
+                    g.veiller();
+                    std::thread::sleep(PERIODE);
+                });
+            }
+        });
+    }
+
+    /// Une fois le premier groupe servi, un echec ne se rend plus : tout
+    /// repartirait, et il recevrait deux fois.
+    fn livrer(&self, lignes: &[RawLine]) -> Result<()> {
+        for (i, g) in self.0.iter().enumerate() {
+            let mut pause = Duration::from_secs(1);
+            while let Err(e) = g.envoyer(lignes) {
+                if i == 0 {
+                    return Err(e);
+                }
+                tracing::warn!("[tcpout:{}] nouvel essai : {e:#}", g.nom());
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(PERIODE);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Sortie for Envoi {
+    fn envoyer(&self, d: &Donnees) -> Result<()> {
+        let ligne = |texte: &str| RawLine {
+            modifie: d.modifie,
+            ..RawLine::new(texte, d.meta.clone())
+        };
+        if d.evenements.is_empty() {
+            return self.livrer(&[ligne(&d.texte)]);
+        }
+        let l = d.evenements.iter().map(|(t, texte)| RawLine {
+            entier: true,
+            time: Some(*t),
+            ..ligne(texte)
+        });
+        self.livrer(&l.collect::<Vec<_>>())
+    }
+
+    fn soumettre(&self, lignes: &mut Vec<RawLine>) -> Result<()> {
+        self.livrer(lignes)?;
+        lignes.clear();
+        Ok(())
+    }
+
+    fn jalon(&self) -> Vec<u64> {
+        self.0.iter().map(Groupe::rang).collect()
+    }
+
+    fn acquis(&self, jalon: &[u64]) -> Result<bool> {
+        Ok(self.0.iter().zip(jalon).all(|(g, n)| g.acquis(*n)))
+    }
+
+    /// Un accuse tarde une seconde ou plus : de gros lots l'amortissent.
+    fn taille_lot(&self) -> usize {
+        512 * 1024
+    }
+
+    fn enregistrer(&self) -> Result<()> {
+        self.0.iter().for_each(Groupe::enregistrer);
+        Ok(())
+    }
+}

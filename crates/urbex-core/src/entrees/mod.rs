@@ -6,6 +6,7 @@
 //! differe, le pipeline local pour l'un, les indexeurs pour l'autre.
 
 mod bases;
+mod cuits;
 pub mod evenements;
 pub mod fichiers;
 mod file_disque;
@@ -16,7 +17,7 @@ pub mod vives;
 
 use crate::bases::{Bases, Partagees};
 use crate::config::{booleen, duree, parse_conf, ConfFile, ConfTree};
-use crate::ingest::{Analyse, EventMeta, Regles};
+use crate::ingest::{Analyse, EventMeta, RawLine, Regles};
 use anyhow::{anyhow, bail, Context, Result};
 use bases::Releve;
 use evenements::Journal;
@@ -45,10 +46,37 @@ pub struct Donnees {
 pub trait Sortie: Send + Sync + 'static {
     /// Livre des donnees, ou echoue sans les avoir prises.
     fn envoyer(&self, d: &Donnees) -> Result<()>;
+    /// Livre ce qu'un forwarder envoie, avec ses champs et ses reglages. Par
+    /// defaut, les champs indexes sont perdus.
+    fn soumettre(&self, lignes: &mut Vec<RawLine>) -> Result<()> {
+        while let Some(l) = lignes.first() {
+            let mut d = Donnees {
+                meta: l.meta.clone(),
+                modifie: l.modifie,
+                ..Default::default()
+            };
+            match l.time {
+                Some(t) if l.entier => d.evenements.push((t, l.text.clone())),
+                _ => d.texte.clone_from(&l.text),
+            }
+            self.envoyer(&d)?;
+            lignes.remove(0);
+        }
+        Ok(())
+    }
     /// Attend que les donnees deja livrees survivent a un arret brutal, avant
     /// de noter leur position ou de supprimer leur fichier.
     fn enregistrer(&self) -> Result<()> {
         Ok(())
+    }
+    /// Repere de ce qui est deja livre, a presenter a `acquis`.
+    fn jalon(&self) -> Vec<u64> {
+        Vec::new()
+    }
+    /// Vrai si tout ce qui precede ce jalon survivrait a un arret brutal. Une
+    /// sortie dont l'accuse tarde repond non, sans faire attendre.
+    fn acquis(&self, _jalon: &[u64]) -> Result<bool> {
+        self.enregistrer().map(|()| true)
     }
     /// Octets d'un envoi.
     fn taille_lot(&self) -> usize {
@@ -241,11 +269,46 @@ pub struct Entrees {
     comptes: fichiers::Comptes,
 }
 
+/// Jetons demandes aux forwarders, et la cle qui les donne aux ports.
+const JETON: &str = "splunktcptoken://";
+const JETONS: &str = "_tokens";
+/// Ports ou parlent des forwarders Splunk, en clair puis chiffres.
+const CUITS: [&str; 4] = [
+    "splunktcp://",
+    "splunktcp:",
+    "splunktcp-ssl://",
+    "splunktcp-ssl:",
+];
+
 /// `inputs.conf` complete : [WinEventLog] vaut pour tous les journaux, [SSL]
-/// pour les ports chiffres.
+/// pour les ports chiffres, [splunktcp] pour ceux des forwarders.
 fn conf_effective(arbre: &ConfTree) -> ConfFile {
     let mut conf = arbre.merged("inputs.conf");
-    for (globale, prefixe) in [("WinEventLog", "WinEventLog://"), ("SSL", "tcp-ssl:")] {
+    let jetons: Vec<String> = conf
+        .noms()
+        .filter(|n| n.starts_with(JETON) && !conf.valeur(n, "disabled").is_some_and(booleen))
+        // Un jeton sans valeur ferme les ports plutot que de les ouvrir a tous.
+        .map(|n| {
+            conf.valeur(n, "token")
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        })
+        .collect();
+    let exige = !jetons.is_empty();
+    let jetons = format!("={}", jetons.join(","));
+    for (nom, cles) in &mut conf.stanzas {
+        if exige && CUITS.iter().any(|p| nom.starts_with(p)) {
+            cles.insert(JETONS.into(), jetons.clone());
+        }
+    }
+    for (globale, prefixe) in [
+        ("WinEventLog", "WinEventLog://"),
+        ("SSL", "tcp-ssl:"),
+        ("splunktcp", "splunktcp:"),
+        ("splunktcp", "splunktcp-ssl:"),
+        ("SSL", "splunktcp-ssl:"),
+    ] {
         let global = conf.stanzas.get(globale).cloned().unwrap_or_default();
         for (nom, cles) in &mut conf.stanzas {
             if nom.starts_with(prefixe) {
@@ -339,6 +402,13 @@ impl Entrees {
             let mut r = Reseau::lire(s, commun, a, Genre::TcpSsl, liaison()?)?;
             r.tls = Some(reseau::chiffrement(s, &arbre.merged("server.conf"), etc)?);
             self.ajouter_tcp(r, nom)?;
+        } else if let Some(a) = reste([CUITS[0], CUITS[1]]) {
+            let r = Reseau::lire(s, commun, a, Genre::Cuit, liaison()?)?;
+            self.ajouter_tcp(r, nom)?;
+        } else if let Some(a) = reste([CUITS[2], CUITS[3]]) {
+            let mut r = Reseau::lire(s, commun, a, Genre::CuitSsl, liaison()?)?;
+            r.tls = Some(reseau::chiffrement(s, &arbre.merged("server.conf"), etc)?);
+            self.ajouter_tcp(r, nom)?;
         } else if let Some(a) = reste(["udp://", "udp:"]) {
             let r = Reseau::lire(s, commun, a, Genre::Udp, liaison()?)?;
             if self
@@ -355,17 +425,17 @@ impl Entrees {
             self.scripts.push(script);
         } else if let Some(canal) = nom.strip_prefix("WinEventLog://") {
             self.journaux.push(Journal::lire(s, commun, canal)?);
-        } else if nom.contains("://") && !nom.starts_with("http://") {
+        } else if nom.contains("://") && !nom.starts_with("http://") && !nom.starts_with(JETON) {
             tracing::warn!("inputs.conf : [{nom}] n'est pas pris en charge, ignore");
         }
         Ok(())
     }
 
-    /// Un port TCP est tout en clair ou tout chiffre.
+    /// Un port TCP n'a qu'un protocole.
     fn ajouter_tcp(&mut self, r: Reseau, nom: &str) -> Result<()> {
         let autre = |x: &Reseau| x.genre != Genre::Udp && x.genre != r.genre && x.port == r.port;
         if self.reseaux.iter().any(autre) {
-            bail!("inputs.conf [{nom}] : port deja pris, en clair ou chiffre");
+            bail!("inputs.conf [{nom}] : port deja pris par une entree d'une autre sorte");
         }
         self.reseaux.push(r);
         Ok(())

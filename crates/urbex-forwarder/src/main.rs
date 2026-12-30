@@ -3,18 +3,19 @@
 //! Il lit les entrees de `inputs.conf` et les envoie brutes aux indexeurs de
 //! `outputs.conf`. Il n'analyse rien : decoupage, horodatage et stockage
 //! sont le travail de l'indexeur, et l'extraction des champs celui du search
-//! head. L'envoi passe par `/services/collector/raw`, ou `event` pour des
-//! evenements deja coupes : l'indexeur peut etre urbex ou Splunk.
+//! head. L'indexeur peut etre urbex ou Splunk. L'envoi passe par sa collecte
+//! HTTP (`[httpout]`) ou par son port de reception des forwarders (`[tcpout]`).
 //!
 //! Rien ne s'accumule : une entree attend que son envoi soit accepte avant de
 //! lire la suite, et la position d'un fichier n'avance qu'ensuite.
 
 mod annonce;
 mod config;
+mod tcp;
 
 use anyhow::{anyhow, bail, Result};
 use clap::{Parser, Subcommand};
-use config::Config;
+use config::{Config, Voie};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -76,17 +77,29 @@ fn main() -> Result<()> {
     if config.entrees.vide() {
         bail!("inputs.conf : aucune entree active");
     }
-    let uris = config.sortie.uris.join(", ");
-    tracing::info!("envoi vers {uris}");
-    let envoi = Arc::new(Envoi::new(config.sortie)?);
-    let identite = annonce::Identite::new(config.nom, config.guid);
+    let (sortie, veille): (Arc<dyn Sortie>, Box<dyn FnOnce() + Send>) = match config.voie {
+        Voie::Http(sortie) => {
+            tracing::info!("envoi vers {}", sortie.uris.join(", "));
+            let envoi = Arc::new(Envoi::new(sortie)?);
+            let identite = annonce::Identite::new(config.nom, config.guid);
+            let ici = envoi.clone();
+            (envoi, Box::new(move || annonce::annoncer(&ici, &identite)))
+        }
+        Voie::Tcp(groupes) => {
+            let l = groupes.iter().flat_map(|g| g.serveurs.iter().cloned());
+            tracing::info!("envoi vers {}", l.collect::<Vec<_>>().join(", "));
+            let envoi = Arc::new(tcp::Envoi::new(groupes, config.nom, config.guid));
+            let ici = envoi.clone();
+            (envoi, Box::new(move || ici.veiller()))
+        }
+    };
     let fils = config
         .entrees
-        .demarrer(envoi.clone(), config.analyse, &data, &Arret::default())?;
+        .demarrer(sortie, config.analyse, &data, &Arret::default())?;
     if fils.is_empty() {
         bail!("aucune entree n'a pu demarrer");
     }
-    std::thread::spawn(move || annonce::annoncer(&envoi, &identite));
+    std::thread::spawn(veille);
     for f in fils {
         let _ = f.join();
     }

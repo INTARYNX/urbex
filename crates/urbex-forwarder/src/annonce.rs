@@ -11,7 +11,17 @@ use urbex_core::entrees::fichiers::Refus;
 use urbex_core::http::HttpClient;
 use urbex_core::time::{locale, now_millis};
 
-const PERIODE: Duration = Duration::from_secs(30);
+pub const PERIODE: Duration = Duration::from_secs(30);
+
+/// Le systeme, nomme comme par Splunk.
+pub fn systeme() -> &'static str {
+    match std::env::consts::OS {
+        "linux" => "Linux",
+        "windows" => "Windows",
+        "macos" => "Darwin",
+        autre => autre,
+    }
+}
 
 pub struct Identite {
     nom: String,
@@ -25,12 +35,7 @@ impl Identite {
 
     /// `connectionType=http` : ce n'est pas le protocole de Splunk (`cooked`).
     fn ligne(&self, ms: i64, c: &HttpClient, ip: Option<IpAddr>, octets: u64) -> String {
-        let os = match std::env::consts::OS {
-            "linux" => "Linux",
-            "windows" => "Windows",
-            "macos" => "Darwin",
-            autre => autre,
-        };
+        let os = systeme();
         let ip = ip.map_or("unknown".to_string(), |ip| ip.to_string());
         let kb = octets as f64 / 1024.0;
         format!(

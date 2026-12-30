@@ -620,7 +620,7 @@ pub struct ServerSettings {
     pub hec: Option<HecConfig>,
     /// Port de gestion en TLS (server.conf, [sslConfig] enableSplunkdSSL).
     pub tls: bool,
-    /// Un port `[tcp-ssl:]` se sert du certificat du serveur.
+    /// Un port `[tcp-ssl:]` ou `[splunktcp-ssl:]` se sert du certificat du serveur.
     pub tcp_ssl: bool,
     /// Certificat et cle du serveur (server.conf, [sslConfig] serverCert).
     pub certificat: PathBuf,
@@ -820,7 +820,7 @@ impl ServerSettings {
         let inputs = tree.merged("inputs.conf");
         settings.hec = HecConfig::lire(&inputs);
         settings.tcp_ssl = inputs.noms().any(|n| {
-            n.starts_with("tcp-ssl:")
+            (n.starts_with("tcp-ssl:") || n.starts_with("splunktcp-ssl:"))
                 && !inputs.valeur(n, "disabled").is_some_and(booleen)
                 && inputs
                     .valeur(n, "serverCert")

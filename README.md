@@ -143,7 +143,8 @@ sslRootCAPath = $SPLUNK_HOME/etc/auth/cacert.pem
 ```
 
 `urbex-forwarder start` n'avance dans un fichier qu'apres l'accord de l'indexeur.
-`cacert.pem` est celui de l'indexeur, a copier.
+`cacert.pem` est celui de l'indexeur, a copier. `[tcpout]` envoie au port des forwarders
+d'un Splunk ou d'un urbex, et urbex recoit les forwarders de Splunk (`[splunktcp://9997]`).
 
 ## Serveur MCP
 
@@ -157,8 +158,7 @@ et les recherches sauvegardees, en lecture. Detail :
 
 ## Divergences
 
-- Les echanges entre noeuds sont propres a urbex : pas de cluster mixte avec Splunk,
-  et pas de protocole S2S (`[tcpout]`).
+- Les echanges entre noeuds sont propres a urbex : pas de cluster mixte avec Splunk.
 - Un bucket hot n'est copie aux autres pairs qu'une fois ferme.
 - `sslVerifyServerCert` vaut `true` par defaut, `false` chez Splunk.
 - `rest` interroge le search head seul, pas ses indexeurs.

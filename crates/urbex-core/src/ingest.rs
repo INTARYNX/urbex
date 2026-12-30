@@ -44,6 +44,11 @@ pub struct RawLine {
     /// Vrai si le texte est deja un evenement (`/services/collector/event`) :
     /// il n'est ni decoupe, ni horodate d'apres son texte.
     pub entier: bool,
+    /// Vrai si l'emetteur a deja applique ses regles d'indexation : celles
+    /// d'ici ne s'appliquent pas une seconde fois.
+    pub cuit: bool,
+    /// Fuseau de l'emetteur, pour les dates qui n'en portent pas.
+    pub fuseau: Option<time::Fuseau>,
     /// Instant fourni par l'emetteur, en millisecondes.
     pub time: Option<i64>,
     /// Date de modification du fichier, en millisecondes : celle des
@@ -59,6 +64,8 @@ impl RawLine {
             meta,
             fields: BTreeMap::new(),
             entier: false,
+            cuit: false,
+            fuseau: None,
             time: None,
             modifie: None,
         }
@@ -172,6 +179,9 @@ impl RawLine {
                 fields: raw.fields.clone(),
             }
         };
+        if raw.cuit {
+            return vec![modele(&raw.text, raw.time.unwrap_or(maintenant))];
+        }
         if raw.entier {
             let e = modele(regles.tronquer(&raw.text), raw.time.unwrap_or(maintenant));
             terminer(e, regles, analyse, &mut out);
@@ -398,17 +408,18 @@ pub struct IngestPipeline {
 /// Analyse des lots, dans l'ordre d'arrivee.
 struct Analyseur {
     cfg: Arc<IngestConfig>,
-    canaux: HashMap<EventMeta, Canal>,
+    canaux: HashMap<(EventMeta, Option<time::Fuseau>), Canal>,
 }
 
 impl Analyseur {
-    fn canal(&mut self, meta: &EventMeta) -> &mut Canal {
+    fn canal(&mut self, l: &RawLine) -> &mut Canal {
+        let cle = (l.meta.clone(), l.fuseau);
         // Une source peut varier sans fin : leur nombre reste borne.
-        if self.canaux.len() > 1000 && !self.canaux.contains_key(meta) {
+        if self.canaux.len() > 1000 && !self.canaux.contains_key(&cle) {
             self.canaux.clear();
         }
-        self.canaux.entry(meta.clone()).or_insert_with(|| Canal {
-            regles: Arc::new(self.cfg.analyse.pour(meta)),
+        self.canaux.entry(cle).or_insert_with(|| Canal {
+            regles: Arc::new(self.cfg.analyse.pour(&l.meta).a_l_heure_de(l.fuseau)),
             etat: Etat::default(),
         })
     }
@@ -418,7 +429,7 @@ impl Analyseur {
         if octets < PETIT || lignes.iter().any(RawLine::suivi) {
             let cfg = self.cfg.clone();
             let evenements = lignes.iter().flat_map(|l| {
-                let canal = self.canal(&l.meta);
+                let canal = self.canal(l);
                 if !l.suivi() {
                     canal.etat = Etat::default();
                 }
@@ -428,11 +439,11 @@ impl Analyseur {
         }
         let mut regles: Vec<Arc<Regles>> = Vec::with_capacity(lignes.len());
         for (i, l) in lignes.iter().enumerate() {
-            let memes = i > 0 && lignes[i - 1].meta == l.meta;
+            let memes = i > 0 && lignes[i - 1].meta == l.meta && lignes[i - 1].fuseau == l.fuseau;
             regles.push(if memes {
                 regles[i - 1].clone()
             } else {
-                self.canal(&l.meta).regles.clone()
+                self.canal(l).regles.clone()
             });
         }
         let cfg = self.cfg.clone();

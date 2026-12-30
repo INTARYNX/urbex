@@ -67,6 +67,19 @@ const TCP: Genre = Genre {
         ("source", "source"),
     ],
 };
+/// Les ports ou parlent des forwarders Splunk.
+const CUITS: Genre = Genre {
+    route: "tcp/cooked",
+    prefixes: &[
+        "splunktcp://",
+        "splunktcp:",
+        "splunktcp-ssl://",
+        "splunktcp-ssl:",
+    ],
+    ecrire: "edit_splunktcp",
+    lister: "list_inputs",
+    params: &[("connection_host", "connection_host")],
+};
 const UDP: Genre = Genre {
     route: "udp",
     prefixes: &["udp://", "udp:"],
@@ -135,7 +148,7 @@ impl Genre {
 
 pub fn router() -> Router<Arc<AppState>> {
     let mut r = Router::new();
-    for g in [&MONITEURS, &TCP, &UDP, &SCRIPTS, &JETONS] {
+    for g in [&MONITEURS, &TCP, &CUITS, &UDP, &SCRIPTS, &JETONS] {
         let base = g.chemin();
         let basculer = move |ferme: bool| {
             post(
@@ -237,7 +250,7 @@ fn entree(app: &AppState, a: &Appel, g: &Genre, arbre: &ConfTree, stanza: &str) 
         c.insert("group".into(), "exec commands".into());
     } else {
         c.insert("group".into(), "listenerports".into());
-        c.insert("SSL".into(), stanza.starts_with("tcp-ssl:").into());
+        c.insert("SSL".into(), stanza.contains("tcp-ssl:").into());
         if let Some((hote, _)) = nom.rsplit_once(':') {
             c.insert("restrictToHost".into(), hote.into());
         }
@@ -414,11 +427,14 @@ fn nouvelle(app: &AppState, a: &Appel, g: &Genre, conf: &ConfFile) -> Result<Str
             if tcp && (port == port_de_gestion(app) || Some(port) == hec) {
                 return Err(format!("The port {port} is already used by urbex."));
             }
-            // Un port UDP n'a qu'une stanza ; un port TCP, un seul genre.
+            // Un port UDP n'a qu'une stanza ; un port TCP, un seul protocole.
             let pris = conf.noms().find(|s| {
-                let chiffre = s.starts_with("tcp-ssl:");
-                let sien = g.nom(s).and_then(|n| n.rsplit(':').next()?.parse().ok());
-                sien == Some(port) && (!tcp || chiffre)
+                let genres = if tcp { [&TCP, &CUITS] } else { [&UDP, &UDP] };
+                let sien = genres.iter().find(|g| g.nom(s).is_some());
+                let nom = sien.and_then(|g| g.nom(s));
+                let meme = sien.is_some_and(|x| x.route == g.route) && !s.contains("tcp-ssl:");
+                nom.and_then(|n| n.rsplit(':').next()?.parse().ok()) == Some(port)
+                    && (!tcp || !meme)
             });
             if let Some(s) = pris {
                 return Err(format!("The port {port} is already used by [{s}]."));

@@ -85,7 +85,8 @@ list_indexer_cluster = enabled
 Capacités vérifiées : `search`, `schedule_search`, `edit_user`, `edit_roles`, `indexes_edit`,
 `upload_lookup_files`, `list_indexer_cluster`, `list_introspection`, `edit_search_server`,
 `output_file`, `run_collect`, `admin_all_objects` ; pour les entrées, `list_inputs`,
-`list_token_http`, `edit_monitor`, `edit_tcp`, `edit_udp`, `edit_scripted`, `edit_token_http` ; pour les
+`list_token_http`, `edit_monitor`, `edit_tcp`, `edit_splunktcp`, `edit_splunktcp_ssl`,
+`edit_splunktcp_token`, `edit_udp`, `edit_scripted`, `edit_token_http` ; pour les
 applications, `install_apps` ; pour redémarrer par l'API, `restart_splunkd`. En mettant à
 jour urbex, remplacer aussi `etc/system/default` : `role_admin` y reçoit cette capacité.
 
@@ -428,6 +429,38 @@ la stanza l'emporte.
 - La clé privée doit être en clair (`sslPassword` n'est pas pris en charge).
   `cipherSuite`, `ecdhCurves` et `dhFile` sont ignorés avec un avertissement : seules les
   suites de TLS 1.2 et 1.3 jugées sûres par rustls sont proposées.
+
+### Forwarders de Splunk : `[splunktcp://<port>]`
+
+```ini
+[splunktcp://9997]
+
+[splunktcp-ssl:9998]
+
+[splunktcptoken://parc]
+token = 11111111-2222-3333-4444-555555555555
+```
+
+Un forwarder universel ou un Splunk complet envoie ici comme à un indexeur Splunk ;
+`urbex-forwarder` aussi, par `[tcpout]`.
+
+- Le texte des fichiers est découpé et daté ici, avec `props.conf`. Une date sans fuseau est
+  à l'heure du forwarder, sauf `TZ`. Un événement déjà traité par le forwarder (heavy
+  forwarder, `INDEXED_EXTRACTIONS`) garde ses champs et sa date : `TRANSFORMS` et `SEDCMD`
+  ne s'y appliquent plus.
+- Avec `useACK = true` côté forwarder, un envoi n'est accusé qu'une fois sur le disque.
+- Dès qu'une stanza `[splunktcptoken://]` est active, tous ces ports exigent un de ses jetons.
+- `[splunktcp-ssl:]` prend les clés de `[tcp-ssl:]` et de `[SSL]`, `[splunktcp]` donne celles de
+  tous les ports. `connection_host` et `persistentQueueSize` n'ont pas d'effet : le nom vient du
+  forwarder, qui garde lui-même ce qui attend.
+- Un événement pour un index inconnu est perdu, avec un avertissement par index. Les
+  journaux propres au forwarder vont dans `_internal`.
+- 2048 connexions par port. Un forwarder muet depuis 10 minutes est déconnecté.
+
+Toutes les 30 s, chaque connexion écrit dans `_internal` la ligne
+`group=tcpin_connections` de Splunk. Relevé avec un forwarder universel 10.9 : le protocole
+actuel et l'ancien (`enableOldS2SProtocol`), en clair, compressé ou chiffré. Un forwarder réglé sur
+`s2sAuthMode = strict` refuse d'envoyer : cette authentification n'est pas prise en charge.
 
 ### Scripts : `[script://<commande>]`
 
@@ -954,7 +987,33 @@ Les entrées sont celles du § 6. Le forwarder n'avance dans un fichier qu'aprè
 d'un indexeur : une panne ne perd rien. Un indexeur qui accepte un lot sans pouvoir
 répondre le reçoit deux fois. Pour les ports et les scripts, seule la mémoire attend.
 
-`[tcpout]` (protocole privé S2S) est refusé avec un message clair.
+### Par le port des forwarders : `[tcpout]`
+
+```
+[tcpout]
+defaultGroup = principal
+
+[tcpout:principal]
+server = idx1:9997, idx2:9997
+useACK = true
+```
+
+L'indexeur est un Splunk ou un urbex qui ouvre `[splunktcp://9997]`. `[httpout]` l'emporte si
+les deux sont là.
+
+| Clé | Effet |
+|---|---|
+| `server` | indexeurs `hote:port`, servis tour à tour |
+| `defaultGroup` | groupes servis ; chacun reçoit tout. Facultatif s'il n'y en a qu'un |
+| `useACK` | `false` par défaut, comme Splunk. Avec `true`, la position d'un fichier attend l'accusé, et ce qui n'est pas accusé est renvoyé |
+| `autoLBFrequency` | secondes passées sur un indexeur, 30 par défaut |
+| `token` | jeton de `[splunktcptoken://]` |
+| `useSSL`, `sslRootCAPath`, `sslVerifyServerCert`, `clientCert` | chiffrement ; la clé de `clientCert` n'est pas chiffrée. À défaut, la vérification est celle de `server.conf`, active : Splunk ne vérifie pas |
+
+Sans `useACK`, une coupure peut perdre ce qui était en route. Un groupe en panne arrête tous
+les autres. `compressed` est ignoré, `indexerDiscovery` refusé. Donner un `sourcetype` à chaque
+entrée : Splunk range le reste sous `unknown`. Un événement Windows ou une ligne de base part
+déjà découpé : les `TRANSFORMS` de l'indexeur ne s'y appliquent pas.
 
 ## 12. Ligne de commande
 

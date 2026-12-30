@@ -10,7 +10,7 @@ use crate::connaissances::chemin as suit_motif;
 use crate::ingest::{Analyse, EventMeta, Regles};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -348,19 +348,19 @@ impl Guetteur {
         Ok(())
     }
 
-    /// Ecrit les positions notees depuis la derniere fois.
-    fn graver(&mut self) -> Result<()> {
-        if self.lignes >= JOURNAL {
+    /// Ecrit ces lignes du journal. `toutes` : aucune autre n'attend, l'etat en
+    /// memoire peut donc les remplacer.
+    fn graver(&mut self, lignes: &[u8], toutes: bool) -> Result<()> {
+        if toutes && self.lignes >= JOURNAL {
             self.condenser()?;
-        } else if !self.a_graver.is_empty() {
+        } else {
             let mut f = std::fs::OpenOptions::new()
                 .append(true)
                 .create(true)
                 .open(&self.journal)?;
-            f.write_all(&self.a_graver)
+            f.write_all(lignes)
                 .context("enregistrement des positions")?;
         }
-        self.a_graver.clear();
         Ok(())
     }
 
@@ -618,6 +618,10 @@ pub struct Surveillance {
     regles: HashMap<EventMeta, Arc<Regles>>,
     /// Debut de l'attente d'un lot incomplet.
     attentes: HashMap<PathBuf, Instant>,
+    /// Lignes du journal des positions, chacune avec le jalon qu'elle attend.
+    livrees: VecDeque<(Vec<u64>, Vec<u8>)>,
+    /// Fichiers finis, supprimes une fois ce jalon acquis.
+    a_supprimer: HashMap<PathBuf, Vec<u64>>,
     /// `ignoreOlderThan` : ecartes jusqu'au prochain demarrage.
     ignores: HashSet<PathBuf>,
     /// Erreurs deja signalees, une fois par fichier.
@@ -643,6 +647,8 @@ impl Surveillance {
             analyse,
             regles: HashMap::new(),
             attentes: HashMap::new(),
+            livrees: VecDeque::new(),
+            a_supprimer: HashMap::new(),
             ignores: HashSet::new(),
             signales: HashSet::new(),
             comptes: Comptes::default(),
@@ -671,16 +677,44 @@ impl Surveillance {
     /// les evenements a l'abri : un arret brutal les fait relire, sans perte.
     fn tour(&mut self, sortie: &dyn Sortie, arret: &Arret) -> Tour {
         let tour = self.lire_les_lots(sortie, arret);
-        if self.guetteur.a_graver.is_empty() {
-            return tour;
+        if !self.guetteur.a_graver.is_empty() {
+            let lignes = std::mem::take(&mut self.guetteur.a_graver);
+            self.livrees.push_back((sortie.jalon(), lignes));
         }
-        match sortie.enregistrer().and_then(|_| self.guetteur.graver()) {
+        match self.graver_l_acquis(sortie) {
             Ok(()) => tour,
             Err(e) => {
                 tracing::warn!("positions non enregistrees : {e:#}");
                 Tour::Panne
             }
         }
+    }
+
+    /// Grave les positions dont le contenu est a l'abri.
+    fn graver_l_acquis(&mut self, sortie: &dyn Sortie) -> Result<()> {
+        // Une fois le dernier jalon acquis, les autres le sont.
+        let mut n = match self.livrees.back() {
+            None => return Ok(()),
+            Some((j, _)) if sortie.acquis(j)? => self.livrees.len(),
+            Some(_) => 0,
+        };
+        if n == 0 {
+            while n + 1 < self.livrees.len() && sortie.acquis(&self.livrees[n].0)? {
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return Ok(());
+        }
+        let lignes: Vec<u8> = self
+            .livrees
+            .iter()
+            .take(n)
+            .flat_map(|l| l.1.clone())
+            .collect();
+        self.guetteur.graver(&lignes, n == self.livrees.len())?;
+        self.livrees.drain(..n);
+        Ok(())
     }
 
     fn lire_les_lots(&mut self, sortie: &dyn Sortie, arret: &Arret) -> Tour {
@@ -760,7 +794,11 @@ impl Surveillance {
         };
         let Some(morceau) = self.guetteur.nouveau(fichier, &lecture)? else {
             if m.detruire && self.guetteur.fini(fichier, m.repos) {
-                sortie.enregistrer()?;
+                let jalon = self.a_supprimer.entry(fichier.to_path_buf());
+                if !sortie.acquis(jalon.or_insert_with(|| sortie.jalon()))? {
+                    return Ok(false);
+                }
+                self.a_supprimer.remove(fichier);
                 std::fs::remove_file(fichier)?;
                 tracing::info!("{} lu et supprime", fichier.display());
                 self.guetteur.noter(fichier.to_path_buf(), None)?;
@@ -768,6 +806,7 @@ impl Surveillance {
             }
             return Ok(false);
         };
+        self.a_supprimer.remove(fichier);
         // Un lot incomplet attend la suite, au plus `batchTimeout`.
         let complet = morceau.octets.len() * 2 >= sortie.taille_lot();
         let depuis = *self
