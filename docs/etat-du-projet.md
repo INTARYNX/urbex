@@ -5,14 +5,14 @@
 Urbex vise le comportement de Splunk Enterprise 10 : mêmes fichiers, mêmes routes,
 langage compatible. Ce qui était propre à urbex a été retiré ou converti.
 
-**403 tests** : 289 dans `urbex-core` et 1 de comparaison à Splunk, 41 unitaires et 39
+**412 tests** : 298 dans `urbex-core` et 1 de comparaison à Splunk, 41 unitaires et 39
 d'intégration dans `urbex`, 10 pour le forwarder, 23 pour le serveur MCP. La CI
 (`.github/workflows/ci.yml`) rejoue tests, `clippy` et `fmt`.
 
 | Domaine | État |
 |---|---|
 | Langage UPL | 2 200 recherches identiques à Splunk sur 2 217 ([langage.md](langage.md)) |
-| Bases de données | `dbxquery` traduit en SQL, `dbxlookup`, `dbxoutput`, entrées planifiées, configuration par l'API sans redémarrage ; PostgreSQL, SQL Server, ClickHouse (lecture) ; tables, index OpenSearch ou Elasticsearch, collections MongoDB et index d'un autre Splunk ou urbex lus comme des index ([langage.md](langage.md#index-fédérés)) |
+| Bases de données | `dbxquery` traduit en SQL, `dbxlookup`, `dbxoutput`, entrées planifiées, configuration par l'API sans redémarrage ; PostgreSQL, SQL Server, Oracle, ClickHouse (lecture) ; tables, index OpenSearch ou Elasticsearch, collections MongoDB et index d'un autre Splunk ou urbex lus comme des index ([langage.md](langage.md#index-fédérés)) |
 | Fichiers `.conf`, tags, eventtypes, data models | formats de Splunk ; réglage et redémarrage par l'API ([api.md](api.md#fichiers-conf)) |
 | API REST, HEC, jobs, alertes | routes et réponses de Splunk, sous-ensemble ([api.md](api.md)) |
 | Entrées `inputs.conf` | fichiers, `batch`, TCP, UDP, scripts, HEC ; réglage par l'API sans redémarrage ([configuration.md](configuration.md)) |
@@ -48,7 +48,7 @@ Par rôle :
 - **Indexeur** : copie des buckets hot, SmartStore.
 - **Search head** : objets `BaseTransaction`, tags et eventtypes propres à un compte, pièces PDF des
   messages d'alerte, export au fil de l'eau, `rest` sur les indexeurs, commandes listées dans [langage.md](langage.md).
-- **Bases de données** : Oracle.
+- **Bases de données** : `XMLTYPE`, `VECTOR` et chiffrement réseau propre d'Oracle.
 - **Partout** : clé privée chiffrée (`sslPassword`), jetons JWT,
   rechargement sans redémarrage.
 

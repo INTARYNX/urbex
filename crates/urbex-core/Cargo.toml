@@ -33,6 +33,7 @@ sha-crypt = "0.5"
 sha2 = "0.10"
 tantivy.workspace = true
 thiserror.workspace = true
+oracledb.workspace = true
 tiberius.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

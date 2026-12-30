@@ -264,11 +264,8 @@ impl Distant {
             };
             match ecrite(ms, &ecrivable, Some(self.zone_base)) {
                 Some(t) => {
-                    let t = match c.situee {
-                        true => d.instant(&t),
-                        false => d.litteral(&t),
-                    };
-                    self.source.filtrer(format!("{nom} {op} {t}"));
+                    self.source
+                        .filtrer(format!("{nom} {op} {}", d.moment(&c, &t)));
                 }
                 None => return false,
             }
@@ -529,7 +526,7 @@ impl Moteur<'_> {
         };
         let mut base = self.backend.base(&federe.connexion, DELAI as u64)?;
         let d = base.dialecte();
-        let table: Vec<String> = federe.table.split('.').map(|p| d.nom(p)).collect();
+        let table: Vec<String> = federe.table.split('.').map(|p| d.table(p)).collect();
         let source = Source::new(&format!("SELECT * FROM {}", table.join(".")), &mut *base)
             .map_err(|e| anyhow!("Cannot read the dataset of '{index}': {e:#}"))?;
         let date = match federe.date.as_str() {

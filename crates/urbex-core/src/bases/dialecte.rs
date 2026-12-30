@@ -33,6 +33,11 @@ pub trait Dialecte: Sync {
     /// Nom de colonne entre guillemets.
     fn nom(&self, s: &str) -> String;
 
+    /// Nom de table, ou de schema, donne sans guillemets.
+    fn table(&self, s: &str) -> String {
+        self.nom(s)
+    }
+
     /// Texte entre apostrophes.
     fn litteral(&self, s: &str) -> String;
 
@@ -40,6 +45,30 @@ pub trait Dialecte: Sync {
     /// fuseau.
     fn instant(&self, utc: &str) -> String {
         self.litteral(utc)
+    }
+
+    /// Valeur mise a la place d'un `?`.
+    fn parametre(&self, v: &str) -> String {
+        self.litteral(v)
+    }
+
+    /// Requete qui ne sert qu'a eprouver la connexion.
+    fn essai(&self) -> &'static str {
+        "SELECT 1 AS n"
+    }
+
+    /// Date et heure a comparer par `>=` ou `<` a cette colonne ; en UTC si elle
+    /// porte son fuseau, sinon dans celui de la base.
+    fn moment(&self, c: &Colonne, t: &str) -> String {
+        match c.situee {
+            true => self.instant(t),
+            false => self.litteral(t),
+        }
+    }
+
+    /// Suit une requete entre parentheses, pour la nommer `q`.
+    fn alias(&self) -> &'static str {
+        " AS q"
     }
 
     /// Suit la table ou l'on cherche une cle avant de l'ajouter.

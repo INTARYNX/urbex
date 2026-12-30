@@ -30,7 +30,7 @@ pub fn parametres(sql: &str, valeurs: &[String], d: &dyn Dialecte) -> Option<Str
             '-' if r.starts_with("--") => fin("\n", 2),
             '/' if r.starts_with("/*") => fin("*/", 2),
             '?' => {
-                out += &d.litteral(valeurs.next()?);
+                out += &d.parametre(valeurs.next()?);
                 r = &r[1..];
                 continue;
             }
@@ -79,7 +79,10 @@ impl Source {
             return true;
         }
         for f in formes {
-            if base.decrire(&format!("SELECT * FROM ({f}\n) AS q")).is_ok() {
+            if base
+                .decrire(&format!("SELECT * FROM ({f}\n){}", self.dialecte.alias()))
+                .is_ok()
+            {
                 self.texte = f;
                 return true;
             }
@@ -102,8 +105,9 @@ impl Source {
         };
         // Le saut de ligne ferme un commentaire final.
         s.texte = format!(
-            "SELECT {gardees}, {expression} AS {nom} FROM ({}\n) AS q",
-            s.texte
+            "SELECT {gardees}, {expression} AS {nom} FROM ({}\n){}",
+            s.texte,
+            self.dialecte.alias()
         );
         s.colonnes.push(colonne);
         s
@@ -136,7 +140,7 @@ impl Source {
 
     fn de(&self) -> String {
         // Le saut de ligne ferme un commentaire final.
-        let mut s = format!("({}\n) AS q", self.texte);
+        let mut s = format!("({}\n){}", self.texte, self.dialecte.alias());
         if !self.conditions.is_empty() {
             s += &format!(" WHERE {}", self.conditions.join(" AND "));
         }

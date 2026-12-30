@@ -2836,9 +2836,9 @@ fn les_bases_se_configurent_sans_redemarrage() {
             "'non' does not",
         ),
         (
-            "name=x&connection_type=oracle&host=h&identity=lecteur".into(),
+            "name=x&connection_type=db2&host=h&identity=lecteur".into(),
             400,
-            "oracle",
+            "'db2' is not supported",
         ),
         (
             format!("name=x&{bonne}&identity=lecteur&%5Bx%5D=1"),

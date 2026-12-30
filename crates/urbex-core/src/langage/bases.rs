@@ -842,7 +842,10 @@ impl Moteur<'_> {
         colonnes.iter().for_each(|c| table.add_column(c.clone()));
         for l in cherchees.chunks(paquet) {
             let mut s = d.source.clone();
-            s.filtrer(format!("{gauche} IN ({})", l.join(", ")));
+            // Oracle refuse une liste de plus de 1 000 valeurs.
+            let listes = l.chunks(1_000);
+            let listes = listes.map(|l| format!("{gauche} IN ({})", l.join(", ")));
+            s.filtrer(format!("({})", listes.collect::<Vec<_>>().join(" OR ")));
             let sql = s.choisir(&choix.join(", "), "");
             for r in d.base.lire(&sql, self.limite)? {
                 table.add_row(r.into_iter().map(Option::unwrap_or_default).collect())?;
@@ -883,8 +886,7 @@ impl Moteur<'_> {
         let lignes: Vec<Rangee> = lignes.filter(|l| l.iter().any(Option::is_some)).collect();
         let mut ecrites = 0;
         for l in lignes.chunks(if s.lot == 0 { usize::MAX } else { s.lot }) {
-            let textes = s.textes(&*base, l);
-            base.ecrire(&textes).map_err(|e| match ecrites {
+            base.inscrire(&s, &colonnes, l).map_err(|e| match ecrites {
                 0 => anyhow!("Nothing was written to {}: {e:#}", s.table),
                 n => anyhow!("Only the first {n} rows were written to {}: {e:#}", s.table),
             })?;
