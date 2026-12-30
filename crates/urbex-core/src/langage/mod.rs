@@ -117,7 +117,13 @@ impl Periode {
 
     /// Reads bounds `-24h`, `now`, `1797724800.250`. "0" or empty: no bound.
     pub fn lire(earliest: &str, latest: &str) -> Periode {
-        Periode::a_l_instant(earliest, latest, temps::maintenant())
+        let mut p = Periode::a_l_instant(earliest, latest, temps::maintenant());
+        // A search that ends "now" sees what has just been received: `maintenant`
+        // stops at the start of the current second.
+        if latest.eq_ignore_ascii_case("now") {
+            p.latest = Some((crate::time::now_millis() + 1) as f64 / 1000.0);
+        }
+        p
     }
 
     /// Like `lire`, "now" being the instant `t`.
