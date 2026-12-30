@@ -69,6 +69,11 @@ pub fn racines(ca_pem: Option<&[u8]>) -> Result<RootCertStore> {
 
 /// Configuration TLS cliente.
 pub fn config_client(confiance: &Confiance) -> Result<Arc<ClientConfig>> {
+    config_client_nomme(confiance, None)
+}
+
+/// La meme, qui presente un certificat (`clientCert`) : PEM avec sa cle.
+pub fn config_client_nomme(confiance: &Confiance, moi: Option<&str>) -> Result<Arc<ClientConfig>> {
     installer_fournisseur();
     let builder = ClientConfig::builder_with_provider(fournisseur())
         .with_safe_default_protocol_versions()
@@ -80,7 +85,14 @@ pub fn config_client(confiance: &Confiance) -> Result<Arc<ClientConfig>> {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(SansVerification(fournisseur())))
     };
-    Ok(Arc::new(builder.with_no_client_auth()))
+    let Some(pem) = moi else {
+        return Ok(Arc::new(builder.with_no_client_auth()));
+    };
+    refuser_cle_chiffree(pem)?;
+    let certs = rustls_pemfile::certs(&mut pem.as_bytes()).collect::<Result<Vec<_>, _>>()?;
+    let cle = rustls_pemfile::private_key(&mut pem.as_bytes())?
+        .ok_or_else(|| anyhow!("pas de cle privee"))?;
+    Ok(Arc::new(builder.with_client_auth_cert(certs, cle)?))
 }
 
 /// Accepte tout certificat ; la signature de l'echange reste controlee.

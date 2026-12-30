@@ -36,6 +36,8 @@ pub struct Regles {
     time_format: Option<String>,
     lookahead: usize,
     reglages: Reglages,
+    /// `TZ` est regle : il l'emporte sur le fuseau de l'emetteur.
+    fuseau_fixe: bool,
     pub(super) sed: Vec<Sed>,
     /// Transformations, par classe.
     pub(super) transforms: Vec<Vec<Transform>>,
@@ -65,6 +67,14 @@ pub(super) fn debut(texte: &str, n: usize) -> &str {
 }
 
 impl Regles {
+    /// Les dates sans fuseau sont a l'heure de l'emetteur.
+    pub(super) fn a_l_heure_de(mut self, f: Option<Fuseau>) -> Regles {
+        if let Some(f) = f.filter(|_| !self.fuseau_fixe) {
+            self.reglages.fuseau = f;
+        }
+        self
+    }
+
     pub(super) fn lire(cles: &BTreeMap<&str, &str>, transforms: &ConfFile) -> Regles {
         let v = |c: &str| cles.get(c).map(|v| v.trim()).filter(|v| !v.is_empty());
         let nombre = |c: &str, defaut: i64| v(c).and_then(|v| v.parse().ok()).unwrap_or(defaut);
@@ -89,7 +99,9 @@ impl Regles {
                 .filter(|(c, _)| classe(c, prefixe))
                 .map(|(_, v)| Transform::classe(transforms, v))
         });
+        let tz = v("TZ").and_then(fuseau);
         Regles {
+            fuseau_fixe: tz.is_some(),
             line_breaker: expression(v("LINE_BREAKER").filter(|v| *v != r"([\r\n]+)")).filter(
                 |r| {
                     let groupe = r.captures_len() > 1;
@@ -115,9 +127,7 @@ impl Regles {
             time_format: v("TIME_FORMAT").map(time::format),
             lookahead: borne("MAX_TIMESTAMP_LOOKAHEAD", 128),
             reglages: Reglages {
-                fuseau: v("TZ")
-                    .and_then(fuseau)
-                    .unwrap_or_else(time::fuseau_du_serveur),
+                fuseau: tz.unwrap_or_else(time::fuseau_du_serveur),
                 alias: v("TZ_ALIAS")
                     .unwrap_or_default()
                     .split(',')

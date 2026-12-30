@@ -238,3 +238,75 @@ fn le_forwarder_s_annonce_sous_le_meme_guid() {
     }
     assert_eq!((guids[0].len(), &guids[0]), (36, &guids[1]));
 }
+
+/// Un recepteur S2S : lit une connexion, accuse ou non, rend le texte recu.
+fn recepteur(ecoute: &TcpListener, accuse: bool) -> String {
+    use urbex_core::s2s::{accuser, ecrire_message, Lecteur, Trame, CAPACITES};
+    let (mut flux, _) = ecoute.accept().unwrap();
+    flux.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let (mut l, mut texte, mut octets) = (Lecteur::d_un_emetteur(), String::new(), [0; 4096]);
+    let mut numeros = Vec::new();
+    while let Ok(n) = flux.read(&mut octets) {
+        if n == 0 {
+            break;
+        }
+        l.ajouter(&octets[..n]).unwrap();
+        while let Some(t) = l.suivante().unwrap() {
+            match t {
+                Trame::Capacites(_) => {
+                    let r = ecrire_message(&[("__s2s_control_msg", CAPACITES)]);
+                    flux.write_all(&r).unwrap();
+                }
+                Trame::Evenement(e) => {
+                    texte += &String::from_utf8(e.brut).unwrap();
+                    numeros.push(e.numero);
+                }
+                _ => {}
+            }
+        }
+        if !texte.is_empty() && !accuse {
+            break;
+        }
+        flux.write_all(&accuser(&mut numeros, true)).unwrap();
+    }
+    texte
+}
+
+#[test]
+fn sans_accuse_tout_est_renvoye_meme_apres_un_redemarrage() {
+    let rep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-forwarder/tcpout");
+    let _ = std::fs::remove_dir_all(&rep);
+    let local = rep.join("etc/system/local");
+    std::fs::create_dir_all(&local).unwrap();
+    let launch = rep.join("etc/splunk-launch.conf");
+    std::fs::write(launch, "SPLUNK_BINDIP=127.0.0.1\n").unwrap();
+    let journal = rep.join("app.log");
+    std::fs::write(&journal, "un\ndeux\n").unwrap();
+    let ecoute = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = ecoute.local_addr().unwrap().port();
+    let inputs = format!("[monitor://{}]\nsourcetype = app\n", journal.display());
+    std::fs::write(local.join("inputs.conf"), inputs).unwrap();
+    let outputs = format!("[tcpout:a]\nserver = 127.0.0.1:{port}\nuseACK = true\n");
+    std::fs::write(local.join("outputs.conf"), outputs).unwrap();
+    let f = lancer(&rep);
+    // La veille peut ouvrir la connexion avant les donnees.
+    let suivant = |accuse| loop {
+        let t = recepteur(&ecoute, accuse);
+        if !t.is_empty() {
+            return t.replace('\r', "").trim_end().to_string();
+        }
+    };
+    assert_eq!(suivant(false), "un\ndeux");
+    assert_eq!(suivant(false), "un\ndeux");
+    drop(f);
+    let f = lancer(&rep);
+    assert_eq!(suivant(true), "un\ndeux");
+    drop(f);
+    let mut ouvert = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&journal)
+        .unwrap();
+    ouvert.write_all(b"trois\n").unwrap();
+    let _f = lancer(&rep);
+    assert_eq!(suivant(true), "trois");
+}

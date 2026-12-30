@@ -5,8 +5,8 @@
 Urbex vise le comportement de Splunk Enterprise 10 : mêmes fichiers, mêmes routes,
 langage compatible. Ce qui était propre à urbex a été retiré ou converti.
 
-**387 tests** : 276 dans `urbex-core` et 1 de comparaison à Splunk, 41 unitaires et 37
-d'intégration dans `urbex`, 9 pour le forwarder, 23 pour le serveur MCP. La CI
+**403 tests** : 289 dans `urbex-core` et 1 de comparaison à Splunk, 41 unitaires et 39
+d'intégration dans `urbex`, 10 pour le forwarder, 23 pour le serveur MCP. La CI
 (`.github/workflows/ci.yml`) rejoue tests, `clippy` et `fmt`.
 
 | Domaine | État |
@@ -44,7 +44,7 @@ dépôt : voir [langage.md](langage.md). Sans lui, son test passe sans rien comp
 Par rôle :
 
 - **Entrées** : file d'attente sur disque de la collecte HTTP, archives autres que `.gz`.
-- **Forwarder** : `[tcpout]` (protocole S2S).
+- **Forwarder** : `indexerDiscovery`, compression et `s2sAuthMode = strict` de `[tcpout]`.
 - **Indexeur** : copie des buckets hot, SmartStore.
 - **Search head** : objets `BaseTransaction`, tags et eventtypes propres à un compte, pièces PDF des
   messages d'alerte, export au fil de l'eau, `rest` sur les indexeurs, commandes listées dans [langage.md](langage.md).

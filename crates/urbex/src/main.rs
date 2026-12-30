@@ -207,6 +207,8 @@ struct Locale {
     pipeline: IngestPipeline,
     store: Arc<IndexStore>,
     tokio: tokio::runtime::Handle,
+    /// Index absents deja signales.
+    inconnus: Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl Sortie for Locale {
@@ -232,6 +234,22 @@ impl Sortie for Locale {
         };
         // La file pleine fait attendre l'entree, sans rien perdre.
         self.tokio.block_on(self.pipeline.submit(ligne))
+    }
+
+    /// Un index inconnu perd l'evenement, comme chez Splunk : un forwarder
+    /// envoie ses propres journaux sans savoir ce qui existe ici.
+    fn soumettre(&self, lignes: &mut Vec<RawLine>) -> Result<()> {
+        let connus = self.store.index_names();
+        lignes.retain(|l| {
+            let index = &l.meta.index;
+            let garde = index.is_empty() || connus.contains(index);
+            if !garde && self.inconnus.lock().unwrap().insert(index.clone()) {
+                tracing::warn!("evenements perdus : l'index {index} n'existe pas");
+            }
+            garde
+        });
+        self.tokio
+            .block_on(self.pipeline.soumettre(std::mem::take(lignes)))
     }
 
     /// Chaque lot attend le disque : plus gros, il coute moins.
@@ -263,6 +281,7 @@ fn demarrer_entrees(
         pipeline: pipeline(settings, store.clone()),
         store: store.clone(),
         tokio: tokio::runtime::Handle::current(),
+        inconnus: Mutex::default(),
     });
     let mut vives = Vives::new(
         etc.to_path_buf(),

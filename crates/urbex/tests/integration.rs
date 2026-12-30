@@ -3937,3 +3937,125 @@ fn un_fournisseur_saml_ouvre_des_sessions() {
     assert_eq!(n.api(&cle_d_alice, "GET", contexte, "").0, 401);
     assert_eq!(n.noms(&cle, users), ["admin"]);
 }
+
+/// Un forwarder pour un essai.
+fn forwarder(port: u16, jeton: &str, tls: bool) -> urbex_core::s2s::envoi::Groupe {
+    use urbex_core::s2s::envoi::{Groupe, Moi, Reglages};
+    use urbex_core::tls::{config_client, Confiance};
+    let confiance = Confiance {
+        verifier: false,
+        ..Default::default()
+    };
+    let r = Reglages {
+        nom: "essai".into(),
+        serveurs: vec!["127.0.0.1:1".into(), format!("127.0.0.1:{port}")],
+        jeton: jeton.into(),
+        accuses: true,
+        chiffre: tls.then(|| config_client(&confiance).unwrap()),
+        tour: Duration::from_secs(3600),
+        fenetre: 1 << 20,
+    };
+    let moi = Moi {
+        nom: "web01".into(),
+        guid: "G-1".into(),
+        version: "1.0".into(),
+        os: "Linux".into(),
+    };
+    Groupe::new(r, moi)
+}
+
+fn lignes(texte: &str) -> Vec<urbex_core::ingest::RawLine> {
+    use urbex_core::event::FieldValue;
+    use urbex_core::ingest::{EventMeta, RawLine};
+    let meta = EventMeta {
+        index: "main".into(),
+        host: "web01".into(),
+        source: "/var/log/app.log".into(),
+        sourcetype: "app".into(),
+    };
+    let mut l = RawLine::new(texte, meta);
+    l.fields
+        .insert("zone".into(), FieldValue::Str("nord".into()));
+    vec![l]
+}
+
+#[test]
+fn les_forwarders_de_splunk_sont_recus() {
+    let (clair, chiffre) = (port_libre(), port_libre());
+    let n = Noeud::preparer(
+        "splunktcp",
+        &[(
+            "apps/essai/local/inputs.conf",
+            &format!(
+                "[splunktcp://{clair}]\n[splunktcp-ssl:{chiffre}]\n\
+                 [splunktcptoken://un]\ntoken = J-1\n"
+            ),
+        )],
+    );
+    let mut n = n.demarrer();
+    let cle = n.connecter("admin", SECRET);
+    // Sans le jeton, rien n'entre.
+    let intrus = forwarder(clair, "J-2", false);
+    let _ = intrus.envoyer(&lignes("2026-12-30 08:00:00 intrus\n"));
+    let g = forwarder(clair, "J-1", false);
+    g.envoyer(&lignes(
+        "2026-12-30 08:00:01 un\n  suite\n2026-12-30 08:00:02 deux\n",
+    ))
+    .unwrap();
+    g.enregistrer();
+    let s = forwarder(chiffre, "J-1", true);
+    s.envoyer(&lignes("2026-12-30 08:00:03 trois\n")).unwrap();
+    s.enregistrer();
+    let q = "search index=main earliest=0 zone=nord | sort _time | table _raw host source";
+    assert!(attendre(20, || n.compter(&cle, q) == 3));
+    let l = n.chercher(&cle, q);
+    assert_eq!(l[0]["_raw"], "2026-12-30 08:00:01 un\n  suite");
+    assert_eq!(
+        (&l[2]["host"], &l[2]["source"]),
+        (&json!("web01"), &json!("/var/log/app.log"))
+    );
+    // Le serveur redemarre : ce qui n'est pas accuse repart, une seule fois.
+    n.arreter();
+    let envoi = std::thread::spawn(move || {
+        while g.envoyer(&lignes("2026-12-30 08:00:04 quatre\n")).is_err() {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        g.enregistrer();
+        g
+    });
+    n.relancer();
+    let _g = envoi.join().unwrap();
+    let cle = n.connecter("admin", SECRET);
+    assert!(attendre(20, || n.compter(&cle, q) == 4));
+    // Le recepteur ecrit lui-meme la ligne qui fait connaitre le forwarder.
+    let vu = "search index=_internal group=tcpin_connections hostname=web01 fwdType=urbex";
+    assert!(attendre(45, || n.compter(&cle, vu) > 0));
+}
+
+#[test]
+fn les_ports_des_forwarders_se_reglent_par_l_api() {
+    let port = port_libre();
+    let n = Noeud::preparer("splunktcp-api", &[]).demarrer();
+    let cle = n.connecter("admin", SECRET);
+    let base = "/services/data/inputs/tcp/cooked";
+    let (code, v) = n.api(&cle, "POST", base, &format!("name={port}"));
+    assert_eq!(code, 201, "{v}");
+    assert_eq!(n.noms(&cle, base), [port.to_string()]);
+    let ouvert = || TcpStream::connect(("127.0.0.1", port)).is_ok();
+    assert!(attendre(10, ouvert));
+    // Le meme port ne sert pas aussi en texte.
+    let (code, v) = n.api(
+        &cle,
+        "POST",
+        "/services/data/inputs/tcp/raw",
+        &format!("name={port}"),
+    );
+    assert_eq!(code, 400, "{v}");
+    assert!(v.to_string().contains("already used"), "{v}");
+    let (code, _) = n.api(&cle, "POST", &format!("{base}/{port}/disable"), "");
+    assert_eq!(code, 200);
+    assert!(attendre(10, || !ouvert()));
+    let (code, _) = n.api(&cle, "DELETE", &format!("{base}/{port}"), "");
+    assert_eq!(code, 200);
+    assert!(n.noms(&cle, base).is_empty());
+}

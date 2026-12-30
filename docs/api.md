@@ -55,6 +55,7 @@ Splunk (`authorization/tokens`) n'existent pas.
 | GET | `server/status/partitions-space` | `list_introspection` |
 | GET, POST, DELETE | `data/inputs/monitor[/{chemin}]` | `list_inputs` ; `edit_monitor` pour écrire |
 | GET, POST, DELETE | `data/inputs/tcp/raw[/{port}]` | `list_inputs` ; `edit_tcp` |
+| GET, POST, DELETE | `data/inputs/tcp/cooked[/{port}]` | `list_inputs` ; `edit_splunktcp` ; ports des forwarders |
 | GET, POST, DELETE | `data/inputs/udp[/{port}]` | `list_inputs` ; `edit_udp` |
 | GET, POST, DELETE | `data/inputs/script[/{chemin}]` | `list_inputs` ; `edit_scripted` |
 | GET, POST, DELETE | `data/inputs/http[/{jeton}]` | `list_token_http` ; `edit_token_http` |

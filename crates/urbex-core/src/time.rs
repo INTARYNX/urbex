@@ -11,7 +11,7 @@ use regex::Regex;
 use std::sync::OnceLock;
 
 /// Fuseau d'une date qui n'en porte pas (`TZ`), ou valeur de `TZ_ALIAS`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Fuseau {
     /// Minutes a l'est de Greenwich.
     Fixe(i32),

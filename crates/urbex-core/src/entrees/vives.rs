@@ -3,7 +3,7 @@
 //! journal. Une configuration changee ne relance que les groupes touches.
 
 use super::fichiers::Comptes;
-use super::{conf_effective, reseau, Arret, Entrees, Sortie, Stanza};
+use super::{conf_effective, reseau, Arret, Entrees, Sortie, Stanza, CUITS, JETON};
 use crate::config::{booleen, ConfFile, ConfTree};
 use crate::ingest::Analyse;
 use anyhow::{bail, Result};
@@ -42,10 +42,13 @@ fn groupe(nom: &str) -> Option<String> {
         Some("fichiers".into())
     } else if let Some(a) = reste(&["tcp://", "tcp:", "tcp-ssl://", "tcp-ssl:"]) {
         Some(format!("tcp:{}", port(a)))
+    } else if let Some(a) = reste(&CUITS) {
+        Some(format!("tcp:{}", port(a)))
     } else if let Some(a) = reste(&["udp://", "udp:"]) {
         Some(format!("udp:{}", port(a)))
     } else {
-        (nom.contains("://") && !nom.starts_with("http://")).then(|| nom.to_string())
+        (nom.contains("://") && !nom.starts_with("http://") && !nom.starts_with(JETON))
+            .then(|| nom.to_string())
     }
 }
 

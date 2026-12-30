@@ -1,7 +1,9 @@
-//! Ports `[tcp://]`, `[tcp-ssl:]` et `[udp://]`. Aucun n'est ouvert sans sa stanza.
+//! Ports `[tcp://]`, `[tcp-ssl:]`, `[splunktcp:]`, `[splunktcp-ssl:]` et `[udp://]`. Aucun n'est ouvert sans sa stanza.
 
 use super::file_disque::devant;
-use super::{developper, livrer, secondes, taille, Arret, Commun, Donnees, Flux, Sortie, Stanza};
+use super::{
+    cuits, developper, livrer, secondes, taille, Arret, Commun, Donnees, Flux, Sortie, Stanza,
+};
 use crate::config::ConfFile;
 use crate::ingest::Analyse;
 use crate::tls::{config_port, Exigences};
@@ -18,6 +20,8 @@ use std::time::{Duration, Instant};
 
 /// Connexions simultanees par port TCP ; les suivantes sont refusees.
 const CONNEXIONS: usize = 256;
+/// Un forwarder garde la sienne ouverte.
+const FORWARDERS: usize = 2048;
 /// Pas de scrutation des sockets, pour voir une demande d'arret.
 const PAS: Duration = Duration::from_millis(200);
 
@@ -28,15 +32,22 @@ const POIGNEE_DE_MAIN: Duration = Duration::from_secs(60);
 pub enum Genre {
     Tcp,
     TcpSsl,
+    /// Des forwarders Splunk, en clair puis chiffres.
+    Cuit,
+    CuitSsl,
     Udp,
 }
 
 impl Genre {
     fn nom(self) -> &'static str {
         match self {
-            Genre::Tcp | Genre::TcpSsl => "tcp",
             Genre::Udp => "udp",
+            _ => "tcp",
         }
+    }
+
+    fn cuit(self) -> bool {
+        matches!(self, Genre::Cuit | Genre::CuitSsl)
     }
 }
 
@@ -103,6 +114,8 @@ pub struct Reseau {
     /// Chiffrement d'un port `[tcp-ssl:]`.
     pub tls: Option<Arc<ServerConfig>>,
     pub port: u16,
+    /// `[splunktcptoken://]` : jetons admis ; vide, aucun n'est demande.
+    jetons: Vec<String>,
     /// Emetteur nomme dans la stanza ; tous sans lui.
     distant: Option<Reseaux>,
     hote: Hote,
@@ -220,7 +233,12 @@ impl Reseau {
             "no_appending_timestamp",
             "_rcvbuf",
         ];
-        if genre == Genre::TcpSsl {
+        if genre.cuit() {
+            // `compressed`, `negotiateProtocolLevel` : l'emetteur choisit.
+            connues.retain(|c| *c != "persistentQueueSize");
+            connues.extend([super::JETONS, "compressed", "negotiateProtocolLevel"]);
+        }
+        if matches!(genre, Genre::TcpSsl | Genre::CuitSsl) {
             connues.extend([
                 "serverCert",
                 "sslRootCAPath",
@@ -245,10 +263,17 @@ impl Reseau {
             .ok()
             .filter(|p| *p > 0)
             .ok_or_else(|| anyhow!("{} : port invalide", ici()))?;
-        commun.file = s.file(
-            if udp { "udpin" } else { "tcpin" },
-            adresse.trim_start_matches(':'),
-        )?;
+        if s.v("s2sAuthMode") == Some("strict") {
+            bail!("{} : s2sAuthMode = strict n'est pas pris en charge", ici());
+        }
+        commun.file = if genre.cuit() {
+            None
+        } else {
+            s.file(
+                if udp { "udpin" } else { "tcpin" },
+                adresse.trim_start_matches(':'),
+            )?
+        };
         let distant = Some(distant)
             .filter(|d| !d.is_empty())
             .map(Reseaux::lire)
@@ -282,6 +307,11 @@ impl Reseau {
             commun,
             genre,
             tls: None,
+            jetons: s
+                .v(super::JETONS)
+                .and_then(|l| l.strip_prefix('='))
+                .map(|l| l.split(',').map(str::to_string).collect())
+                .unwrap_or_default(),
             port,
             distant,
             hote,
@@ -446,7 +476,7 @@ fn ouvrir_udp(a: SocketAddr, tampon: Option<usize>) -> std::io::Result<UdpSocket
     Ok(u)
 }
 
-fn attente(e: &std::io::Error) -> bool {
+pub(super) fn attente(e: &std::io::Error) -> bool {
     matches!(
         e.kind(),
         ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
@@ -468,8 +498,12 @@ fn servir_tcp(l: TcpListener, stanzas: &[Port], analyse: &Analyse, arret: &Arret
             }
         };
         fils.retain(|f| !f.is_finished());
-        if ouvertes.load(Ordering::SeqCst) >= CONNEXIONS {
-            tracing::warn!("{de} refuse : {CONNEXIONS} connexions deja ouvertes");
+        let limite = match stanzas.iter().any(|(r, _)| r.genre.cuit()) {
+            true => FORWARDERS,
+            false => CONNEXIONS,
+        };
+        if ouvertes.load(Ordering::SeqCst) >= limite {
+            tracing::warn!("{de} refuse : {limite} connexions deja ouvertes");
             continue;
         }
         ouvertes.fetch_add(1, Ordering::SeqCst);
@@ -481,6 +515,25 @@ fn servir_tcp(l: TcpListener, stanzas: &[Port], analyse: &Analyse, arret: &Arret
             match stanzas.iter().find(|(r, _)| r.accepte(ip)) {
                 Some((r, sortie)) => {
                     let lu = preparer(&flux).and_then(|()| {
+                        if r.genre.cuit() {
+                            let port = cuits::Port {
+                                numero: r.port,
+                                chiffre: r.tls.is_some(),
+                                serveur: &r.commun.host,
+                                jetons: &r.jetons,
+                                de,
+                            };
+                            let Some(tls) = &r.tls else {
+                                return cuits::servir(
+                                    &mut flux, &port, &analyse, &**sortie, &arret,
+                                );
+                            };
+                            let mut flux = chiffrer(flux, tls, &arret)?;
+                            let lu = cuits::servir(&mut flux, &port, &analyse, &**sortie, &arret);
+                            flux.conn.send_close_notify();
+                            let _ = flux.conn.write_tls(&mut flux.sock);
+                            return lu;
+                        }
                         let recu = || Flux::new(r.meta(ip), &analyse);
                         let Some(tls) = &r.tls else {
                             return lire_tcp(&mut flux, recu(), r.silence, &**sortie, &arret);
