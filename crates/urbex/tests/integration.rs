@@ -3420,6 +3420,62 @@ fn le_serveur_redemarre_par_l_api() {
 }
 
 #[test]
+fn une_application_a_son_menu_et_peut_ouvrir_la_session() {
+    let menu = "<nav><view name=\"live\" default=\"true\"/></nav>";
+    let n = Noeud::preparer(
+        "menus",
+        &[
+            ("apps/module/default/data/ui/nav/default.xml", menu),
+            ("apps/module/local/data/ui/nav/default.xml", "<nav/>"),
+            ("apps/cache/default/data/ui/nav/default.xml", menu),
+            (
+                "apps/cache/metadata/default.meta",
+                "[]\naccess = read : [ admin ]\n",
+            ),
+            (
+                "system/local/authorize.conf",
+                "[role_lecteur]\nsrchIndexesAllowed = main\n",
+            ),
+        ],
+    )
+    .demarrer();
+    let admin = n.connecter("admin", SECRET);
+    let nav = "/servicesNS/-/-/data/ui/nav";
+    let apps = |cle: &str| {
+        let l = n.api(cle, "GET", nav, "").1["entry"].clone();
+        let l = l.as_array().unwrap().clone().into_iter();
+        l.map(|e| e["acl"]["app"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(apps(&admin), ["cache", "module"]);
+    let un = "/servicesNS/nobody/module/data/ui/nav/default";
+    let (_, v) = n.api(&admin, "GET", un, "");
+    assert_eq!(v["entry"][0]["content"]["eai:data"], "<nav/>");
+    let users = "/services/authentication/users";
+    let lea = "name=lea&password=motdepasse&roles=lecteur";
+    assert!(n.api(&admin, "POST", users, lea).0 < 300);
+    let lea = n.connecter("lea", "motdepasse");
+    assert_eq!(apps(&lea), ["module"]);
+
+    let accueil = || {
+        let (_, v) = n.api(&lea, "GET", "/services/authentication/current-context", "");
+        v["entry"][0]["content"]["defaultApp"].clone()
+    };
+    assert_eq!(accueil(), "search");
+    let soi = format!("{users}/lea");
+    assert_eq!(n.api(&lea, "POST", &soi, "defaultApp=module").0, 200);
+    assert_eq!(accueil(), "module");
+    for faux in ["absente", "../users"] {
+        let corps = format!("defaultApp={}", encoder(faux));
+        assert_eq!(n.api(&lea, "POST", &soi, &corps).0, 400);
+    }
+    let couper = "/services/apps/local/module/disable";
+    assert_eq!(n.api(&admin, "POST", couper, "").0, 200);
+    assert_eq!(accueil(), "search");
+    assert!(apps(&lea).is_empty());
+}
+
+#[test]
 fn un_fichier_se_depose_par_l_api() {
     let roles = "[role_lecteur]\nsrchIndexesAllowed = main\n";
     let n = Noeud::preparer("depot", &[("system/local/authorize.conf", roles)]).demarrer();

@@ -148,16 +148,37 @@ impl Objets {
         dir.join("user-prefs/local/user-prefs.conf")
     }
 
-    /// `tz` d'un compte ; vide, il suit l'heure du serveur.
-    pub fn tz(&self, compte: &str) -> String {
+    fn preference(&self, compte: &str, cle: &str) -> String {
         let lire = |f: PathBuf| {
             let conf = load_conf(&f).ok().filter(|_| f.is_file())?;
-            conf.valeur("general", "tz").map(|v| v.trim().to_string())
+            conf.valeur("general", cle).map(|v| v.trim().to_string())
         };
         self.preferences(compte)
             .into_iter()
             .find_map(lire)
             .unwrap_or_default()
+    }
+
+    /// `tz` d'un compte ; vide, il suit l'heure du serveur.
+    pub fn tz(&self, compte: &str) -> String {
+        self.preference(compte, "tz")
+    }
+
+    /// Application presente et active.
+    pub fn installee(&self, app: &str) -> bool {
+        app == "search"
+            || (nom_de_fichier(app)
+                && self.dossier(app).is_dir()
+                && application_active(&self.dossier(app)))
+    }
+
+    /// Application ouverte a la connexion (`default_namespace`).
+    pub fn accueil(&self, compte: &str) -> String {
+        let app = self.preference(compte, "default_namespace");
+        match self.installee(&app) {
+            true => app,
+            false => "search".into(),
+        }
     }
 
     /// Fuseau des recherches d'un compte ; `None` : celui du serveur.
@@ -173,8 +194,8 @@ impl Objets {
         f
     }
 
-    /// Note le fuseau d'un compte dans son `user-prefs.conf`.
-    pub fn changer_tz(&self, compte: &str, tz: &str) -> anyhow::Result<()> {
+    /// Note une preference d'un compte dans son `user-prefs.conf`.
+    pub fn changer_preference(&self, compte: &str, cle: &str, v: &str) -> anyhow::Result<()> {
         anyhow::ensure!(nom_de_fichier(compte), "invalid user name");
         let _verrou = self.ecriture.lock().unwrap();
         let f = self.preferences_de(compte);
@@ -187,7 +208,7 @@ impl Objets {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        cles.insert("tz".into(), tz.into());
+        cles.insert(cle.into(), v.into());
         ecrire_stanza(&f, "general", Some(&cles))
     }
 

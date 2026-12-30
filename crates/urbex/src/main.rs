@@ -17,6 +17,7 @@ mod depot;
 mod entrees;
 mod hec;
 mod jobs;
+mod menus;
 mod modeles;
 mod noeud;
 mod objets;

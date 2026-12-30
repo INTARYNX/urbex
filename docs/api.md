@@ -93,6 +93,7 @@ Splunk (`authorization/tokens`) n'existent pas.
 | GET | `saved/searches/{nom}/suppress` | — |
 | POST | `saved/searches/{nom}/acknowledge` | — |
 | GET, POST, DELETE | `data/ui/views[/{nom}]` | — |
+| GET | `data/ui/nav[/{nom}]` | — ; menus des applications |
 | GET, POST | `data/ui/views/{nom}/acl` | droits d'écriture sur la vue |
 | | `search/jobs…`, `search/v2/jobs…` | `search` |
 | GET | `cluster/manager/peers` | `list_indexer_cluster` |
