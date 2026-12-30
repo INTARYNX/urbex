@@ -27,5 +27,6 @@ tracing-subscriber.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 ldap3.workspace = true
 tokio-rustls.workspace = true

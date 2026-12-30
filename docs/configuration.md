@@ -56,7 +56,7 @@ PASSWORD = <8 caractères au moins>
 `HASHED_PASSWORD`, produit par `urbex hash-passwd`, peut remplacer `PASSWORD`.
 Urbex écrit `etc/passwd` (empreintes SHA512-crypt), puis `user-seed.conf` peut
 être supprimé. Les comptes suivants se créent par l'API, ou viennent d'un
-[annuaire LDAP](#annuaire-ldap).
+[annuaire LDAP](#annuaire-ldap) ou d'un [fournisseur d'identité SAML](#fournisseur-didentité-saml).
 
 `authorize.conf` déclare les rôles :
 
@@ -142,6 +142,50 @@ Différences avec Splunk :
 - Un compte n'est listé qu'après sa première connexion.
 - Ne sont pas pris en charge : groupes dynamiques, renvois vers un autre annuaire (`anonymous_referrals`),
   `charset`, `enableRangeRetrieval`. Ce dernier ne touche que la liste des membres affichée, pas les connexions.
+
+### Fournisseur d'identité SAML
+
+Mêmes clés que Splunk. Les comptes locaux gardent leur connexion par mot de passe.
+
+```
+[authentication]
+authType = SAML
+authSettings = idp
+
+[idp]
+entityId = urbex
+fqdn = https://urbex.exemple.org
+issuerId = https://idp.exemple.org/realms/corp
+idpSSOUrl = https://idp.exemple.org/realms/corp/protocol/saml
+idpCertPath = idp.pem
+
+[roleMap_SAML]
+power = exploitants
+user = equipe-web;equipe-reseau
+```
+
+- `fqdn` est l'adresse où les personnes ouvrent le front. Le fournisseur doit les renvoyer à
+  `<fqdn>/saml/acs`, que le front transmet à urbex. `redirectPort` ajoute un port à cette adresse.
+- Le front importe les métadonnées du fournisseur et remplit ces réglages. Celles d'urbex, à donner au
+  fournisseur, sont à `<fqdn>/saml/spmetadata` une fois SAML en service.
+- `idpCertPath` est un fichier ou un dossier sous `etc/auth/idpCerts`. Plusieurs certificats permettent
+  d'en changer sans coupure.
+- Les groupes viennent de l'attribut `role`, le nom complet de `realName`, le courriel de `mail`.
+  `[authenticationResponseAttrMap_SAML]` change ces noms.
+- Une personne entre si l'un de ses groupes donne un rôle, ou par `defaultRoleIfMissing`. Un groupe du nom
+  d'un rôle le donne (`enableAutoMappedRoles`), sauf `admin` et `power` (`excludedAutoMappedRoles`).
+- Les demandes sont signées (`signAuthnRequest`) par `clientCert`, à défaut par le certificat du serveur
+  s'il est en RSA, sinon par `etc/auth/saml.pem`, qu'urbex crée. Le remplacer oblige à prévenir le fournisseur.
+- L'horloge du serveur doit être juste : l'écart admis est de `assertionTimeSkew` secondes (120).
+- Le navigateur n'apprend pas pourquoi une connexion est refusée. La raison est au journal et dans `_audit`.
+- Les rôles sont ceux de la dernière connexion. Changer la table des groupes les revoit aussitôt.
+
+Différences avec Splunk :
+
+- Une réponse que personne n'a demandée est refusée : la connexion part toujours du front.
+- La signature est obligatoire (`signedAssertion = false` est refusé), en RSA et en SHA-256 au moins.
+- Ne sont pas pris en charge : assertions chiffrées, déconnexion commune, requêtes d'attributs,
+  `userToRoleMap`.
 
 ## 4. `web.conf` et `server.conf`
 

@@ -1,0 +1,62 @@
+[
+ [
+  "<a xmlns=\"urn:d\" xmlns:x=\"urn:x\" xmlns:y=\"urn:y\"><x:b y:z=\"1\" b=\"2\" a=\"&lt;&amp;&quot;&#9;&#10;&#13; é'\"/><c xmlns=\"\"><d xmlns=\"urn:d\">t &gt; &amp; \"q\" &#13;</d></c></a>",
+  "",
+  -1,
+  "<a xmlns=\"urn:d\"><x:b xmlns:x=\"urn:x\" xmlns:y=\"urn:y\" a=\"&lt;&amp;&quot;&#x9;&#xA;&#xD; é'\" b=\"2\" y:z=\"1\"></x:b><c xmlns=\"\"><d xmlns=\"urn:d\">t &gt; &amp; \"q\" &#xD;</d></c></a>"
+ ],
+ [
+  "<a xmlns=\"urn:d\" xmlns:x=\"urn:x\" xmlns:y=\"urn:y\"><x:b y:z=\"1\" b=\"2\" a=\"&lt;&amp;&quot;&#9;&#10;&#13; é'\"/><c xmlns=\"\"><d xmlns=\"urn:d\">t &gt; &amp; \"q\" &#13;</d></c></a>",
+  "",
+  0,
+  "<x:b xmlns:x=\"urn:x\" xmlns:y=\"urn:y\" a=\"&lt;&amp;&quot;&#x9;&#xA;&#xD; é'\" b=\"2\" y:z=\"1\"></x:b>"
+ ],
+ [
+  "<a xmlns=\"urn:d\" xmlns:x=\"urn:x\" xmlns:y=\"urn:y\"><x:b y:z=\"1\" b=\"2\" a=\"&lt;&amp;&quot;&#9;&#10;&#13; é'\"/><c xmlns=\"\"><d xmlns=\"urn:d\">t &gt; &amp; \"q\" &#13;</d></c></a>",
+  "",
+  1,
+  "<c><d xmlns=\"urn:d\">t &gt; &amp; \"q\" &#xD;</d></c>"
+ ],
+ [
+  "<p:r xmlns:p=\"urn:p\" xmlns:q=\"urn:q\" xmlns:n=\"urn:n\"><p:s q:k=\"v\"><q:t p:m=\"1\" n:m=\"2\" m=\"3\">a<!-- c -->b<![CDATA[<&>]]></q:t></p:s><?cible  du texte ?><p:vide/></p:r>",
+  "",
+  -1,
+  "<p:r xmlns:p=\"urn:p\"><p:s xmlns:q=\"urn:q\" q:k=\"v\"><q:t xmlns:n=\"urn:n\" m=\"3\" n:m=\"2\" p:m=\"1\">ab&lt;&amp;&gt;</q:t></p:s><?cible du texte ?><p:vide></p:vide></p:r>"
+ ],
+ [
+  "<p:r xmlns:p=\"urn:p\" xmlns:q=\"urn:q\" xmlns:n=\"urn:n\"><p:s q:k=\"v\"><q:t p:m=\"1\" n:m=\"2\" m=\"3\">a<!-- c -->b<![CDATA[<&>]]></q:t></p:s><?cible  du texte ?><p:vide/></p:r>",
+  "",
+  0,
+  "<p:s xmlns:p=\"urn:p\" xmlns:q=\"urn:q\" q:k=\"v\"><q:t xmlns:n=\"urn:n\" m=\"3\" n:m=\"2\" p:m=\"1\">ab&lt;&amp;&gt;</q:t></p:s>"
+ ],
+ [
+  "<p:r xmlns:p=\"urn:p\" xmlns:q=\"urn:q\" xmlns:n=\"urn:n\"><p:s q:k=\"v\"><q:t p:m=\"1\" n:m=\"2\" m=\"3\">a<!-- c -->b<![CDATA[<&>]]></q:t></p:s><?cible  du texte ?><p:vide/></p:r>",
+  "",
+  2,
+  "<p:vide xmlns:p=\"urn:p\"></p:vide>"
+ ],
+ [
+  "<p:r xmlns:p=\"urn:p\" xmlns:xs=\"urn:xs\" xmlns=\"urn:z\"><p:s v=\"xs:string\"><u/></p:s></p:r>",
+  "xs",
+  -1,
+  "<p:r xmlns:p=\"urn:p\" xmlns:xs=\"urn:xs\"><p:s v=\"xs:string\"><u xmlns=\"urn:z\"></u></p:s></p:r>"
+ ],
+ [
+  "<p:r xmlns:p=\"urn:p\" xmlns:xs=\"urn:xs\" xmlns=\"urn:z\"><p:s v=\"xs:string\"><u/></p:s></p:r>",
+  "xs",
+  0,
+  "<p:s xmlns:p=\"urn:p\" xmlns:xs=\"urn:xs\" v=\"xs:string\"><u xmlns=\"urn:z\"></u></p:s>"
+ ],
+ [
+  "<p:r xmlns:p=\"urn:p\"><p:s xmlns:p=\"urn:autre\" xml:lang=\"fr\" ><p:t xmlns:p=\"urn:p\"\n  b=\"1\"\n a=\"x\ny\"  /></p:s>\n</p:r >",
+  "",
+  -1,
+  "<p:r xmlns:p=\"urn:p\"><p:s xmlns:p=\"urn:autre\" xml:lang=\"fr\"><p:t xmlns:p=\"urn:p\" a=\"x y\" b=\"1\"></p:t></p:s>\n</p:r>"
+ ],
+ [
+  "<p:r xmlns:p=\"urn:p\"><p:s xmlns:p=\"urn:autre\" xml:lang=\"fr\" ><p:t xmlns:p=\"urn:p\"\n  b=\"1\"\n a=\"x\ny\"  /></p:s>\n</p:r >",
+  "",
+  0,
+  "<p:s xmlns:p=\"urn:autre\" xml:lang=\"fr\"><p:t xmlns:p=\"urn:p\" a=\"x y\" b=\"1\"></p:t></p:s>"
+ ]
+]

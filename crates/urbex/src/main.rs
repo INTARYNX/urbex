@@ -23,6 +23,7 @@ mod recherche;
 mod rendu;
 mod rest;
 mod resumes;
+mod saml;
 mod statique;
 mod vues;
 
@@ -371,6 +372,7 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
     let hec = Arc::new(hec);
     hec.appliquer().await?;
     let schema = if settings.tls { "https" } else { "http" };
+    let arbre = ConfTree::load_etc(&etc)?;
     let app = api::AppState::new(
         store.clone(),
         contexte,
@@ -380,7 +382,8 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
             releveurs: entrees.releveurs.clone(),
             entrees: entrees.vives.clone(),
             hec: hec.clone(),
-            strategies: annuaire::strategies(&ConfTree::load_etc(&etc)?, &etc),
+            strategies: annuaire::strategies(&arbre, &etc),
+            fournisseur: urbex_core::saml::en_service(&arbre, &etc),
             etc,
             data,
             adresse: format!("{schema}://{}", settings.bind),

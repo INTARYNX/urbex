@@ -5,7 +5,7 @@
 Urbex vise le comportement de Splunk Enterprise 10 : mêmes fichiers, mêmes routes,
 langage compatible. Ce qui était propre à urbex a été retiré ou converti.
 
-**346 tests** : 243 dans `urbex-core` et 1 de comparaison à Splunk, 39 unitaires et 31
+**387 tests** : 276 dans `urbex-core` et 1 de comparaison à Splunk, 41 unitaires et 37
 d'intégration dans `urbex`, 9 pour le forwarder, 23 pour le serveur MCP. La CI
 (`.github/workflows/ci.yml`) rejoue tests, `clippy` et `fmt`.
 
@@ -49,7 +49,7 @@ Par rôle :
 - **Search head** : objets `BaseTransaction`, tags et eventtypes propres à un compte, pièces PDF des
   messages d'alerte, export au fil de l'eau, `rest` sur les indexeurs, commandes listées dans [langage.md](langage.md).
 - **Bases de données** : Oracle.
-- **Partout** : clé privée chiffrée (`sslPassword`), jetons JWT, SAML,
+- **Partout** : clé privée chiffrée (`sslPassword`), jetons JWT,
   rechargement sans redémarrage.
 
 Petites différences de forme : pas de colonne vide `tag::<champ>` pour un champ sans

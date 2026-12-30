@@ -82,7 +82,13 @@ pub struct Compte {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "UPPERCASE")]
 pub enum Origine {
-    Ldap { strategy: String },
+    Ldap {
+        strategy: String,
+    },
+    /// Les groupes de sa derniere connexion : les roles les suivent.
+    Saml {
+        groups: BTreeSet<String>,
+    },
 }
 
 impl Origine {
@@ -90,6 +96,7 @@ impl Origine {
     pub fn genre(&self) -> &'static str {
         match self {
             Origine::Ldap { .. } => "LDAP",
+            Origine::Saml { .. } => "SAML",
         }
     }
 }

@@ -9,6 +9,7 @@ use crate::jobs::JobManager;
 use crate::noeud::Noeud;
 use crate::objets::Objets;
 use crate::rest::{lire_espace, mode, Appel, Entree, Params, Reponse};
+use crate::saml::Saml;
 use axum::extract::{Form, Path as AxPath, Query, State};
 use axum::http::{header::CONTENT_TYPE, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -29,6 +30,7 @@ use urbex_core::entrees::releveurs::Releveurs;
 use urbex_core::entrees::vives::Vives;
 use urbex_core::index::IndexStore;
 use urbex_core::langage::resumes::{self as etat_des_resumes, Etat};
+use urbex_core::saml::Fournisseur;
 use urbex_core::time::now_millis;
 use urbex_core::time::Fuseau;
 
@@ -37,6 +39,8 @@ struct Session {
     compte: String,
     /// Instant d'expiration, en millisecondes. Chaque appel le repousse.
     expire: i64,
+    /// Fin que le fournisseur d'identite impose, quel que soit l'usage.
+    fin: Option<i64>,
 }
 
 /// Etat partage par les routes.
@@ -45,6 +49,7 @@ pub struct AppState {
     pub jobs: Arc<JobManager>,
     pub comptes: RwLock<Comptes>,
     pub annuaires: Annuaires,
+    pub saml: Saml,
     pub contexte: Arc<Contexte>,
     pub noeud: Arc<Noeud>,
     pub objets: Arc<Objets>,
@@ -69,6 +74,7 @@ pub struct Options {
     pub entrees: Arc<Mutex<Vives>>,
     pub hec: Arc<Service>,
     pub strategies: Vec<Strategie>,
+    pub fournisseur: Option<Fournisseur>,
     pub etc: PathBuf,
     pub data: PathBuf,
     pub adresse: String,
@@ -88,6 +94,7 @@ impl AppState {
             jobs: JobManager::new(),
             comptes: RwLock::new(comptes),
             annuaires: Annuaires::new(o.strategies),
+            saml: Saml::new(o.fournisseur),
             contexte,
             noeud,
             objets: Arc::new(Objets::new(o.etc)),
@@ -126,17 +133,18 @@ impl AppState {
             .trim();
         let ms = now_millis();
         let mut sessions = self.sessions.lock().unwrap();
-        sessions.retain(|_, s| s.expire > ms);
+        sessions.retain(|_, s| s.expire > ms && s.fin.is_none_or(|f| f > ms));
         let s = sessions.get_mut(cle)?;
         s.expire = ms + self.session_ms;
         self.comptes.read().unwrap().identite_de(&s.compte)
     }
 
-    pub fn ouvrir_session(&self, compte: &str) -> String {
+    pub fn ouvrir_session(&self, compte: &str, fin: Option<i64>) -> String {
         let cle = cle_aleatoire();
         let session = Session {
             compte: compte.to_string(),
             expire: now_millis() + self.session_ms,
+            fin,
         };
         self.sessions.lock().unwrap().insert(cle.clone(), session);
         cle
@@ -222,6 +230,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(crate::alertes::router())
         .merge(crate::recherche::router())
         .merge(crate::noeud::router())
+        .merge(crate::saml::router())
         .merge(crate::statique::router())
         .fallback(introuvable)
         .with_state(app);
@@ -273,7 +282,7 @@ async fn login(
         )
             .into_response();
     };
-    let cle = app.ouvrir_session(&nom);
+    let cle = app.ouvrir_session(&nom, None);
     app.audit(AuditEvent::new(&nom, "login attempt", "succeeded"));
     if json {
         return Json(json!({ "sessionKey": cle, "message": "", "code": "" })).into_response();
@@ -285,7 +294,7 @@ async fn login(
 }
 
 /// Cle de 32 octets aleatoires, en hexadecimal.
-fn cle_aleatoire() -> String {
+pub fn cle_aleatoire() -> String {
     let mut octets = [0u8; 32];
     getrandom::fill(&mut octets).expect("source d'aleatoire disponible");
     octets.iter().map(|b| format!("{b:02x}")).collect()
