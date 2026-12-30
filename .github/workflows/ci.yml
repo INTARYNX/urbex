@@ -117,7 +117,7 @@ jobs:
         run: |
           export ${{ matrix.variable }}='${{ matrix.acces }}'
           cargo test -p urbex-core --lib ${{ matrix.essai }} | tee sortie.txt
-          grep -q "1 passed" sortie.txt
+          grep -qE "[1-9][0-9]* passed" sortie.txt
 
       - name: Journal de ${{ matrix.base }}
         if: failure()

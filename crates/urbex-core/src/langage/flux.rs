@@ -236,7 +236,12 @@ impl Moteur<'_> {
                                     let champs = self.utiles_au_plan(&[], plan);
                                     self.calculer_dans_la_table(&mut d, plan, champs)?
                                 }
-                                Lieu::Documents(d) => self.calculer_dans_les_documents(&d, plan)?,
+                                Lieu::Documents(d) => {
+                                    self.calculer_dans_les_documents(&*d, plan)?
+                                }
+                                Lieu::Collection(d) => {
+                                    self.calculer_dans_les_documents(&*d, plan)?
+                                }
                                 _ => None,
                             };
                             if let Some(total) = fait {

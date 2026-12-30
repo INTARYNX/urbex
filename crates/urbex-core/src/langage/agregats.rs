@@ -261,13 +261,18 @@ impl Agregat {
         }
     }
 
+    /// L'accumulateur d'un calcul fait ailleurs.
+    pub fn resume(&self, r: Resume) -> Accu {
+        Accu::resume(self.f, r)
+    }
+
     /// Ajoute une ligne a un accumulateur.
     pub fn pousser(&self, a: &mut Accu, l: &Ligne) {
         self.pousser_fois(a, l, 1);
     }
 
     /// Ajoute a un accumulateur une ligne qui vaut pour `fois` lignes egales.
-    fn pousser_fois(&self, a: &mut Accu, l: &Ligne, fois: u64) {
+    pub fn pousser_fois(&self, a: &mut Accu, l: &Ligne, fois: u64) {
         let t = || l.get("_time").and_then(Val::f64).unwrap_or(0.0);
         match &self.arg {
             Arg::Rien => {
@@ -355,6 +360,8 @@ pub struct Resume {
     pub n: u64,
     pub nombres: u64,
     pub somme: f64,
+    /// Ce que l'arrondi de `somme` a laisse.
+    pub restes: [f64; 2],
     pub carres: f64,
     pub decimales: i32,
     pub min: Option<String>,
@@ -366,17 +373,19 @@ impl Accu {
     pub fn resume(f: F, r: Resume) -> Accu {
         let nb = |t: &Option<String>| t.as_deref().and_then(Nb::lire);
         let numerique = r.nombres > 0;
+        let mut somme = Somme {
+            total: r.somme,
+            reste: 0.0,
+        };
+        r.restes.into_iter().for_each(|v| somme.ajouter(v));
         Accu {
             f: Some(f),
             n: r.n,
             nombres: r.nombres,
-            somme: Somme {
-                total: r.somme,
-                reste: 0.0,
-            },
+            somme,
             carres: r.carres,
             moy: if numerique {
-                r.somme / r.nombres as f64
+                somme.valeur() / r.nombres as f64
             } else {
                 0.0
             },
@@ -741,7 +750,8 @@ pub struct Reduit {
 }
 
 impl Cle {
-    fn de(&self, l: &Ligne) -> Vec<Vec<String>> {
+    /// Les groupes ou entre une ligne.
+    pub fn de(&self, l: &Ligne) -> Vec<Vec<String>> {
         match self {
             Cle::Champs(by) => cles(l, by),
             Cle::Carte(grille, by) => {
@@ -927,7 +937,7 @@ pub fn verser(groupes: &mut Groupes, k: Vec<String>, accus: Vec<Accu>) {
 }
 
 impl Reduit {
-    fn elargir(&mut self, min: f64, max: f64) {
+    pub fn elargir(&mut self, min: f64, max: f64) {
         let (a, b) = self.etendue.unwrap_or((min, max));
         self.etendue = Some((a.min(min), b.max(max)));
     }

@@ -52,7 +52,7 @@ struct Lu {
 }
 
 /// Le resultat d'un calcul fait par la source.
-pub(super) struct Calcul {
+pub(in crate::langage) struct Calcul {
     pub total: Reduit,
     /// Premiere recherche envoyee.
     pub envoi: String,
@@ -246,6 +246,14 @@ pub(super) struct Origines<'a> {
     pub texte: &'a str,
     pub host: (&'a str, &'a str),
     pub sourcetype: (&'a str, &'a str),
+}
+
+/// Le texte d'un document : le champ designe, sinon le document en JSON.
+pub(super) fn texte_brut(document: &Value, designe: &str) -> String {
+    let mut champs = BTreeMap::new();
+    aplatir(document, "", &mut champs);
+    let texte = champs.get(designe).and_then(|l| l.first()).cloned();
+    texte.unwrap_or_else(|| document.to_string())
 }
 
 pub(super) fn evenement_de(document: &Value, time: i64, o: &Origines) -> Event {
@@ -701,7 +709,7 @@ impl Indexe {
 
     /// Le calcul fait par la source ; `None` si elle ne repondrait pas comme
     /// urbex sur les documents. La periode exclut `fin`.
-    pub(super) fn calculer(
+    fn calcul(
         &self,
         plan: &Plan,
         debut: Option<i64>,
@@ -1126,6 +1134,16 @@ impl Distante for Indexe {
 
     fn index(&self) -> &str {
         &self.index
+    }
+
+    fn calculer(
+        &self,
+        plan: &Plan,
+        debut: Option<i64>,
+        fin: Option<i64>,
+        limite: usize,
+    ) -> Result<Option<Calcul>> {
+        self.calcul(plan, debut, fin, limite)
     }
 
     fn annonce(&self, debut: Option<i64>, fin: Option<i64>) -> String {

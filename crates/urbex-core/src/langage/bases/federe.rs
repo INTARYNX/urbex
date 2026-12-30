@@ -4,7 +4,7 @@
 
 use super::ailleurs::Ailleurs;
 use super::collections::Rangement;
-use super::documents::Indexe;
+use super::documents::{Calcul, Indexe};
 use super::{condition, traduire, DELAI, MAX_LIGNES};
 use crate::bases::dates::ecrite;
 use crate::bases::federation::Federe;
@@ -122,6 +122,17 @@ pub(in crate::langage) trait Distante {
     fn index(&self) -> &str;
     /// Ce qui est envoye a la source.
     fn annonce(&self, debut: Option<i64>, fin: Option<i64>) -> String;
+    /// Le calcul fait par la source, sur tous ses evenements ; `None` si elle ne
+    /// repondrait pas comme urbex. La periode exclut `fin`.
+    fn calculer(
+        &self,
+        _plan: &Plan,
+        _debut: Option<i64>,
+        _fin: Option<i64>,
+        _limite: usize,
+    ) -> Result<Option<Calcul>> {
+        Ok(None)
+    }
     /// Ce qui peut manquer a la reponse.
     fn reserve(&self) -> Option<String> {
         None
@@ -678,20 +689,24 @@ impl Moteur<'_> {
                 d.index()
             ));
         }
-        if !d.datee() && (debut.is_some() || fin.is_some()) {
+        self.dire_sans_date(d, debut.is_some() || fin.is_some());
+        Ok(events)
+    }
+
+    fn dire_sans_date(&self, d: &dyn Distante, bornee: bool) {
+        if bornee && !d.datee() {
             self.backend.avertir(format!(
                 "{}: no federated.timefield, the time range is ignored.",
                 d.index()
             ));
         }
-        Ok(events)
     }
 
-    /// Le calcul fait par un moteur de texte, sur tous ses documents ; `None`
-    /// s'il faut les lire.
+    /// Le calcul fait par une source de documents, sur tous ; `None` s'il faut
+    /// les lire.
     pub(in crate::langage) fn calculer_dans_les_documents(
         &self,
-        d: &Indexe,
+        d: &dyn Distante,
         plan: &Plan,
     ) -> Result<Option<Reduit>> {
         let ms = |t: f64| (t * 1000.0).round() as i64;
@@ -702,6 +717,7 @@ impl Moteur<'_> {
         let Some(c) = fait else {
             return Ok(None);
         };
+        self.dire_sans_date(d, debut.is_some() || fin.is_some());
         self.backend
             .informer(format!("Aggregation sent for '{}': {}", d.index(), c.envoi));
         if c.entiers {
