@@ -3,6 +3,7 @@
 
 use crate::administration::{reste_gouvernable, SANS_ADMINISTRATEUR};
 use crate::alertes::Alertes;
+use crate::annuaires::Annuaires;
 use crate::hec::Service;
 use crate::jobs::JobManager;
 use crate::noeud::Noeud;
@@ -18,8 +19,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
+use urbex_core::annuaire::Strategie;
 use urbex_core::audit::{self, AuditEvent};
-use urbex_core::auth::{hacher, Compte, Comptes, Identity};
+use urbex_core::auth::{hacher, nom_de_compte, Compte, Comptes, Identity};
 use urbex_core::cluster::Mode;
 use urbex_core::config::ecrire_stanza;
 use urbex_core::context::Contexte;
@@ -42,6 +44,7 @@ pub struct AppState {
     pub store: Arc<IndexStore>,
     pub jobs: Arc<JobManager>,
     pub comptes: RwLock<Comptes>,
+    pub annuaires: Annuaires,
     pub contexte: Arc<Contexte>,
     pub noeud: Arc<Noeud>,
     pub objets: Arc<Objets>,
@@ -65,6 +68,7 @@ pub struct Options {
     pub releveurs: Arc<Mutex<Releveurs>>,
     pub entrees: Arc<Mutex<Vives>>,
     pub hec: Arc<Service>,
+    pub strategies: Vec<Strategie>,
     pub etc: PathBuf,
     pub data: PathBuf,
     pub adresse: String,
@@ -83,6 +87,7 @@ impl AppState {
             store,
             jobs: JobManager::new(),
             comptes: RwLock::new(comptes),
+            annuaires: Annuaires::new(o.strategies),
             contexte,
             noeud,
             objets: Arc::new(Objets::new(o.etc)),
@@ -108,9 +113,11 @@ impl AppState {
     }
 
     /// Compte d'un appel, par cle de session ou par `Basic`.
-    pub fn identite(&self, h: &HeaderMap) -> Option<Identity> {
+    pub async fn identite(self: &Arc<Self>, h: &HeaderMap) -> Option<Identity> {
         if let Some((nom, secret)) = basic(h) {
-            return self.comptes.read().unwrap().authentifier(&nom, &secret);
+            let app = self.clone();
+            let id = tokio::task::spawn_blocking(move || app.connecter_basic(&nom, &secret));
+            return id.await.ok().flatten();
         }
         let cle = h.get("authorization")?.to_str().ok()?;
         let cle = cle
@@ -133,6 +140,12 @@ impl AppState {
         };
         self.sessions.lock().unwrap().insert(cle.clone(), session);
         cle
+    }
+
+    /// Ferme toutes les sessions d'un compte.
+    pub fn fermer_sessions(&self, compte: &str) {
+        let mut l = self.sessions.lock().unwrap();
+        l.retain(|_, s| s.compte != compte);
     }
 
     pub fn fermer_session(&self, cle: &str) -> bool {
@@ -198,6 +211,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         // `fields.conf` est accepte sans effet.
         .route("/services/configs/conf-fields", post(declarer_champ))
         .merge(crate::administration::router())
+        .merge(crate::annuaires::router())
         .merge(crate::apps::router())
         .merge(crate::objets::router())
         .merge(crate::modeles::router())
@@ -233,14 +247,13 @@ async fn login(
     form.extend(corps);
     let lire = |nom: &str| form.get(nom).cloned().unwrap_or_default();
     let nom = lire("username");
-    // L'empreinte est lente a calculer : hors du fil asynchrone.
     let verifie = {
         let (app, nom, secret) = (app.clone(), nom.clone(), lire("password"));
-        tokio::task::spawn_blocking(move || app.comptes.read().unwrap().authentifier(&nom, &secret))
-            .await
+        tokio::task::spawn_blocking(move || app.connecter(&nom, &secret)).await
     };
     let json = mode(&form) == "json";
-    if !matches!(verifie, Ok(Some(_))) {
+    // Un annuaire rend le nom du compte comme il l'ecrit.
+    let Ok(Some(Identity { username: nom, .. })) = verifie else {
         app.audit(AuditEvent::new(&nom, "login attempt", "failed"));
         if json {
             let m = json!({ "messages": [{
@@ -259,7 +272,7 @@ async fn login(
             corps,
         )
             .into_response();
-    }
+    };
     let cle = app.ouvrir_session(&nom);
     app.audit(AuditEvent::new(&nom, "login attempt", "succeeded"));
     if json {
@@ -326,7 +339,10 @@ async fn fermer_session(State(app): App, AxPath(cle): AxPath<String>, a: Appel) 
 const COMPTES: &str = "/services/authentication/users";
 
 fn entree_compte(app: &AppState, c: &Compte) -> Entree {
-    let id = app.comptes.read().unwrap().identite(c);
+    let (id, genre) = {
+        let l = app.comptes.read().unwrap();
+        (l.identite(c), l.genre(&c.nom))
+    };
     Entree::systeme(
         c.nom.clone(),
         json!({
@@ -335,7 +351,7 @@ fn entree_compte(app: &AppState, c: &Compte) -> Entree {
             "roles": c.roles,
             "capabilities": id.droits.capacites,
             "defaultApp": "search",
-            "type": "Splunk",
+            "type": genre,
             "tz": app.objets.tz(&c.nom),
         }),
     )
@@ -346,8 +362,7 @@ async fn contexte(State(app): App, a: Appel) -> Reponse {
         .comptes
         .read()
         .unwrap()
-        .comptes
-        .get(&a.id.username)
+        .compte(&a.id.username)
         .cloned()
         .ok_or_else(|| a.inconnu(&a.id.username))?;
     let mut e = entree_compte(&app, &compte);
@@ -366,8 +381,7 @@ async fn contexte(State(app): App, a: Appel) -> Reponse {
 fn comptes_visibles(app: &AppState, a: &Appel) -> Vec<Compte> {
     let tous = a.id.can("edit_user");
     let c = app.comptes.read().unwrap();
-    c.comptes
-        .values()
+    c.tous()
         .filter(|c| tous || c.nom == a.id.username)
         .cloned()
         .collect()
@@ -446,12 +460,7 @@ fn enregistrer(app: &AppState, a: &Appel, action: &str, nom: &str) -> Result<(),
 async fn creer_compte(State(app): App, a: Appel) -> Reponse {
     a.exiger(&app, "edit_user")?;
     let nom = a.param("name").to_string();
-    let valide = !nom.is_empty()
-        && nom.len() <= 100
-        && nom != crate::objets::PERSONNE
-        && !nom.contains([':', '/', '\\', ' ', '\n', '\r'])
-        && !nom.starts_with(['-', '.', '#']);
-    if !valide {
+    if !nom_de_compte(&nom) {
         return Err(a.erreur(StatusCode::BAD_REQUEST, "Invalid username."));
     }
     for requis in ["password", "roles"] {
@@ -496,7 +505,9 @@ async fn modifier_compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel)
         }
     }
     let actuel = app.comptes.read().unwrap().comptes.get(&nom).cloned();
-    let mut c = actuel.ok_or_else(|| a.inconnu(&nom))?;
+    let Some(mut c) = actuel else {
+        return modifier_externe(&app, &a, &nom);
+    };
     remplir(&app, &a, &mut c)?;
     {
         let mut suivants = app.comptes.write().unwrap();
@@ -508,10 +519,25 @@ async fn modifier_compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel)
     }
     if a.params.contains_key("password") {
         // Les autres sessions du compte ne survivent pas a son mot de passe.
-        app.sessions.lock().unwrap().retain(|_, s| s.compte != nom);
+        app.fermer_sessions(&nom);
     }
     enregistrer(&app, &a, "edit_user", &nom)?;
     Ok(a.objet(StatusCode::OK, COMPTES, entree_compte(&app, &c)))
+}
+
+/// Seul le fuseau d'un compte d'annuaire se regle ici.
+fn modifier_externe(app: &AppState, a: &Appel, nom: &str) -> Reponse {
+    let c = app.comptes.read().unwrap().compte(nom).cloned();
+    let mut c = c.ok_or_else(|| a.inconnu(nom))?;
+    let tenus = ["password", "roles", "realname", "email"];
+    if let Some(k) = tenus.iter().find(|k| a.params.contains_key(**k)) {
+        let genre = app.comptes.read().unwrap().genre(nom);
+        let t = format!("Cannot change '{k}': the user '{nom}' is managed by {genre}.");
+        return Err(a.erreur(StatusCode::BAD_REQUEST, &t));
+    }
+    remplir(app, a, &mut c)?;
+    enregistrer(app, a, "edit_user", nom)?;
+    Ok(a.objet(StatusCode::OK, COMPTES, entree_compte(app, &c)))
 }
 
 async fn supprimer_compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
@@ -521,9 +547,13 @@ async fn supprimer_compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel
     }
     let retire = app.comptes.write().unwrap().comptes.remove(&nom);
     if retire.is_none() {
-        return Err(a.inconnu(&nom));
+        if !app.comptes.read().unwrap().externes.contains_key(&nom) {
+            return Err(a.inconnu(&nom));
+        }
+        // Il reviendra a sa prochaine connexion, si l'annuaire l'accepte.
+        app.oublier_externes(std::slice::from_ref(&nom));
     }
-    app.sessions.lock().unwrap().retain(|_, s| s.compte != nom);
+    app.fermer_sessions(&nom);
     enregistrer(&app, &a, "delete_user", &nom)?;
     Ok(a.liste(COMPTES, Vec::new()))
 }

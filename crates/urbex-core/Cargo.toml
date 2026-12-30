@@ -17,6 +17,7 @@ flate2.workspace = true
 fancy-regex = "0.22.0"
 getrandom.workspace = true
 hmac.workspace = true
+ldap3.workspace = true
 postgres.workspace = true
 rcgen.workspace = true
 regex.workspace = true

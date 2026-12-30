@@ -3418,3 +3418,348 @@ fn le_serveur_redemarre_par_l_api() {
     let (_, r) = n.api(&cle, "GET", "/services/messages", "");
     assert_eq!(r["entry"], json!([]));
 }
+
+/// Annuaire de `URBEX_TEST_LDAP`, `hote:port:mot de passe`, dont la racine est
+/// `dc=example,dc=org` et l'administrateur `cn=admin` : la branche `ou=urbex`
+/// y est refaite.
+struct Annuaire {
+    adresse: String,
+    port: u16,
+    secret: String,
+}
+
+const RACINE: &str = "ou=urbex,dc=example,dc=org";
+
+impl Annuaire {
+    fn ouvrir() -> Option<Annuaire> {
+        let acces = std::env::var("URBEX_TEST_LDAP").ok()?;
+        let l: Vec<&str> = acces.splitn(3, ':').collect();
+        let a = Annuaire {
+            adresse: l[0].into(),
+            port: l[1].parse().unwrap(),
+            secret: l[2].into(),
+        };
+        let mut c = a.admin();
+        let vieux = c.search(
+            RACINE,
+            ldap3::Scope::Subtree,
+            "(objectClass=*)",
+            vec!["1.1"],
+        );
+        let vieux = vieux
+            .unwrap()
+            .0
+            .into_iter()
+            .map(ldap3::SearchEntry::construct);
+        let mut vieux: Vec<String> = vieux.map(|e| e.dn).collect();
+        vieux.sort_by_key(|dn| std::cmp::Reverse(dn.len()));
+        for dn in vieux {
+            c.delete(&dn).unwrap().success().unwrap();
+        }
+        a.ajouter("ou=urbex", "organizationalUnit", &[]);
+        for (nom, uid, cn) in [
+            ("alice", "Alice", "Alice Martin"),
+            ("bob", "bob", "Bob (Paris) Été"),
+            ("carol", "carol", "Carol"),
+            ("faux", "ADMIN", "Homonyme"),
+            ("chemin", "a/b", "Chemin"),
+        ] {
+            let secret = format!("{nom}-secret");
+            let courriel = format!("{nom}@example.org");
+            let l = [
+                ("uid", uid),
+                ("sn", cn),
+                ("mail", &courriel),
+                ("userPassword", &secret),
+            ];
+            a.ajouter(&format!("cn={cn},ou=urbex"), "inetOrgPerson", &l);
+        }
+        let alice = format!("cn=Alice Martin,{RACINE}");
+        let homonyme = format!("cn=Homonyme,{RACINE}");
+        let chemin = format!("cn=Chemin,{RACINE}");
+        let bob = format!("cn=Bob (Paris) Été,{RACINE}");
+        let membres = [
+            ("member", &*alice),
+            ("member", &homonyme),
+            ("member", &chemin),
+        ];
+        a.ajouter("cn=admins,ou=urbex", "groupOfNames", &membres);
+        a.ajouter("cn=equipe,ou=urbex", "groupOfNames", &[("member", &bob)]);
+        let equipe = format!("cn=equipe,{RACINE}");
+        a.ajouter(
+            "cn=lecteurs,ou=urbex",
+            "groupOfNames",
+            &[("member", &equipe)],
+        );
+        let posix = [("gidNumber", "5000"), ("memberUid", "carol")];
+        a.ajouter("cn=posix,ou=urbex", "posixGroup", &posix);
+        Some(a)
+    }
+
+    fn admin(&self) -> ldap3::LdapConn {
+        let url = format!("ldap://{}:{}", self.adresse, self.port);
+        let mut c = ldap3::LdapConn::new(&url).unwrap();
+        let r = c.simple_bind("cn=admin,dc=example,dc=org", &self.secret);
+        r.unwrap().success().unwrap();
+        c
+    }
+
+    fn ajouter(&self, dn: &str, classe: &str, attributs: &[(&str, &str)]) {
+        use std::collections::HashSet;
+        let mut l = vec![("objectClass", HashSet::from([classe]))];
+        for (k, v) in attributs {
+            match l.iter_mut().find(|(c, _)| c == k) {
+                Some((_, s)) => drop(s.insert(v)),
+                None => l.push((k, HashSet::from([*v]))),
+            }
+        }
+        let r = self.admin().add(&format!("{dn},dc=example,dc=org"), l);
+        r.unwrap().success().unwrap();
+    }
+
+    /// Ouvre un port chiffre devant l'annuaire, avec ce certificat.
+    fn chiffrer(&self, pem: &str) -> u16 {
+        let config = urbex_core::tls::config_port(pem, &Default::default()).unwrap();
+        let port = port_libre();
+        let cible = (self.adresse.clone(), self.port);
+        std::thread::spawn(move || {
+            let r = tokio::runtime::Runtime::new().unwrap();
+            r.block_on(async move {
+                let ecoute = tokio::net::TcpListener::bind(("127.0.0.1", port)).await;
+                let ecoute = ecoute.unwrap();
+                let recevoir = tokio_rustls::TlsAcceptor::from(config);
+                loop {
+                    let (flux, _) = ecoute.accept().await.unwrap();
+                    let (recevoir, cible) = (recevoir.clone(), cible.clone());
+                    tokio::spawn(async move {
+                        let Ok(mut client) = recevoir.accept(flux).await else {
+                            return;
+                        };
+                        let mut serveur = tokio::net::TcpStream::connect(cible).await.unwrap();
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut serveur).await;
+                    });
+                }
+            })
+        });
+        assert!(attendre(10, || TcpStream::connect(("127.0.0.1", port)).is_ok()));
+        port
+    }
+}
+
+#[test]
+fn un_annuaire_ouvre_des_sessions() {
+    let Some(ldap) = Annuaire::ouvrir() else {
+        return;
+    };
+    let n = Noeud::preparer("annuaire", &[]).demarrer();
+    let cle = n.connecter("admin", SECRET);
+    let conf = "/servicesNS/nobody/system/configs/conf-authentication";
+    let ecrire = |chemin: &str, champs: &[(&str, &str)]| {
+        let l = champs.iter().map(|(k, v)| format!("{k}={}", encoder(v)));
+        let l: Vec<String> = l.collect();
+        n.api(&cle, "POST", &format!("{conf}{chemin}"), &l.join("&"))
+    };
+    let entrer = |nom: &str, secret: &str| {
+        let corps = format!(
+            "output_mode=json&username={}&password={}",
+            encoder(nom),
+            encoder(secret)
+        );
+        n.appel(n.port, "POST", "/services/auth/login", "", &corps)
+            .0
+    };
+
+    // Une strategie sans ce qu'il lui faut, ou inconnue, est refusee.
+    let port = ldap.port.to_string();
+    let (code, r) = ecrire("", &[("name", "corp"), ("host", &ldap.adresse)]);
+    assert_eq!(code, 400, "{r}");
+    let (code, r) = ecrire(
+        "/authentication",
+        &[("authType", "LDAP"), ("authSettings", "nul")],
+    );
+    assert_eq!(code, 400, "{r}");
+    let (code, r) = ecrire("/authentication", &[("authType", "Scripted")]);
+    assert_eq!(code, 400, "{r}");
+    let strategie = [
+        ("name", "corp"),
+        ("host", ldap.adresse.as_str()),
+        ("port", &port),
+        ("bindDN", "cn=admin,dc=example,dc=org"),
+        ("bindDNpassword", &ldap.secret),
+        ("userBaseDN", RACINE),
+        ("userBaseFilter", "objectClass=inetOrgPerson"),
+        ("userNameAttribute", "uid"),
+        ("realNameAttribute", "cn"),
+        ("groupBaseDN", RACINE),
+        ("groupNameAttribute", "cn"),
+        ("groupMemberAttribute", "member"),
+    ];
+    let (code, r) = ecrire("", &strategie);
+    assert_eq!(code, 201, "{r}");
+    assert_eq!(r["entry"][0]["content"]["bindDNpassword"], "********");
+    let ecrit = n.lire_etc("system/local/authentication.conf");
+    assert!(ecrit.contains("bindDNpassword = $7$"), "{ecrit}");
+    assert_eq!(entrer("alice", "alice-secret"), 401);
+    let (code, r) = ecrire(
+        "/authentication",
+        &[("authType", "LDAP"), ("authSettings", "corp")],
+    );
+    assert_eq!(code, 200, "{r}");
+
+    // Aucun role : personne n'entre encore.
+    assert_eq!(entrer("alice", "alice-secret"), 401);
+    let groupes = "/services/admin/LDAP-groups";
+    assert_eq!(n.noms(&cle, groupes), ["admins", "equipe", "lecteurs"]);
+    let donner = |groupe: &str, roles: &str| {
+        let chemin = format!("{groupes}/corp%2C{groupe}");
+        n.api(&cle, "POST", &chemin, &format!("roles={roles}"))
+    };
+    let (code, r) = donner("admins", "admin");
+    assert_eq!(code, 200, "{r}");
+    let e = &r["entry"][0];
+    assert_eq!(e["id"], "/services/admin/LDAP-groups/corp%2Cadmins");
+    assert_eq!(e["content"]["roles"], json!(["admin"]));
+    assert_eq!(e["content"]["users"].as_array().unwrap().len(), 3);
+    assert_eq!(donner("equipe", "user&roles=power").0, 200);
+    assert_eq!(donner("lecteurs", "db_connect_user").0, 200);
+    assert_eq!(donner("equipe", "nul").0, 400);
+    let ecrit = n.lire_etc("system/local/authentication.conf");
+    assert!(ecrit.contains("power = equipe"), "{ecrit}");
+
+    for (nom, secret, attendu) in [
+        ("alice", "alice-secret", 200),
+        ("ALICE", "alice-secret", 200),
+        ("alice", "autre", 401),
+        ("alice", "", 401),
+        ("", "", 401),
+        ("*", "alice-secret", 401),
+        ("alice)(uid=*", "alice-secret", 401),
+        ("bob", "bob-secret", 200),
+        // Sans groupe, un compte n'entre pas.
+        ("carol", "carol-secret", 401),
+        // Un nom local reste local, et un nom ne sort pas de son dossier.
+        ("admin", "faux-secret", 401),
+        ("ADMIN", "faux-secret", 401),
+        ("a/b", "chemin-secret", 401),
+        ("admin", SECRET, 200),
+    ] {
+        assert_eq!(entrer(nom, secret), attendu, "{nom} / {secret}");
+    }
+    let users = "/services/authentication/users";
+    assert_eq!(n.noms(&cle, users), ["admin", "alice", "bob"]);
+    let compte = |nom: &str| {
+        let (code, r) = n.api(&cle, "GET", &format!("{users}/{nom}"), "");
+        assert_eq!(code, 200, "{r}");
+        r["entry"][0]["content"].clone()
+    };
+    let bob = compte("bob");
+    assert_eq!(bob["type"], "LDAP");
+    assert_eq!(bob["realname"], "Bob (Paris) Été");
+    assert_eq!(bob["email"], "bob@example.org");
+    assert_eq!(bob["roles"], json!(["power", "user"]));
+
+    // Ce que tient l'annuaire ne se change pas ici ; le fuseau, si.
+    let modifier = |corps: &str| n.api(&cle, "POST", &format!("{users}/bob"), corps).0;
+    assert_eq!(modifier("roles=admin"), 400);
+    assert_eq!(modifier("password=motdepasse"), 400);
+    assert_eq!(modifier("tz=Europe/Paris"), 200);
+
+    // `Basic`, comme le font les scripts.
+    let basic = |secret: &str| {
+        use std::fmt::Write as _;
+        let mut brut = String::new();
+        let jeton = base64(format!("bob:{secret}").as_bytes());
+        write!(
+            brut,
+            "GET {users} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Basic {jeton}\r\n\r\n"
+        )
+        .unwrap();
+        let mut flux = TcpStream::connect(("127.0.0.1", n.port)).unwrap();
+        flux.write_all(brut.as_bytes()).unwrap();
+        let mut r = String::new();
+        flux.read_to_string(&mut r).unwrap();
+        r.split_whitespace().nth(1).unwrap().parse::<u16>().unwrap()
+    };
+    assert_eq!(basic("autre"), 401);
+    assert_eq!((basic("bob-secret"), basic("bob-secret")), (200, 200));
+
+    // Les groupes contenus dans d'autres comptent si on le demande.
+    let (code, r) = ecrire("/corp", &[("nestedGroups", "1")]);
+    assert_eq!(code, 200, "{r}");
+    let cle_de_bob = n.connecter("bob", "bob-secret");
+    assert_eq!(
+        compte("bob")["roles"],
+        json!(["db_connect_user", "power", "user"])
+    );
+    // Un role change vaut pour les sessions deja ouvertes.
+    assert_eq!(donner("equipe", "").0, 200);
+    assert_eq!(compte("bob")["roles"], json!(["db_connect_user"]));
+    // Sans role, le compte part, et sa session avec lui.
+    let contexte = "/services/authentication/current-context";
+    assert_eq!(n.api(&cle_de_bob, "GET", contexte, "").0, 200);
+    assert_eq!(donner("lecteurs", "").0, 200);
+    assert_eq!(n.api(&cle_de_bob, "GET", contexte, "").0, 401);
+    assert_eq!(basic("bob-secret"), 401);
+    assert_eq!(n.noms(&cle, users), ["admin", "alice"]);
+
+    // Des groupes qui citent des noms, et non des entrees.
+    let posix = [
+        ("groupMemberAttribute", "memberUid"),
+        ("groupMappingAttribute", "uid"),
+    ];
+    assert_eq!(ecrire("/corp", &posix).0, 200);
+    assert_eq!(donner("posix", "user").0, 200);
+    assert_eq!(entrer("carol", "carol-secret"), 200);
+    let retour = [
+        ("groupMemberAttribute", "member"),
+        ("groupMappingAttribute", "dn"),
+    ];
+    assert_eq!(ecrire("/corp", &retour).0, 200);
+
+    // Chiffre : seul un certificat reconnu passe, sauf avis contraire.
+    let certificats = n.rep.join("certificats");
+    urbex_core::tls::creer_certificat(&certificats, &["127.0.0.1".into()]).unwrap();
+    let pem = std::fs::read_to_string(certificats.join("server.pem")).unwrap();
+    let chiffre = ldap.chiffrer(&pem).to_string();
+    let tls = [
+        ("SSLEnabled", "1"),
+        ("host", "127.0.0.1"),
+        ("port", chiffre.as_str()),
+    ];
+    assert_eq!(ecrire("/corp", &tls).0, 200);
+    assert_eq!(entrer("alice", "alice-secret"), 401);
+    let (code, r) = n.api(&cle, "GET", groupes, "");
+    assert_eq!(code, 400);
+    assert!(r.to_string().contains("sslRootCAPath"), "{r}");
+    assert_eq!(ecrire("/corp", &[("sslVerifyServerCert", "false")]).0, 200);
+    assert_eq!(entrer("alice", "alice-secret"), 200);
+    let ca = certificats.join("cacert.pem");
+    let sur = [
+        ("sslVerifyServerCert", "true"),
+        ("sslRootCAPath", ca.to_str().unwrap()),
+    ];
+    let (code, r) = ecrire("/corp", &sur);
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(entrer("alice", "alice-secret"), 200);
+
+    // Sans annuaire, ses comptes ne restent pas.
+    let cle_d_alice = n.connecter("alice", "alice-secret");
+    assert_eq!(ecrire("/authentication", &[("authType", "Splunk")]).0, 200);
+    assert_eq!(n.api(&cle_d_alice, "GET", contexte, "").0, 401);
+    assert_eq!(n.noms(&cle, users), ["admin"]);
+}
+
+fn base64(octets: &[u8]) -> String {
+    const L: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for t in octets.chunks(3) {
+        let n = t.iter().fold(0u32, |n, o| n << 8 | u32::from(*o)) << (8 * (3 - t.len()));
+        for i in 0..4 {
+            match i <= t.len() {
+                true => out.push(L[(n >> (18 - 6 * i) & 63) as usize] as char),
+                false => out.push('='),
+            }
+        }
+    }
+    out
+}

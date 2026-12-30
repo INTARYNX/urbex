@@ -26,6 +26,7 @@ const ROLES: &str = "/services/authorization/roles";
 /// Capacites qu'urbex controle.
 const CAPACITES: &[&str] = &[
     "admin_all_objects",
+    "change_authentication",
     "edit_monitor",
     "edit_roles",
     "edit_scripted",
@@ -135,7 +136,8 @@ async fn capacites(State(app): App, a: Appel) -> Reponse {
 }
 
 /// Vrai si un compte peut encore gerer les autres : sans lui, personne ne
-/// pourrait revenir en arriere par l'API.
+/// pourrait revenir en arriere par l'API. Un compte d'annuaire ne suffit pas :
+/// l'annuaire peut disparaitre.
 pub fn reste_gouvernable(c: &Comptes) -> bool {
     c.comptes.values().any(|x| c.identite(x).can("edit_user"))
 }
@@ -238,10 +240,7 @@ fn appliquer(app: &AppState, a: &Appel, nom: &str, cles: Option<Cles>) -> Result
     }
     let lus = Comptes::lire("", &conf).map_err(|e| panne(a, format!("{e:#}")))?;
     let mut comptes = app.comptes.write().unwrap();
-    let suivants = Comptes {
-        roles: lus.roles,
-        comptes: comptes.comptes.clone(),
-    };
+    let suivants = comptes.avec_roles(lus.roles);
     if !reste_gouvernable(&suivants) {
         return Err(a.erreur(StatusCode::BAD_REQUEST, SANS_ADMINISTRATEUR));
     }
@@ -303,7 +302,7 @@ async fn supprimer_role(State(app): App, AxPath(nom): AxPath<String>, a: Appel) 
         if !c.roles.contains_key(&nom) {
             return Err(a.inconnu(&nom));
         }
-        if let Some(x) = c.comptes.values().find(|x| x.roles.contains(&nom)) {
+        if let Some(x) = c.tous().find(|x| x.roles.contains(&nom)) {
             return Err(refus(format!(
                 "The role '{nom}' is used by the user '{}'.",
                 x.nom

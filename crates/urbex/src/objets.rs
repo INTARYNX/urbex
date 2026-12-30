@@ -87,7 +87,7 @@ pub fn nom_de_fichier(s: &str) -> bool {
         && s.len() <= 200
         && !s.starts_with('.')
         && s.chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '@'))
 }
 
 /// Un repertoire de configuration : proprietaire, application, chemin.

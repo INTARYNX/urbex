@@ -169,7 +169,11 @@ impl FromRequest<Arc<AppState>> for Appel {
         // La commande `rest` porte le compte de sa recherche ; un appel du
         // reseau ne peut pas poser d'extension.
         let interne = requete.extensions().get::<Identity>().cloned();
-        let Some(id) = interne.or_else(|| app.identite(requete.headers())) else {
+        let id = match interne {
+            Some(id) => Some(id),
+            None => app.identite(requete.headers()).await,
+        };
+        let Some(id) = id else {
             return Err(erreur(StatusCode::UNAUTHORIZED, "Unauthorized", &params));
         };
         let espace = requete
@@ -217,6 +221,8 @@ fn est_formulaire(en_tetes: &HeaderMap) -> bool {
 
 /// Cle du contenu d'un objet ou une route range ses actions ; elle ne sort pas.
 pub const ACTIONS: &str = "urbex:actions";
+/// Cle du contenu d'un objet dont l'adresse ne finit pas par son nom.
+pub const ADRESSE: &str = "urbex:adresse";
 
 /// Un objet d'une liste.
 #[derive(Debug, Clone)]
@@ -367,7 +373,8 @@ impl Entree {
                 encoder(&self.app)
             );
         }
-        format!("{base}/{}", encoder(&self.nom))
+        let nom = self.contenu.as_ref().and_then(|c| c.get(ADRESSE)?.as_str());
+        format!("{base}/{}", encoder(nom.unwrap_or(&self.nom)))
     }
 
     fn acl(&self) -> Value {
@@ -411,6 +418,7 @@ impl Entree {
             }
             if let Some(c) = c.as_object_mut() {
                 c.remove(ACTIONS);
+                c.remove(ADRESSE);
             }
             o.insert("content".into(), c);
         }
@@ -436,6 +444,7 @@ impl Entree {
             let mut c = c.clone();
             if let Some(c) = c.as_object_mut() {
                 c.remove(ACTIONS);
+                c.remove(ADRESSE);
             }
             c["eai:acl"] = self.acl();
             atom_valeur(&c, x);

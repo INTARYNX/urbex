@@ -91,6 +91,18 @@ jobs:
               -e MONGO_INITDB_ROOT_PASSWORD=urbex-test mongo:8.0
             pret: >-
               docker exec base mongosh -u urbex -p urbex-test --quiet --host 127.0.0.1 --eval "db.runCommand({ ping: 1 })"
+          - base: OpenLDAP
+            cible: -p urbex --test integration
+            essai: un_annuaire_ouvre_des_sessions
+            variable: URBEX_TEST_LDAP
+            acces: 127.0.0.1:53389:urbex-test
+            serveur: >-
+              -p 127.0.0.1:53389:389 -e LDAP_DOMAIN=example.org -e LDAP_ADMIN_PASSWORD=urbex-test
+              osixia/openldap:1.5.0
+            pret: >-
+              docker exec base ldapwhoami -x -H ldap://127.0.0.1 -D cn=admin,dc=example,dc=org -w urbex-test
+    env:
+      CIBLE: ${{ matrix.cible || '-p urbex-core --lib' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -106,7 +118,7 @@ jobs:
         run: docker run -d --name base ${{ matrix.serveur }}
 
       - name: Compiler
-        run: cargo test -p urbex-core --lib --no-run
+        run: cargo test $CIBLE --no-run
 
       - name: Attendre ${{ matrix.base }}
         run: timeout 180 sh -c 'until ${{ matrix.pret }}; do sleep 1; done'
@@ -116,7 +128,7 @@ jobs:
         shell: bash
         run: |
           export ${{ matrix.variable }}='${{ matrix.acces }}'
-          cargo test -p urbex-core --lib ${{ matrix.essai }} | tee sortie.txt
+          cargo test $CIBLE ${{ matrix.essai }} | tee sortie.txt
           grep -qE "[1-9][0-9]* passed" sortie.txt
 
       - name: Journal de ${{ matrix.base }}
