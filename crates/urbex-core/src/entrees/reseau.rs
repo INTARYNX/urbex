@@ -154,7 +154,7 @@ fn dans_bloc(ip: IpAddr, base: IpAddr, bits: u8) -> bool {
 }
 
 /// Nom DNS d'une adresse.
-fn nom_dns(ip: IpAddr) -> Option<String> {
+pub fn nom_dns(ip: IpAddr) -> Option<String> {
     let nom = dns_lookup::lookup_addr(&ip).ok()?;
     // Sans enregistrement inverse, le systeme rend l'adresse elle-meme.
     (nom.parse::<IpAddr>().is_err()).then_some(nom)

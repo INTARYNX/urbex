@@ -8,6 +8,9 @@
 //!
 //! Rien ne s'accumule : une entree attend que son envoi soit accepte avant de
 //! lire la suite, et la position d'un fichier n'avance qu'ensuite.
+//!
+//! Avec `deploymentclient.conf`, il recoit ses applications d'un serveur de
+//! deploiement, Splunk ou urbex, et se relance quand elles le demandent.
 
 mod annonce;
 mod config;
@@ -16,10 +19,13 @@ mod tcp;
 use anyhow::{anyhow, bail, Result};
 use clap::{Parser, Subcommand};
 use config::{Config, Voie};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use urbex_core::config::{ConfTree, ServerSettings};
+use urbex_core::deploiement::client::{Client, Reglages};
 use urbex_core::entrees::fichiers::Refus;
 use urbex_core::entrees::{Arret, Donnees, Sortie};
 use urbex_core::http::HttpClient;
@@ -53,6 +59,10 @@ enum Commande {
 /// et avant de rappeler un indexeur en panne.
 const TOUR: Duration = Duration::from_secs(30);
 
+/// Attente des entrees avant de se relancer. Ce qui n'est pas accepte alors est
+/// relu ensuite.
+const ARRET: Duration = Duration::from_secs(15);
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -73,7 +83,47 @@ fn main() -> Result<()> {
         .data
         .or(home.map(|h| h.join("var/lib/splunk")))
         .unwrap_or_else(|| "./data".into());
-    let config = Config::charger(&etc)?;
+    urbex_core::tls::installer_fournisseur();
+    let arret = Arret::default();
+    let Some(mut client) = deploiement(&etc, &data)? else {
+        for f in demarrer(&etc, &data, &arret)? {
+            let _ = f.join();
+        }
+        return Ok(());
+    };
+    // Une machine neuve n'a encore que `deploymentclient.conf`, et une
+    // configuration fausse se repare par le meme chemin.
+    let fils = demarrer(&etc, &data, &arret).unwrap_or_else(|e| {
+        tracing::warn!("rien n'est envoye, en attente du serveur de deploiement : {e:#}");
+        Vec::new()
+    });
+    if client.suivre(&arret) {
+        tracing::info!("redemarrage demande par une application");
+        arret.demander();
+        let fin = Instant::now() + ARRET;
+        while Instant::now() < fin && !fils.iter().all(|f| f.is_finished()) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        urbex_core::relance::relancer()?;
+    }
+    Ok(())
+}
+
+/// Le client du serveur de deploiement, s'il y en a un.
+fn deploiement(etc: &Path, data: &Path) -> Result<Option<Client>> {
+    let arbre = ConfTree::load_etc(etc)?;
+    let serveur = ServerSettings::load(etc, Path::new(".")).unwrap_or_else(|e| {
+        tracing::error!("server.conf : {e:#}");
+        ServerSettings::default()
+    });
+    let guid = urbex_core::config::guid(etc)?;
+    let r = Reglages::lire(&arbre, etc, data, &serveur, &guid)?;
+    Ok(r.map(Client::new))
+}
+
+/// Demarre les entrees et l'envoi ; rend les fils de lecture.
+fn demarrer(etc: &Path, data: &Path, arret: &Arret) -> Result<Vec<JoinHandle<()>>> {
+    let config = Config::charger(etc)?;
     if config.entrees.vide() {
         bail!("inputs.conf : aucune entree active");
     }
@@ -95,15 +145,12 @@ fn main() -> Result<()> {
     };
     let fils = config
         .entrees
-        .demarrer(sortie, config.analyse, &data, &Arret::default())?;
+        .demarrer(sortie, config.analyse, data, arret)?;
     if fils.is_empty() {
         bail!("aucune entree n'a pu demarrer");
     }
     std::thread::spawn(veille);
-    for f in fils {
-        let _ = f.join();
-    }
-    Ok(())
+    Ok(fils)
 }
 
 /// Encode une valeur de parametre d'URL.

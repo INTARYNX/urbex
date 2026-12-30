@@ -25,6 +25,7 @@ use urbex_core::bases::federation::{est_splunk, index_de_splunk};
 use urbex_core::bases::mongodb::{designee, serveurs};
 use urbex_core::config::{booleen, ecrire_stanza, load_conf, ConfFile, ConfTree, ServerSettings};
 use urbex_core::connaissances::{decoder, expression_valide};
+use urbex_core::deploiement::classes::Plan;
 use urbex_core::saml::{self, Fournisseur};
 use urbex_core::secrets;
 
@@ -149,6 +150,7 @@ fn droit_de(fichier: &str, stanza: &str) -> Option<&'static str> {
     match fichier {
         "authentication" => Some("change_authentication"),
         "indexes" => Some("indexes_edit"),
+        "serverclass" => Some("edit_deployment_server"),
         "inputs" => {
             let genre = stanza.split([':', '/']).next().unwrap_or_default();
             match genre {
@@ -495,6 +497,7 @@ fn verifier(app: &AppState, arbre: &ConfTree, fichier: &str, nom: &str) -> Resul
     };
     match fichier {
         "authentication" => verifier_connexion(app, arbre, nom)?,
+        "serverclass" => drop(Plan::lire(&conf, app.objets.etc())?),
         "inputs" if nom.contains(':') && !nom.starts_with("http:") => {
             app.entrees.lock().unwrap().verifier(arbre, nom)?;
         }

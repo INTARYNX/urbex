@@ -34,9 +34,10 @@ Chaque réglage appartient à un rôle. Un nœud seul les cumule.
 
 | Rôle | Fichiers |
 |---|---|
-| Forwarder | `inputs.conf` (sauf `[http]`), `outputs.conf` ; `props.conf` pour `CHARSET`, `NO_BINARY_CHECK`, le `sourcetype` d'une source et les limites d'événement |
+| Forwarder | `inputs.conf` (sauf `[http]`), `outputs.conf`, `deploymentclient.conf` ; `props.conf` pour `CHARSET`, `NO_BINARY_CHECK`, le `sourcetype` d'une source et les limites d'événement |
 | Indexeur | `indexes.conf`, `inputs.conf`, `props.conf` et `transforms.conf` (découpage, horodatage, routage) |
 | Search head | `props.conf` et `transforms.conf` (extractions), `eventtypes.conf`, `tags.conf`, `macros.conf`, data models, `savedsearches.conf`, `limits.conf`, `distsearch.conf`, `authorize.conf` |
+| Serveur de déploiement | `serverclass.conf` |
 | Tous | `server.conf`, `web.conf` |
 
 Les extractions se font à la recherche : les corriger ne demande pas de réindexer.
@@ -1029,6 +1030,61 @@ les autres. `compressed` est ignoré, `indexerDiscovery` refusé. Donner un `sou
 entrée : Splunk range le reste sous `unknown`. Un événement Windows ou une ligne de base part
 déjà découpé : les `TRANSFORMS` de l'indexeur ne s'y appliquent pas.
 
+### Recevoir sa configuration : `deploymentclient.conf`
+
+```
+[deployment-client]
+
+[target-broker:deploymentServer]
+targetUri = serveur:8089
+```
+
+`urbex-forwarder` va chercher ses applications sur un serveur de déploiement, urbex ou Splunk, et
+les pose dans `etc/apps`. Ce fichier suffit au premier démarrage : entrées et sorties peuvent
+arriver ensuite. Seules les applications venues du serveur sont mises à jour ou retirées.
+
+| Clé de `[deployment-client]` | Effet |
+|---|---|
+| `clientName` | nom présenté au serveur ; à défaut, le GUID |
+| `phoneHomeIntervalInSecs` | secondes entre deux appels, 60 par défaut |
+| `sslRootCAPath`, `sslVerifyServerCert` | autorité du serveur et vérification ; à défaut, ceux de `server.conf` |
+| `disabled` | `1` : n'appelle pas |
+
+Un serveur Splunk 10 exige une signature qu'`urbex-forwarder` ne sait pas faire. Il faut y poser, dans
+`restmap.conf`, `requireAuthentication = false` sous `[broker:broker]` et `[streams:deployment]` :
+toute machine qui joint le port peut alors lire les applications.
+
+### Distribuer : `serverclass.conf`
+
+```
+[global]
+disabled = 0
+
+[serverClass:web]
+whitelist.0 = web-*
+blacklist.0 = web-test*
+machineTypesFilter = linux-*
+
+[serverClass:web:app:nginx]
+restartSplunkd = true
+```
+
+Les applications sont des dossiers de `etc/deployment-apps`. Les clients sont des forwarders de Splunk
+ou `urbex-forwarder`. Sans classe, le serveur ne répond à aucun client.
+
+| Clé | Effet |
+|---|---|
+| `whitelist.<n>`, `blacklist.<n>` | nom de client, adresse, nom DNS, nom d'hôte ou GUID ; `*` remplace n'importe quel texte. Aussi `.from_pathname` |
+| `machineTypesFilter` | systèmes, comme `linux-x86_64` ou `windows-*` |
+| `restartSplunkd` | redémarre le forwarder après un changement ; `false` par défaut |
+| `stateOnClient` | `enabled`, `disabled` ou `noop` |
+| `excludeFromUpdate` | chemins laissés tels quels à une mise à jour : `$app_root$/local` |
+| `repositoryLocation` | autre dossier que `etc/deployment-apps` |
+
+Une clé se donne dans `[global]`, dans la classe ou pour l'application ; la plus précise gagne. Le
+fichier et les applications se relisent sans redémarrer : `POST /services/deployment/server/config/_reload`.
+Un fichier refusé laisse l'ancien en place. `appFile` est refusé.
+
 ## 12. Ligne de commande
 
 ```bash
@@ -1059,4 +1115,6 @@ Les options s'écrivent avec un ou deux tirets. `search` accepte aussi
 | La collecte ne répond pas | `[http] disabled = 0`, port 8088 |
 | Un champ manque | `urbex btool props list <sourcetype>`, puis redémarrer |
 | Mauvais découpage ou mauvaise date | `props.conf` **de l'indexeur**, puis recharger les données |
+| Une machine n'apparaît pas dans les clients | une classe existe, `targetUri` vise le port de gestion, et le journal du forwarder |
+| Une application distribuée reste sans effet | `restartSplunkd` ; et une autre application du forwarder qui donne la même clé dans `local` |
 | Le forwarder semble lent | `batchTimeout` : un petit lot attend 30 s |

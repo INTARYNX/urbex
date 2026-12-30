@@ -146,6 +146,9 @@ sslRootCAPath = $SPLUNK_HOME/etc/auth/cacert.pem
 `cacert.pem` est celui de l'indexeur, a copier. `[tcpout]` envoie au port des forwarders
 d'un Splunk ou d'un urbex, et urbex recoit les forwarders de Splunk (`[splunktcp://9997]`).
 
+Un serveur urbex distribue aussi leur configuration aux forwarders, ceux de Splunk compris :
+voir [docs/operations.md](docs/operations.md#distribuer-la-configuration).
+
 ## Serveur MCP
 
 ```bash

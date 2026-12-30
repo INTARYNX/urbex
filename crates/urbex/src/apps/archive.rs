@@ -6,6 +6,7 @@ use anyhow::{bail, Context, Result};
 use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::Path;
+pub use urbex_core::deploiement::paquet::nom_permis;
 
 /// Bornes d'une archive deballee.
 pub struct Bornes {
@@ -126,21 +127,6 @@ impl Deballage<'_> {
         self.reste.octets -= ecrits;
         Ok(())
     }
-}
-
-/// Un nom que Windows et Linux acceptent tous deux tel quel.
-pub fn nom_permis(nom: &str) -> bool {
-    let base = nom.split('.').next().unwrap_or(nom).to_ascii_uppercase();
-    let numero = |p: &str| {
-        base.strip_prefix(p)
-            .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
-    };
-    let peripherique =
-        matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numero("COM") || numero("LPT");
-    !peripherique
-        && !nom.ends_with(['.', ' '])
-        && nom.len() <= 200
-        && !nom.contains(|c: char| c.is_control() || "<>:\"|?*\\".contains(c))
 }
 
 #[cfg(test)]

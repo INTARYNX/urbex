@@ -5,8 +5,8 @@
 Urbex vise le comportement de Splunk Enterprise 10 : mêmes fichiers, mêmes routes,
 langage compatible. Ce qui était propre à urbex a été retiré ou converti.
 
-**412 tests** : 298 dans `urbex-core` et 1 de comparaison à Splunk, 41 unitaires et 39
-d'intégration dans `urbex`, 10 pour le forwarder, 23 pour le serveur MCP. La CI
+**423 tests** : 306 dans `urbex-core` et 1 de comparaison à Splunk, 41 unitaires et 41
+d'intégration dans `urbex`, 11 pour le forwarder, 23 pour le serveur MCP. La CI
 (`.github/workflows/ci.yml`) rejoue tests, `clippy` et `fmt`.
 
 | Domaine | État |
@@ -18,6 +18,7 @@ d'intégration dans `urbex`, 10 pour le forwarder, 23 pour le serveur MCP. La CI
 | Entrées `inputs.conf` | fichiers, `batch`, TCP, UDP, scripts, HEC ; réglage par l'API sans redémarrage ([configuration.md](configuration.md)) |
 | Applications | archives installées, mises à jour, coupées et retirées par l'API, sans redémarrage sauf exception ([api.md](api.md#applications)) |
 | Forwarder | mêmes entrées, envoie en HEC vers urbex ou Splunk, visible dans `_internal` des deux ([operations.md](operations.md#voir-les-forwarders)) |
+| Serveur de déploiement | `serverclass.conf`, pour les forwarders de Splunk et `urbex-forwarder`, lui-même client des deux ([operations.md](operations.md#distribuer-la-configuration)) |
 | Cluster, recherche distribuée | rôles de Splunk, protocole propre à urbex |
 | Serveur MCP | en plus de Splunk |
 | Interface web | dans un autre dépôt ; elle vise urbex et Splunk sans distinction |
@@ -45,6 +46,8 @@ Par rôle :
 
 - **Entrées** : file d'attente sur disque de la collecte HTTP, archives autres que `.gz`.
 - **Forwarder** : `indexerDiscovery`, compression et `s2sAuthMode = strict` de `[tcpout]`.
+- **Déploiement** : signature des appels de Splunk 10, `appFile`, `maxConcurrentDownloads`,
+  `cronSchedule`, `syncMode`, renommage d'une classe.
 - **Indexeur** : copie des buckets hot, SmartStore.
 - **Search head** : objets `BaseTransaction`, tags et eventtypes propres à un compte, pièces PDF des
   messages d'alerte, export au fil de l'eau, `rest` sur les indexeurs, commandes listées dans [langage.md](langage.md).

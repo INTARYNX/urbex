@@ -66,6 +66,12 @@ Splunk (`authorization/tokens`) n'existent pas.
 | GET, POST, DELETE | `apps/local[/{nom}]` | `install_apps` pour écrire |
 | POST | `apps/local/{nom}/enable`, `/disable` | `install_apps` |
 | POST | `apps/upload` | `install_apps` ; propre à urbex |
+| GET, DELETE | `deployment/server/clients[/{guid}]` | `list_deployment_server` ; `edit_deployment_server` pour oublier une machine |
+| GET, POST, DELETE | `deployment/server/serverclasses[/{classe}]` | les mêmes ; un motif donné remplace les deux listes |
+| GET, POST | `deployment/server/applications[/{app}]` | les mêmes ; `serverclass` range l'application, `unmap=1` l'en retire |
+| GET, POST | `deployment/server/config[/_reload]` | les mêmes |
+| POST | `deployment/server/upload` | `edit_deployment_server` ; propre à urbex : dépose une archive |
+| POST | `broker/…`, `streams/deployment` | — ; appels des forwarders, sans compte |
 | GET, POST, DELETE | `configs/conf-app`, `configs/conf-app/urbex:{app}` | lecture : tous ; écriture : `admin_all_objects` |
 | GET, POST, DELETE | `configs/conf-{fichier}[/{stanza}]` | `admin_all_objects`, et la capacité propre à l'objet |
 | GET | `properties` | `admin_all_objects` |
