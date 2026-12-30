@@ -29,7 +29,7 @@ puis testes (285 tests).
 | Forwarder | memes entrees, envoie en HEC vers urbex ou Splunk |
 | Recherche distribuee, cluster manager / pairs / search head | fait, protocole propre a urbex |
 | Serveur MCP | en plus de Splunk |
-| Interface web | autre depot |
+| Interface web | autre depot, logeable dans le programme |
 
 ## Architecture
 
@@ -100,6 +100,22 @@ UPL (Urbex Pipeline Language) enchaine des commandes separees par `|`. Il est
 compatible avec le SPL de Splunk : sur un corpus de 2 217 recherches
 jouees sur un vrai Splunk 10.9, 2 200 reponses sont identiques. Les commandes, les ecarts connus et la methode de mesure sont dans
 [docs/langage.md](docs/langage.md).
+
+## Sans installation
+
+Un seul programme : on le lance, le navigateur s'ouvre deja connecte. On y depose un
+journal, un CSV ou un JSON, et on cherche. Reglages et donnees vont dans `urbex-data`,
+a cote ; supprimer ce dossier efface tout. Les ports pris sont remplaces.
+
+```bash
+(cd ../urbex-front/web && npm ci && npm run build)
+URBEX_FRONT=$(realpath ../urbex-front/web/dist) cargo build --release -p urbex
+./target/release/urbex          # ou un double-clic
+```
+
+Sous Git Bash, `URBEX_FRONT` s'ecrit avec le lecteur : `D:/git/urbex-front/web/dist`.
+Le reste s'ajoute par des applications : `examples/urbex_sqlserver` d'urbex-front
+surveille SQL Server. Details dans [operations.md](docs/operations.md).
 
 ## Demarrer
 

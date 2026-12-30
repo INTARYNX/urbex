@@ -51,6 +51,8 @@ Splunk (`authorization/tokens`) n'existent pas.
 | GET | `admin/SAML-sp-metadata` | `change_authentication` |
 | GET, POST | `auth/saml` | — ; propre à urbex : état, puis début d'une connexion SAML |
 | POST | `auth/saml/session` | — ; propre à urbex : `code` et `state` contre une `sessionKey` |
+| GET, POST | `auth/portable` | — ; propre à urbex : état, puis le `ticket` d'`urbex portable` contre une `sessionKey` |
+| POST | `receivers/simple` | `edit_tcp` ; le corps est un fichier, 512 Mo au plus ; `index`, `source`, `sourcetype`, `host` |
 | GET | `server/info` | — |
 | GET | `server/status/partitions-space` | `list_introspection` |
 | GET, POST, DELETE | `data/inputs/monitor[/{chemin}]` | `list_inputs` ; `edit_monitor` pour écrire |

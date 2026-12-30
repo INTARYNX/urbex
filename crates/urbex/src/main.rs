@@ -13,6 +13,7 @@ mod apps;
 mod bases;
 mod conf;
 mod deploiement;
+mod depot;
 mod entrees;
 mod hec;
 mod jobs;
@@ -20,6 +21,7 @@ mod modeles;
 mod noeud;
 mod objets;
 mod paquets;
+mod portable;
 mod recherche;
 mod rendu;
 mod rest;
@@ -27,6 +29,7 @@ mod resumes;
 mod saml;
 mod statique;
 mod vues;
+mod web;
 
 use anyhow::{anyhow, bail, Context, Result};
 use axum::Router;
@@ -63,8 +66,9 @@ struct Cli {
     /// Repertoire de configuration ; par defaut $SPLUNK_HOME/etc, sinon ./etc.
     #[arg(long, global = true)]
     etc: Option<PathBuf>,
+    /// Sans commande : `portable`.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -81,6 +85,16 @@ enum Command {
         answer_yes: bool,
         #[arg(long, hide = true)]
         no_prompt: bool,
+    },
+    /// Demarre urbex sans installation et ouvre le navigateur ; aussi ce que
+    /// fait un double-clic.
+    Portable {
+        /// Dossier des donnees et des reglages ; par defaut `urbex-data`, a cote
+        /// du programme.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        no_browser: bool,
     },
     /// Execute une recherche UPL.
     Search {
@@ -346,8 +360,53 @@ async fn servir(adresse: String, routes: Router, tls: Option<PathBuf>, quoi: &st
         .with_context(|| format!("ecoute sur {adresse}"))
 }
 
+/// Sert le front si `web.conf` le demande ; sinon, n'aboutit jamais.
+async fn servir_le_front(s: &ServerSettings, routes: Router) -> Result<()> {
+    match &s.web {
+        Some(_) if web::FRONT.is_empty() => {
+            tracing::error!("startwebserver = 1, mais ce programme a ete construit sans le front");
+        }
+        Some(adresse) => {
+            let tls = s.web_tls.then(|| s.certificat.clone());
+            return servir(adresse.clone(), web::router(routes), tls, "front").await;
+        }
+        None => {}
+    }
+    std::future::pending().await
+}
+
+/// Ctrl+C, la fermeture de la fenetre ou de la session, ou l'arret du systeme.
+async fn arret_demande() -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows as w;
+        let (mut fenetre, mut session, mut machine) =
+            (w::ctrl_close()?, w::ctrl_logoff()?, w::ctrl_shutdown()?);
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => r,
+            _ = fenetre.recv() => Ok(()),
+            _ = session.recv() => Ok(()),
+            _ = machine.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut fin = signal(SignalKind::terminate())?;
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => r,
+            _ = fin.recv() => Ok(()),
+        }
+    }
+}
+
 /// Sert jusqu'a l'arret ; vrai si un redemarrage est demande.
-async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Result<bool> {
+async fn demarrer(
+    settings: ServerSettings,
+    etc: PathBuf,
+    data: PathBuf,
+    tickets: Option<portable::Tickets>,
+) -> Result<bool> {
     urbex_core::tls::installer_fournisseur();
     settings.preparer_certificat(&etc)?;
     Comptes::amorcer(&etc)?;
@@ -408,6 +467,12 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
             data,
             adresse: format!("{schema}://{}", settings.bind),
             session_secs: settings.session_timeout_secs,
+            depot: {
+                let s: Arc<dyn Sortie> = entrees.sortie.clone();
+                Arc::downgrade(&s)
+            },
+            analyse: settings.analyse.clone(),
+            tickets,
         },
     );
     {
@@ -428,15 +493,18 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
     let relance = app.relance.clone();
     let fin = app.clone();
     let mut relancer = false;
+    let routes = api::router(app);
+    let pages = servir_le_front(&settings, routes.clone());
     let gestion = servir(
         settings.bind.clone(),
-        api::router(app),
+        routes,
         settings.tls.then(|| settings.certificat.clone()),
         "gestion",
     );
     tokio::select! {
         r = gestion => r?,
-        r = tokio::signal::ctrl_c() => {
+        r = pages => r?,
+        r = arret_demande() => {
             r?;
             tracing::info!("arret demande");
         }
@@ -517,17 +585,59 @@ fn administrateur(etc: &Path) -> Result<Option<Identity>> {
         .then(|| c.identite_des_roles("admin", &["admin".to_string()])))
 }
 
+async fn demarrer_portable(dir: Option<PathBuf>, navigateur: bool) -> Result<()> {
+    if web::FRONT.is_empty() {
+        bail!("this build has no web pages: build it with URBEX_FRONT, or run `urbex start`");
+    }
+    let Some(p) = portable::preparer(dir, navigateur)? else {
+        return Ok(());
+    };
+    let mut settings = ServerSettings::load(&p.etc, &p.data)?;
+    p.installer(&mut settings)?;
+    let tickets = Some(p.tickets());
+    if demarrer(settings, p.etc.clone(), p.data.clone(), tickets).await? {
+        // Rend le dossier a celui qui prend la suite.
+        drop(p);
+        urbex_core::relance::relancer()?;
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    let cli = Cli::parse_from(std::env::args().map(deux_tirets));
+    let command = match cli.command {
+        Some(c) => c,
+        None if cli.etc.is_none() && cli.data.is_none() => Command::Portable {
+            dir: None,
+            no_browser: false,
+        },
+        None => {
+            use clap::CommandFactory;
+            Cli::command().print_help()?;
+            std::process::exit(2);
+        }
+    };
+    let portable = matches!(command, Command::Portable { .. });
+    let journal = match portable {
+        true => "warn,tiberius=off",
+        false => "info,tiberius=off",
+    };
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info,tiberius=off")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(journal)),
         )
         .init();
     urbex_core::time::adopter_le_fuseau_du_systeme();
-    let cli = Cli::parse_from(std::env::args().map(deux_tirets));
+    if let Command::Portable { dir, no_browser } = command {
+        let r = demarrer_portable(dir, !no_browser).await;
+        if let Err(e) = &r {
+            portable::montrer_l_erreur(e);
+            std::process::exit(1);
+        }
+        return r;
+    }
     let variable = |nom: &str| {
         std::env::var_os(nom)
             .filter(|v| !v.is_empty())
@@ -544,7 +654,7 @@ async fn main() -> Result<()> {
         .or(home.map(|h| h.join("var/lib/splunk")))
         .unwrap_or_else(|| "./data".into());
 
-    match cli.command {
+    match command {
         // Ces commandes n'ouvrent pas les index.
         Command::HashPasswd { password } => {
             println!("{}", urbex_core::auth::hacher(&password)?);
@@ -568,9 +678,9 @@ async fn main() -> Result<()> {
     }
 
     let settings = ServerSettings::load(&etc, &data)?;
-    match cli.command {
+    match command {
         Command::Start { .. } => {
-            if demarrer(settings, etc, data).await? {
+            if demarrer(settings, etc, data, None).await? {
                 urbex_core::relance::relancer()?;
             }
         }
@@ -646,7 +756,9 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Command::Btool { .. } | Command::HashPasswd { .. } => unreachable!(),
+        Command::Btool { .. } | Command::HashPasswd { .. } | Command::Portable { .. } => {
+            unreachable!()
+        }
     }
     Ok(())
 }
@@ -666,7 +778,7 @@ mod tests {
                     rename_source,
                     ..
                 },
-        } = cli.command
+        } = cli.command.unwrap()
         else {
             panic!("commande mal lue");
         };

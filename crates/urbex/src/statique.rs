@@ -89,7 +89,7 @@ fn chemin(etc: &Path, app: &str, fichier: &str) -> Option<PathBuf> {
     application_active(&dossier).then(|| dossier.join("appserver/static").join(fichier))
 }
 
-fn genre(fichier: &str) -> &'static str {
+pub fn genre(fichier: &str) -> &'static str {
     let fin = fichier.rsplit_once('.').map_or("", |f| f.1);
     match fin.to_ascii_lowercase().as_str() {
         "css" => "text/css; charset=UTF-8",

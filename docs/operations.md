@@ -38,6 +38,31 @@ HTTPS. Pour écouter ailleurs que sur `127.0.0.1`, changer `mgmtHostPort`, suppr
 `server.pem` s'il existe déjà et redémarrer : il est refait avec la nouvelle adresse.
 Donner `cacert.pem` aux clients, jamais `ca.pem`.
 
+### Sans installation : `urbex portable`
+
+C'est aussi ce que fait `urbex` sans argument, donc un double-clic. Il faut un programme
+construit avec le front (voir le [README](../README.md)).
+
+```bash
+urbex portable --dir /chemin/du/dossier --no-browser
+```
+
+- Tout est dans `urbex-data`, à côté du programme, ou dans `--dir` : `etc` et
+  `var/lib/splunk`. Le dossier se copie sur une autre machine, urbex arrêté.
+- Le navigateur s'ouvre connecté en administrateur, par un lien valable une minute et une
+  fois. Relancer le programme rouvre la page sans démarrer un second urbex. La session
+  dure sept jours sans usage, ou jusqu'à l'arrêt d'urbex.
+- Le mot de passe du compte `admin` est tiré au hasard et n'est écrit nulle part. Pour se
+  connecter autrement, en choisir un dans Administration, Comptes.
+- Qui peut lire le dossier peut ouvrir une session : `var/run/urbex/portable.json`
+  contient la clé des liens.
+- Front et API n'écoutent que sur ce poste. Si 8000 ou 8089 est pris, urbex prend le port
+  libre suivant ; un redémarrage demandé depuis Administration garde les mêmes.
+- `etc/system/default` est réécrit à chaque version ; ses propres réglages vont dans
+  `local`.
+- Fermer la fenêtre ou Ctrl+C arrête urbex. Avec `--no-browser`, il démarre sans ouvrir de
+  page.
+
 ## 3. Recherche distribuée sans cluster
 
 Sur le search head :
