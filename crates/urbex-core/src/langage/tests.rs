@@ -1486,3 +1486,10 @@ fn les_evenements_windows_donnent_les_champs_de_splunk() {
         "4624|4624|Security|pc|P-1|S-1-5-18|5|::1|-"
     );
 }
+
+#[test]
+fn une_recherche_jusqu_a_maintenant_voit_ce_qui_vient_d_arriver() {
+    let recu = crate::time::now_millis();
+    let fin = Periode::lire("0", "now").latest.unwrap();
+    assert!(fin * 1000.0 > recu as f64, "{fin} exclut {recu}");
+}
