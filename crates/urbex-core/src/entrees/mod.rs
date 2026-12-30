@@ -7,6 +7,7 @@
 
 mod bases;
 mod cuits;
+mod ecarts;
 pub mod evenements;
 pub mod fichiers;
 mod file_disque;

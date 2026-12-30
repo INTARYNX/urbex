@@ -4,10 +4,14 @@
 //! En mode `rising`, le `?` de la requete recoit la derniere valeur lue. Elle
 //! n'est notee qu'une fois les evenements a l'abri : un arret brutal peut en
 //! relire, jamais en sauter.
+//!
+//! Avec `delta_columns`, des compteurs cumules deviennent leurs ecarts d'une
+//! lecture a l'autre : voir `ecarts`.
 
+use super::ecarts::{Lecture, Reglage};
 use super::{livrer, Arret, Commun, Donnees, Sortie, Stanza};
 use crate::bases::sql::parametres;
-use crate::bases::{convertir, Base, Classe, Colonne, Heure, Partagees, Rangee};
+use crate::bases::{convertir, Base, Classe, Colonne, Connexion, Heure, Partagees, Rangee};
 use crate::cron::{parse_cron, Cron};
 use crate::time::Fuseau;
 use anyhow::{anyhow, bail, Context, Result};
@@ -20,6 +24,8 @@ use std::time::Duration;
 const PASSE: usize = 100_000;
 /// Lignes livrees avant de noter la position.
 const TRANCHE: usize = 10_000;
+/// Au plus long, l'attente pendant laquelle une entree garde sa connexion.
+const GARDE: i64 = 60_000;
 
 /// Une stanza de `db_inputs.conf`.
 #[derive(Debug, Clone)]
@@ -30,6 +36,8 @@ pub struct Releve {
     requete: String,
     rythme: Rythme,
     croissante: Option<Croissante>,
+    /// `delta_key` et `delta_columns`, propres a urbex.
+    ecarts: Option<Reglage>,
     /// La colonne qui date les evenements, et son format chrono.
     date: Option<(Reperage, Option<String>)>,
     /// 0 : toutes.
@@ -109,6 +117,13 @@ impl Etat {
         std::fs::write(&provisoire, serde_json::to_string(self)?)?;
         Ok(std::fs::rename(&provisoire, fichier)?)
     }
+}
+
+/// Une connexion gardee d'une execution a l'autre.
+struct Ouverte {
+    reglage: Connexion,
+    base: Box<dyn Base>,
+    heure: Heure,
 }
 
 impl Reperage {
@@ -274,6 +289,9 @@ impl Releve {
             "input_timestamp_format",
             "index_time_mode",
             "input_type",
+            "delta_key",
+            "delta_columns",
+            "delta_first_read",
             // Sans objet ici, ou reserve a l'ecran de DB Connect.
             "fetch_size",
             "run_only_one",
@@ -327,6 +345,35 @@ impl Releve {
             }
             autre => return Err(faux(format!("mode = {autre}: use batch or rising"))),
         };
+        let liste = |cle: &str| -> Vec<String> {
+            let l = s.v(cle).unwrap_or_default().split(',').map(str::trim);
+            l.filter(|n| !n.is_empty()).map(String::from).collect()
+        };
+        let ecarts = Reglage {
+            cles: liste("delta_key"),
+            compteurs: liste("delta_columns"),
+            premiere: match s.v("delta_first_read").unwrap_or("skip") {
+                "skip" => false,
+                "index" => true,
+                autre => {
+                    return Err(faux(format!(
+                        "delta_first_read = {autre}: use skip or index"
+                    )))
+                }
+            },
+        };
+        let ecarts = match (ecarts.cles.is_empty(), ecarts.compteurs.is_empty()) {
+            (true, true) => None,
+            (false, false) if croissante.is_some() => {
+                return Err(faux("delta_columns needs mode = batch".into()))
+            }
+            // Une lecture coupee ferait passer un compteur ancien pour nouveau.
+            (false, false) if nombre("max_rows", 0)? > 0 => {
+                return Err(faux("delta_columns cannot be used with max_rows".into()))
+            }
+            (false, false) => Some(ecarts),
+            _ => return Err(faux("delta_key and delta_columns go together".into())),
+        };
         let date = match s.v("index_time_mode").unwrap_or("current") {
             "current" => None,
             "dbColumn" => {
@@ -353,6 +400,7 @@ impl Releve {
             requete,
             rythme,
             croissante,
+            ecarts,
             date,
             max: nombre("max_rows", 0)?,
             lot: nombre("batch_upload_size", 1000)?.max(1),
@@ -395,6 +443,8 @@ impl Releve {
             b.last_run = Some(etat.timestamp.clone()).filter(|t| !t.is_empty());
             b.checkpoint = etat.value.clone();
         }
+        let mut ouverte: Option<Ouverte> = None;
+        let mut repere = None;
         loop {
             let ici = Utc::now().timestamp_millis();
             let derniere = DateTime::parse_from_rfc3339(&etat.timestamp).ok();
@@ -402,6 +452,9 @@ impl Releve {
             let Some(a) = self.prochaine(derniere, ici) else {
                 return tracing::error!("db_inputs.conf [{}] : interval sans date", self.nom);
             };
+            if a - ici > GARDE {
+                ouverte = None;
+            }
             if !arret.dormir(Duration::from_millis((a - ici).max(0) as u64)) {
                 return;
             }
@@ -412,11 +465,14 @@ impl Releve {
                 checkpoint: etat.value.clone(),
                 ..Default::default()
             };
-            let bases = self.bases.read().unwrap().clone();
-            let base = bases.ouvrir_brute(&self.connexion, self.delai);
-            let lu = base.and_then(|(mut b, heure)| {
-                self.relever(&mut *b, heure, sortie, &mut etat, &fichier, arret)
+            let lu = self.joindre(&mut ouverte, &mut repere).and_then(|o| {
+                let (b, h) = (&mut *o.base, o.heure);
+                self.relever(b, h, sortie, &mut etat, &mut repere, &fichier, arret)
             });
+            if lu.is_err() {
+                // Peut-etre rompue : le tour suivant en ouvre une autre.
+                ouverte = None;
+            }
             {
                 let mut b = bilan.lock().unwrap();
                 b.running = false;
@@ -427,6 +483,10 @@ impl Releve {
                 }
             }
             match lu {
+                // Une ligne de journal par seconde le noierait.
+                Ok(n) if matches!(self.rythme, Rythme::Secondes(s) if s < 60) => {
+                    tracing::debug!("db_inputs.conf [{}] : {n} lignes", self.nom)
+                }
                 Ok(n) => tracing::info!("db_inputs.conf [{}] : {n} lignes", self.nom),
                 Err(e) => tracing::warn!("db_inputs.conf [{}] : {e:#}", self.nom),
             }
@@ -436,13 +496,39 @@ impl Releve {
         }
     }
 
+    /// La connexion gardee, ou une neuve si ses reglages ont change.
+    fn joindre<'a>(
+        &self,
+        ouverte: &'a mut Option<Ouverte>,
+        repere: &mut Option<Lecture>,
+    ) -> Result<&'a mut Ouverte> {
+        let bases = self.bases.read().unwrap().clone();
+        let reglage = bases.connexion(&self.connexion, None)?;
+        if ouverte.as_ref().is_some_and(|o| o.reglage != *reglage) {
+            // Peut-etre un autre serveur : ses compteurs ne se comparent pas.
+            *ouverte = None;
+            *repere = None;
+        }
+        if ouverte.is_none() {
+            let (base, heure) = bases.ouvrir_brute(&self.connexion, self.delai)?;
+            *ouverte = Some(Ouverte {
+                reglage: reglage.clone(),
+                base,
+                heure,
+            });
+        }
+        Ok(ouverte.as_mut().unwrap())
+    }
+
     /// Une execution : rend le nombre de lignes livrees.
+    #[allow(clippy::too_many_arguments)]
     fn relever(
         &self,
         base: &mut dyn Base,
         heure: Heure,
         sortie: &dyn Sortie,
         etat: &mut Etat,
+        repere: &mut Option<Lecture>,
         fichier: &Path,
         arret: &Arret,
     ) -> Result<usize> {
@@ -466,11 +552,18 @@ impl Releve {
                         .ok_or_else(|| anyhow!("the query must contain exactly one ?"))?
                 }
             };
-            let colonnes = base.decrire(&requete)?;
+            let mut colonnes = base.decrire(&requete)?;
             let rang = self.croissante.as_ref();
             let rang = rang.map(|c| c.colonne.trouver(&colonnes)).transpose()?;
+            let ici = Utc::now().timestamp_millis();
             let mut lignes = base.lire(&requete, limite)?;
             let coupee = lignes.len() == limite;
+            let mut lecture = None;
+            if let Some(e) = &self.ecarts {
+                let (l, suivante) = e.ecarts(repere.as_ref(), ici, &mut colonnes, lignes)?;
+                lignes = l;
+                lecture = Some(suivante);
+            }
             if let (Some(r), false) = (rang, lignes.is_empty()) {
                 let nom = &colonnes[r].nom;
                 if lignes.iter().any(|l| l[r].is_none()) {
@@ -502,7 +595,7 @@ impl Releve {
                     }
                 }
                 let (tranche, suite) = reste.split_at(n);
-                if !self.livrer(sortie, &colonnes, tranche, heure, arret)? {
+                if !self.livrer(sortie, &colonnes, tranche, heure, ici, arret)? {
                     return Ok(total);
                 }
                 sortie.enregistrer()?;
@@ -517,6 +610,10 @@ impl Releve {
                 }
                 reste = suite;
             }
+            // Une livraison manquee se rattrape : l'ecart suivant la contient.
+            if lecture.is_some() {
+                *repere = lecture;
+            }
             etat.noter(fichier)?;
             limite = passe;
             if !coupee || self.max > 0 || rang.is_none() {
@@ -525,13 +622,15 @@ impl Releve {
         }
     }
 
-    /// Faux si l'arret est demande avant la fin.
+    /// `ici` : l'heure de la lecture, la meme pour toutes ses lignes. Faux si
+    /// l'arret est demande avant la fin.
     fn livrer(
         &self,
         sortie: &dyn Sortie,
         colonnes: &[Colonne],
         lignes: &[Rangee],
         heure: Heure,
+        ici: i64,
         arret: &Arret,
     ) -> Result<bool> {
         let date = match &self.date {
@@ -548,7 +647,6 @@ impl Releve {
         };
         let meta = self.commun.meta(&self.nom, "");
         for lot in lignes.chunks(self.lot) {
-            let ici = Utc::now().timestamp_millis();
             let un = |l: &Rangee| {
                 let lue = date.and_then(|(r, f)| instant(l[r].as_deref()?, f, heure.fuseau));
                 let ms = lue.unwrap_or(ici);
@@ -642,7 +740,7 @@ mod tests {
         let jouer = |t: &mut Table| {
             let mut e = Etat::lire(&fichier).unwrap();
             let n = r
-                .relever(t, UTC, &sortie, &mut e, &fichier, &arret)
+                .relever(t, UTC, &sortie, &mut e, &mut None, &fichier, &arret)
                 .unwrap();
             (n, e.value.unwrap_or_default())
         };
@@ -679,7 +777,15 @@ mod tests {
         };
         let mut e = Etat::default();
         assert!(r
-            .relever(&mut table, UTC, &panne, &mut e, &fichier, &Arret::default())
+            .relever(
+                &mut table,
+                UTC,
+                &panne,
+                &mut e,
+                &mut None,
+                &fichier,
+                &Arret::default()
+            )
             .is_err());
         assert_eq!(e.value, None);
         assert!(!fichier.exists());
@@ -690,6 +796,7 @@ mod tests {
             UTC,
             &Recus::default(),
             &mut e,
+            &mut None,
             &fichier,
             &Arret::default(),
         );
@@ -706,6 +813,35 @@ mod tests {
     }
 
     #[test]
+    fn un_ecart_non_livre_est_dans_le_suivant() {
+        let fichier = dossier("releve-ecarts").join("t");
+        let r = releve("mode = batch\nquery = SELECT 1\ndelta_key = nom\ndelta_columns = id\n")
+            .unwrap();
+        let (sortie, arret) = (Recus::default(), Arret::default());
+        let panne = Recus {
+            fragile: true,
+            ..Default::default()
+        };
+        let (mut e, mut repere) = (Etat::default(), None);
+        let mut jouer = |n, s: &Recus| {
+            let mut t = Table(vec![(n, Some("a"))]);
+            r.relever(&mut t, UTC, s, &mut e, &mut repere, &fichier, &arret)
+        };
+        // La premiere lecture ne sert que de repere.
+        assert_eq!(jouer(10, &sortie).unwrap(), 0);
+        assert!(jouer(12, &panne).is_err());
+        assert_eq!(jouer(15, &sortie).unwrap(), 1);
+        assert_eq!(jouer(15, &sortie).unwrap(), 0);
+        let vus = textes(&sortie);
+        assert_eq!(vus.len(), 1);
+        assert!(
+            vus[0].starts_with(r#"id="5", nom="a", delta_seconds="0."#),
+            "{}",
+            vus[0]
+        );
+    }
+
+    #[test]
     fn une_entree_douteuse_est_ecartee() {
         for (cles, raison) in [
             ("mode = batch\n", "query"),
@@ -719,6 +855,14 @@ mod tests {
             (
                 "mode = batch\nquery = SELECT 1\nindex_time_mode = dbColumn\n",
                 "input_timestamp",
+            ),
+            (
+                "mode = batch\nquery = SELECT 1\ndelta_key = a\n",
+                "go together",
+            ),
+            (
+                "mode = batch\nquery = SELECT 1\ndelta_key = a\ndelta_columns = b\nmax_rows = 9\n",
+                "max_rows",
             ),
             (
                 "mode = rising\nquery = SELECT 1 ORDER BY id\ntail_rising_column_number = 1\n",

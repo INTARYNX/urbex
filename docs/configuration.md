@@ -838,6 +838,42 @@ input_timestamp_column_name = cree_le
   ni celle du fichier de position : urbex suit ses propres règles, non comparées à DB Connect.
 - Les entrées ont été essayées sur PostgreSQL 16 et SQL Server 2022.
 
+##### Compteurs cumulés : `delta_columns`
+
+Une vue de gestion compte depuis le démarrage du serveur. urbex peut n'indexer que ce qu'elle a
+gagné depuis la lecture d'avant. Ces deux clés sont propres à urbex ; DB Connect ne les a pas.
+
+```
+[attentes]
+connection = production
+mode = batch
+query = SELECT (SELECT sqlserver_start_time FROM sys.dm_os_sys_info) AS started, \
+    wait_type, wait_time_ms FROM sys.dm_os_wait_stats
+delta_key = started, wait_type      # ce qui désigne un compteur
+delta_columns = wait_time_ms        # ce qui compte
+interval = 5
+index = mssql
+sourcetype = mssql:wait
+```
+
+- `delta_seconds` est ajouté : la durée exacte entre les deux lectures. Un débit est
+  `wait_time_ms / delta_seconds`. Une ligne qui n'a pas bougé n'est pas indexée.
+- Si un compteur recule, il a été remis à zéro : l'écart est alors ce qu'il a compté depuis. Un
+  compteur nouveau vaut sa valeur entière.
+- **La requête doit rendre tous ses compteurs à chaque fois** : un compteur absent puis revenu
+  passerait pour nouveau. `max_rows` et `mode = rising` sont refusés pour cette raison.
+- La première lecture après le démarrage d'urbex sert de repère et n'indexe rien, sauf avec
+  `delta_first_read = index` : ses lignes gardent alors leur valeur entière, sans `delta_seconds`.
+- Pour n'indexer chaque objet qu'une fois, un plan d'exécution par exemple, compter une constante :
+  `SELECT …, 1 AS seen`, `delta_columns = seen` et `delta_first_read = index`.
+- Une lecture ou une
+  livraison manquée est rattrapée par l'écart suivant.
+- Toutes les lignes d'une lecture en mode `batch` ont la même heure.
+
+En dessous d'une minute d'intervalle, une entrée garde sa connexion ouverte entre deux lectures, et
+SQL Server ne redécrit pas une requête inchangée. L'application `urbex_sqlserver`, dans les exemples
+d'urbex-front, s'en sert pour relever un SQL Server chaque seconde.
+
 #### Configurer les bases par l'API
 
 Les routes `configs/conf-*` de Splunk servent pour trois fichiers : `conf-db_connections`,

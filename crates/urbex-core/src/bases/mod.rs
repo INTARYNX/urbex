@@ -118,7 +118,7 @@ pub trait Base {
 }
 
 /// Une stanza de `db_connections.conf` et l'identite qu'elle nomme.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Connexion {
     pub nom: String,
     pub genre: String,

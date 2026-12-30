@@ -8,7 +8,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::{Duration, NaiveDate, NaiveDateTime};
 use std::path::Path;
 use std::time::Duration as Delai;
-use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, Row, ToSql};
+use tiberius::{AuthMethod, Client, ColumnData, ColumnType, Config, EncryptionLevel, Row, ToSql};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
@@ -17,6 +17,16 @@ const LOT: usize = 10_000;
 pub struct SqlServer {
     fil: tokio::runtime::Runtime,
     client: Client<Compat<TcpStream>>,
+    decrite: Option<Decrite>,
+}
+
+/// La derniere requete decrite. Decrire coute au serveur plus que lire une vue
+/// de gestion : une requete rejouee sur la meme liaison ne l'est qu'une fois.
+struct Decrite {
+    sql: String,
+    colonnes: Vec<Colonne>,
+    /// Colonnes recues a la premiere lecture ; d'autres ensuite sont une erreur.
+    recues: Option<Vec<(String, ColumnType)>>,
 }
 
 fn dire(e: tiberius::error::Error) -> anyhow::Error {
@@ -172,7 +182,11 @@ impl SqlServer {
         let client = fil
             .block_on(async { tokio::time::timeout(Delai::from_secs(10), ouvrir).await })
             .map_err(|_| anyhow!("no answer after 10 seconds"))??;
-        Ok(SqlServer { fil, client })
+        Ok(SqlServer {
+            fil,
+            client,
+            decrite: None,
+        })
     }
 
     /// Execute un texte d'urbex, et rend ses derniers resultats.
@@ -205,6 +219,19 @@ impl SqlServer {
                 &[&curseur, &(n as i32)],
             )?;
             let recues = l.len();
+            if let Some(ligne) = l.first() {
+                let vues = ligne.columns().iter();
+                let vues: Vec<_> = vues
+                    .map(|c| (c.name().to_string(), c.column_type()))
+                    .collect();
+                let d = self.decrite.as_mut().filter(|d| d.sql == sql);
+                if let Some(d) = d {
+                    if d.recues.get_or_insert_with(|| vues.clone()) != &vues {
+                        self.decrite = None;
+                        bail!("The columns of the query have changed.");
+                    }
+                }
+            }
             let rangee = |r: Row| r.into_iter().take(largeur).map(texte).collect();
             out.extend(l.into_iter().map(rangee));
             if recues < n {
@@ -231,6 +258,9 @@ impl Base for SqlServer {
     }
 
     fn decrire(&mut self, sql: &str) -> Result<Vec<Colonne>> {
+        if let Some(d) = self.decrite.as_ref().filter(|d| d.sql == sql) {
+            return Ok(d.colonnes.clone());
+        }
         let l = self.demander(
             "SELECT name, system_type_name, CAST(max_length AS int), CAST(scale AS int), \
              error_message FROM sys.dm_exec_describe_first_result_set(@P1, NULL, 0) \
@@ -240,7 +270,8 @@ impl Base for SqlServer {
         if l.is_empty() {
             bail!("Only one SELECT statement is allowed.");
         }
-        l.iter()
+        let colonnes: Vec<Colonne> = l
+            .iter()
             .map(|r| {
                 let t = |i: usize| r.try_get::<&str, _>(i).ok().flatten().unwrap_or_default();
                 let n = |i: usize| r.try_get::<i32, _>(i).ok().flatten().unwrap_or_default();
@@ -263,7 +294,13 @@ impl Base for SqlServer {
                     ..Colonne::new(t(0), classe(genre))
                 })
             })
-            .collect()
+            .collect::<Result<_>>()?;
+        self.decrite = Some(Decrite {
+            sql: sql.to_string(),
+            colonnes: colonnes.clone(),
+            recues: None,
+        });
+        Ok(colonnes)
     }
 
     fn lire(&mut self, sql: &str, max: usize) -> Result<Vec<Rangee>> {

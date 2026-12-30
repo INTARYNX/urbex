@@ -700,7 +700,43 @@ fn sql_server_rend_ce_que_rendent_ses_lignes() {
     let n = c.lire(&format!("SELECT count(*) FROM {table}"), 1).unwrap();
     c.lot(&format!("DROP TABLE {table}")).unwrap();
     assert_eq!(n[0][0].as_deref(), Some("700"));
+    des_colonnes_changees_se_voient(&mut c, &format!("{table}_colonnes"));
     juger(faux);
+}
+
+#[test]
+fn sql_server_voit_changer_les_colonnes_d_une_requete_rejouee() {
+    let Some(p) = acces("URBEX_TEST_SQLSERVER") else {
+        return;
+    };
+    let mut c = Connexion::default();
+    c.hote = p[0].clone();
+    c.port = p[1].parse().ok();
+    c.utilisateur = p[2].clone();
+    c.base = p[4].clone();
+    let mut c = SqlServer::ouvrir(&c, &p[3], None, 60, true).unwrap();
+    des_colonnes_changees_se_voient(&mut c, &format!("urbex_colonnes_{}", std::process::id()));
+}
+
+/// La requete n'est decrite qu'une fois ; ses colonnes ne doivent pas changer
+/// de nom en silence.
+fn des_colonnes_changees_se_voient(c: &mut SqlServer, table: &str) {
+    c.lot(&format!(
+        "CREATE TABLE {table} (a int, b int); INSERT {table} VALUES (1, 2)"
+    ))
+    .unwrap();
+    let sql = format!("SELECT * FROM {table}");
+    let deux = vec![vec![Some("1".to_string()), Some("2".to_string())]];
+    assert_eq!(c.lire(&sql, 9).unwrap(), deux);
+    assert_eq!(c.lire(&sql, 9).unwrap(), deux);
+    c.lot(&format!("EXEC sp_rename '{table}.b', 'z', 'COLUMN'"))
+        .unwrap();
+    let e = c.lire(&sql, 9).unwrap_err().to_string();
+    assert!(e.contains("have changed"), "{e}");
+    let noms = c.decrire(&sql).unwrap();
+    assert_eq!(noms[1].nom, "z");
+    assert_eq!(c.lire(&sql, 9).unwrap(), deux);
+    c.lot(&format!("DROP TABLE {table}")).unwrap();
 }
 
 const DONNEES_CLICKHOUSE: &[&str] = &[
