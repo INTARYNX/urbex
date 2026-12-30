@@ -674,7 +674,8 @@ fn demarrable(app: &AppState) -> Result<()> {
     // Le port deja ouvert par ce serveur n'est pas a essayer.
     let actuel = app.adresse.split_once("://").map_or("", |(_, h)| h);
     let numero = |a: &str| a.rsplit_once(':').map(|(_, p)| p.to_string());
-    if numero(&s.bind) != numero(actuel) {
+    // urbex portable garde les ports qu'il a choisis, quoi que dise le fichier.
+    if app.tickets.is_none() && numero(&s.bind) != numero(actuel) {
         std::net::TcpListener::bind(&s.bind)
             .with_context(|| format!("The address {} cannot be used", s.bind))?;
     }

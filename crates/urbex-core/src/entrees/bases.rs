@@ -18,7 +18,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Lignes lues d'un coup en mode `rising`, sans `max_rows`.
 const PASSE: usize = 100_000;
@@ -26,6 +26,14 @@ const PASSE: usize = 100_000;
 const TRANCHE: usize = 10_000;
 /// Au plus long, l'attente pendant laquelle une entree garde sa connexion.
 const GARDE: i64 = 60_000;
+/// Une meme erreur n'est pas redite avant.
+const REDITE: Duration = Duration::from_secs(50);
+
+fn a_signaler(derniere: &Option<(String, Instant)>, m: &str, ici: Instant) -> bool {
+    derniere
+        .as_ref()
+        .is_none_or(|(d, quand)| d != m || ici.duration_since(*quand) >= REDITE)
+}
 
 /// Une stanza de `db_inputs.conf`.
 #[derive(Debug, Clone)]
@@ -445,6 +453,7 @@ impl Releve {
         }
         let mut ouverte: Option<Ouverte> = None;
         let mut repere = None;
+        let mut signalee: Option<(String, Instant)> = None;
         loop {
             let ici = Utc::now().timestamp_millis();
             let derniere = DateTime::parse_from_rfc3339(&etat.timestamp).ok();
@@ -485,10 +494,17 @@ impl Releve {
             match lu {
                 // Une ligne de journal par seconde le noierait.
                 Ok(n) if matches!(self.rythme, Rythme::Secondes(s) if s < 60) => {
+                    signalee = None;
                     tracing::debug!("db_inputs.conf [{}] : {n} lignes", self.nom)
                 }
                 Ok(n) => tracing::info!("db_inputs.conf [{}] : {n} lignes", self.nom),
-                Err(e) => tracing::warn!("db_inputs.conf [{}] : {e:#}", self.nom),
+                Err(e) => {
+                    let m = format!("{e:#}");
+                    if a_signaler(&signalee, &m, Instant::now()) {
+                        tracing::warn!("db_inputs.conf [{}] : {m}", self.nom);
+                        signalee = Some((m, Instant::now()));
+                    }
+                }
             }
             if arret.demande() {
                 return;
@@ -949,5 +965,16 @@ mod tests {
         assert_eq!(e(seul), format!("{debut} 11:10:10.25\", {suite}"));
         assert_eq!(format_java("yyyy-ww"), None);
         assert_eq!(instant("hier", None, UTC.fuseau), None);
+    }
+
+    #[test]
+    fn une_erreur_repetee_chaque_seconde_n_est_pas_redite() {
+        let debut = Instant::now();
+        let dite = Some(("panne".to_string(), debut));
+        let apres = |s| debut + Duration::from_secs(s);
+        assert!(a_signaler(&None, "panne", debut));
+        assert!(!a_signaler(&dite, "panne", apres(1)));
+        assert!(a_signaler(&dite, "autre", apres(1)));
+        assert!(a_signaler(&dite, "panne", apres(60)));
     }
 }

@@ -30,6 +30,7 @@ use urbex_core::context::Contexte;
 use urbex_core::entrees::releveurs::Releveurs;
 use urbex_core::entrees::vives::Vives;
 use urbex_core::index::IndexStore;
+use urbex_core::ingest::Analyse;
 use urbex_core::langage::resumes::{self as etat_des_resumes, Etat};
 use urbex_core::saml::Fournisseur;
 use urbex_core::time::now_millis;
@@ -60,6 +61,11 @@ pub struct AppState {
     pub entrees: Arc<Mutex<Vives>>,
     pub hec: Arc<Service>,
     pub deploiement: Deploiement,
+    /// Ou verser un fichier recu par l'API, et comment le lire.
+    pub depot: crate::depot::Depot,
+    pub analyse: Analyse,
+    /// Ouverture sans mot de passe d'urbex portable.
+    pub tickets: Option<crate::portable::Tickets>,
     /// Reglages qui attendent un redemarrage.
     pub attente: Mutex<crate::conf::Attente>,
     /// Demande de redemarrage.
@@ -80,6 +86,9 @@ pub struct Options {
     pub etc: PathBuf,
     pub data: PathBuf,
     pub adresse: String,
+    pub depot: crate::depot::Depot,
+    pub analyse: Analyse,
+    pub tickets: Option<crate::portable::Tickets>,
     pub session_secs: i64,
 }
 
@@ -101,6 +110,9 @@ impl AppState {
             noeud,
             objets: Arc::new(Objets::new(o.etc)),
             deploiement: Deploiement::new(&o.data),
+            depot: o.depot,
+            analyse: o.analyse,
+            tickets: o.tickets,
             alertes: Arc::new(Alertes::ouvrir(o.data)),
             releveurs: o.releveurs,
             attente: Mutex::default(),
@@ -228,12 +240,14 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(crate::modeles::router())
         .merge(crate::bases::router())
         .merge(crate::conf::router())
+        .merge(crate::depot::router())
         .merge(crate::deploiement::router())
         .merge(crate::entrees::router())
         .merge(crate::vues::router())
         .merge(crate::alertes::router())
         .merge(crate::recherche::router())
         .merge(crate::noeud::router())
+        .merge(crate::portable::router())
         .merge(crate::saml::router())
         .merge(crate::statique::router())
         .fallback(introuvable)

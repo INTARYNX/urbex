@@ -1,0 +1,89 @@
+name: Portable
+
+# Construit urbex avec son front, pour chaque systeme. Les archives restent dans
+# l'execution : rien n'est publie d'ici.
+on:
+  workflow_dispatch:
+    inputs:
+      front:
+        description: Branche ou version d'urbex-front
+        default: main
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    name: ${{ matrix.nom }}
+    runs-on: ${{ matrix.systeme }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - nom: windows-x64
+            systeme: windows-latest
+            programme: urbex.exe
+          - nom: linux-x64
+            systeme: ubuntu-22.04
+            programme: urbex
+          - nom: macos-arm64
+            systeme: macos-latest
+            programme: urbex
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/checkout@v7
+        with:
+          repository: INTARYNX/urbex-front
+          ref: ${{ inputs.front || 'main' }}
+          path: front
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: front/web/package-lock.json
+
+      - name: Construire le front
+        working-directory: front/web
+        run: npm ci && npm test && npm run build
+
+      - name: Installer Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Construire urbex
+        run: URBEX_FRONT="$PWD/front/web/dist" cargo build --release --locked -p urbex
+
+      - name: Essayer
+        run: |
+          mkdir -p paquet/modules
+          cp "target/release/${{ matrix.programme }}" LICENSE* paquet/
+          tar -czf paquet/modules/urbex_sqlserver.tgz -C front/examples urbex_sqlserver
+          "paquet/${{ matrix.programme }}" portable --no-browser --dir "$RUNNER_TEMP/essai" &
+          fiche="$RUNNER_TEMP/essai/var/run/urbex/portable.json"
+          for i in $(seq 60); do [ -s "$fiche" ] && break; sleep 1; done
+          url=$(sed 's/.*"url":"\([^"]*\)".*/\1/' "$fiche")
+          curl -sf "$url" | grep -q '<div id="app"'
+          curl -sf "${url}services/auth/portable" | grep -q true
+          kill %1
+
+      # Le tar garde le droit d'execution, que l'archive de GitHub perd.
+      - name: Empaqueter
+        if: runner.os != 'Windows'
+        run: |
+          tar -czf urbex-${{ matrix.nom }}.tar.gz -C paquet .
+          rm -r paquet && mkdir paquet && mv urbex-${{ matrix.nom }}.tar.gz paquet/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: urbex-${{ matrix.nom }}
+          path: paquet

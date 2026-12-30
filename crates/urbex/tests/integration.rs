@@ -3419,6 +3419,56 @@ fn le_serveur_redemarre_par_l_api() {
     assert_eq!(r["entry"], json!([]));
 }
 
+#[test]
+fn un_fichier_se_depose_par_l_api() {
+    let roles = "[role_lecteur]\nsrchIndexesAllowed = main\n";
+    let n = Noeud::preparer("depot", &[("system/local/authorize.conf", roles)]).demarrer();
+    let cle = n.connecter("admin", SECRET);
+    let deposer = |cle: &str, params: &str, corps: &str| {
+        let chemin = format!("/services/receivers/simple?output_mode=json&{params}");
+        let (code, r) = n.appel(n.port, "POST", &chemin, cle, corps);
+        (code, json_de(&r))
+    };
+    let csv = "date,city,amount\n2026-12-01 10:00:00,\"Lyon, 3\",5\n2026-12-01 11:00:00,Metz,7\n";
+    let (code, r) = deposer(&cle, "sourcetype=csv&source=a.csv&host=h", csv);
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["entry"][0]["content"]["bytes"], csv.len());
+    let json = "[{\"time\":\"2026-12-01T10:00:00Z\",\"ms\":3},{\"time\":\"2026-12-01T10:00:01Z\",\"ms\":4}]";
+    assert_eq!(deposer(&cle, "sourcetype=_json&source=a.json", json).0, 200);
+    // Cherchable des la reponse.
+    let r = n.chercher(
+        &cle,
+        "search index=main source=a.csv | table _time host city amount",
+    );
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert_eq!(r[1]["city"], "Lyon, 3");
+    assert_eq!(r[1]["host"], "h");
+    assert!(r[1]["_time"]
+        .as_str()
+        .unwrap()
+        .starts_with("2026-12-01T10:00:00"));
+    let r = n.chercher(
+        &cle,
+        "search index=main source=a.json | stats count sum(ms) as s",
+    );
+    assert_eq!((&r[0]["count"], &r[0]["s"]), (&json!("2"), &json!("7")));
+
+    assert_eq!(deposer(&cle, "index=absent", "x").0, 400);
+    assert_eq!(deposer(&cle, "", " \n").0, 400);
+    assert_eq!(deposer("", "", "x").0, 401);
+    let lecteur = "name=lea&password=motdepasse&roles=lecteur";
+    let (code, r) = n.api(&cle, "POST", "/services/authentication/users", lecteur);
+    assert!(code < 300, "{r}");
+    assert_eq!(deposer(&n.connecter("lea", "motdepasse"), "", "x").0, 403);
+    // Sans `urbex portable`, aucun ticket n'ouvre de session.
+    let (_, r) = n.api("", "GET", "/services/auth/portable", "");
+    assert_eq!(r["enabled"], false);
+    assert_eq!(
+        n.api("", "POST", "/services/auth/portable", "ticket=1.a").0,
+        403
+    );
+}
+
 /// Annuaire de `URBEX_TEST_LDAP`, `hote:port:mot de passe`, dont la racine est
 /// `dc=example,dc=org` et l'administrateur `cn=admin` : la branche `ou=urbex`
 /// y est refaite.

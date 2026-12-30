@@ -610,6 +610,11 @@ pub fn duree(v: &str) -> Option<i64> {
 pub struct ServerSettings {
     /// Adresse de gestion (web.conf, [settings] mgmtHostPort).
     pub bind: String,
+    /// Adresse ou servir le front (web.conf, [settings] startwebserver, httpport,
+    /// server.socket_host) ; rien par defaut.
+    pub web: Option<String>,
+    /// Le front en TLS ([settings] enableSplunkWebSSL).
+    pub web_tls: bool,
     /// Nom du serveur (server.conf, [general] serverName).
     pub nom: String,
     /// Role du noeud (server.conf, [clustering]).
@@ -673,6 +678,8 @@ impl Default for ServerSettings {
     fn default() -> Self {
         ServerSettings {
             bind: "127.0.0.1:8089".to_string(),
+            web: None,
+            web_tls: false,
             nom: machine(),
             cluster: ClusterConfig::default(),
             pairs_recherche: Vec::new(),
@@ -746,7 +753,8 @@ impl ServerSettings {
     /// Cree le certificat par defaut s'il manque et qu'un port s'en sert.
     /// Un autre `serverCert` appartient a l'administrateur.
     pub fn preparer_certificat(&self, etc: &Path) -> anyhow::Result<()> {
-        let utile = self.tls || self.tcp_ssl || self.hec.as_ref().is_some_and(|h| h.tls);
+        let web = self.web.is_some() && self.web_tls;
+        let utile = self.tls || web || self.tcp_ssl || self.hec.as_ref().is_some_and(|h| h.tls);
         if !utile {
             return Ok(());
         }
@@ -784,6 +792,14 @@ impl ServerSettings {
         if let Some(adresse) = web.get("settings", "mgmtHostPort") {
             settings.bind = adresse.to_string();
         }
+        let reglage = |cle: &str| web.get("settings", cle).filter(|v| !v.is_empty());
+        if reglage("startwebserver").is_some_and(booleen) {
+            // Splunk ecoute partout ; ici, comme la gestion, ce poste seulement.
+            let hote = reglage("server.socket_host").unwrap_or("127.0.0.1");
+            let port = reglage("httpport").unwrap_or("8000");
+            settings.web = Some(format!("{hote}:{port}"));
+        }
+        settings.web_tls = reglage("enableSplunkWebSSL").is_some_and(booleen);
 
         let server = tree.merged("server.conf");
         let chemin = |cle: &str| {

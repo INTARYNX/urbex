@@ -195,6 +195,10 @@ Différences avec Splunk :
 # web.conf
 [settings]
 mgmtHostPort = 127.0.0.1:8089
+startwebserver = 1
+httpport = 8000
+server.socket_host = 127.0.0.1
+enableSplunkWebSSL = false
 
 # server.conf
 [general]
@@ -229,6 +233,11 @@ L'API et la collecte sont en HTTPS. Au premier démarrage, urbex crée dans `etc
   ces liens : ne le couper que pour un essai.
 - `enableSplunkdSSL = false` met l'API en clair ; pour la collecte, `enableSSL = 0` dans
   `inputs.conf`.
+
+`startwebserver` sert le front, si le programme a été construit avec lui (`URBEX_FRONT`).
+Il est coupé par défaut, et n'écoute que sur ce poste ; Splunk écoute partout. Ouvert à
+d'autres machines, le mettre en HTTPS par `enableSplunkWebSSL`, avec le même certificat
+que l'API.
 
 `[clustering]` est décrit dans [operations.md](operations.md).
 
@@ -1124,6 +1133,7 @@ Un fichier refusé laisse l'ancien en place. `appFile` est refusé.
 ## 12. Ligne de commande
 
 ```bash
+urbex                       # sans installation, voir operations.md
 urbex start
 urbex search 'index=main | stats count by host' -output csv -maxout 0
 urbex add oneshot access.log -index main -sourcetype access_combined -host web01
