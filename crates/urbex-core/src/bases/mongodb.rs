@@ -72,20 +72,46 @@ pub struct Client {
     delai: Duration,
 }
 
+/// Pourquoi aucun serveur ne convient, tire de la description du pilote ; tout
+/// son texte s'il n'a pas la forme attendue.
+fn injoignable(message: &str) -> String {
+    // Un serveur d'un autre replica set disparait de la description.
+    let jeu = message.split_once("Set Name: ");
+    if let (Some((_, jeu)), false) = (jeu, message.contains("Address: ")) {
+        let jeu = jeu.trim_end_matches([' ', '}']);
+        return format!("No server of hostPort belongs to the replica set '{jeu}'.");
+    }
+    let causes: Vec<String> = message
+        .split("Address: ")
+        .skip(1)
+        .filter_map(|s| {
+            let (adresse, reste) = s.split_once(", Type: ")?;
+            let (_, cause) = reste.split_once("Error: Kind: ")?;
+            let cause = cause.split_once(", labels: ").map_or(cause, |(c, _)| c);
+            let cause = cause.strip_prefix("I/O error: ").unwrap_or(cause);
+            Some(format!("{adresse}: {cause}"))
+        })
+        .collect();
+    match causes.is_empty() {
+        true => message.to_string(),
+        false => format!("No server answers. {}", causes.join("; ")),
+    }
+}
+
 /// Le message du serveur, sans les details du pilote.
 fn dire(e: mongodb::error::Error) -> anyhow::Error {
     use mongodb::error::ErrorKind;
     match &*e.kind {
         ErrorKind::Command(c) => anyhow!("{} ({})", c.message, c.code_name),
         ErrorKind::Authentication { message, .. } => anyhow!("{message}"),
-        ErrorKind::ServerSelection { message, .. } => anyhow!("{message}"),
+        ErrorKind::ServerSelection { message, .. } => anyhow!("{}", injoignable(message)),
         k => anyhow!("{k}"),
     }
 }
 
-impl Client {
-    /// `mot_de_passe` : en clair ; `delai` borne chaque requete, en secondes.
-    pub fn ouvrir(c: &Collection, mot_de_passe: &str, delai: u64) -> Result<Client> {
+impl Collection {
+    pub(crate) fn acces(&self, mot_de_passe: &str) -> Result<ClientOptions> {
+        let c = self;
         let mut o = ClientOptions::default();
         o.hosts = serveurs(&c.adresses)?;
         o.app_name = Some("urbex".into());
@@ -120,7 +146,14 @@ impl Client {
             i.mechanism = None::<AuthMechanism>;
             o.credential = Some(i);
         }
-        let client = mongodb::sync::Client::with_options(o).map_err(dire)?;
+        Ok(o)
+    }
+}
+
+impl Client {
+    /// `mot_de_passe` : en clair ; `delai` borne chaque requete, en secondes.
+    pub fn ouvrir(c: &Collection, mot_de_passe: &str, delai: u64) -> Result<Client> {
+        let client = mongodb::sync::Client::with_options(c.acces(mot_de_passe)?).map_err(dire)?;
         Ok(Client {
             documents: client.database(&c.base).collection(&c.collection),
             delai: Duration::from_secs(delai),
@@ -265,6 +298,28 @@ mod tests {
         }
         assert_eq!(serveurs("a:1, b").unwrap().len(), 2);
         assert!(serveurs("a:zut").is_err());
+    }
+
+    #[test]
+    fn un_serveur_injoignable_dit_pourquoi() {
+        let debut = "Server selection timeout: No available servers. Topology: { Type:";
+        let faux = |a: &str, e: &str| {
+            format!("{{ Address: {a}, Type: Unknown, Error: Kind: I/O error: {e}, labels: {{\"X\"}}, source: None }}")
+        };
+        let (a, b) = (faux("a:1", "UnknownIssuer"), faux("b:2", "refused, or not"));
+        for (message, dit) in [
+            (
+                format!("{debut} Single, Servers: [ {a}, {b} ] }}"),
+                "No server answers. a:1: UnknownIssuer; b:2: refused, or not",
+            ),
+            (
+                format!("{debut} ReplicaSetNoPrimary, Set Name: rs9 }}"),
+                "No server of hostPort belongs to the replica set 'rs9'.",
+            ),
+            ("autre chose".into(), "autre chose"),
+        ] {
+            assert_eq!(injoignable(&message), dit);
+        }
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! La traduction vers MongoDB, sur un vrai serveur : chaque recherche se joue
 //! filtree par la source, puis sur tous les documents lus, et doit rendre la
 //! meme reponse. `URBEX_TEST_MONGODB`, de la forme
-//! `hote:port[:compte:mot_de_passe]` (sans chiffrement), designe le serveur ;
-//! sans elle, ce test ne fait rien.
+//! `hote:port[:compte:mot_de_passe]`, designe le serveur ; sans elle, ce test
+//! ne fait rien. `URBEX_TEST_MONGODB_CA`, le fichier d'une autorite, fait
+//! chiffrer ; `URBEX_TEST_MONGODB_REPLICAS` nomme un replica set.
 
 use crate::backend::{Backend, SearchRequest};
 use crate::bases::mongodb::{Client, Collection};
@@ -235,21 +236,20 @@ impl Essai {
         let acces = std::env::var("URBEX_TEST_MONGODB").ok()?;
         let p: Vec<&str> = acces.split(':').collect();
         let mot_de_passe = p.get(3).copied().unwrap_or_default().to_string();
+        let autorite = std::env::var_os("URBEX_TEST_MONGODB_CA").map(Into::into);
         let source = Collection {
             fournisseur: "carnet".into(),
             adresses: format!("{}:{}", p[0], p[1]),
             utilisateur: p.get(2).copied().unwrap_or_default().into(),
+            replicas: std::env::var("URBEX_TEST_MONGODB_REPLICAS").unwrap_or_default(),
+            ssl: autorite.is_some(),
+            autorite,
             base: format!("urbex_test_{nom}_{}", std::process::id()),
             collection: "app.logs".into(),
             ..Default::default()
         };
-        let compte = match source.utilisateur.as_str() {
-            "" => String::new(),
-            u => format!("{u}:{mot_de_passe}@"),
-        };
         let admin =
-            mongodb::sync::Client::with_uri_str(format!("mongodb://{compte}{}", source.adresses))
-                .unwrap();
+            mongodb::sync::Client::with_options(source.acces(&mot_de_passe).unwrap()).unwrap();
         let base = admin.database(&source.base);
         base.collection::<Document>(&source.collection)
             .insert_many(documents)
