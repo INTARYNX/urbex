@@ -16,10 +16,11 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use urbex_core::annuaire::{self, Strategie};
 use urbex_core::bases::federation::{est_splunk, index_de_splunk};
 use urbex_core::bases::mongodb::{designee, serveurs};
 use urbex_core::config::{booleen, ecrire_stanza, load_conf, ConfFile, ConfTree, ServerSettings};
@@ -37,6 +38,7 @@ const MASQUE: &str = "********";
 /// Fichiers que ces routes montrent et changent.
 const FICHIERS: &[&str] = &[
     "alert_actions",
+    "authentication",
     "datamodels",
     "db_lookups",
     "db_outputs",
@@ -144,6 +146,7 @@ fn secret(cle: &str) -> bool {
 /// des fichiers : elle garde son sens par cette autre porte.
 fn droit_de(fichier: &str, stanza: &str) -> Option<&'static str> {
     match fichier {
+        "authentication" => Some("change_authentication"),
         "indexes" => Some("indexes_edit"),
         "inputs" => {
             let genre = stanza.split([':', '/']).next().unwrap_or_default();
@@ -409,7 +412,9 @@ fn cles_recues(app: &AppState, a: &Appel, fichier: &str) -> Result<Cles, Respons
         // Les seuls secrets de ces fichiers qu'urbex sait lire chiffres.
         let chiffrable = matches!(
             (fichier, k.as_str()),
-            ("alert_actions", "auth_password") | ("federated", "password")
+            ("alert_actions", "auth_password")
+                | ("authentication", "bindDNpassword")
+                | ("federated", "password")
         );
         if chiffrable && !v.is_empty() {
             v = secrets::secret(app.objets.etc())
@@ -485,6 +490,7 @@ fn verifier(app: &AppState, arbre: &ConfTree, fichier: &str, nom: &str) -> Resul
         v => Ok(v),
     };
     match fichier {
+        "authentication" => verifier_connexion(app, arbre, nom)?,
         "inputs" if nom.contains(':') && !nom.starts_with("http:") => {
             app.entrees.lock().unwrap().verifier(arbre, nom)?;
         }
@@ -551,6 +557,87 @@ fn verifier(app: &AppState, arbre: &ConfTree, fichier: &str, nom: &str) -> Resul
         "web" | "server" => demarrable(app)?,
         _ => {}
     }
+    Ok(())
+}
+
+/// Refuse un mode de connexion inconnu, et une strategie illisible.
+fn verifier_connexion(app: &AppState, arbre: &ConfTree, nom: &str) -> Result<()> {
+    let conf = arbre.merged(annuaire::CONF);
+    let etc = app.objets.etc();
+    if nom == "authentication" {
+        let genre = conf.valeur(nom, "authType").unwrap_or("Splunk").trim();
+        return match genre.to_lowercase().as_str() {
+            "" | "splunk" => Ok(()),
+            "ldap" => {
+                let l = annuaire::noms(&conf);
+                if l.is_empty() {
+                    bail!("The following required arguments are missing: authSettings.");
+                }
+                l.iter()
+                    .try_for_each(|n| Strategie::lire(arbre, etc, n).map(drop))
+            }
+            _ => bail!("The authentication type '{genre}' is not supported: use Splunk or LDAP."),
+        };
+    }
+    if let Some(s) = nom.strip_prefix("roleMap_") {
+        if !conf.stanzas.contains_key(s) {
+            bail!("The strategy '{s}' does not exist.");
+        }
+        return Ok(());
+    }
+    // Les autres reglages de Splunk se gardent sans etre lus.
+    match conf.valeur(nom, "host").is_some() || annuaire::noms(&conf).iter().any(|n| n == nom) {
+        true => Strategie::lire(arbre, etc, nom).map(drop),
+        false => Ok(()),
+    }
+}
+
+/// Donne a un groupe d'annuaire exactement ces roles, dans la stanza
+/// `[roleMap_<strategie>]`.
+pub fn attribuer(
+    app: &AppState,
+    a: &Appel,
+    strategie: &str,
+    groupe: &str,
+    roles: &BTreeSet<String>,
+) -> Result<(), Response> {
+    const F: &str = "authentication";
+    let nom = format!("roleMap_{strategie}");
+    let _verrou = app.objets.ecriture.lock().unwrap();
+    let arbre = arbre(app, a)?;
+    let conf = arbre.merged(annuaire::CONF);
+    let mut neuves = Cles::new();
+    let actuels = conf.cles(&nom);
+    let connus: BTreeSet<&str> = actuels.keys().copied().collect();
+    for role in connus.into_iter().chain(roles.iter().map(String::as_str)) {
+        let v = actuels.get(role).copied().unwrap_or_default();
+        let l = v.split(';').map(str::trim).filter(|g| !g.is_empty());
+        let mut l: Vec<&str> = l.filter(|g| *g != groupe).collect();
+        if roles.contains(role) {
+            l.push(groupe);
+        }
+        neuves.insert(role.to_string(), l.join(";"));
+    }
+    // La table suit sa strategie quand elle n'existe pas encore.
+    let dossier = match conf.stanzas.contains_key(&nom) {
+        true => dossier_de(&arbre, F, &nom),
+        false => dossier_de(&arbre, F, strategie),
+    };
+    let mut sans = arbre;
+    sans.oublier(&local_de(&dossier, F));
+    let sans = sans.merged(annuaire::CONF);
+    appliquer(app, a, F, &nom, &dossier, |s| {
+        let s = s.get_or_insert_default();
+        for (role, l) in neuves {
+            let dessous = sans.valeur(&nom, &role);
+            if dessous.unwrap_or_default() == l {
+                s.remove(&role);
+            } else {
+                s.insert(role, l);
+            }
+        }
+    })?;
+    auditer(app, a, "edit_conf", &format!("{F}.conf [{nom}]"));
     Ok(())
 }
 

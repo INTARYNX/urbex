@@ -55,7 +55,8 @@ PASSWORD = <8 caractères au moins>
 
 `HASHED_PASSWORD`, produit par `urbex hash-passwd`, peut remplacer `PASSWORD`.
 Urbex écrit `etc/passwd` (empreintes SHA512-crypt), puis `user-seed.conf` peut
-être supprimé. Les comptes suivants se créent par l'API.
+être supprimé. Les comptes suivants se créent par l'API, ou viennent d'un
+[annuaire LDAP](#annuaire-ldap).
 
 `authorize.conf` déclare les rôles :
 
@@ -92,6 +93,55 @@ Tout ce guide se règle aussi dans l'onglet « Administration » d'urbex-front, 
 [l'API](api.md#fichiers-conf). Un redémarrage demandé par l'API relance urbex sur place. Sous Windows, le
 premier processus reste et surveille le nouveau : pour tout arrêter, arrêter le premier avec ses enfants
 (`taskkill /T`).
+
+### Annuaire LDAP
+
+`authentication.conf`, avec les clés de Splunk. Les comptes locaux passent toujours en premier.
+
+```
+[authentication]
+authType = LDAP
+authSettings = corp
+
+[corp]
+host = ldap.exemple.org
+SSLEnabled = 1
+bindDN = cn=urbex,ou=services,dc=exemple,dc=org
+bindDNpassword = <mot de passe>
+userBaseDN = ou=personnes,dc=exemple,dc=org
+userNameAttribute = uid
+realNameAttribute = cn
+groupBaseDN = ou=groupes,dc=exemple,dc=org
+groupNameAttribute = cn
+groupMemberAttribute = member
+
+[roleMap_corp]
+admin = exploitants
+user = equipe-web;equipe-reseau
+```
+
+- `bindDNpassword` est chiffré au démarrage, ou dès son envoi par l'API. Sans `bindDN`, la recherche est anonyme.
+- Un compte entre si l'un de ses groupes donne un rôle. Il apparaît alors parmi les comptes, avec le type
+  `LDAP` : seul son fuseau se change ici.
+- Un nom porté par un compte local n'est jamais cherché dans l'annuaire, à la casse près.
+- `authSettings` accepte plusieurs stratégies, séparées par des virgules. Elles sont essayées dans l'ordre,
+  jusqu'à la première qui connaît le nom.
+- Les comptes déjà venus sont relus toutes les cinq minutes. Celui qui a quitté l'annuaire, ou n'a plus de
+  rôle, est retiré et ses sessions ferment. Pendant une panne de l'annuaire, rien ne change pour eux.
+- Un mot de passe envoyé par `Basic` est retenu une minute, sous forme d'empreinte.
+- Régler l'annuaire demande la capacité `change_authentication`. Une installation qui a son propre
+  `role_admin` doit l'y ajouter.
+- Aussi lus : `port`, `userBaseFilter`, `groupBaseFilter`, `emailAttribute`, `groupMappingAttribute`,
+  `sizelimit`, `pagelimit`, `timelimit`, `network_timeout`.
+
+Différences avec Splunk :
+
+- Le certificat du serveur est vérifié, sauf avec `sslVerifyServerCert = false`. `sslRootCAPath` désigne
+  l'autorité ; à défaut, celle de `server.conf`. `etc/openldap/ldap.conf` n'est pas lu.
+- `nestedGroups = 1` suit les groupes contenus dans d'autres, sans l'extension `memberOf`.
+- Un compte n'est listé qu'après sa première connexion.
+- Ne sont pas pris en charge : groupes dynamiques, renvois vers un autre annuaire (`anonymous_referrals`),
+  `charset`, `enableRangeRetrieval`. Ce dernier ne touche que la liste des membres affichée, pas les connexions.
 
 ## 4. `web.conf` et `server.conf`
 

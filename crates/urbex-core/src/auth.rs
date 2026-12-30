@@ -4,6 +4,7 @@
 
 use crate::config::{booleen, ConfFile, ConfTree};
 use anyhow::{anyhow, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -77,10 +78,52 @@ pub struct Compte {
     pub email: String,
 }
 
+/// D'ou vient un compte qui n'est pas dans `etc/passwd`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "UPPERCASE")]
+pub enum Origine {
+    Ldap { strategy: String },
+}
+
+impl Origine {
+    /// Le `type` que montre Splunk.
+    pub fn genre(&self) -> &'static str {
+        match self {
+            Origine::Ldap { .. } => "LDAP",
+        }
+    }
+}
+
+/// Un compte tenu ailleurs, tel qu'il etait a sa derniere lecture. Son
+/// empreinte est vide : aucun mot de passe ne l'ouvre ici.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Externe {
+    pub compte: Compte,
+    pub origine: Origine,
+}
+
+/// Ligne de `etc/auth/external_users.json`.
+#[derive(Serialize, Deserialize)]
+struct Note {
+    name: String,
+    #[serde(default)]
+    realname: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    roles: Vec<String>,
+    #[serde(flatten)]
+    origine: Origine,
+}
+
+const EXTERNES: &str = "auth/external_users.json";
+
 #[derive(Debug, Clone, Default)]
 pub struct Comptes {
     pub roles: BTreeMap<String, Role>,
     pub comptes: BTreeMap<String, Compte>,
+    /// Comptes d'un annuaire deja venus. Un compte local du meme nom l'emporte.
+    pub externes: BTreeMap<String, Externe>,
 }
 
 /// Compte connecte et ses droits.
@@ -198,7 +241,17 @@ impl Comptes {
                 .filter_map(Compte::lire)
                 .map(|c| (c.nom.clone(), c))
                 .collect(),
+            externes: BTreeMap::new(),
         })
+    }
+
+    /// Les memes comptes, avec d'autres roles.
+    pub fn avec_roles(&self, roles: BTreeMap<String, Role>) -> Comptes {
+        Comptes {
+            roles,
+            comptes: self.comptes.clone(),
+            externes: self.externes.clone(),
+        }
     }
 
     /// Lit `etc/passwd` et `authorize.conf`.
@@ -209,7 +262,57 @@ impl Comptes {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e).context("lecture de etc/passwd"),
         };
-        Comptes::lire(&passwd, &arbre.merged("authorize.conf"))
+        let mut c = Comptes::lire(&passwd, &arbre.merged("authorize.conf"))?;
+        c.externes = lire_externes(etc);
+        Ok(c)
+    }
+
+    /// Reecrit la liste des comptes externes : une alerte continue apres un
+    /// redemarrage, avant que son proprietaire ne se reconnecte.
+    pub fn enregistrer_externes(&self, etc: &Path) -> Result<()> {
+        let l: Vec<Note> = self
+            .externes
+            .values()
+            .map(|e| Note {
+                name: e.compte.nom.clone(),
+                realname: e.compte.nom_complet.clone(),
+                email: e.compte.email.clone(),
+                roles: e.compte.roles.clone(),
+                origine: e.origine.clone(),
+            })
+            .collect();
+        let fichier = etc.join(EXTERNES);
+        std::fs::create_dir_all(etc.join("auth"))?;
+        let temporaire = fichier.with_extension("tmp");
+        std::fs::write(&temporaire, serde_json::to_vec_pretty(&l)?)?;
+        std::fs::rename(&temporaire, &fichier).context("ecriture des comptes externes")
+    }
+
+    /// Un compte, local d'abord.
+    pub fn compte(&self, nom: &str) -> Option<&Compte> {
+        let externe = || self.externes.get(nom).map(|e| &e.compte);
+        self.comptes.get(nom).or_else(externe)
+    }
+
+    /// Tous les comptes ; un compte externe cache par un local n'y est pas.
+    pub fn tous(&self) -> impl Iterator<Item = &Compte> {
+        let externes = self.externes.values().map(|e| &e.compte);
+        let visibles = externes.filter(|c| !self.comptes.contains_key(&c.nom));
+        self.comptes.values().chain(visibles)
+    }
+
+    /// Le `type` d'un compte.
+    pub fn genre(&self, nom: &str) -> &'static str {
+        match self.externes.get(nom) {
+            Some(e) if !self.comptes.contains_key(nom) => e.origine.genre(),
+            _ => "Splunk",
+        }
+    }
+
+    /// Vrai si un compte local porte ce nom, a la casse pres.
+    pub fn est_local(&self, nom: &str) -> bool {
+        let nom = nom.to_lowercase();
+        self.comptes.keys().any(|c| c.to_lowercase() == nom)
     }
 
     /// Cree `etc/passwd` depuis `user-seed.conf` s'il n'existe pas encore.
@@ -268,8 +371,42 @@ impl Comptes {
     }
 
     pub fn identite_de(&self, nom: &str) -> Option<Identity> {
-        self.comptes.get(nom).map(|c| self.identite(c))
+        self.compte(nom).map(|c| self.identite(c))
     }
+}
+
+/// Vrai si un nom peut designer un compte : il sert de champ dans
+/// `etc/passwd` et de dossier dans `etc/users`.
+pub fn nom_de_compte(nom: &str) -> bool {
+    !nom.is_empty()
+        && nom.len() <= 100
+        && nom != "nobody"
+        && !nom.contains([':', '/', '\\'])
+        && !nom.contains(|c: char| c.is_whitespace() || c.is_control())
+        && !nom.starts_with(['-', '.', '#'])
+}
+
+fn lire_externes(etc: &Path) -> BTreeMap<String, Externe> {
+    let Ok(octets) = std::fs::read(etc.join(EXTERNES)) else {
+        return BTreeMap::new();
+    };
+    let l: Vec<Note> = serde_json::from_slice(&octets).unwrap_or_else(|e| {
+        tracing::warn!("{EXTERNES} illisible : {e}");
+        Vec::new()
+    });
+    l.into_iter()
+        .map(|n| {
+            let compte = Compte {
+                nom: n.name.clone(),
+                empreinte: String::new(),
+                nom_complet: n.realname,
+                roles: n.roles,
+                email: n.email,
+            };
+            let origine = n.origine;
+            (n.name, Externe { compte, origine })
+        })
+        .collect()
 }
 
 /// Empreinte SHA512-crypt d'un mot de passe, comme `splunk hash-passwd`.

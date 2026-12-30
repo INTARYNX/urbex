@@ -219,15 +219,22 @@ impl Drop for Reservation {
     }
 }
 
-/// Chiffre le mot de passe du serveur de courrier encore en clair.
+/// Chiffre les mots de passe encore en clair du serveur de courrier et des
+/// annuaires.
 pub fn proteger(etc: &std::path::Path) -> anyhow::Result<()> {
     let mut dossiers = vec![etc.join("system/local")];
     if let Ok(l) = std::fs::read_dir(etc.join("apps")) {
         dossiers.extend(l.filter_map(|e| Some(e.ok()?.path().join("local"))));
     }
-    for f in dossiers.iter().map(|d| d.join(actions::CONF)) {
-        if f.is_file() {
-            secrets::proteger(&secrets::secret(etc)?, &f, "auth_password")?;
+    let cles = [
+        (actions::CONF, "auth_password"),
+        (urbex_core::annuaire::CONF, "bindDNpassword"),
+    ];
+    for d in &dossiers {
+        for (f, cle) in cles.map(|(f, cle)| (d.join(f), cle)) {
+            if f.is_file() {
+                secrets::proteger(&secrets::secret(etc)?, &f, cle)?;
+            }
         }
     }
     Ok(())

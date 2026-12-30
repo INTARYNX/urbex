@@ -45,6 +45,7 @@ Splunk (`authorization/tokens`) n'existent pas.
 | GET, POST, DELETE | `authentication/users[/{nom}]` | `edit_user` pour écrire ou voir les autres |
 | GET, POST, DELETE | `authorization/roles[/{nom}]` | `edit_roles` pour écrire |
 | GET | `authorization/capabilities` | — |
+| GET, POST | `admin/LDAP-groups[/{stratégie},{groupe}]` | `change_authentication` ; `roles` attribue un groupe d'annuaire |
 | GET | `server/info` | — |
 | GET | `server/status/partitions-space` | `list_introspection` |
 | GET, POST, DELETE | `data/inputs/monitor[/{chemin}]` | `list_inputs` ; `edit_monitor` pour écrire |

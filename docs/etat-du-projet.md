@@ -49,7 +49,7 @@ Par rôle :
 - **Search head** : objets `BaseTransaction`, tags et eventtypes propres à un compte, pièces PDF des
   messages d'alerte, export au fil de l'eau, `rest` sur les indexeurs, commandes listées dans [langage.md](langage.md).
 - **Bases de données** : Oracle.
-- **Partout** : clé privée chiffrée (`sslPassword`), jetons JWT, LDAP et SAML,
+- **Partout** : clé privée chiffrée (`sslPassword`), jetons JWT, SAML,
   rechargement sans redémarrage.
 
 Petites différences de forme : pas de colonne vide `tag::<champ>` pour un champ sans

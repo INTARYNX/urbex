@@ -7,6 +7,7 @@
 mod accuses;
 mod administration;
 mod alertes;
+mod annuaires;
 mod api;
 mod apps;
 mod bases;
@@ -33,6 +34,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tracing_subscriber::EnvFilter;
+use urbex_core::annuaire;
 use urbex_core::auth::{Comptes, Identity};
 use urbex_core::cluster::Mode;
 use urbex_core::config::{ConfTree, ServerSettings};
@@ -378,6 +380,7 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
             releveurs: entrees.releveurs.clone(),
             entrees: entrees.vives.clone(),
             hec: hec.clone(),
+            strategies: annuaire::strategies(&ConfTree::load_etc(&etc)?, &etc),
             etc,
             data,
             adresse: format!("{schema}://{}", settings.bind),
@@ -386,6 +389,7 @@ async fn demarrer(settings: ServerSettings, etc: PathBuf, data: PathBuf) -> Resu
     );
     tokio::spawn(api::entretien(app.clone()));
     tokio::spawn(alertes::planificateur(app.clone()));
+    tokio::spawn(annuaires::suivre(app.clone()));
     let resumes = resumes::Entretien::demarrer(store.clone(), noeud);
 
     let relance = app.relance.clone();

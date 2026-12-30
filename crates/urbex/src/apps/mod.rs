@@ -316,15 +316,13 @@ pub fn recharger(app: &AppState) -> Result<()> {
     {
         let lus = Comptes::lire("", &arbre.merged("authorize.conf")).context(REFUS)?;
         let mut comptes = app.comptes.write().unwrap();
-        let suivants = Comptes {
-            roles: lus.roles,
-            comptes: comptes.comptes.clone(),
-        };
+        let suivants = comptes.avec_roles(lus.roles);
         if !reste_gouvernable(&suivants) {
             bail!(SANS_ADMINISTRATEUR);
         }
         *comptes = suivants;
     }
+    app.changer_annuaires(&arbre);
     {
         let mut courantes = app.contexte.bases.write().unwrap();
         bases.autorite = courantes.autorite.take();

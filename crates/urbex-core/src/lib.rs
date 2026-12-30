@@ -5,6 +5,7 @@
 //! (indexation orientée tokens, schéma déterminé par la recherche, langage UPL en tubes)
 //! sans copier ni le code ni les formats binaires de l'original.
 
+pub mod annuaire;
 pub mod audit;
 pub mod auth;
 pub mod backend;

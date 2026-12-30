@@ -389,12 +389,7 @@ async fn partager(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Rep
         if !admin(&a) {
             return Err(interdit(&a));
         }
-        let connu = app
-            .comptes
-            .read()
-            .unwrap()
-            .comptes
-            .contains_key(&proprietaire);
+        let connu = app.comptes.read().unwrap().compte(&proprietaire).is_some();
         if !nom_de_fichier(&proprietaire) || !(connu || proprietaire == PERSONNE) {
             return Err(refus(format!("User '{proprietaire}' does not exist.")));
         }
