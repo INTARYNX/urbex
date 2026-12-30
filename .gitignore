@@ -6,14 +6,14 @@
 /spool
 /monitored
 
-# le jeu de donnees de reference est versionne
+# the reference dataset is versioned
 !tests/data/*.log
 
-# donnees de test local
+# local test data
 /.smoke
 
-# Reponses enregistrees d'un Splunk : produites localement
+# Answers recorded from a Splunk: produced locally
 /compat/reference.json
 
-# Recherche personnelle, gardee hors du depot
+# Personal research, kept out of the repository
 /docs/dossier-splunk.md
