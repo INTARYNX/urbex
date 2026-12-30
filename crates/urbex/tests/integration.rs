@@ -3763,3 +3763,177 @@ fn base64(octets: &[u8]) -> String {
     }
     out
 }
+
+/// Ce qu'un fournisseur d'identite repond pour `nom`, l'assertion signee.
+fn reponse_saml(demande: &str, port: u16, nom: &str, groupe: &str) -> String {
+    let s = urbex_core::saml::signature::Signataire::lire(CLE_SAML, "").unwrap();
+    let instant = |ecart: i64| {
+        let d = chrono::Utc::now() + chrono::Duration::seconds(ecart);
+        d.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+    };
+    let (avant, apres) = (instant(-60), instant(60));
+    let assertion = |signature: &str| {
+        format!(
+            "<saml:Assertion xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\" ID=\"_a\" IssueInstant=\"{avant}\" Version=\"2.0\">\
+             <saml:Issuer>https://idp/a</saml:Issuer>{signature}<saml:Subject><saml:NameID>{nom}</saml:NameID>\
+             <saml:SubjectConfirmation Method=\"urn:oasis:names:tc:SAML:2.0:cm:bearer\"><saml:SubjectConfirmationData \
+             InResponseTo=\"{demande}\" NotOnOrAfter=\"{apres}\" Recipient=\"http://127.0.0.1:{port}/saml/acs\">\
+             </saml:SubjectConfirmationData></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore=\"{avant}\" \
+             NotOnOrAfter=\"{apres}\"><saml:AudienceRestriction><saml:Audience>urbex</saml:Audience></saml:AudienceRestriction>\
+             </saml:Conditions><saml:AuthnStatement AuthnInstant=\"{avant}\"></saml:AuthnStatement><saml:AttributeStatement>\
+             <saml:Attribute Name=\"role\"><saml:AttributeValue>{groupe}</saml:AttributeValue></saml:Attribute>\
+             </saml:AttributeStatement></saml:Assertion>"
+        )
+    };
+    let a = assertion(&s.envelopper("_a", &assertion("")).unwrap());
+    format!(
+        "<samlp:Response xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\" Destination=\"http://127.0.0.1:{port}/saml/acs\" \
+         ID=\"_r\" InResponseTo=\"{demande}\" Version=\"2.0\"><samlp:Status><samlp:StatusCode \
+         Value=\"urn:oasis:names:tc:SAML:2.0:status:Success\"></samlp:StatusCode></samlp:Status>{a}</samlp:Response>"
+    )
+}
+
+/// Certificat et cle qui ne servent qu'aux essais.
+const CLE_SAML: &str = include_str!("../../urbex-core/src/saml/essai.pem");
+
+#[test]
+fn un_fournisseur_saml_ouvre_des_sessions() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let n = Noeud::preparer("saml", &[]).demarrer();
+    let cle = n.connecter("admin", SECRET);
+    let saml = "/services/auth/saml";
+    let ouvert = || json_de(&n.appel(n.port, "GET", saml, "", "").1)["enabled"] == true;
+    assert!(!ouvert());
+    assert_eq!(n.appel(n.port, "POST", saml, "", "").0, 404);
+
+    // Les metadonnees donnent les reglages et rangent le certificat.
+    let certificat = CLE_SAML.split("-----").nth(2).unwrap();
+    let xml = format!(
+        "<EntityDescriptor xmlns=\"urn:oasis:names:tc:SAML:2.0:metadata\" entityID=\"https://idp/a\"><IDPSSODescriptor>\
+         <KeyDescriptor use=\"signing\"><KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data><X509Certificate>\
+         {certificat}</X509Certificate></X509Data></KeyInfo></KeyDescriptor><SingleSignOnService \
+         Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\" Location=\"https://idp/sso\"/></IDPSSODescriptor></EntityDescriptor>"
+    );
+    let corps = format!("idpMetadataPayload={}", encoder(&xml));
+    let import = "/services/admin/SAML-idp-metadata";
+    assert_eq!(n.appel(n.port, "POST", import, "", &corps).0, 401);
+    let (code, r) = n.api(&cle, "POST", import, &corps);
+    assert_eq!(code, 200, "{r}");
+    let c = &r["entry"][0]["content"];
+    assert_eq!(c["issuerId"], "https://idp/a");
+    let conf = "/servicesNS/nobody/system/configs/conf-authentication";
+    let ecrire =
+        |chemin: &str, champs: &str| n.api(&cle, "POST", &format!("{conf}{chemin}"), champs);
+    let reglages = format!(
+        "name=idp&entityId=urbex&issuerId=https://idp/a&idpSSOUrl=https://idp/sso&idpCertPath={}\
+         &signAuthnRequest=0&redirectPort=0&fqdn=http://127.0.0.1:{}",
+        c["idpCertPath"].as_str().unwrap(),
+        n.port
+    );
+    let (code, r) = ecrire("", &reglages);
+    assert_eq!(code, 201, "{r}");
+    let (code, r) = ecrire("/authentication", "authType=SAML&authSettings=nul");
+    assert_eq!(code, 400, "{r}");
+    let (code, r) = ecrire("/authentication", "authType=SAML&authSettings=idp");
+    assert_eq!(code, 200, "{r}");
+    assert!(ouvert());
+    let groupes = "/services/admin/SAML-groups";
+    let (code, r) = n.api(
+        &cle,
+        "POST",
+        groupes,
+        "name=exploitants&roles=user&roles=power",
+    );
+    assert_eq!(code, 201, "{r}");
+    assert_eq!(n.noms(&cle, groupes), ["exploitants"]);
+    assert_eq!(n.api(&cle, "POST", groupes, "name=x&roles=nul").0, 400);
+
+    // Une demande : ce que garde le navigateur, et le nom que voit le fournisseur.
+    let demander = || {
+        let (code, r) = n.appel(n.port, "POST", saml, "", "");
+        assert_eq!(code, 200, "{r}");
+        let r = json_de(&r);
+        assert_eq!(r["url"], "https://idp/sso");
+        let d = STANDARD
+            .decode(r["fields"]["SAMLRequest"].as_str().unwrap())
+            .unwrap();
+        let d = String::from_utf8(d).unwrap();
+        let id = d.split(" ID=\"").nth(1).unwrap().split('"').next().unwrap();
+        (r["state"].as_str().unwrap().to_string(), id.to_string())
+    };
+    // Le retour du fournisseur : le code donne au navigateur.
+    let rendre = |xml: &str| {
+        let corps = format!("SAMLResponse={}", encoder(&STANDARD.encode(xml)));
+        let mut flux = TcpStream::connect(("127.0.0.1", n.port)).unwrap();
+        write!(
+            flux,
+            "POST /saml/acs HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: \
+             application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{corps}",
+            corps.len()
+        )
+        .unwrap();
+        let mut r = String::new();
+        flux.read_to_string(&mut r).unwrap();
+        assert!(r.starts_with("HTTP/1.1 303"), "{r}");
+        let suite = r.split("/#saml=").nth(1).unwrap();
+        suite.split("\r\n").next().unwrap().to_string()
+    };
+    let finir = |code: &str, etat: &str| {
+        let corps = format!("code={code}&state={etat}");
+        let (code, r) = n.appel(n.port, "POST", &format!("{saml}/session"), "", &corps);
+        (
+            code,
+            json_de(&r)["sessionKey"].as_str().unwrap_or("").to_string(),
+        )
+    };
+
+    let (etat, id) = demander();
+    let bonne = reponse_saml(&id, n.port, "Alice", "exploitants");
+    let code = rendre(&bonne);
+    assert_ne!(code, "refused");
+    let (statut, cle_d_alice) = finir(&code, &etat);
+    assert_eq!(statut, 200);
+    let contexte = "/services/authentication/current-context";
+    let (statut, r) = n.api(&cle_d_alice, "GET", contexte, "");
+    assert_eq!(statut, 200, "{r}");
+    assert_eq!(r["entry"][0]["content"]["username"], "alice");
+    assert_eq!(r["entry"][0]["content"]["roles"], json!(["power", "user"]));
+    // Ni le code ni la reponse ne servent deux fois.
+    assert_eq!(finir(&code, &etat).0, 400);
+    assert_eq!(rendre(&bonne), "refused");
+
+    // Un autre navigateur n'a pas le `state` : le code ne lui sert a rien.
+    let (etat, id) = demander();
+    let (autre, _) = demander();
+    let code = rendre(&reponse_saml(&id, n.port, "alice", "exploitants"));
+    assert_eq!(finir(&code, &autre).0, 400);
+    assert_eq!(finir(&code, &etat).0, 400);
+
+    // Demande inventee, nom local, groupe sans role, `admin` venu du fournisseur.
+    let faux = format!("_{}", "0".repeat(77));
+    assert_eq!(
+        rendre(&reponse_saml(&faux, n.port, "alice", "exploitants")),
+        "refused"
+    );
+    for (nom, groupe) in [
+        ("ADMIN", "exploitants"),
+        ("zoe", "nul"),
+        ("mallory", "admin"),
+    ] {
+        let r = reponse_saml(&demander().1, n.port, nom, groupe);
+        assert_eq!(rendre(&r), "refused", "{nom}");
+    }
+    let falsifiee = reponse_saml(&demander().1, n.port, "alice", "exploitants");
+    assert_eq!(
+        rendre(&falsifiee.replace("exploitants", "admin")),
+        "refused"
+    );
+    let users = "/services/authentication/users";
+    assert_eq!(n.noms(&cle, users), ["admin", "alice"]);
+
+    // Un role retire ferme la session deja ouverte.
+    let un = format!("{groupes}/exploitants");
+    assert_eq!(n.api(&cle, "DELETE", &un, "").0, 200);
+    assert_eq!(n.api(&cle_d_alice, "GET", contexte, "").0, 401);
+    assert_eq!(n.noms(&cle, users), ["admin"]);
+}

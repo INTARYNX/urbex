@@ -12,6 +12,7 @@ aes-gcm = "0.10"
 anyhow = "1.0"
 hmac = "0.12"
 postgres = "0.19"
+aws-lc-rs = "1"
 base64 = "0.22"
 tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "form"] }
@@ -29,6 +30,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 clap = { version = "4", features = ["derive"] }
 regex = "1"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }

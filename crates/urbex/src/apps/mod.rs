@@ -323,6 +323,7 @@ pub fn recharger(app: &AppState) -> Result<()> {
         *comptes = suivants;
     }
     app.changer_annuaires(&arbre);
+    app.changer_saml(&arbre);
     {
         let mut courantes = app.contexte.bases.write().unwrap();
         bases.autorite = courantes.autorite.take();

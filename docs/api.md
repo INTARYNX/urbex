@@ -46,6 +46,11 @@ Splunk (`authorization/tokens`) n'existent pas.
 | GET, POST, DELETE | `authorization/roles[/{nom}]` | `edit_roles` pour écrire |
 | GET | `authorization/capabilities` | — |
 | GET, POST | `admin/LDAP-groups[/{stratégie},{groupe}]` | `change_authentication` ; `roles` attribue un groupe d'annuaire |
+| GET, POST, DELETE | `admin/SAML-groups[/{groupe}]` | `change_authentication` ; `roles` |
+| POST | `admin/SAML-idp-metadata` | `change_authentication` ; lit `idpMetadataPayload` et range son certificat |
+| GET | `admin/SAML-sp-metadata` | `change_authentication` |
+| GET, POST | `auth/saml` | — ; propre à urbex : état, puis début d'une connexion SAML |
+| POST | `auth/saml/session` | — ; propre à urbex : `code` et `state` contre une `sessionKey` |
 | GET | `server/info` | — |
 | GET | `server/status/partitions-space` | `list_introspection` |
 | GET, POST, DELETE | `data/inputs/monitor[/{chemin}]` | `list_inputs` ; `edit_monitor` pour écrire |

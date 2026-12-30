@@ -200,6 +200,7 @@ impl AppState {
             let c = self.comptes.read().unwrap();
             let l = c.externes.iter().filter(|(_, e)| match &e.origine {
                 Origine::Ldap { strategy } => !declarees.contains(strategy),
+                Origine::Saml { .. } => false,
             });
             l.map(|(n, _)| n.clone()).collect()
         };
@@ -309,6 +310,30 @@ async fn un_groupe(
     Ok(a.objet(StatusCode::OK, GROUPES, e))
 }
 
+/// Roles d'un appel.
+pub fn roles_recus(a: &Appel) -> BTreeSet<String> {
+    let l = a.param("roles").split([';', ',']).map(str::trim);
+    l.filter(|r| !r.is_empty()).map(str::to_string).collect()
+}
+
+/// Refuse un groupe que la table ne saurait pas ecrire, et un role inconnu.
+pub fn groupe_et_roles(
+    app: &AppState,
+    a: &Appel,
+    groupe: &str,
+    roles: &BTreeSet<String>,
+) -> Result<(), Response> {
+    let refus = |t: &str| a.erreur(StatusCode::BAD_REQUEST, t);
+    if groupe.is_empty() || groupe.contains(';') || groupe.contains(char::is_control) {
+        return Err(refus("This group name cannot be mapped to a role."));
+    }
+    let c = app.comptes.read().unwrap();
+    match roles.iter().find(|r| !c.roles.contains_key(*r)) {
+        Some(r) => Err(refus(&format!("Role does not exist: {r}"))),
+        None => Ok(()),
+    }
+}
+
 /// `strategie,groupe` : le nom d'un groupe peut porter des virgules.
 async fn modifier_groupe(
     State(app): State<Arc<AppState>>,
@@ -316,11 +341,7 @@ async fn modifier_groupe(
     a: Appel,
 ) -> Reponse {
     a.exiger(&app, DROIT)?;
-    let refus = |t: &str| a.erreur(StatusCode::BAD_REQUEST, t);
     let (strategie, groupe) = nom.split_once(',').ok_or_else(|| a.inconnu(&nom))?;
-    if groupe.is_empty() || groupe.contains(';') || groupe.contains(char::is_control) {
-        return Err(refus("This group name cannot be mapped to a role."));
-    }
     if !app
         .annuaires
         .strategies()
@@ -329,14 +350,8 @@ async fn modifier_groupe(
     {
         return Err(a.inconnu(&nom));
     }
-    let l = a.param("roles").split([';', ',']).map(str::trim);
-    let roles: BTreeSet<String> = l.filter(|r| !r.is_empty()).map(str::to_string).collect();
-    {
-        let c = app.comptes.read().unwrap();
-        if let Some(r) = roles.iter().find(|r| !c.roles.contains_key(*r)) {
-            return Err(refus(&format!("Role does not exist: {r}")));
-        }
-    }
+    let roles = roles_recus(&a);
+    groupe_et_roles(&app, &a, groupe, &roles)?;
     attribuer(&app, &a, strategie, groupe, &roles)?;
     // Les comptes deja venus prennent leurs nouveaux roles sans attendre.
     let suite = app.clone();

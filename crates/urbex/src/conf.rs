@@ -25,6 +25,7 @@ use urbex_core::bases::federation::{est_splunk, index_de_splunk};
 use urbex_core::bases::mongodb::{designee, serveurs};
 use urbex_core::config::{booleen, ecrire_stanza, load_conf, ConfFile, ConfTree, ServerSettings};
 use urbex_core::connaissances::{decoder, expression_valide};
+use urbex_core::saml::{self, Fournisseur};
 use urbex_core::secrets;
 
 type App = State<Arc<AppState>>;
@@ -576,14 +577,26 @@ fn verifier_connexion(app: &AppState, arbre: &ConfTree, nom: &str) -> Result<()>
                 l.iter()
                     .try_for_each(|n| Strategie::lire(arbre, etc, n).map(drop))
             }
-            _ => bail!("The authentication type '{genre}' is not supported: use Splunk or LDAP."),
+            "saml" => {
+                let l = annuaire::noms(&conf);
+                let n = l.first().ok_or_else(|| {
+                    anyhow!("The following required arguments are missing: authSettings.")
+                })?;
+                Fournisseur::lire(arbre, etc, n).map(drop)
+            }
+            _ => bail!(
+                "The authentication type '{genre}' is not supported: use Splunk, LDAP or SAML."
+            ),
         };
     }
     if let Some(s) = nom.strip_prefix("roleMap_") {
-        if !conf.stanzas.contains_key(s) {
+        if nom != saml::ROLES && !conf.stanzas.contains_key(s) {
             bail!("The strategy '{s}' does not exist.");
         }
         return Ok(());
+    }
+    if conf.valeur(nom, "idpSSOUrl").is_some() || conf.valeur(nom, "entityId").is_some() {
+        return Fournisseur::lire(arbre, etc, nom).map(drop);
     }
     // Les autres reglages de Splunk se gardent sans etre lus.
     match conf.valeur(nom, "host").is_some() || annuaire::noms(&conf).iter().any(|n| n == nom) {

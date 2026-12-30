@@ -396,6 +396,18 @@ pub fn creer_certificat(auth: &Path, noms: &[String]) -> Result<()> {
     )
 }
 
+/// Cree un certificat RSA qui se signe lui-meme, suivi de sa cle.
+pub fn creer_certificat_rsa(chemin: &Path, nom: &str) -> Result<()> {
+    use aws_lc_rs::encoding::AsDer;
+    let c = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
+        .map_err(|_| anyhow!("creation d'une cle RSA impossible"))?;
+    let der = AsDer::<aws_lc_rs::encoding::Pkcs8V1Der>::as_der(&c)
+        .map_err(|_| anyhow!("cle RSA illisible"))?;
+    let cle = rcgen::KeyPair::try_from(der.as_ref())?;
+    let cert = parametres(nom, 3650).self_signed(&cle)?;
+    ecrire_prive(chemin, &format!("{}{}", cert.pem(), cle.serialize_pem()))
+}
+
 /// Cle privee d'un PEM ; une cle chiffree est refusee.
 fn cle_du_pem(pem: &str) -> Result<rcgen::KeyPair> {
     refuser_cle_chiffree(pem)?;

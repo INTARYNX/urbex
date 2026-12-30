@@ -29,6 +29,7 @@ pub mod langage;
 pub mod metadata;
 pub mod paquet;
 mod parallele;
+pub mod saml;
 pub mod secrets;
 pub mod segment;
 pub mod time;

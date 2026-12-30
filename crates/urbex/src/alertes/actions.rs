@@ -595,7 +595,7 @@ impl Envoi {
         let cle = self
             .id
             .as_ref()
-            .map(|id| self.app.ouvrir_session(&id.username));
+            .map(|id| self.app.ouvrir_session(&id.username, None));
         let texte = entree(cle.as_deref().unwrap_or_default());
         let nom = programme.display().to_string();
         let dossier = programme.parent().map(|d| {
