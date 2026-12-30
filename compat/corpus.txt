@@ -781,7 +781,7 @@ index=splcompat sourcetype=compat:kv | eval moy=[search index=splcompat sourcety
 | makeresults | eval t=1797761234 | eval a=strftime(t,"%d.%m.%Y %Hh%M"), b=strftime(t,"%I:%M:%S %p"), c=strftime(t,"%b %e"), d=strftime(t,"%V"), e=strftime(t,"%y%j") | table a b c d e
 | makeresults | eval t=1797761234.987 | eval a=strftime(t,"%S.%3N"), b=strftime(t,"%s"), c=strftime(t,"%s.%3Q"), d=round(t), e=floor(t) | table a b c d e
 | makeresults | eval t=1797761234 | eval a=strftime(relative_time(t,"@w0"),"%F"), b=strftime(relative_time(t,"@w6"),"%F"), c=strftime(relative_time(t,"-1mon@mon"),"%F"), d=strftime(relative_time(t,"@d+8h"),"%F %T"), e=strftime(relative_time(t,"+3d@d-1s"),"%F %T") | table a b c d e
-| makeresults | eval a=strptime("20/Dec/2026:10:07:14 +0100","%d/%b/%Y:%H:%M:%S %z"), b=strptime("2026-12-20T10:07:14Z","%Y-%m-%dT%H:%M:%SZ"), c=strptime("10:07 PM","%I:%M %p")-relative_time(now(),"@d") | table a b c
+| makeresults | eval a=strptime("20/Dec/2026:10:07:14 +0100","%d/%b/%Y:%H:%M:%S %z"), b=strptime("2026-12-20T10:07:14Z","%Y-%m-%dT%H:%M:%SZ"), c=(strptime("10:07 PM","%I:%M %p")-relative_time(now(),"@d")+86400)%86400 | table a b c
 | makeresults count=4 | streamstats count as n | eval k=if(n<3,"a","b") | stats values(n) as v by k | eval v=mvjoin(v,",") | transpose header_field=k column_name=champ
 | makeresults count=4 | streamstats count as n | eval k=if(n<3,"a","b"), j=n%2 | chart sum(n) over k by j | addcoltotals labelfield=k label=Total
 | makeresults count=6 | streamstats count as n | eval k=n%3 | eventstats sum(n) as s by k | dedup k | sort k | table k s
