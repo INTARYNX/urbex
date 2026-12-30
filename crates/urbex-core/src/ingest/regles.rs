@@ -1,5 +1,5 @@
-//! Regles d'indexation d'une stanza de `props.conf` : separation des lignes,
-//! fusion en evenements, date, `SEDCMD-`, jeu de caracteres.
+//! Indexing rules of a `props.conf` stanza: splitting of lines, merging into
+//! events, date, `SEDCMD-`, character set.
 
 use super::structure::Structure;
 use super::transforms::Transform;
@@ -11,18 +11,18 @@ use std::collections::BTreeMap;
 /// `DATETIME_CONFIG`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Heure {
-    /// Lue dans le texte.
+    /// Read in the text.
     Texte,
-    /// `CURRENT` : heure de reception.
+    /// `CURRENT`: time of reception.
     Courante,
-    /// `NONE` : date du fichier.
+    /// `NONE`: date of the file.
     Fichier,
 }
 
-/// Regles d'indexation d'un evenement.
+/// Indexing rules of an event.
 #[derive(Debug, Clone)]
 pub struct Regles {
-    /// `None` : le separateur par defaut, `([\r\n]+)`.
+    /// `None`: the default separator, `([\r\n]+)`.
     line_breaker: Option<Regex>,
     pub(super) fusionner: bool,
     break_only_before: Option<Regex>,
@@ -36,7 +36,7 @@ pub struct Regles {
     time_format: Option<String>,
     lookahead: usize,
     reglages: Reglages,
-    /// `TZ` est regle : il l'emporte sur le fuseau de l'emetteur.
+    /// `TZ` is set: it wins over the sender's time zone.
     fuseau_fixe: bool,
     pub(super) sed: Vec<Sed>,
     /// Transformations, par classe.
@@ -57,7 +57,7 @@ pub(super) fn trouve(r: &Regex, texte: &str) -> bool {
     r.is_match(texte).unwrap_or(false)
 }
 
-/// Le plus grand debut de `texte` d'au plus `n` octets.
+/// The longest start of `texte` of at most `n` bytes.
 pub(super) fn debut(texte: &str, n: usize) -> &str {
     let mut fin = n.min(texte.len());
     while !texte.is_char_boundary(fin) {
@@ -67,7 +67,7 @@ pub(super) fn debut(texte: &str, n: usize) -> &str {
 }
 
 impl Regles {
-    /// Les dates sans fuseau sont a l'heure de l'emetteur.
+    /// Dates without a time zone are at the sender's time.
     pub(super) fn a_l_heure_de(mut self, f: Option<Fuseau>) -> Regles {
         if let Some(f) = f.filter(|_| !self.fuseau_fixe) {
             self.reglages.fuseau = f;
@@ -154,8 +154,8 @@ impl Regles {
         }
     }
 
-    /// Separateurs d'un texte : le premier groupe de LINE_BREAKER qui
-    /// participe, le reste du motif appartient aux evenements.
+    /// Separators of a text: the first participating group of LINE_BREAKER, the rest of
+    /// the pattern belongs to the events.
     fn separateurs<'a>(&'a self, texte: &'a str) -> Box<dyn Iterator<Item = (usize, usize)> + 'a> {
         if let Some(r) = &self.line_breaker {
             return Box::new(r.captures_iter(texte).flatten().map(|c| {
@@ -174,7 +174,7 @@ impl Regles {
         }))
     }
 
-    /// Lignes d'un texte, sans les vides.
+    /// Lines of a text, without the empty ones.
     pub(super) fn lignes<'a>(&'a self, texte: &'a str) -> impl Iterator<Item = &'a str> {
         let mut de = 0;
         self.separateurs(texte)
@@ -190,7 +190,7 @@ impl Regles {
         debut(texte, self.truncate)
     }
 
-    /// Cherche la date d'un texte, selon TIME_PREFIX et TIME_FORMAT.
+    /// Looks for the date of a text, according to TIME_PREFIX and TIME_FORMAT.
     pub(super) fn date(&self, texte: &str, reference: i64, precedent: Option<i64>) -> Trouve {
         if self.heure != Heure::Texte {
             return Trouve::Rien;
@@ -211,13 +211,12 @@ impl Regles {
         )
     }
 
-    /// Date en temps universel, quel que soit `TZ` (journaux W3C).
+    /// Date in universal time, whatever `TZ` (W3C logs).
     pub(super) fn date_universelle(texte: &str, reference: i64) -> Trouve {
         time::extraire(texte, None, &Reglages::default(), reference, None)
     }
 
-    /// La ligne commence-t-elle un evenement ? `seule` : la source n'a pas de
-    /// date, chaque ligne en est un.
+    /// Does the line start an event? `seule`: the source has no date, each line is one.
     pub(super) fn coupe_avant(&self, ligne: &str, seule: bool, date: impl Fn() -> Trouve) -> bool {
         if let Some(r) = &self.break_only_before {
             return trouve(r, ligne);
@@ -243,12 +242,12 @@ impl Regles {
         r.is_some_and(|r| trouve(r, ligne))
     }
 
-    /// Ou couper des octets lus au fil de l'eau sans separer un evenement :
-    /// fin du texte a envoyer, et octets consommes. `reste` : la suite est
-    /// deja la, un evenement inacheve peut l'attendre.
+    /// Where to cut bytes read on the fly without splitting an event: end of the text
+    /// to send, and bytes consumed. `reste`: what follows is already there, an
+    /// unfinished event can wait for it.
     pub fn coupe(&self, octets: &[u8], reste: bool) -> Option<(usize, usize)> {
         let fin = self.charset.derniere_ligne(octets).map(|n| (n, n));
-        // Une fin de lecture peut couper un caractere.
+        // The end of a read may cut a character.
         let texte = match std::str::from_utf8(octets) {
             Ok(t) => t,
             Err(e) if e.error_len().is_none() => {
@@ -283,18 +282,18 @@ impl Regles {
         }
     }
 
-    /// Un fichier binaire n'est pas indexe, sauf `NO_BINARY_CHECK`.
+    /// A binary file is not indexed, except with `NO_BINARY_CHECK`.
     pub fn binaire(&self, debut: &[u8]) -> bool {
         !self.binaires && !matches!(self.charset, Charset::Utf16 { .. }) && debut.contains(&0)
     }
 
-    /// Texte d'octets selon `CHARSET`. `debut` : ils commencent le fichier.
+    /// Text of bytes according to `CHARSET`. `debut`: they start the file.
     pub fn decoder(&self, octets: &[u8], debut: bool) -> String {
         self.charset.decoder(octets, debut)
     }
 
-    /// Debut d'un fichier a repeter devant chacun de ses morceaux : les noms
-    /// de ses colonnes.
+    /// Start of a file to repeat in front of each of its pieces: the names of its
+    /// columns.
     pub fn entete(&self, debut: &str) -> Option<String> {
         let n = self.structure.as_ref()?.entete(debut)?;
         Some(debut[..n].to_string())
@@ -305,7 +304,7 @@ impl Regles {
 #[derive(Debug, Clone, Copy)]
 enum Charset {
     Utf8,
-    /// Chaque octet est le caractere de meme rang.
+    /// Each byte is the character of the same rank.
     Latin1,
     Utf16 {
         gros: bool,
@@ -355,7 +354,7 @@ impl Charset {
         }
     }
 
-    /// Octets jusqu'a la derniere fin de ligne comprise.
+    /// Bytes up to the last end of line included.
     fn derniere_ligne(self, octets: &[u8]) -> Option<usize> {
         let Charset::Utf16 { gros } = self else {
             return octets.iter().rposition(|b| *b == b'\n').map(|i| i + 1);
@@ -366,7 +365,7 @@ impl Charset {
     }
 }
 
-/// Texte UTF-8 ; un octet invalide ou nul s'ecrit `\xE9`, comme Splunk.
+/// UTF-8 text; an invalid or null byte is written `\xE9`, like Splunk.
 pub fn texte_utf8(octets: &[u8]) -> String {
     let mut out = String::with_capacity(octets.len());
     for m in octets.utf8_chunks() {
@@ -381,10 +380,10 @@ pub fn texte_utf8(octets: &[u8]) -> String {
     out
 }
 
-/// Une commande d'un `SEDCMD-`.
+/// A command of a `SEDCMD-`.
 #[derive(Debug, Clone)]
 pub(super) enum Sed {
-    /// `s/motif/remplacement/` ; toutes les occurrences, ou la n-ieme.
+    /// `s/pattern/replacement/`; all occurrences, or the n-th.
     Remplacer {
         motif: Regex,
         par: Vec<Morceau>,
@@ -394,7 +393,7 @@ pub(super) enum Sed {
     Echanger(Vec<(char, char)>),
 }
 
-/// Un morceau de remplacement.
+/// A piece of replacement.
 #[derive(Debug, Clone)]
 pub(super) enum Morceau {
     Texte(String),
@@ -402,7 +401,7 @@ pub(super) enum Morceau {
 }
 
 impl Sed {
-    /// Commandes separees par des blancs ; `None` si une seule est invalide.
+    /// Commands separated by blanks; `None` if a single one is invalid.
     fn lire(script: &str) -> Option<Vec<Sed>> {
         let mut out = Vec::new();
         let mut r = script.trim();

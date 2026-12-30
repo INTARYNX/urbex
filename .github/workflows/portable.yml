@@ -1,7 +1,7 @@
 name: Portable
 
-# Construit urbex avec son front, pour chaque systeme. Les archives restent dans
-# l'execution : rien n'est publie d'ici.
+# Builds urbex with its front, for each system. The archives stay in the run:
+# nothing is published from here.
 on:
   workflow_dispatch:
     inputs:
@@ -81,7 +81,7 @@ jobs:
           cp LICENSE "$nom/LICENSE.txt"
           sed "s/@VERSION@/$version/" release/README.txt > "$nom/README.txt"
           cargo about generate -c release/about.toml -m crates/urbex/Cargo.toml release/about.hbs > "$nom/THIRD-PARTY.txt"
-          # Le paquet requirejs n'a pas son texte de licence.
+          # The requirejs package does not have the text of its licence.
           cp release/requirejs-LICENSE.txt front/web/node_modules/requirejs/LICENSE
           for p in svelte jquery backbone underscore requirejs world-atlas; do
             printf '\n%80s\n%s (web pages)\n%80s\n' '' "$p" '' | tr ' ' '=' >> "$nom/THIRD-PARTY.txt"

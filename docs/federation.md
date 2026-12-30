@@ -1,162 +1,163 @@
-# Sources distantes : conception
+# Remote sources: design
 
-État : conception acceptée le 2026-12-29 ; étapes 1 à 6 faites. Ce qui marche est décrit dans
-[langage.md](langage.md#index-fédérés) ; ce document garde les choix et la suite.
+Status: design accepted on 2026-12-29; steps 1 to 6 done. What works is described in
+[language.md](language.md#federated-indexes); this document keeps the choices and what
+comes next.
 
-## 1. But
+## 1. Goal
 
-Interroger en UPL des données qui restent où elles sont (bases SQL, ClickHouse,
-OpenSearch, puis d'autres), avec les mêmes commandes que sur un index local :
+Query in UPL data that stays where it is (SQL databases, ClickHouse, OpenSearch, then
+others), with the same commands as on a local index:
 
 ```
 index=federated:prod_logs status>=500 | stats count by host
 ```
 
-`dbxquery` ne change pas : il envoie une requête écrite dans la langue de la base. Ici,
-l'utilisateur n'écrit que de l'UPL.
+`dbxquery` does not change: it sends a query written in the database's language. Here, the
+user writes only UPL.
 
-## 2. Déclarer une source
+## 2. Declaring a source
 
-On reprend les noms de la recherche fédérée de Splunk : un fournisseur dans
-`federated.conf`, un index fédéré dans `indexes.conf`. Splunk ne connaît, hors de son cloud, que
-`type = splunk` ; les autres types sont ceux d'urbex.
+The names of Splunk's federated search are taken over: a provider in `federated.conf`, a
+federated index in `indexes.conf`. Outside its cloud, Splunk only knows `type = splunk`;
+the other types are urbex's.
 
 ```ini
-# federated.conf : ou sont les donnees
-[provider://journaux]
+# federated.conf: where the data is
+[provider://logs]
 type = opensearch
-hostPort = search.interne:9200
-identity = lecture_journaux      # stanza d'identities.conf
+hostPort = search.internal:9200
+identity = read_logs             # stanza of identities.conf
 
-[provider://boutique]
+[provider://shop]
 type = db
-connection = boutique            # stanza de db_connections.conf, reprise telle quelle
+connection = shop                # stanza of db_connections.conf, taken as is
 
-# indexes.conf : ce qu'on y lit
+# indexes.conf: what is read there
 [federated:prod_logs]
-federated.provider = journaux
+federated.provider = logs
 federated.dataset = index:logs-prod-*
 federated.timefield = @timestamp
 federated.rawfield = message
 
-[federated:ventes]
-federated.provider = boutique
-federated.dataset = table:public.ventes
-federated.timefield = jour
+[federated:sales]
+federated.provider = shop
+federated.dataset = table:public.sales
+federated.timefield = day
 ```
 
-`federated.provider`, `federated.dataset`, `federated.timefield` et
-`federated.timeformat` sont des clés de Splunk, qui n'emploie les deux dernières que pour
-ses fournisseurs autres que Splunk (S3, Security Lake). `rawfield`, `hostfield` et
-`sourcetypefield` sont des ajouts d'urbex.
+`federated.provider`, `federated.dataset`, `federated.timefield` and
+`federated.timeformat` are Splunk keys; Splunk uses the last two only for providers other
+than Splunk (S3, Security Lake). `rawfield`, `hostfield` and `sourcetypefield` are urbex
+additions.
 
-Relevé sur Splunk 10.9 :
+Observed on Splunk 10.9:
 
-- `index=federated:inconnu` ne rend rien, sans message ;
-- `index=federated:inconnu OR index=_internal` rend les événements de `_internal` ;
-- `| from federated:inconnu` échoue : « Unable to run federated dataset… » ;
-- un fournisseur a un nom en lettres, chiffres et `_`.
+- `index=federated:unknown` returns nothing, without a message;
+- `index=federated:unknown OR index=_internal` returns the events of `_internal`;
+- `| from federated:unknown` fails: "Unable to run federated dataset…";
+- a provider has a name made of letters, digits and `_`.
 
-Non relevé, faute d'index fédéré sur ce Splunk : ce que couvre `index=*`. urbex n'y met
-pas les sources distantes : il faut les nommer.
+Not observed, for lack of a federated index on that Splunk: what `index=*` covers. urbex
+does not include remote sources in it: they must be named.
 
-Il faut deux droits : l'index (`federated:prod_logs` dans les index permis du rôle) et,
-pour une source SQL, la connexion et son identité, comme avec DB Connect. Les mots de passe sont chiffrés comme ceux de DB Connect. urbex ne fait
-que lire.
+Two rights are needed: the index (`federated:prod_logs` among the role's allowed indexes)
+and, for a SQL source, the connection and its identity, as with DB Connect. Passwords are
+encrypted like those of DB Connect. urbex only reads.
 
-## 3. Ce que l'utilisateur voit
+## 3. What the user sees
 
-Chaque ligne ou document devient un événement :
+Each row or document becomes an event:
 
-| Champ | Valeur |
+| Field | Value |
 |---|---|
-| `_time` | le champ `timefield` |
-| `_raw` | le champ `rawfield`, sinon la ligne en JSON |
-| `index` | `federated:<nom>` |
-| `source` | le jeu de données (`logs-prod-*`, `public.ventes`) |
-| `host`, `sourcetype` | les champs désignés, sinon le fournisseur et son type |
-| autres | les colonnes ou les champs, imbriqués en `a.b` |
+| `_time` | the `timefield` field |
+| `_raw` | the `rawfield` field, otherwise the row as JSON |
+| `index` | `federated:<name>` |
+| `source` | the dataset (`logs-prod-*`, `public.sales`) |
+| `host`, `sourcetype` | the designated fields, otherwise the provider and its type |
+| others | the columns or fields, nested ones as `a.b` |
 
-- La période de la recherche est toujours transmise à la source. Sans `timefield`, les
-  événements n'ont pas de date, la période ne filtre rien et le job le signale.
-- Les extractions et correspondances de `props.conf` s'appliquent comme ailleurs.
-- Une lecture non agrégée s'arrête aux 100 000 événements les plus récents, avec un
-  avertissement, comme `dbxquery`.
+- The time range of the search is always passed to the source. Without `timefield`, events
+  have no date, the range filters nothing and the job says so.
+- Extractions and lookups of `props.conf` apply as elsewhere.
+- A non-aggregated read stops at the 100,000 newest events, with a warning, like
+  `dbxquery`.
 
-## 4. Dans le moteur
+## 4. In the engine
 
-Aujourd'hui, la traduction est liée à `dbxquery` et au SQL (`langage/bases.rs`). On la
-place derrière un trait, dont le SQL devient une implémentation :
+Today, translation is tied to `dbxquery` and to SQL (`langage/bases.rs`). It is put behind
+a trait, of which SQL becomes one implementation:
 
 ```rust
 trait Distante {
     fn champs(&self) -> &[Colonne];
-    /// Ajoute ce que la source sait filtrer. Faux : urbex doit refiltrer.
+    /// Adds what the source can filter. False: urbex must filter again.
     fn filtrer(&mut self, r: &R, periode: Periode) -> bool;
-    /// Une page d'evenements, du plus recent au plus ancien.
+    /// A page of events, newest first.
     fn page(&mut self, avant: Option<i64>, n: usize) -> Result<Vec<Ligne>>;
-    /// Le resultat partiel d'un `stats` ; `None` si la source ne sait pas le donner.
+    /// The partial result of a `stats`; `None` if the source cannot give it.
     fn agreger(&mut self, plan: &Plan) -> Result<Option<Reduit>>;
 }
 ```
 
-`Plan` et `Reduit` existent : ce sont eux que `stats`, `chart`, `timechart` et `top`
-emploient déjà, en local comme avec `dbxquery`. Le reste de la chaîne (`flux.rs`) ne
-change pas, et toute commande marche sur une source distante, qu'elle soit traduite ou non.
+`Plan` and `Reduit` exist: `stats`, `chart`, `timechart` and `top` already use them,
+locally as with `dbxquery`. The rest of the chain (`flux.rs`) does not change, and every
+command works on a remote source, translated or not.
 
-En cluster, la tête de recherche interroge la source elle-même.
+In a cluster, the search head queries the source itself.
 
-## 5. Exactitude
+## 5. Exactness
 
-La règle actuelle reste : la source calcule seulement si elle répond comme urbex ;
-sinon elle filtre plus large, et urbex refiltre. Elle peut rendre trop, jamais trop peu.
+The current rule stays: the source computes only if it answers like urbex; otherwise it
+filters wider, and urbex filters again. It may return too much, never too little.
 
-Elle tient pour le SQL. Elle pose un problème avec les moteurs de texte :
+It holds for SQL. It raises a problem with text engines:
 
-- **Les mots seuls** (`error`). OpenSearch découpe le texte autrement que Splunk :
-  `foo_bar` et `10.0.0.1` y sont des mots entiers. Transmettre `bar` en perdrait. Pour
-  rester exact, il faut lire toute la période et filtrer dans urbex, ce qui est
-  impraticable sur de gros volumes.
-- **La casse.** `search` l'ignore. Les champs `keyword` la respectent : il faut le
-  demander à la source (`case_insensitive`, à vérifier sur la version visée).
-- **Les agrégats approchés.** Les agrégations `terms` et `cardinality` le sont. On
-  emploie `composite`, exact et paginé ; `dc` reste calculé dans urbex, sauf petit nombre
-  de valeurs prouvé.
+- **Bare words** (`error`). OpenSearch splits text differently from Splunk: `foo_bar` and
+  `10.0.0.1` are whole words there. Passing `bar` would lose some. To stay exact, the whole
+  time range must be read and filtered in urbex, which is impracticable on large volumes.
+- **Case.** `search` ignores it. `keyword` fields respect it: it must be asked of the
+  source (`case_insensitive`, to be checked on the targeted version).
+- **Approximate aggregates.** The `terms` and `cardinality` aggregations are approximate.
+  `composite` is used, exact and paginated; `dc` is still computed in urbex, unless a small
+  number of values is proven.
 
-**Choisi le 2026-12-29 : sur un moteur de texte, les mots seuls emploient la
-recherche de texte de la source**, et un message du job le dit. On perd la garantie
-d'une réponse identique sur ce seul point (`bar` peut manquer `foo_bar`), contre des
-recherches utilisables. Les comparaisons de champs et les calculs restent exacts.
+**Chosen on 2026-12-29: on a text engine, bare words use the source's text search**, and a
+message of the job says so. The guarantee of an identical answer is lost on this single
+point (`bar` may miss `foo_bar`), in exchange for usable searches. Field comparisons and
+computations stay exact.
 
-## 6. Étapes
+## 6. Steps
 
-1. Relever le comportement de Splunk (§ 2) : fait.
-2. Fait, sans le trait, qui viendra avec la deuxième sorte de source. La déclaration et `index=federated:` sur des **tables SQL** (PostgreSQL,
-   SQL Server). Les pilotes existent : on éprouve l'interface sans nouvelle source.
-3. **ClickHouse** : un pilote HTTP et un dialecte.
-4. **OpenSearch / Elasticsearch**, qui couvre aussi les journaux d'ELK, Graylog et Wazuh.
-   Fait : la lecture, le filtrage (`sslRootCAPath` et `useSSL` sur le fournisseur) et les
-   calculs par la source (`composite` ; conditions dans
-   [langage.md](langage.md#opensearch-et-elasticsearch)). PPL a été écarté : il s'appuie
-   sur les mêmes agrégations mais n'en rend que 1 000 groupes sans le dire, et
-   Elasticsearch ne l'a pas.
-5. Fait : **`type = splunk`**, un autre Splunk ou un autre urbex. Il parle la même langue :
-   on lui envoie le début de la recherche, écrit en SPL, au lieu de traduire un plan. Relevé
-   sur Splunk 10.9, fédéré avec lui-même : `index` garde le nom distant,
-   `splunk_federated_provider` s'ajoute, `metadata` est refusé.
-6. **MongoDB** : lecture et filtrage faits. Sans schéma, un filtre envoyé doit couvrir tous les
-   types qu'un champ peut prendre. Fait aussi : `stats`, `chart`, `timechart` et `top` par
-   `$group`. La source ne tranche que ce qui est sûr ; elle regroupe le reste par valeur brute, et
-   urbex juge chaque valeur une fois, pour tous les documents qui la portent.
-7. Ensuite, selon le besoin : Loki, VictoriaLogs.
+1. Observe Splunk's behaviour (§ 2): done.
+2. Done, without the trait, which will come with the second kind of source. The
+   declaration and `index=federated:` on **SQL tables** (PostgreSQL, SQL Server). The
+   drivers exist: the interface is tried without a new source.
+3. **ClickHouse**: an HTTP driver and a dialect.
+4. **OpenSearch / Elasticsearch**, which also covers the logs of ELK, Graylog and Wazuh.
+   Done: reading, filtering (`sslRootCAPath` and `useSSL` on the provider) and computations
+   by the source (`composite`; conditions in
+   [language.md](language.md#opensearch-and-elasticsearch)). PPL was ruled out: it relies
+   on the same aggregations but returns only 1,000 groups of them without saying so, and
+   Elasticsearch does not have it.
+5. Done: **`type = splunk`**, another Splunk or another urbex. It speaks the same language:
+   it is sent the start of the search, written in SPL, instead of translating a plan.
+   Observed on Splunk 10.9, federated with itself: `index` keeps the remote name,
+   `splunk_federated_provider` is added, `metadata` is refused.
+6. **MongoDB**: reading and filtering done. Without a schema, a filter sent must cover all
+   the types a field can take. Also done: `stats`, `chart`, `timechart` and `top` through
+   `$group`. The source only decides what is certain; it groups the rest by raw value, and
+   urbex judges each value once, for all the documents that hold it.
+7. Then, as needed: Loki, VictoriaLogs.
 
-Chaque source se teste comme les bases aujourd'hui : les mêmes recherches, traduites puis
-non traduites, doivent donner la même réponse.
+Each source is tested like the databases today: the same searches, translated then not
+translated, must give the same answer.
 
-## 7. Hors de la première version
+## 7. Out of the first version
 
-- `index=main OR index=federated:x` dans une même recherche : refusé avec un message ;
-  `append` permet de réunir les deux.
-- `tstats`, `metadata`, `eventcount` et les data models sur une source distante.
-- L'écriture vers la source (`dbxoutput` reste le moyen pour le SQL).
-- Un écran de réglage dans le front : les sources se déclarent dans les fichiers.
+- `index=main OR index=federated:x` in one search: refused with a message; `append` joins
+  the two.
+- `tstats`, `metadata`, `eventcount` and data models on a remote source.
+- Writing to the source (`dbxoutput` remains the way for SQL).
+- A settings screen in the front: sources are declared in the files.

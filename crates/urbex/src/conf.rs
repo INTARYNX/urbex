@@ -1,9 +1,9 @@
-//! Fichiers `.conf` par l'API : `configs/conf-<fichier>`, comme chez Splunk.
-//! Une configuration que le serveur ne saurait pas relire est refusee, et rien
-//! ne change. Un reglage lu seulement au demarrage est retenu, puis annonce par
-//! le message `restart_required`.
+//! `.conf` files through the API: `configs/conf-<file>`, as in Splunk. A
+//! configuration the server could not read again is refused, and nothing changes. A
+//! setting only read at startup is retained, then announced by the
+//! `restart_required` message.
 //!
-//! `conf-app`, et les fichiers des bases, ont leurs propres routes.
+//! `conf-app`, and the files of databases, have their own routes.
 
 use crate::administration::auditer;
 use crate::api::{un, AppState};
@@ -34,10 +34,10 @@ type Cles = BTreeMap<String, String>;
 
 const DROIT: &str = "admin_all_objects";
 const RELANCER: &str = "restart_splunkd";
-/// Un secret ne sort jamais du serveur, meme chiffre.
+/// A secret never leaves the server, even encrypted.
 const MASQUE: &str = "********";
 
-/// Fichiers que ces routes montrent et changent.
+/// Files these routes show and change.
 const FICHIERS: &[&str] = &[
     "alert_actions",
     "authentication",
@@ -60,11 +60,11 @@ const FICHIERS: &[&str] = &[
 
 const FICHES: &str = "/services/properties";
 
-/// Lus une seule fois, au demarrage du serveur.
+/// Read only once, at server startup.
 pub const AU_DEMARRAGE: &[&str] = &["distsearch", "indexes", "limits", "server", "web"];
 
-/// Debuts des cles de `props.conf` appliquees a chaque recherche ; les autres
-/// decoupent et datent les evenements, et ne valent qu'au demarrage.
+/// Starts of the `props.conf` keys applied at each search; the others split and date
+/// events, and only apply at startup.
 const DE_RECHERCHE: &[&str] = &[
     "auto_kv_json",
     "category",
@@ -79,21 +79,21 @@ const DE_RECHERCHE: &[&str] = &[
     "report-",
 ];
 
-/// Vrai si une cle de `props.conf` ne sert qu'aux recherches.
+/// True if a `props.conf` key only serves searches.
 pub fn de_recherche(cle: &str) -> bool {
     let cle = cle.to_lowercase();
     DE_RECHERCHE.iter().any(|d| cle.starts_with(d))
 }
 
-/// Un reglage change depuis le demarrage : fichier, stanza, cle.
+/// A setting changed since startup: file, stanza, key.
 type Reglage = (String, String, String);
 
-/// Reglages qui attendent un redemarrage, avec leur valeur au demarrage.
+/// Settings waiting for a restart, with their value at startup.
 #[derive(Default)]
 pub struct Attente(BTreeMap<Reglage, Option<String>>);
 
 impl Attente {
-    /// Une valeur remise comme au demarrage n'attend plus rien.
+    /// A value put back as at startup waits for nothing any more.
     fn noter(&mut self, r: Reglage, avant: Option<String>, apres: Option<String>) {
         let depart = self.0.entry(r.clone()).or_insert(avant);
         if *depart == apres {
@@ -128,7 +128,7 @@ fn conf_de(fichier: &str) -> String {
     format!("{fichier}.conf")
 }
 
-/// Le fichier d'une adresse `conf-<fichier>`.
+/// The file of a `conf-<file>` address.
 fn fichier_de<'a>(a: &Appel, morceau: &'a str) -> Result<&'a str, Response> {
     let f = morceau.strip_prefix("conf-").filter(|f| nom_de_fichier(f));
     f.ok_or_else(|| a.inconnu(morceau))
@@ -144,8 +144,8 @@ fn secret(cle: &str) -> bool {
     l.iter().any(|s| c.contains(s)) && !c.ends_with("_minlength") && !c.starts_with("use")
 }
 
-/// Capacite que Splunk demande pour les objets d'une stanza, en plus de celle
-/// des fichiers : elle garde son sens par cette autre porte.
+/// Capability Splunk asks for the objects of a stanza, on top of that of files: it
+/// keeps its meaning through this other door.
 fn droit_de(fichier: &str, stanza: &str) -> Option<&'static str> {
     match fichier {
         "authentication" => Some("change_authentication"),
@@ -169,7 +169,7 @@ fn droit_de(fichier: &str, stanza: &str) -> Option<&'static str> {
     }
 }
 
-/// Dossier dont le `local` l'emporte pour cette stanza : `system`, ou
+/// Folder whose `local` takes precedence for this stanza: `system`, or
 /// `apps/<application>`.
 fn dossier_de(arbre: &ConfTree, fichier: &str, nom: &str) -> PathBuf {
     let d = arbre.application(&conf_de(fichier), nom);
@@ -190,7 +190,7 @@ fn entree(arbre: &ConfTree, a: &Appel, fichier: &str, conf: &ConfFile, nom: &str
     let dossier = dossier_de(arbre, fichier, nom);
     let app = dossier.file_name().unwrap_or_default().to_string_lossy();
     let sharing = if app == "system" { "system" } else { "app" };
-    // Une stanza livree avec une application se change, sans se supprimer.
+    // A stanza shipped with an application can be changed, not removed.
     let retirable = arbre
         .declarations(&conf_de(fichier), nom)
         .iter()
@@ -221,7 +221,7 @@ fn entree(arbre: &ConfTree, a: &Appel, fichier: &str, conf: &ConfFile, nom: &str
 }
 
 fn entrees(app: &AppState, a: &Appel, fichier: &str) -> Result<Vec<Entree>, Response> {
-    // Comme chez Splunk, un fichier inconnu est vide.
+    // As in Splunk, an unknown file is empty.
     if !FICHIERS.contains(&fichier) {
         return Ok(Vec::new());
     }
@@ -231,7 +231,7 @@ fn entrees(app: &AppState, a: &Appel, fichier: &str) -> Result<Vec<Entree>, Resp
     Ok(l.collect())
 }
 
-/// Les fichiers que ces routes connaissent, comme `properties` chez Splunk.
+/// The files these routes know, like `properties` in Splunk.
 async fn fichiers(State(app): App, a: Appel) -> Reponse {
     a.exiger(&app, DROIT)?;
     Ok(a.liste(FICHES, FICHIERS.iter().map(|f| Entree::nue(*f)).collect()))
@@ -243,7 +243,7 @@ async fn lister(State(app): App, AxPath(f): AxPath<String>, a: Appel) -> Reponse
     Ok(a.liste(&chemin(f), entrees(&app, &a, f)?))
 }
 
-/// Le nom d'une stanza dans une adresse : ses `/` peuvent etre codes deux fois.
+/// The name of a stanza in an address: its `/` may be encoded twice.
 fn nom_reel(conf: &ConfFile, nom: String) -> String {
     match conf.stanzas.contains_key(&nom) {
         true => nom,
@@ -258,7 +258,7 @@ async fn lire(State(app): App, AxPath((f, nom)): AxPath<(String, String)>, a: Ap
     un(&a, &chemin(f), entrees(&app, &a, f)?, &nom)
 }
 
-/// Fait un changement hors du fil asynchrone, puis regle la collecte HTTP.
+/// Makes a change outside the asynchronous thread, then adjusts the HTTP collector.
 async fn changer(
     app: Arc<AppState>,
     a: Appel,
@@ -291,7 +291,7 @@ async fn creer(State(app): App, AxPath(f): AxPath<String>, a: Appel) -> Reponse 
         if nom.is_empty() || nom == "default" || nom.len() > 500 {
             return Err(refus(a, "A stanza needs a name, other than 'default'."));
         }
-        // Un motif de `props.conf` peut porter une classe de caracteres.
+        // A `props.conf` pattern may carry a character class.
         if nom.contains(interdit) && (f != "props" || nom.contains(char::is_control)) {
             return Err(refus(
                 a,
@@ -305,7 +305,7 @@ async fn creer(State(app): App, AxPath(f): AxPath<String>, a: Appel) -> Reponse 
         }
         let dossier = match a.espace.app.as_deref() {
             Some("system") => PathBuf::from("system"),
-            // `search` existe toujours, meme sans dossier encore.
+            // `search` always exists, even without a folder yet.
             None | Some("search") => PathBuf::from("apps/search"),
             Some(x) if nom_de_fichier(x) && app.objets.dossier(x).is_dir() => {
                 Path::new("apps").join(x)
@@ -336,7 +336,7 @@ async fn modifier(
         }
         let dossier = dossier_de(&arbre, f, &nom);
         let local = local_de(&dossier, f);
-        // Ce que vaut une cle sans ce `local`.
+        // What a key is worth without this `local`.
         let mut sans = arbre;
         sans.oublier(&local);
         let sans = sans.merged(&conf_de(f));
@@ -344,8 +344,8 @@ async fn modifier(
         appliquer(app, a, f, &nom, &dossier, |s| {
             let s = s.get_or_insert_default();
             for (k, v) in cles {
-                // Une cle videe revient a sa valeur livree, ou cachee si elle
-                // n'etait pas d'ici.
+                // An emptied key goes back to its shipped value, or hidden if it was not from
+                // here.
                 let dessous = sans.valeur(&nom, &k).is_some_and(|v| !v.is_empty());
                 if !v.is_empty() || (dessous && s.remove(&k).is_none()) {
                     s.insert(k, v);
@@ -360,8 +360,8 @@ async fn modifier(
     .await
 }
 
-/// `properties/<fichier>/<stanza>` : la seule adresse ou Splunk trouve une
-/// stanza dont le nom contient `%2F`, comme les tags d'un chemin.
+/// `properties/<file>/<stanza>`: the only address where Splunk finds a stanza whose
+/// name contains `%2F`, like the tags of a path.
 async fn ecrire(app: App, AxPath((f, nom)): AxPath<(String, String)>, a: Appel) -> Reponse {
     modifier(app, AxPath((format!("conf-{f}"), nom)), a).await
 }
@@ -397,7 +397,7 @@ fn rendre(app: &AppState, a: &Appel, f: &str, nom: &str, code: StatusCode) -> Re
     Ok(a.objet(code, &chemin(f), entree(&arbre, a, f, &conf, nom)))
 }
 
-/// Les cles d'un appel ; un secret masque ne change rien.
+/// The keys of a call; a masked secret changes nothing.
 fn cles_recues(app: &AppState, a: &Appel, fichier: &str) -> Result<Cles, Response> {
     let mut out = Cles::new();
     for (k, v) in &a.params {
@@ -415,7 +415,7 @@ fn cles_recues(app: &AppState, a: &Appel, fichier: &str) -> Result<Cles, Respons
         if secret(k) && v == MASQUE {
             continue;
         }
-        // Les seuls secrets de ces fichiers qu'urbex sait lire chiffres.
+        // The only secrets of these files that urbex can read encrypted.
         let chiffrable = matches!(
             (fichier, k.as_str()),
             ("alert_actions", "auth_password")
@@ -432,8 +432,8 @@ fn cles_recues(app: &AppState, a: &Appel, fichier: &str) -> Result<Cles, Respons
     Ok(out)
 }
 
-/// Change une stanza du `local` d'un dossier, et relit tout. Si le serveur ne
-/// pourrait plus demarrer ainsi, le fichier revient comme avant.
+/// Changes a stanza of the `local` of a folder, and rereads everything. If the
+/// server could not start like that any more, the file comes back as before.
 fn appliquer(
     app: &AppState,
     a: &Appel,
@@ -485,7 +485,7 @@ fn appliquer(
     }
 }
 
-/// Refuse ce qui serait ecarte en silence, ou empecherait de demarrer.
+/// Refuses what would be silently set aside, or would prevent startup.
 fn verifier(app: &AppState, arbre: &ConfTree, fichier: &str, nom: &str) -> Result<()> {
     let conf = arbre.merged(&conf_de(fichier));
     let v = |cle: &str| conf.valeur(nom, cle).unwrap_or_default().trim();
@@ -567,7 +567,7 @@ fn verifier(app: &AppState, arbre: &ConfTree, fichier: &str, nom: &str) -> Resul
     Ok(())
 }
 
-/// Refuse un mode de connexion inconnu, et une strategie illisible.
+/// Refuses an unknown login mode, and an unreadable strategy.
 fn verifier_connexion(app: &AppState, arbre: &ConfTree, nom: &str) -> Result<()> {
     let conf = arbre.merged(annuaire::CONF);
     let etc = app.objets.etc();
@@ -604,15 +604,15 @@ fn verifier_connexion(app: &AppState, arbre: &ConfTree, nom: &str) -> Result<()>
     if conf.valeur(nom, "idpSSOUrl").is_some() || conf.valeur(nom, "entityId").is_some() {
         return Fournisseur::lire(arbre, etc, nom).map(drop);
     }
-    // Les autres reglages de Splunk se gardent sans etre lus.
+    // Splunk's other settings are kept without being read.
     match conf.valeur(nom, "host").is_some() || annuaire::noms(&conf).iter().any(|n| n == nom) {
         true => Strategie::lire(arbre, etc, nom).map(drop),
         false => Ok(()),
     }
 }
 
-/// Donne a un groupe d'annuaire exactement ces roles, dans la stanza
-/// `[roleMap_<strategie>]`.
+/// Gives a directory group exactly these roles, in the `[roleMap_<strategy>]`
+/// stanza.
 pub fn attribuer(
     app: &AppState,
     a: &Appel,
@@ -637,7 +637,7 @@ pub fn attribuer(
         }
         neuves.insert(role.to_string(), l.join(";"));
     }
-    // La table suit sa strategie quand elle n'existe pas encore.
+    // The table follows its strategy when it does not exist yet.
     let dossier = match conf.stanzas.contains_key(&nom) {
         true => dossier_de(&arbre, F, &nom),
         false => dossier_de(&arbre, F, strategie),
@@ -660,7 +660,7 @@ pub fn attribuer(
     Ok(())
 }
 
-/// Refuse une configuration avec laquelle le serveur ne demarrerait pas.
+/// Refuses a configuration with which the server would not start.
 fn demarrable(app: &AppState) -> Result<()> {
     let s = ServerSettings::load(app.objets.etc(), app.store.racine())?;
     let port = s.bind.rsplit_once(':').and_then(|(h, p)| {
@@ -671,10 +671,10 @@ fn demarrable(app: &AppState) -> Result<()> {
     if port.is_none() {
         bail!("mgmtHostPort must be written <address>:<port>.");
     }
-    // Le port deja ouvert par ce serveur n'est pas a essayer.
+    // The port already opened by this server is not to be tried.
     let actuel = app.adresse.split_once("://").map_or("", |(_, h)| h);
     let numero = |a: &str| a.rsplit_once(':').map(|(_, p)| p.to_string());
-    // urbex portable garde les ports qu'il a choisis, quoi que dise le fichier.
+    // Portable urbex keeps the ports it chose, whatever the file says.
     if app.tickets.is_none() && numero(&s.bind) != numero(actuel) {
         std::net::TcpListener::bind(&s.bind)
             .with_context(|| format!("The address {} cannot be used", s.bind))?;
@@ -682,7 +682,7 @@ fn demarrable(app: &AppState) -> Result<()> {
     s.preparer_certificat(app.objets.etc())
 }
 
-/// Note ce qui n'aura d'effet qu'au prochain demarrage.
+/// Notes what will only take effect at the next start.
 fn retenir(app: &AppState, fichier: &str, nom: &str, avant: &ConfTree, apres: &ConfTree) {
     let (a, b) = (
         avant.merged(&conf_de(fichier)),
@@ -691,7 +691,7 @@ fn retenir(app: &AppState, fichier: &str, nom: &str, avant: &ConfTree, apres: &C
     let concerne = |cle: &str| match fichier {
         "indexes" => !nom.starts_with("federated:"),
         "props" => !de_recherche(cle),
-        // Seules les transformations de l'indexation.
+        // Only the indexing transforms.
         "transforms" => {
             let props = apres.merged("props.conf");
             let mut l = props.stanzas.values().flatten();
@@ -744,7 +744,7 @@ async fn message(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Repo
     un(&a, MESSAGES, annonces(&app, &a), &nom)
 }
 
-/// Arrete proprement le serveur, puis le relance avec la meme commande.
+/// Stops the server cleanly, then restarts it with the same command.
 async fn relancer(State(app): App, a: Appel) -> Reponse {
     a.exiger(&app, RELANCER)?;
     let suite = app.clone();
@@ -755,7 +755,7 @@ async fn relancer(State(app): App, a: Appel) -> Reponse {
     auditer(&app, &a, "restart_splunkd", "server");
     let relance = app.relance.clone();
     tokio::spawn(async move {
-        // Le temps de repondre.
+        // Time to answer.
         tokio::time::sleep(Duration::from_millis(500)).await;
         relance.notify_one();
     });

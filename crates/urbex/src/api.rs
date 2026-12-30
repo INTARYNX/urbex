@@ -1,5 +1,5 @@
-//! Serveur de gestion : comptes, index, connaissances du search head, dans
-//! les routes et les formes de Splunk.
+//! Management server: accounts, indexes, knowledge objects of the search head, in
+//! the routes and forms of Splunk.
 
 use crate::administration::{reste_gouvernable, SANS_ADMINISTRATEUR};
 use crate::alertes::Alertes;
@@ -39,13 +39,13 @@ use urbex_core::time::Fuseau;
 /// Session ouverte.
 struct Session {
     compte: String,
-    /// Instant d'expiration, en millisecondes. Chaque appel le repousse.
+    /// Instant of expiry, in milliseconds. Each call pushes it back.
     expire: i64,
-    /// Fin que le fournisseur d'identite impose, quel que soit l'usage.
+    /// End the identity provider imposes, whatever the use.
     fin: Option<i64>,
 }
 
-/// Etat partage par les routes.
+/// State shared by the routes.
 pub struct AppState {
     pub store: Arc<IndexStore>,
     pub jobs: Arc<JobManager>,
@@ -57,20 +57,20 @@ pub struct AppState {
     pub objets: Arc<Objets>,
     pub alertes: Arc<Alertes>,
     pub releveurs: Arc<Mutex<Releveurs>>,
-    /// Les entrees de `inputs.conf`, hors collecte HTTP.
+    /// The inputs of `inputs.conf`, except the HTTP collector.
     pub entrees: Arc<Mutex<Vives>>,
     pub hec: Arc<Service>,
     pub deploiement: Deploiement,
-    /// Ou verser un fichier recu par l'API, et comment le lire.
+    /// Where to put a file received by the API, and how to read it.
     pub depot: crate::depot::Depot,
     pub analyse: Analyse,
-    /// Ouverture sans mot de passe d'urbex portable.
+    /// Opening without a password of the portable urbex.
     pub tickets: Option<crate::portable::Tickets>,
-    /// Reglages qui attendent un redemarrage.
+    /// Settings waiting for a restart.
     pub attente: Mutex<crate::conf::Attente>,
-    /// Demande de redemarrage.
+    /// Restart request.
     pub relance: Arc<tokio::sync::Notify>,
-    /// Adresse publique du serveur, pour les liens des webhooks.
+    /// Public address of the server, for the links of webhooks.
     pub adresse: String,
     sessions: Mutex<HashMap<String, Session>>,
     session_ms: i64,
@@ -126,7 +126,7 @@ impl AppState {
         })
     }
 
-    /// Ecrit un evenement dans l'index `_audit`.
+    /// Writes an event into the `_audit` index.
     pub fn audit(&self, e: AuditEvent) {
         let e = e.evenement(&self.noeud.nom, now_millis());
         if let Err(e) = self.store.write_event(audit::INDEX, &e) {
@@ -134,7 +134,7 @@ impl AppState {
         }
     }
 
-    /// Compte d'un appel, par cle de session ou par `Basic`.
+    /// Account of a call, by session key or by `Basic`.
     pub async fn identite(self: &Arc<Self>, h: &HeaderMap) -> Option<Identity> {
         if let Some((nom, secret)) = basic(h) {
             let app = self.clone();
@@ -165,7 +165,7 @@ impl AppState {
         cle
     }
 
-    /// Ferme toutes les sessions d'un compte.
+    /// Closes all the sessions of an account.
     pub fn fermer_sessions(&self, compte: &str) {
         let mut l = self.sessions.lock().unwrap();
         l.retain(|_, s| s.compte != compte);
@@ -188,7 +188,7 @@ impl AppState {
     }
 }
 
-/// Routes du port de gestion, sous `/services` et `/servicesNS`.
+/// Routes of the management port, under `/services` and `/servicesNS`.
 pub fn router(app: Arc<AppState>) -> Router {
     let routes = Router::new()
         .route("/services/auth/login", post(login))
@@ -230,8 +230,8 @@ pub fn router(app: Arc<AppState>) -> Router {
             "/services/data/lookup-table-files/{nom}",
             get(table).delete(supprimer_table),
         )
-        // Tout champ de la collecte est interrogeable sans etre declare :
-        // `fields.conf` est accepte sans effet.
+        // Every field of the collector can be queried without being declared:
+        // `fields.conf` is accepted with no effect.
         .route("/services/configs/conf-fields", post(declarer_champ))
         .merge(crate::administration::router())
         .merge(crate::annuaires::router())
@@ -253,7 +253,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .merge(crate::statique::router())
         .fallback(introuvable)
         .with_state(app);
-    // L'espace est retire avant que les routes ne soient comparees.
+    // The space is removed before the routes are compared.
     Router::new()
         .fallback_service(routes)
         .layer(axum::middleware::map_request(lire_espace))
@@ -280,7 +280,7 @@ async fn login(
         tokio::task::spawn_blocking(move || app.connecter(&nom, &secret)).await
     };
     let json = mode(&form) == "json";
-    // Un annuaire rend le nom du compte comme il l'ecrit.
+    // A directory returns the name of the account as it writes it.
     let Ok(Some(Identity { username: nom, .. })) = verifie else {
         app.audit(AuditEvent::new(&nom, "login attempt", "failed"));
         if json {
@@ -312,7 +312,7 @@ async fn login(
     ([(CONTENT_TYPE, "text/xml; charset=UTF-8")], corps).into_response()
 }
 
-/// Cle de 32 octets aleatoires, en hexadecimal.
+/// 32 random bytes key, in hexadecimal.
 pub fn cle_aleatoire() -> String {
     let mut octets = [0u8; 32];
     getrandom::fill(&mut octets).expect("source d'aleatoire disponible");
@@ -321,7 +321,7 @@ pub fn cle_aleatoire() -> String {
 
 pub use urbex_core::config::guid_neuf;
 
-/// Nom et mot de passe d'un en-tete `Basic`.
+/// Name and password of a `Basic` header.
 pub fn basic(h: &HeaderMap) -> Option<(String, String)> {
     let code = h.get("authorization")?.to_str().ok()?.trim();
     let code = code.strip_prefix("Basic ")?;
@@ -405,7 +405,7 @@ async fn contexte(State(app): App, a: Appel) -> Reponse {
     ))
 }
 
-/// Comptes visibles : le sien, ou tous avec `edit_user`.
+/// Visible accounts: one's own, or all with `edit_user`.
 fn comptes_visibles(app: &AppState, a: &Appel) -> Vec<Compte> {
     let tous = a.id.can("edit_user");
     let c = app.comptes.read().unwrap();
@@ -430,10 +430,10 @@ async fn compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Repon
     Ok(a.objet(StatusCode::OK, COMPTES, entree_compte(&app, c)))
 }
 
-/// Reporte les parametres d'un formulaire dans un compte.
+/// Carries the parameters of a form into an account.
 fn remplir(app: &AppState, a: &Appel, c: &mut Compte) -> Result<(), Response> {
     let refus = |t: &str| a.erreur(StatusCode::BAD_REQUEST, t);
-    // `:` separe les champs de `etc/passwd`.
+    // `:` separates the fields of `etc/passwd`.
     if a.params.values().any(|v| v.contains(['\n', '\r'])) {
         return Err(refus("Line breaks are not allowed."));
     }
@@ -529,8 +529,8 @@ async fn modifier_compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel)
     if !admin && (nom != a.id.username || a.params.contains_key("roles")) {
         a.exiger(&app, "edit_user")?;
     }
-    // Chacun change son mot de passe, en donnant l'ancien ; son fuseau et
-    // son application d'accueil, sans.
+    // Everyone changes their password, by giving the old one; their time zone and home
+    // application, without.
     let delicat = ["password", "email", "realname"];
     if !admin && delicat.iter().any(|c| a.params.contains_key(*c)) {
         let ancien = a.params.get("oldpassword").cloned().unwrap_or_default();
@@ -553,14 +553,14 @@ async fn modifier_compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel)
         }
     }
     if a.params.contains_key("password") {
-        // Les autres sessions du compte ne survivent pas a son mot de passe.
+        // The other sessions of the account do not survive its password.
         app.fermer_sessions(&nom);
     }
     enregistrer(&app, &a, "edit_user", &nom)?;
     Ok(a.objet(StatusCode::OK, COMPTES, entree_compte(&app, &c)))
 }
 
-/// D'un compte d'annuaire, seuls le fuseau et l'accueil se reglent ici.
+/// Of a directory account, only the time zone and home are set here.
 fn modifier_externe(app: &AppState, a: &Appel, nom: &str) -> Reponse {
     let c = app.comptes.read().unwrap().compte(nom).cloned();
     let mut c = c.ok_or_else(|| a.inconnu(nom))?;
@@ -585,7 +585,7 @@ async fn supprimer_compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel
         if !app.comptes.read().unwrap().externes.contains_key(&nom) {
             return Err(a.inconnu(&nom));
         }
-        // Il reviendra a sa prochaine connexion, si l'annuaire l'accepte.
+        // It will come back at its next login, if the directory accepts it.
         app.oublier_externes(std::slice::from_ref(&nom));
     }
     app.fermer_sessions(&nom);
@@ -593,7 +593,7 @@ async fn supprimer_compte(State(app): App, AxPath(nom): AxPath<String>, a: Appel
     Ok(a.liste(COMPTES, Vec::new()))
 }
 
-/// Un objet parmi d'autres, ou 404.
+/// One object among others, or 404.
 pub fn un(a: &Appel, chemin: &str, entrees: Vec<Entree>, nom: &str) -> Reponse {
     let e = entrees
         .into_iter()
@@ -641,7 +641,7 @@ fn iso(ms: i64) -> String {
     d.format("%Y-%m-%dT%H:%M:%S%z").to_string()
 }
 
-/// Index qui ne se supprime pas.
+/// Index that cannot be removed.
 fn protege(nom: &str) -> bool {
     nom.starts_with('_') || nom == "main"
 }
@@ -697,15 +697,15 @@ pub fn entree_index(app: &AppState, a: &Appel, nom: &str) -> Entree {
     )
 }
 
-/// Index que le compte a le droit de lire.
+/// Indexes the account may read.
 fn index_visibles(app: &AppState, a: &Appel) -> Vec<Entree> {
     let mut noms = app.store.index_names();
     noms.retain(|n| a.id.droits.lit(n));
     noms.iter().map(|n| entree_index(app, a, n)).collect()
 }
 
-/// Comme Splunk, la liste ne montre que les index d'evenements, sauf avec
-/// `datatype=metric` ou `all`.
+/// Like Splunk, the list only shows event indexes, except with `datatype=metric` or
+/// `all`.
 async fn index(State(app): App, a: Appel) -> Reponse {
     let voulu = match a.param("datatype") {
         "" => "event",
@@ -725,7 +725,7 @@ async fn un_index(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Rep
     un(&a, INDEX, index_visibles(&app, &a), &nom)
 }
 
-/// `indexes.conf` que l'API complete, comme chez Splunk.
+/// `indexes.conf` that the API completes, as in Splunk.
 fn conf_index(app: &AppState) -> PathBuf {
     app.objets.etc().join("apps/search/local/indexes.conf")
 }
@@ -828,7 +828,7 @@ async fn rouler(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Repon
 
 // -------------------------------------------------------- connaissances
 
-/// Etat des resumes de chaque data model accelere, nomme comme par Splunk.
+/// State of the summaries of each accelerated data model, named as by Splunk.
 async fn entrees_resumes(app: &AppState, a: &Appel) -> std::result::Result<Vec<Entree>, Response> {
     let store = app.store.clone();
     let noeud = app.noeud.clone();
@@ -963,7 +963,7 @@ fn entrees_tables(app: &AppState, a: &Appel) -> Vec<Entree> {
         .into_iter()
         .filter_map(|nom| {
             let t = app.contexte.table(&nom)?;
-            // `etc/apps/<app>/lookups/<nom>.csv`, ou `etc/system/lookups/...`.
+            // `etc/apps/<app>/lookups/<name>.csv`, or `etc/system/lookups/...`.
             let fichier = app.contexte.fichier_de_table(&nom)?;
             let de = fichier.parent()?.parent()?.file_name()?.to_str()?;
             let meta = fichier.metadata().ok();
@@ -1018,9 +1018,8 @@ async fn supprimer_table(State(app): App, AxPath(nom): AxPath<String>, a: Appel)
     }
 }
 
-/// Entretien : retention des buckets et enregistrement, chaque minute. Les
-/// programmes d'archivage sont suivis de plus pres : un bucket parti laisse sa
-/// place au suivant.
+/// Maintenance: bucket retention and saving, every minute. Archiving programs are
+/// followed more closely: a bucket that has left makes room for the next.
 pub async fn entretien(app: Arc<AppState>) {
     const TOURS: u32 = 12;
     let mut horloge = tokio::time::interval(Duration::from_secs(5));

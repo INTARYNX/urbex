@@ -1,8 +1,8 @@
-//! Envoi a un groupe de recepteurs (`[tcpout:groupe]`), Splunk ou urbex.
+//! Sending to a group of receivers (`[tcpout:group]`), Splunk or urbex.
 //!
-//! Un seul recepteur sert a la fois ; ils se relaient. Avec `useACK`, ce qui
-//! est ecrit reste en memoire jusqu'a son accuse, et repart sur la connexion
-//! suivante si celle-ci se rompt.
+//! Only one receiver serves at a time; they take turns. With `useACK`, what is
+//! written stays in memory until its acknowledgement, and goes again on the next
+//! connection if this one breaks.
 
 use super::{se_presenter, Ecrivain, Identite, Lecteur, Trame};
 use crate::event::FieldValue;
@@ -17,18 +17,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const CONNEXION: Duration = Duration::from_secs(20);
-/// Un recepteur qui n'accuse rien pendant ce delai est quitte (`readTimeout`).
+/// A receiver that acknowledges nothing for this delay is left (`readTimeout`).
 const SANS_ACCUSE: Duration = Duration::from_secs(300);
-/// Splunk coupe un forwarder muet depuis 600 s.
+/// Splunk cuts off a forwarder silent for 600 s.
 const MUET: Duration = Duration::from_secs(300);
-/// Avant de rappeler un recepteur en panne.
+/// Before calling a failed receiver again.
 const PANNE: Duration = Duration::from_secs(30);
-/// Avant de relancer un recepteur qui n'a pas tout accuse.
+/// Before retrying a receiver that has not acknowledged everything.
 const RELANCE: Duration = Duration::from_secs(1);
-/// Attente des derniers accuses avant de changer de recepteur.
+/// Waiting for the last acknowledgements before changing receiver.
 const DERNIERS: Duration = Duration::from_secs(30);
 
-/// Un groupe de `outputs.conf`.
+/// A group of `outputs.conf`.
 #[derive(Debug, Clone)]
 pub struct Reglages {
     pub nom: String,
@@ -40,11 +40,11 @@ pub struct Reglages {
     pub chiffre: Option<Arc<ClientConfig>>,
     /// `autoLBFrequency`.
     pub tour: Duration,
-    /// Octets gardes au plus en attendant leurs accuses.
+    /// Bytes kept at most while waiting for their acknowledgements.
     pub fenetre: usize,
 }
 
-/// Sous quel nom ce forwarder s'annonce.
+/// Under what name this forwarder announces itself.
 #[derive(Debug, Clone)]
 pub struct Moi {
     pub nom: String,
@@ -80,7 +80,7 @@ impl Flux {
         }
     }
 
-    /// Finit d'envoyer : couper net ferait perdre ce qui est en route.
+    /// Finishes sending: cutting off short would lose what is on its way.
     fn fermer(mut self) {
         if let Flux::Chiffre(s) = &mut self {
             s.conn.send_close_notify();
@@ -94,7 +94,7 @@ impl Flux {
     }
 }
 
-/// La connexion en service.
+/// The connection in service.
 struct Lien {
     flux: Flux,
     lecteur: Lecteur,
@@ -104,7 +104,7 @@ struct Lien {
 }
 
 impl Lien {
-    /// Lit ce qui arrive en `attente` au plus ; faux si le recepteur a ferme.
+    /// Reads what arrives for `attente` at most; false if the receiver closed.
     fn lire(&mut self, attente: Duration) -> Result<bool> {
         self.flux.socket().set_read_timeout(Some(attente))?;
         let mut octets = [0; 16_384];
@@ -117,7 +117,7 @@ impl Lien {
         Ok(true)
     }
 
-    /// Range les accuses lus.
+    /// Files the acknowledgements read.
     fn accuses(&mut self) -> Result<()> {
         while let Some(t) = self.lecteur.suivante()? {
             if let Trame::Accuse(a, b) = t {
@@ -127,7 +127,7 @@ impl Lien {
         Ok(())
     }
 
-    /// Relance les accuses attendus.
+    /// Restarts the expected acknowledgements.
     fn relancer(&mut self, attente: &VecDeque<Bloc>) -> Result<()> {
         if attente.is_empty() || self.ecrit.elapsed() < RELANCE {
             return Ok(());
@@ -172,12 +172,12 @@ fn champs(l: &RawLine) -> Vec<(String, String)> {
     l.fields.iter().flat_map(un).collect()
 }
 
-/// Des lignes ecrites, pas encore accusees.
+/// Lines written, not yet acknowledged.
 struct Bloc {
     rang: u64,
     lignes: Vec<RawLine>,
     octets: usize,
-    /// Numeros sur la connexion en service.
+    /// Numbers on the connection in service.
     numeros: (u64, u64),
     depuis: Instant,
 }
@@ -279,7 +279,7 @@ impl Groupe {
         Ok(l)
     }
 
-    /// Ouvre une connexion, et y renvoie ce qui n'a pas ete accuse.
+    /// Opens a connection, and sends again on it what has not been acknowledged.
     fn ouvrir(&self, e: &mut Etat) -> Result<()> {
         let n = self.r.serveurs.len();
         let mut ordre: Vec<usize> = (0..n).map(|i| (e.courant + i) % n).collect();
@@ -310,7 +310,7 @@ impl Groupe {
         Err(echec)
     }
 
-    /// Lit les accuses, et oublie la connexion si elle est rompue.
+    /// Reads the acknowledgements, and forgets the connection if it is broken.
     fn relever(&self, e: &mut Etat, attente: Duration) {
         let Some(l) = &mut e.lien else {
             return;
@@ -347,7 +347,7 @@ impl Groupe {
         e.lien = None;
     }
 
-    /// Quitte le recepteur, une fois ses accuses recus.
+    /// Leaves the receiver, once its acknowledgements are received.
     fn quitter(&self, e: &mut Etat) {
         let debut = Instant::now();
         while e.lien.is_some() && !e.attente.is_empty() && debut.elapsed() < DERNIERS {
@@ -358,7 +358,7 @@ impl Groupe {
         }
     }
 
-    /// Livre des lignes, ou echoue sans les avoir prises.
+    /// Delivers lines, or fails without having taken them.
     pub fn envoyer(&self, lignes: &[RawLine]) -> Result<()> {
         if lignes.is_empty() {
             return Ok(());
@@ -408,12 +408,12 @@ impl Groupe {
         Ok(())
     }
 
-    /// Rang du dernier envoi.
+    /// Rank of the last sending.
     pub fn rang(&self) -> u64 {
         self.etat.lock().unwrap().rang
     }
 
-    /// Vrai si tout est accuse jusqu'a ce rang, bornes comprises.
+    /// True if everything is acknowledged up to this rank, bounds included.
     pub fn acquis(&self, rang: u64) -> bool {
         let mut e = self.etat.lock().unwrap();
         let manque = |e: &Etat| e.attente.iter().any(|b| b.rang <= rang);
@@ -423,8 +423,8 @@ impl Groupe {
         !manque(&e)
     }
 
-    /// Attend l'accuse de tout ce qui a ete livre. Sans `useACK`, rien a
-    /// attendre.
+    /// Waits for the acknowledgement of everything that was delivered. Without
+    /// `useACK`, nothing to wait for.
     pub fn enregistrer(&self) {
         let cible = self.etat.lock().unwrap().rang;
         let mut pause = Duration::from_secs(1);
@@ -440,7 +440,7 @@ impl Groupe {
             self.relever(&mut e, Duration::from_millis(20));
             drop(e);
             match ouvert {
-                // Laisse la main a qui veut ecrire.
+                // Yields to whoever wants to write.
                 Ok(()) => std::thread::sleep(Duration::from_millis(1)),
                 Err(x) => {
                     tracing::warn!("[tcpout:{}] accuses en attente : {x:#}", self.r.nom);
@@ -451,8 +451,8 @@ impl Groupe {
         }
     }
 
-    /// Garde une connexion ouverte meme sans donnees : c'est par elle que le
-    /// recepteur connait ce forwarder. A appeler toutes les 30 s environ.
+    /// Keeps a connection open even without data: it is through it that the receiver
+    /// knows this forwarder. To be called every 30 s or so.
     pub fn veiller(&self) {
         let mut e = self.etat.lock().unwrap();
         self.relever(&mut e, Duration::from_millis(1));

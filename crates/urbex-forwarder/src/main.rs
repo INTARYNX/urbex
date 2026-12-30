@@ -1,16 +1,16 @@
-//! urbex-forwarder : le forwarder leger.
+//! urbex-forwarder: the light forwarder.
 //!
-//! Il lit les entrees de `inputs.conf` et les envoie brutes aux indexeurs de
-//! `outputs.conf`. Il n'analyse rien : decoupage, horodatage et stockage
-//! sont le travail de l'indexeur, et l'extraction des champs celui du search
-//! head. L'indexeur peut etre urbex ou Splunk. L'envoi passe par sa collecte
-//! HTTP (`[httpout]`) ou par son port de reception des forwarders (`[tcpout]`).
+//! It reads the inputs of `inputs.conf` and sends them raw to the indexers of
+//! `outputs.conf`. It parses nothing: splitting, timestamping and storage are the
+//! indexer's work, and field extraction the search head's. The indexer may be urbex
+//! or Splunk. Sending goes through its HTTP collector (`[httpout]`) or through its
+//! forwarder receiving port (`[tcpout]`).
 //!
-//! Rien ne s'accumule : une entree attend que son envoi soit accepte avant de
-//! lire la suite, et la position d'un fichier n'avance qu'ensuite.
+//! Nothing piles up: an input waits for its sending to be accepted before reading
+//! on, and the position of a file only advances afterwards.
 //!
-//! Avec `deploymentclient.conf`, il recoit ses applications d'un serveur de
-//! deploiement, Splunk ou urbex, et se relance quand elles le demandent.
+//! With `deploymentclient.conf`, it receives its applications from a deployment
+//! server, Splunk or urbex, and restarts when they ask for it.
 
 mod annonce;
 mod config;
@@ -38,11 +38,11 @@ use urbex_core::ingest::EventMeta;
     about = "Envoie des fichiers a des indexeurs urbex ou Splunk"
 )]
 struct Cli {
-    /// Repertoire de configuration ; par defaut $SPLUNK_HOME/etc, sinon ./etc.
+    /// Configuration directory; by default $SPLUNK_HOME/etc, otherwise ./etc.
     #[arg(long, global = true)]
     etc: Option<PathBuf>,
-    /// Repertoire des positions de lecture ; par defaut
-    /// $SPLUNK_HOME/var/lib/splunk, sinon ./data.
+    /// Directory of the read positions; by default $SPLUNK_HOME/var/lib/splunk,
+    /// otherwise ./data.
     #[arg(long, global = true)]
     data: Option<PathBuf>,
     #[command(subcommand)]
@@ -51,16 +51,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commande {
-    /// Demarre le forwarder, au premier plan.
+    /// Starts the forwarder, in the foreground.
     Start,
 }
 
-/// Duree passee sur un indexeur avant de changer (`autoLBFrequency` de Splunk),
-/// et avant de rappeler un indexeur en panne.
+/// Time spent on an indexer before changing (Splunk's `autoLBFrequency`), and
+/// before calling a failed indexer again.
 const TOUR: Duration = Duration::from_secs(30);
 
-/// Attente des entrees avant de se relancer. Ce qui n'est pas accepte alors est
-/// relu ensuite.
+/// Waiting for the inputs before restarting. What is not accepted by then is read
+/// again afterwards.
 const ARRET: Duration = Duration::from_secs(15);
 
 fn main() -> Result<()> {
@@ -91,8 +91,8 @@ fn main() -> Result<()> {
         }
         return Ok(());
     };
-    // Une machine neuve n'a encore que `deploymentclient.conf`, et une
-    // configuration fausse se repare par le meme chemin.
+    // A new machine only has `deploymentclient.conf` yet, and a wrong configuration is
+    // repaired the same way.
     let fils = demarrer(&etc, &data, &arret).unwrap_or_else(|e| {
         tracing::warn!("rien n'est envoye, en attente du serveur de deploiement : {e:#}");
         Vec::new()
@@ -109,7 +109,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Le client du serveur de deploiement, s'il y en a un.
+/// The client of the deployment server, if there is one.
 fn deploiement(etc: &Path, data: &Path) -> Result<Option<Client>> {
     let arbre = ConfTree::load_etc(etc)?;
     let serveur = ServerSettings::load(etc, Path::new(".")).unwrap_or_else(|e| {
@@ -121,7 +121,7 @@ fn deploiement(etc: &Path, data: &Path) -> Result<Option<Client>> {
     Ok(r.map(Client::new))
 }
 
-/// Demarre les entrees et l'envoi ; rend les fils de lecture.
+/// Starts the inputs and the sending; returns the reading threads.
 fn demarrer(etc: &Path, data: &Path, arret: &Arret) -> Result<Vec<JoinHandle<()>>> {
     let config = Config::charger(etc)?;
     if config.entrees.vide() {
@@ -153,7 +153,7 @@ fn demarrer(etc: &Path, data: &Path, arret: &Arret) -> Result<Vec<JoinHandle<()>
     Ok(fils)
 }
 
-/// Encode une valeur de parametre d'URL.
+/// Encodes a URL parameter value.
 fn encoder(v: &str) -> String {
     v.bytes()
         .map(|b| match b {
@@ -165,7 +165,7 @@ fn encoder(v: &str) -> String {
         .collect()
 }
 
-/// Point d'entree et metadonnees d'un envoi.
+/// Entry point and metadata of a sending.
 fn chemin(m: &EventMeta) -> String {
     let mut out = format!(
         "/services/collector/raw?host={}&source={}",
@@ -180,7 +180,7 @@ fn chemin(m: &EventMeta) -> String {
     out
 }
 
-/// Corps d'un envoi d'evenements deja coupes et dates : un objet JSON chacun.
+/// Body of a sending of events already cut and dated: one JSON object each.
 fn objets(d: &Donnees) -> String {
     let m = &d.meta;
     let mut commun = serde_json::Map::new();
@@ -205,19 +205,19 @@ fn objets(d: &Donnees) -> String {
         .collect()
 }
 
-/// Indexeur en service, et ceux qui sont en panne.
+/// Indexer in service, and those that are down.
 struct Etat {
     courant: usize,
     depuis: Instant,
     pannes: Vec<Option<Instant>>,
 }
 
-/// Client des indexeurs : ils se relaient, sans ceux qui ne repondent pas.
+/// Client of the indexers: they take turns, without those that do not answer.
 struct Envoi {
     sortie: config::Sortie,
     clients: Vec<HttpClient>,
     etat: Mutex<Etat>,
-    /// Octets acceptes depuis la derniere annonce.
+    /// Bytes accepted since the last announcement.
     octets: AtomicU64,
 }
 
@@ -245,7 +245,7 @@ impl Envoi {
         })
     }
 
-    /// Indexeurs a essayer, dans l'ordre ; ceux en panne en dernier recours.
+    /// Indexers to try, in order; those that are down as a last resort.
     fn ordre(&self) -> Vec<usize> {
         let mut e = self.etat.lock().unwrap();
         let n = self.clients.len();
@@ -268,8 +268,7 @@ impl Envoi {
     }
 
     fn poster(&self, chemin: &str, genre: &str, corps: &str) -> Result<()> {
-        // Une panne l'emporte sur un refus : l'indexeur absent accepterait
-        // peut-etre.
+        // A failure takes precedence over a refusal: the absent indexer might accept.
         let (mut panne, mut refus) = (None, None);
         for n in self.ordre() {
             let uri = &self.sortie.uris[n];
@@ -390,7 +389,7 @@ mod tests {
         e.noter(2, false);
         vieillir();
         assert_eq!(e.ordre(), [0, 1, 2]);
-        // Un indexeur qui repond prend la main et n'est plus en panne.
+        // An indexer that answers takes over and is no longer down.
         e.noter(2, true);
         assert_eq!(e.ordre(), [2, 0, 1]);
     }

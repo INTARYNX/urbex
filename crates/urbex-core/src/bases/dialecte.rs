@@ -1,64 +1,64 @@
-//! Ce qui change d'une base a l'autre dans le SQL qu'ecrit urbex.
+//! What changes from one database to another in the SQL urbex writes.
 //!
-//! Chaque methode rend `None` quand la base ne donnerait pas exactement la
-//! reponse qu'urbex calcule sur les lignes lues.
+//! Each method returns `None` when the database would not give exactly the
+//! answer urbex computes on the rows read.
 
 use super::{Classe, Colonne};
 use crate::langage::Nb;
 
-/// Calcul demande sur les valeurs d'une colonne.
+/// Computation asked on the values of a column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mesure {
     /// Valeurs presentes.
     Compte,
     Distinctes,
-    /// Valeurs qui sont des nombres finis.
+    /// Values that are finite numbers.
     Nombres,
     Somme,
-    /// Plus grand nombre de decimales ecrites.
+    /// Largest number of decimals written.
     Decimales,
     Carres,
     Min,
     Max,
 }
 
-/// Expression d'un `GROUP BY`.
+/// Expression of a `GROUP BY`.
 pub struct Cle {
     pub sql: String,
-    /// Une constante ne se regroupe pas.
+    /// A constant is not grouped.
     pub constante: bool,
 }
 
 pub trait Dialecte: Sync {
-    /// Nom de colonne entre guillemets.
+    /// Column name between quotes.
     fn nom(&self, s: &str) -> String;
 
-    /// Nom de table, ou de schema, donne sans guillemets.
+    /// Table or schema name, given without quotes.
     fn table(&self, s: &str) -> String {
         self.nom(s)
     }
 
-    /// Texte entre apostrophes.
+    /// Text between apostrophes.
     fn litteral(&self, s: &str) -> String;
 
-    /// Texte d'une date et heure en UTC, a comparer a une colonne qui porte son
-    /// fuseau.
+    /// Text of a date and time in UTC, to compare with a column that carries its
+    /// time zone.
     fn instant(&self, utc: &str) -> String {
         self.litteral(utc)
     }
 
-    /// Valeur mise a la place d'un `?`.
+    /// Value put in place of a `?`.
     fn parametre(&self, v: &str) -> String {
         self.litteral(v)
     }
 
-    /// Requete qui ne sert qu'a eprouver la connexion.
+    /// Query that only serves to try the connection.
     fn essai(&self) -> &'static str {
         "SELECT 1 AS n"
     }
 
-    /// Date et heure a comparer par `>=` ou `<` a cette colonne ; en UTC si elle
-    /// porte son fuseau, sinon dans celui de la base.
+    /// Date and time to compare by `>=` or `<` with this column; in UTC if it
+    /// carries its time zone, otherwise in that of the database.
     fn moment(&self, c: &Colonne, t: &str) -> String {
         match c.situee {
             true => self.instant(t),
@@ -66,45 +66,45 @@ pub trait Dialecte: Sync {
         }
     }
 
-    /// Suit une requete entre parentheses, pour la nommer `q`.
+    /// Follows a query between parentheses, to name it `q`.
     fn alias(&self) -> &'static str {
         " AS q"
     }
 
-    /// Suit la table ou l'on cherche une cle avant de l'ajouter.
+    /// Follows the table where a key is looked for before adding it.
     fn verrou(&self) -> &'static str {
         ""
     }
 
-    /// Colonne convertie en texte, pour la comparer a des textes.
+    /// Column converted to text, to compare it with texts.
     fn en_texte(&self, c: &Colonne) -> Option<String>;
 
     fn vrai(&self) -> &'static str;
     fn faux(&self) -> &'static str;
 
-    /// Vrai si la condition est fausse ou inconnue.
+    /// True if the condition is false or unknown.
     fn non(&self, condition: &str) -> String;
 
-    /// Condition vraie si la colonne a une valeur non vide.
+    /// Condition true if the column has a non-empty value.
     fn presente(&self, c: &Colonne) -> Option<String>;
 
-    /// Comparaison a un nombre. `strict` : une valeur qui n'est pas un nombre
-    /// fini ne verifie rien, comme dans `where`.
+    /// Comparison with a number. `strict`: a value that is not a finite number
+    /// satisfies nothing, as in `where`.
     fn nombre(&self, c: &Colonne, op: &str, n: &Nb, strict: bool) -> Option<String>;
 
-    /// Comparaison de `search` a un texte ASCII en minuscules, sans joker.
+    /// Comparison of `search` with a lowercase ASCII text, without wildcard.
     fn sans_casse(&self, c: &Colonne, op: &str, v: &str) -> Option<String>;
 
-    /// `=` ou `!=` de `search` a un motif `*`, ASCII et en minuscules.
+    /// `=` or `!=` of `search` with a `*` pattern, ASCII and lowercase.
     fn motif(&self, c: &Colonne, egal: bool, motif: &str) -> Option<String>;
 
-    /// Comparaison de `where` a un texte, casse comprise.
+    /// Comparison of `where` with a text, case included.
     fn exacte(&self, c: &Colonne, op: &str, v: &str) -> Option<String>;
 
-    /// Cle d'un regroupement par cette colonne.
+    /// Key of a grouping by this column.
     fn cle(&self, c: &Colonne) -> Option<String>;
     fn cle_absente(&self) -> &'static str;
-    /// Valeur de la colonne, d'apres la cle rendue.
+    /// Value of the column, from the key returned.
     fn relire(&self, c: &Colonne, cle: String) -> String {
         let _ = c;
         cle
@@ -112,21 +112,20 @@ pub trait Dialecte: Sync {
 
     fn mesure(&self, m: Mesure, c: &Colonne) -> Option<String>;
 
-    /// Texte de la colonne, `sinon` si elle est nulle ou vide ou s'il n'y en a
-    /// pas.
+    /// Text of the column, `sinon` if it is null or empty or if there is none.
     fn texte_ou(&self, c: Option<&Colonne>, sinon: &str) -> String;
 
-    /// Secondes depuis 1970 d'une date, a la milliseconde inferieure.
-    /// `decalage` : minutes d'avance des dates qui ne portent pas leur fuseau.
+    /// Seconds since 1970 of a date, to the millisecond below.
+    /// `decalage`: minutes of lead of dates that do not carry their time zone.
     fn epoque(&self, c: &Colonne, decalage: i32) -> Option<String>;
 
-    /// Condition qui ecarte les valeurs d'une date qui n'en sont pas.
+    /// Condition that discards the values of a date that are not dates.
     fn finie(&self, c: &Colonne) -> Option<String> {
         let _ = c;
         None
     }
 
-    /// Debut de l'intervalle de `pas` secondes qui contient une date.
+    /// Start of the interval of `pas` seconds that contains a date.
     fn intervalle(&self, c: &Colonne, pas: f64) -> Option<String>;
 
     fn regrouper(&self, cles: &[Cle]) -> String {
@@ -142,32 +141,32 @@ pub trait Dialecte: Sync {
         }
     }
 
-    /// Requete dont la requete donnee devient la source, essayees dans cet
-    /// ordre jusqu'a ce que la base en accepte une ; aucune si toutes passent.
+    /// Queries of which the given query becomes the source, tried in this order
+    /// until the database accepts one; none if all pass.
     fn sources(&self, sql: &str) -> Vec<String> {
         let _ = sql;
         Vec::new()
     }
 
-    /// Vrai si l'ordre des lignes se perd dans une requete qui l'entoure.
+    /// True if the order of rows is lost in a query that surrounds it.
     fn perd_l_ordre(&self) -> bool {
         false
     }
 
-    /// Les `n` premieres lignes d'une requete deja triee.
+    /// The first `n` rows of an already sorted query.
     fn premieres_triees(&self, sql: &str, n: usize) -> String;
 
     /// `SELECT * FROM <source>` borne a `n` lignes.
     fn premieres(&self, de: &str, n: usize) -> String;
 }
 
-/// Jour entier `2026-01-05`, sans ses tirets.
+/// Whole day `2026-01-05`, without its dashes.
 pub fn jour(v: &str) -> Option<String> {
     let d = chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d").ok()?;
     (v.len() == 10).then(|| d.format("%Y%m%d").to_string())
 }
 
-/// Ecriture SQL d'un nombre. Un entier garde tous ses chiffres.
+/// SQL writing of a number. An integer keeps all its digits.
 pub fn nombre(n: &Nb) -> String {
     let brut = n.txt.as_deref().unwrap_or_default();
     let corps = brut.strip_prefix('-').unwrap_or(brut);
@@ -178,7 +177,7 @@ pub fn nombre(n: &Nb) -> String {
     }
 }
 
-/// Motif `*` traduit pour `LIKE`, ou `speciaux` se protegent.
+/// `*` pattern translated for `LIKE`, where `speciaux` are escaped.
 pub fn like(motif: &str, speciaux: &str) -> String {
     let mut out = String::new();
     for c in motif.chars() {
@@ -192,7 +191,7 @@ pub fn like(motif: &str, speciaux: &str) -> String {
 
 pub struct Postgres;
 
-/// Texte d'une colonne, tel qu'urbex le lit ; une valeur vide y est absente.
+/// Text of a column, as urbex reads it; an empty value is absent there.
 fn texte(c: &Colonne) -> Option<String> {
     let nom = Postgres.nom(&c.nom);
     Some(match c.classe {
@@ -202,19 +201,19 @@ fn texte(c: &Colonne) -> Option<String> {
     })
 }
 
-/// Vrai si la colonne porte un nombre fini.
+/// True if the column carries a finite number.
 fn fini(c: &Colonne) -> String {
     let nom = Postgres.nom(&c.nom);
     if c.classe == Classe::Decimal {
-        // Sans convertir en texte : l'echelle de `NaN` et de l'infini est nulle.
+        // Without converting to text: the scale of `NaN` and infinity is null.
         return format!("scale({nom}) IS NOT NULL");
     }
     format!("{nom}::text NOT IN ('NaN', 'Infinity', '-Infinity')")
 }
 
 impl Postgres {
-    /// Comparaison d'une date a un texte : celle des textes. `>=` et `<` a un
-    /// jour entier valent autant sur la date, ou un index peut servir.
+    /// Comparison of a date with a text: that of texts. `>=` and `<` a whole day
+    /// hold as well on the date, where an index can serve.
     fn date(&self, c: &Colonne, op: &str, v: &str) -> String {
         let (nom, l) = (self.nom(&c.nom), self.litteral(v));
         if jour(v).is_some() && matches!(op, ">=" | "<") {
@@ -229,7 +228,7 @@ impl Dialecte for Postgres {
         format!("\"{}\"", s.replace('"', "\"\""))
     }
 
-    /// Le caractere nul n'existe pas dans PostgreSQL.
+    /// The null character does not exist in PostgreSQL.
     fn litteral(&self, s: &str) -> String {
         format!("'{}'", s.replace('\0', "").replace('\'', "''"))
     }
@@ -257,7 +256,7 @@ impl Dialecte for Postgres {
     fn nombre(&self, c: &Colonne, op: &str, n: &Nb, strict: bool) -> Option<String> {
         let nom = self.nom(&c.nom);
         let v = match c.classe {
-            // 0.1 sur 4 octets n'est pas 0.1 : urbex compare son ecriture.
+            // 0.1 on 4 bytes is not 0.1: urbex compares its writing.
             Classe::Simple => format!("{nom}::text::float8"),
             _ => nom,
         };
@@ -291,7 +290,7 @@ impl Dialecte for Postgres {
         let l = self.litteral(v);
         match c.classe {
             Classe::Date | Classe::Instant => Some(self.date(c, op, v)),
-            // Sans fonction autour de la colonne, un index peut servir.
+            // Without a function around the column, an index can serve.
             Classe::Texte if op == "=" && !v.is_empty() => {
                 Some(format!("{}::text = {l}", self.nom(&c.nom)))
             }
@@ -325,7 +324,7 @@ impl Dialecte for Postgres {
             _ if !c.classe.numerique() => return None,
             _ => {}
         }
-        // `NaN` et l'infini sont des textes pour urbex : ils ne comptent pas.
+        // `NaN` and infinity are texts for urbex: they do not count.
         let (v, filtre) = match c.classe {
             Classe::Entier => (format!("{nom}::numeric"), String::new()),
             Classe::Decimal => (nom.clone(), format!(" FILTER (WHERE {})", fini(c))),
@@ -399,19 +398,19 @@ impl Dialecte for Postgres {
     }
 }
 
-/// SQL Server. Ses comparaisons de textes ignorent la casse, selon la base, et
-/// toujours les espaces de fin : urbex compare octet par octet, avec un point
-/// ajoute a la fin.
+/// SQL Server. Its text comparisons ignore case, depending on the database, and
+/// always trailing spaces: urbex compares byte by byte, with a dot added at the
+/// end.
 pub struct SqlServer;
 
 impl SqlServer {
-    /// Texte suivi d'un point ; nul si la valeur est vide.
+    /// Text followed by a dot; null if the value is empty.
     fn pointe(&self, c: &Colonne) -> Option<String> {
         if c.classe != Classe::Texte {
             return None;
         }
         let nom = self.nom(&c.nom);
-        // Un texte borne serait coupe par l'ajout du point.
+        // A bounded text would be cut by adding the dot.
         let t = if c.long {
             format!("CAST({nom} AS nvarchar(max))")
         } else {
@@ -422,15 +421,15 @@ impl SqlServer {
         ))
     }
 
-    /// Une date se compare a un jour entier. Une heure n'a la meme place dans
-    /// les deux ordres, celui des textes et celui du temps, que pour `>=` et `<`.
+    /// A date is compared with a whole day. A time only has the same place in both
+    /// orders, that of texts and that of time, for `>=` and `<`.
     fn date(&self, c: &Colonne, op: &str, v: &str) -> Option<String> {
         let permis = c.classe == Classe::Date || matches!(op, ">=" | "<");
         let j = jour(v).filter(|_| permis)?;
         Some(format!("{} {op} '{j}'", self.nom(&c.nom)))
     }
 
-    /// `= true` et ses variantes.
+    /// `= true` and its variants.
     fn booleen(&self, c: &Colonne, op: &str, v: &str) -> Option<String> {
         let nom = self.nom(&c.nom);
         Some(match (op, v) {
@@ -453,17 +452,17 @@ impl Dialecte for SqlServer {
         format!("{n}'{}'", s.replace('\'', "''"))
     }
 
-    /// Une autre ecriture ne peut pas ajouter la meme cle entre-temps.
+    /// Another write cannot add the same key in the meantime.
     fn verrou(&self) -> &'static str {
         " WITH (UPDLOCK, HOLDLOCK)"
     }
 
-    /// Une comparaison convertit deja ; l'index d'un texte peut servir.
+    /// A comparison already converts; the index of a text can serve.
     fn en_texte(&self, c: &Colonne) -> Option<String> {
         let nom = self.nom(&c.nom);
         match c.classe {
             Classe::Texte => Some(nom),
-            // La base les ecrit autrement qu'urbex.
+            // The database writes them differently from urbex.
             Classe::Double
             | Classe::Simple
             | Classe::Instant
@@ -496,7 +495,7 @@ impl Dialecte for SqlServer {
     fn nombre(&self, c: &Colonne, op: &str, n: &Nb, _: bool) -> Option<String> {
         let nom = self.nom(&c.nom);
         match c.classe {
-            // Sans exposant, le nombre serait un decimal, converti ensuite.
+            // Without an exponent, the number would be a decimal, converted afterwards.
             Classe::Double => Some(format!("{nom} {op} {:e}", n.v)),
             Classe::Entier | Classe::Decimal => {
                 let t = nombre(n);
@@ -533,7 +532,7 @@ impl Dialecte for SqlServer {
         match c.classe {
             Classe::Date | Classe::Instant => self.date(c, op, v),
             Classe::Booleen => self.booleen(c, op, v),
-            // La premiere condition, plus large, laisse servir un index.
+            // The first condition, wider, lets an index serve.
             Classe::Texte if op == "=" && !v.is_empty() => Some(format!(
                 "({} = {} AND {} = {l})",
                 self.nom(&c.nom),
@@ -566,7 +565,7 @@ impl Dialecte for SqlServer {
 
     fn mesure(&self, m: Mesure, c: &Colonne) -> Option<String> {
         let nom = self.nom(&c.nom);
-        // Un entier deborderait de sa taille, `money` perdrait ses decimales.
+        // An integer would overflow its size, `money` would lose its decimals.
         let v = match c.classe {
             Classe::Entier => format!("CAST({nom} AS decimal(38, 0))"),
             _ => nom.clone(),
@@ -583,7 +582,7 @@ impl Dialecte for SqlServer {
             }
             _ if !c.classe.numerique() => return None,
             Mesure::Nombres => format!("COUNT_BIG({nom})"),
-            // Un flottant n'a pas de nombre de decimales connu de la base.
+            // A float has no number of decimals known to the database.
             Mesure::Decimales => match c.classe {
                 Classe::Entier => "0".into(),
                 Classe::Decimal => c.echelle.to_string(),
@@ -600,7 +599,7 @@ impl Dialecte for SqlServer {
     fn texte_ou(&self, c: Option<&Colonne>, sinon: &str) -> String {
         let sinon = format!("CAST({} AS nvarchar(max))", self.litteral(sinon));
         match c {
-            // `= N''` tiendrait des espaces pour vides.
+            // `= N''` would take spaces for empty.
             Some(c) => {
                 let nom = self.nom(&c.nom);
                 format!("CASE WHEN DATALENGTH({nom}) > 0 THEN CAST({nom} AS nvarchar(max)) ELSE {sinon} END")

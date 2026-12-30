@@ -1,5 +1,5 @@
-//! ClickHouse, par son interface HTTP, en lecture seule. `readonly=2` refuse les
-//! ecritures, et l'interface n'accepte qu'une instruction par requete.
+//! ClickHouse, through its HTTP interface, read only. `readonly=2` refuses
+//! writes, and the interface accepts only one statement per query.
 
 use super::dialecte::{like, nombre, Dialecte, Mesure};
 use super::{Base, Classe, Colonne, Connexion, Rangee};
@@ -10,7 +10,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use std::path::Path;
 use std::time::Duration;
 
-/// Attentes d'un port libre, de deux secondes.
+/// Waits for a free port, two seconds in all.
 const ESSAIS: usize = 90;
 
 pub struct ClickHouse {
@@ -18,7 +18,7 @@ pub struct ClickHouse {
     chemin: String,
 }
 
-/// Texte d'un parametre d'adresse.
+/// Text of an address parameter.
 fn encoder(s: &str) -> String {
     let permis = |c: u8| c.is_ascii_alphanumeric() || b"-_.".contains(&c);
     s.bytes()
@@ -29,7 +29,7 @@ fn encoder(s: &str) -> String {
         .collect()
 }
 
-/// Champ d'une reponse `TabSeparated` ; `None` s'il est nul.
+/// Field of a `TabSeparated` answer; `None` if it is null.
 fn lire_champ(v: &str) -> Option<String> {
     if v == "\\N" {
         return None;
@@ -55,7 +55,7 @@ fn lire_champ(v: &str) -> Option<String> {
     Some(out)
 }
 
-/// `Nullable(x)` et `LowCardinality(x)` se lisent comme `x`.
+/// `Nullable(x)` and `LowCardinality(x)` read as `x`.
 fn nu(genre: &str) -> &str {
     for enveloppe in ["Nullable(", "LowCardinality("] {
         if let Some(t) = genre
@@ -90,13 +90,13 @@ fn colonne(nom: &str, genre: &str) -> Colonne {
         .and_then(|t| t.rsplit(',').next()?.trim().parse().ok());
     Colonne {
         echelle: echelle.unwrap_or(0),
-        // Une date et heure de ClickHouse est toujours un instant.
+        // A ClickHouse date and time is always an instant.
         situee: classe == Classe::Instant,
         ..Colonne::new(nom, classe)
     }
 }
 
-/// `2026-01-05T10:00:00.5Z` comme PostgreSQL l'ecrit : `2026-01-05 10:00:00.5+00`.
+/// `2026-01-05T10:00:00.5Z` as PostgreSQL writes it: `2026-01-05 10:00:00.5+00`.
 fn dater(v: String) -> String {
     match v.strip_suffix('Z') {
         Some(d) => format!("{}+00", d.replacen('T', " ", 1)),
@@ -139,7 +139,7 @@ impl ClickHouse {
             "" => String::new(),
             b => format!("&database={}", encoder(b)),
         };
-        // Dates en ISO et en UTC ; un nom de colonne l'emporte sur un alias.
+        // Dates in ISO and UTC; a column name wins over an alias.
         let chemin = format!(
             "/?date_time_output_format=iso&session_timezone=UTC&prefer_column_name_to_alias=1\
              &wait_end_of_query=1&max_execution_time={delai}{base}"
@@ -157,8 +157,8 @@ impl ClickHouse {
                 .post(&chemin, "text/plain; charset=utf-8", sql.as_bytes())
         };
         let mut r = poster();
-        // Une connexion par requete : sous une rafale, le systeme peut manquer de
-        // ports (10048 sous Windows, 99 sous Linux) le temps qu'ils se liberent.
+        // One connection per query: under a burst, the system may run out of ports
+        // (10048 on Windows, 99 on Linux) until they are freed.
         for _ in 0..ESSAIS {
             let sature = r.as_ref().is_err_and(|e| {
                 let e = e.to_string();
@@ -173,14 +173,14 @@ impl ClickHouse {
         let r = r?;
         if r.status != 200 {
             let texte = r.body_text();
-            // Sans la version, qui n'apprend rien.
+            // Without the version, which teaches nothing.
             let fin = texte.find(" (version ").unwrap_or(texte.len());
             return Err(anyhow!("{}", texte[..fin].trim()));
         }
         Ok(r.body_text())
     }
 
-    /// Noms, types et lignes d'une requete de lecture.
+    /// Names, types and rows of a read query.
     fn table(&mut self, sql: &str) -> Result<(Vec<Colonne>, String)> {
         let reponse = self.envoyer(&format!("{sql}\nFORMAT TSVWithNamesAndTypes"), true)?;
         let mut l = reponse.splitn(3, '\n');
@@ -197,7 +197,7 @@ impl ClickHouse {
         Ok((colonnes, l.next().unwrap_or_default().to_string()))
     }
 
-    /// Prepare les donnees d'un essai.
+    /// Prepares the data of a trial.
     #[cfg(test)]
     pub(crate) fn lot(&mut self, sql: &str) -> Result<()> {
         self.envoyer(sql, false).map(|_| ())
@@ -239,12 +239,12 @@ impl Base for ClickHouse {
 pub struct Langue;
 
 impl Langue {
-    /// La date et heure comme [`dater`] la rend.
+    /// The date and time as [`dater`] returns it.
     fn instant_ecrit(&self, nom: &str) -> String {
         format!("concat(toString(toTimeZone({nom}, 'UTC')), '+00')")
     }
 
-    /// Texte d'une colonne, tel qu'urbex le lit ; une valeur vide y est absente.
+    /// Text of a column, as urbex reads it; an empty value is absent there.
     fn texte(&self, c: &Colonne) -> Option<String> {
         let nom = self.nom(&c.nom);
         Some(match c.classe {
@@ -255,11 +255,11 @@ impl Langue {
         })
     }
 
-    /// La valeur d'une colonne de nombres, et la condition qu'elle soit finie.
+    /// The value of a column of numbers, and the condition that it be finite.
     fn valeur(&self, c: &Colonne) -> (String, Option<String>) {
         let nom = self.nom(&c.nom);
         match c.classe {
-            // 0.1 sur 4 octets n'est pas 0.1 : urbex compare son ecriture.
+            // 0.1 on 4 bytes is not 0.1: urbex compares its writing.
             Classe::Simple => {
                 let v = format!("toFloat64(toString({nom}))");
                 (v, Some(format!("isFinite({nom})")))
@@ -279,7 +279,7 @@ impl Dialecte for Langue {
         format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
     }
 
-    /// Sans fuseau dit, ClickHouse lit un texte dans celui de la colonne.
+    /// Without a stated time zone, ClickHouse reads a text in that of the column.
     fn instant(&self, utc: &str) -> String {
         format!("toDateTime64({}, 3, 'UTC')", self.litteral(utc))
     }
@@ -312,7 +312,7 @@ impl Dialecte for Langue {
     fn nombre(&self, c: &Colonne, op: &str, n: &Nb, strict: bool) -> Option<String> {
         let ecrit = nombre(n);
         if c.classe == Classe::Decimal {
-            // Compare a un flottant, un decimal perdrait sa precision.
+            // Compared with a float, a decimal would lose its precision.
             let decimales = ecrit.split_once('.').map_or(0, |d| d.1.len());
             if ecrit.contains(['e', 'E']) || decimales > 20 {
                 return None;
@@ -327,8 +327,8 @@ impl Dialecte for Langue {
         let ordre = !matches!(op, "=" | "<>");
         Some(match fini {
             Some(f) if strict && op != "=" => format!("({t} AND {f})"),
-            // Pour `search`, `nan` et `inf` sont des textes, ranges apres les
-            // nombres ; ClickHouse ne les compare a rien.
+            // For `search`, `nan` and `inf` are texts, ordered after numbers; ClickHouse
+            // compares them with nothing.
             Some(f) if ordre => {
                 let l = self.litteral(&ecrit);
                 let nom = self.nom(&c.nom);
@@ -358,7 +358,7 @@ impl Dialecte for Langue {
     fn exacte(&self, c: &Colonne, op: &str, v: &str) -> Option<String> {
         let l = self.litteral(v);
         match c.classe {
-            // Sans `nullIf`, un index peut servir.
+            // Without `nullIf`, an index can serve.
             Classe::Texte if op == "=" && !v.is_empty() => {
                 Some(format!("toString({}) = {l}", self.nom(&c.nom)))
             }
@@ -396,7 +396,7 @@ impl Dialecte for Langue {
             _ if !c.classe.numerique() => return None,
             _ => {}
         }
-        // `nan` et l'infini sont des textes pour urbex : ils ne comptent pas.
+        // `nan` and infinity are texts for urbex: they do not count.
         let (v, fini) = self.valeur(c);
         let v = match fini {
             Some(f) => format!("if({f}, {v}, NULL)"),
@@ -404,7 +404,7 @@ impl Dialecte for Langue {
         };
         Some(match m {
             Mesure::Nombres => format!("count({v})"),
-            // Un entier deborderait de sa taille.
+            // An integer would overflow its size.
             Mesure::Somme if c.classe == Classe::Entier => {
                 format!("sum(toDecimal256({v}, 0))")
             }
@@ -415,7 +415,7 @@ impl Dialecte for Langue {
                     "max(if(position(toString({nom}), '.') > 0, \
                      length(toString({nom})) - position(toString({nom}), '.'), 0))"
                 ),
-                // L'ecriture d'un flottant ne se compte pas simplement.
+                // The writing of a float is not simply counted.
                 _ => return None,
             },
             Mesure::Carres => format!("sum(toFloat64({v}) * toFloat64({v}))"),
@@ -462,13 +462,13 @@ impl Dialecte for Langue {
         Some(format!("floor(toFloat64({v}) / {pas} + 1e-9) * {pas}"))
     }
 
-    /// Une requete qui en entoure une autre peut oublier son ordre.
+    /// A query that surrounds another may forget its order.
     fn perd_l_ordre(&self) -> bool {
         true
     }
 
     fn premieres_triees(&self, sql: &str, n: usize) -> String {
-        // Une requete deja bornee ne se borne qu'en l'entourant.
+        // A query already bounded can only be bounded by surrounding it.
         let borne = sql
             .split_whitespace()
             .any(|m| m.eq_ignore_ascii_case("limit"));

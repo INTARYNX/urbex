@@ -1,23 +1,22 @@
-//! Valeurs de champ, nombres et comparaisons a la maniere de Splunk.
+//! Field values, numbers and comparisons the Splunk way.
 //!
-//! Un nombre garde ses decimales : `1.50+1` donne `2.50`, et une operation
-//! entre nombres a virgule est arrondie aux chiffres significatifs de ses
-//! operandes. Un champ qui contient un nombre est a la fois texte et nombre.
+//! A number keeps its decimals: `1.50+1` gives `2.50`, and an operation between
+//! floating-point numbers is rounded to the significant digits of its operands. A
+//! field that contains a number is both text and number.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-/// Une ligne de resultat.
+/// A result row.
 pub type Ligne = BTreeMap<String, Val>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Nb {
     pub v: f64,
-    /// Decimales significatives, negatives si meme les unites sont
-    /// incertaines (`1.00*1111`) ; `None` pour un nombre exact (entier,
-    /// moyenne, quotient d'entiers).
+    /// Significant decimals, negative if even the units are uncertain (`1.00*1111`);
+    /// `None` for an exact number (integer, mean, quotient of integers).
     pub dec: Option<i32>,
-    /// Ecriture d'origine, quand le nombre vient d'un champ.
+    /// Original writing, when the number comes from a field.
     pub txt: Option<String>,
 }
 
@@ -30,7 +29,7 @@ pub enum Val {
     Mv(Vec<String>),
 }
 
-/// Arrondi au plus proche, la moitie vers le haut.
+/// Rounded to the nearest, half up.
 pub fn arrondir(v: f64, dec: i32) -> f64 {
     let p = 10f64.powi(dec.abs());
     if dec >= 0 {
@@ -40,7 +39,7 @@ pub fn arrondir(v: f64, dec: i32) -> f64 {
     }
 }
 
-/// Ecriture la plus courte qui redonne le meme nombre, sans exposant.
+/// Shortest writing that gives back the same number, without an exponent.
 pub fn court(v: f64) -> String {
     if v == 0.0 {
         "0".into()
@@ -49,7 +48,7 @@ pub fn court(v: f64) -> String {
     }
 }
 
-/// Ecriture a nombre fixe de decimales.
+/// Writing with a fixed number of decimals.
 pub fn fixe(v: f64, dec: usize) -> String {
     let s = court(arrondir(v, dec as i32));
     let presentes = s.split_once('.').map_or(0, |(_, d)| d.len());
@@ -78,7 +77,7 @@ impl Nb {
         }
     }
 
-    /// Lit un nombre ecrit en entier (`12`, `-1.50`, `1e3`), sans espace.
+    /// Reads a fully written number (`12`, `-1.50`, `1e3`), without spaces.
     pub fn lire(s: &str) -> Option<Nb> {
         let corps = s.strip_prefix(['-', '+']).unwrap_or(s);
         let (mantisse, exposant) = match corps.find(['e', 'E']) {
@@ -100,7 +99,7 @@ impl Nb {
         })
     }
 
-    /// Ecriture la plus courte de la valeur : la meme pour `200` et `200.0`.
+    /// Shortest writing of the value: the same for `200` and `200.0`.
     pub fn court(&self) -> String {
         court(self.v)
     }
@@ -115,12 +114,12 @@ impl Nb {
         }
     }
 
-    /// Nombre de chiffres significatifs, si le nombre n'est pas exact.
+    /// Number of significant digits, if the number is not exact.
     pub fn chiffres(&self) -> Option<i32> {
         self.dec.map(|d| (rang(self.v) + 1 + d).max(1))
     }
 
-    /// Resultat `v` d'un calcul limite a `chiffres` chiffres significatifs.
+    /// Result `v` of a computation limited to `chiffres` significant digits.
     pub fn significatif(v: f64, chiffres: Option<i32>) -> Nb {
         match chiffres {
             Some(c) => Nb {
@@ -133,7 +132,7 @@ impl Nb {
     }
 }
 
-/// Puissance de dix du premier chiffre.
+/// Power of ten of the first digit.
 fn rang(v: f64) -> i32 {
     if v == 0.0 {
         0
@@ -162,7 +161,7 @@ impl Val {
         }
     }
 
-    /// Une liste d'un element est une valeur simple, une liste vide est nulle.
+    /// A list of one element is a single value, an empty list is null.
     pub fn liste(mut l: Vec<String>) -> Val {
         match l.len() {
             0 => Val::Nul,
@@ -193,7 +192,7 @@ impl Val {
         }
     }
 
-    /// Nombre porte par la valeur, y compris ecrit dans un texte.
+    /// Number carried by the value, including written in a text.
     pub fn nombre(&self) -> Option<Nb> {
         match self {
             Val::Num(n) => Some(n.clone()),
@@ -206,7 +205,7 @@ impl Val {
         self.nombre().map(|n| n.v)
     }
 
-    /// Valeur telle qu'une expression la voit en lisant un champ.
+    /// Value as an expression sees it when reading a field.
     pub fn du_champ(&self) -> Val {
         match self {
             Val::Txt(s) => Nb::lire(s).map(Val::Num).unwrap_or_else(|| self.clone()),
@@ -223,7 +222,7 @@ impl Val {
     }
 }
 
-/// Ordre « auto » de `sort` : nombres d'abord, puis textes, octet par octet.
+/// "auto" order of `sort`: numbers first, then texts, byte by byte.
 pub fn comparer(a: &str, b: &str) -> Ordering {
     match (Nb::lire(a), Nb::lire(b)) {
         (Some(x), Some(y)) => x.v.partial_cmp(&y.v).unwrap_or(Ordering::Equal),
@@ -233,7 +232,7 @@ pub fn comparer(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// Ordre des lignes d'un `chart` : un intervalle `20-40` compte pour 20.
+/// Order of the rows of a `chart`: an interval `20-40` counts as 20.
 pub fn comparer_axe(a: &str, b: &str) -> Ordering {
     let borne = |s: &str| {
         Nb::lire(s).map(|n| n.v).or_else(|| {
@@ -250,12 +249,12 @@ pub fn comparer_axe(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// Motif a jokers `*` compare a tout le texte, sans tenir compte de la casse.
+/// Pattern with `*` wildcards compared to the whole text, without regard to case.
 pub fn joker(motif: &str, texte: &str) -> bool {
     joker_exact(&motif.to_lowercase(), &texte.to_lowercase())
 }
 
-/// Le meme, ou la casse compte.
+/// The same, where case counts.
 pub fn joker_exact(m: &str, t: &str) -> bool {
     if !m.contains('*') {
         return m == t;
@@ -275,7 +274,7 @@ pub fn joker_exact(m: &str, t: &str) -> bool {
     true
 }
 
-/// Partie du nom capturee par les jokers d'un motif sensible a la casse.
+/// Part of the name captured by the wildcards of a case-sensitive pattern.
 pub fn captures_joker(motif: &str, nom: &str) -> Option<Vec<String>> {
     let expr = format!("^{}$", regex::escape(motif).replace("\\*", "(.*)"));
     let re = regex::Regex::new(&expr).ok()?;

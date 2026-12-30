@@ -1,5 +1,5 @@
-//! Connexion par mot de passe, d'abord aux comptes locaux puis aux annuaires
-//! LDAP, et suivi des comptes que ces annuaires ont deja reconnus.
+//! Password login, first against local accounts then against LDAP directories, and
+//! follow-up of the accounts these directories have already recognized.
 
 use crate::api::AppState;
 use crate::conf::attribuer;
@@ -19,16 +19,16 @@ use urbex_core::auth::{nom_de_compte, Compte, Externe, Identity, Origine};
 use urbex_core::config::ConfTree;
 use urbex_core::time::now_millis;
 
-/// Un mot de passe `Basic` reconnu par un annuaire n'y est pas renvoye avant.
+/// A `Basic` password recognized by a directory is not sent to it again before.
 const MEMOIRE_MS: i64 = 60_000;
-/// Entre deux relectures des comptes connus.
+/// Between two re-readings of the known accounts.
 const RELECTURE: Duration = Duration::from_secs(300);
 
 type Empreinte = [u8; 32];
 
 pub struct Annuaires {
     strategies: RwLock<Arc<Vec<Strategie>>>,
-    /// Empreinte d'un nom et de son mot de passe -> compte, expiration.
+    /// Fingerprint of a name and its password -> account, expiry.
     recents: Mutex<HashMap<Empreinte, (String, i64)>>,
     cle: Empreinte,
 }
@@ -78,11 +78,11 @@ fn externe(f: Fiche, strategie: &str) -> Externe {
 }
 
 impl AppState {
-    /// Verifie un mot de passe. Bloquant : l'empreinte est lente a calculer,
-    /// et un annuaire lent a repondre.
+    /// Verifies a password. Blocking: the fingerprint is slow to compute, and a
+    /// directory slow to answer.
     pub fn connecter(&self, nom: &str, secret: &str) -> Option<Identity> {
         if self.comptes.read().unwrap().est_local(nom) {
-            // Un compte local n'est jamais cherche ailleurs.
+            // A local account is never looked for elsewhere.
             let comptes = self.comptes.read().unwrap().clone();
             return comptes.authentifier(nom, secret);
         }
@@ -106,8 +106,8 @@ impl AppState {
                 }
                 Err(e) => {
                     tracing::error!("annuaire {} : {e:#}", s.nom);
-                    // Le compte vit la : un homonyme d'un autre annuaire ne
-                    // prend pas sa place pendant la panne.
+                    // The account lives there: a namesake of another directory does not take its place
+                    // during the outage.
                     let origine = Origine::Ldap {
                         strategy: s.nom.clone(),
                     };
@@ -125,7 +125,7 @@ impl AppState {
         None
     }
 
-    /// Comme `connecter`, sans rappeler l'annuaire a chaque appel `Basic`.
+    /// Like `connecter`, without calling the directory again on each `Basic` call.
     pub fn connecter_basic(&self, nom: &str, secret: &str) -> Option<Identity> {
         let a = &self.annuaires;
         let e = a.empreinte(nom, secret);
@@ -152,7 +152,7 @@ impl AppState {
         Some(id)
     }
 
-    /// Retient un compte externe, tel qu'il vient d'etre lu.
+    /// Keeps an external account, as it has just been read.
     pub fn noter_externe(&self, e: Externe) {
         let mut comptes = self.comptes.write().unwrap();
         if comptes.externes.get(&e.compte.nom) == Some(&e) {
@@ -164,7 +164,7 @@ impl AppState {
         }
     }
 
-    /// Oublie des comptes externes, et ferme leurs sessions.
+    /// Forgets external accounts, and closes their sessions.
     pub fn oublier_externes(&self, noms: &[String]) {
         if noms.is_empty() {
             return;
@@ -184,14 +184,14 @@ impl AppState {
         }
     }
 
-    /// Prend les annuaires d'une configuration ; les comptes d'une strategie
-    /// retiree partent avec elle.
+    /// Takes the directories of a configuration; the accounts of a removed strategy
+    /// leave with it.
     pub fn changer_annuaires(&self, arbre: &ConfTree) {
         let l = annuaire::strategies(arbre, self.objets.etc());
         *self.annuaires.strategies.write().unwrap() = Arc::new(l);
         self.annuaires.recents.lock().unwrap().clear();
         let conf = arbre.merged(annuaire::CONF);
-        // Une strategie illisible reste declaree : ses comptes l'attendent.
+        // An unreadable strategy remains declared: its accounts wait for it.
         let declarees = match annuaire::est_ldap(&conf) {
             true => annuaire::noms(&conf),
             false => Vec::new(),
@@ -207,8 +207,8 @@ impl AppState {
         self.oublier_externes(&perdus);
     }
 
-    /// Relit les comptes deja venus : roles changes, comptes retires. Un
-    /// annuaire en panne ne change rien.
+    /// Rereads the accounts already seen: changed roles, removed accounts. A failed
+    /// directory changes nothing.
     pub fn relire_annuaires(&self) {
         for s in self.annuaires.strategies().iter() {
             let origine = Origine::Ldap {
@@ -263,8 +263,8 @@ pub fn router() -> Router<Arc<AppState>> {
     )
 }
 
-/// Groupes de toutes les strategies en service. Une seule en panne se dit :
-/// ses groupes manqueraient sans raison visible.
+/// Groups of all the strategies in service. A single one down is reported: its
+/// groups would be missing for no visible reason.
 async fn lire_groupes(app: &AppState, a: &Appel) -> Result<Vec<Entree>, Response> {
     a.exiger(app, DROIT)?;
     let l = app.annuaires.strategies();
@@ -310,13 +310,13 @@ async fn un_groupe(
     Ok(a.objet(StatusCode::OK, GROUPES, e))
 }
 
-/// Roles d'un appel.
+/// Roles of a call.
 pub fn roles_recus(a: &Appel) -> BTreeSet<String> {
     let l = a.param("roles").split([';', ',']).map(str::trim);
     l.filter(|r| !r.is_empty()).map(str::to_string).collect()
 }
 
-/// Refuse un groupe que la table ne saurait pas ecrire, et un role inconnu.
+/// Refuses a group the table could not write, and an unknown role.
 pub fn groupe_et_roles(
     app: &AppState,
     a: &Appel,
@@ -334,7 +334,7 @@ pub fn groupe_et_roles(
     }
 }
 
-/// `strategie,groupe` : le nom d'un groupe peut porter des virgules.
+/// `strategy,group`: the name of a group may carry commas.
 async fn modifier_groupe(
     State(app): State<Arc<AppState>>,
     AxPath(nom): AxPath<String>,
@@ -353,7 +353,7 @@ async fn modifier_groupe(
     let roles = roles_recus(&a);
     groupe_et_roles(&app, &a, groupe, &roles)?;
     attribuer(&app, &a, strategie, groupe, &roles)?;
-    // Les comptes deja venus prennent leurs nouveaux roles sans attendre.
+    // The accounts already seen take their new roles without waiting.
     let suite = app.clone();
     tokio::task::spawn_blocking(move || suite.relire_annuaires())
         .await

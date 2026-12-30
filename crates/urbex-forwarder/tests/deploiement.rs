@@ -1,4 +1,4 @@
-//! `urbex-forwarder` face a un serveur de deploiement simule.
+//! `urbex-forwarder` facing a simulated deployment server.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -8,7 +8,7 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 use urbex_core::deploiement::paquet::somme;
 
-/// Un tar d'un seul fichier.
+/// A tar of a single file.
 fn paquet(nom: &str, texte: &str) -> Vec<u8> {
     let mut h = [0u8; 512];
     h[..nom.len()].copy_from_slice(nom.as_bytes());
@@ -25,8 +25,8 @@ fn paquet(nom: &str, texte: &str) -> Vec<u8> {
     o
 }
 
-/// Une machine qui n'a que `deploymentclient.conf` recoit ses entrees, se
-/// relance et envoie, sans rien installer deux fois.
+/// A machine that only has `deploymentclient.conf` receives its inputs, restarts
+/// and sends, without installing anything twice.
 #[test]
 fn une_machine_neuve_recoit_tout_et_envoie() {
     let rep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-forwarder/neuve");
@@ -41,7 +41,7 @@ fn une_machine_neuve_recoit_tout_et_envoie() {
         format!("[deployment-client]\nphoneHomeIntervalInSecs = 1\n[target-broker:deploymentServer]\ntargetUri = http://127.0.0.1:{port}\n"),
     )
     .unwrap();
-    // Une seule application porte les entrees et la sortie.
+    // A single application carries the inputs and the output.
     let conf = format!(
         "[monitor://{}]\nindex = web\n",
         rep.join("a.log").canonicalize().unwrap().display()
@@ -120,13 +120,13 @@ fn une_machine_neuve_recoit_tout_et_envoie() {
         bilans += corps.matches("event=install, status=ok").count();
         if chemin.starts_with("/services/collector/raw") {
             recu = Some((chemin, corps));
-            // Il a eu le temps de relire sa liste.
+            // It has had time to read its list again.
             if connexions == 2 {
                 break;
             }
         }
     }
-    // Le forwarder relance est l'enfant du premier, sous Windows.
+    // The restarted forwarder is the child of the first one, on Windows.
     #[cfg(windows)]
     let _ = Command::new("taskkill")
         .args(["/T", "/F", "/PID", &forwarder.id().to_string()])

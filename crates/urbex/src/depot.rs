@@ -1,5 +1,5 @@
-//! `receivers/simple` : le corps de l'appel est un fichier a indexer, comme le
-//! lirait une entree. Il suit les regles de `props.conf`.
+//! `receivers/simple`: the body of the call is a file to index, as an input would
+//! read it. It follows the `props.conf` rules.
 
 use crate::api::AppState;
 use crate::rest::{Appel, Entree, Reponse};
@@ -14,10 +14,10 @@ use urbex_core::entrees::{Donnees, Sortie};
 use urbex_core::ingest::EventMeta;
 
 const ADRESSE: &str = "/services/receivers/simple";
-/// Le fichier tient en memoire.
+/// The file fits in memory.
 const MAX: usize = 512 << 20;
 
-/// Le pipeline des entrees ; il s'arrete sans attendre ceux qui le designent.
+/// The pipeline of the inputs; it stops without waiting for those that point to it.
 pub type Depot = Weak<dyn Sortie>;
 
 pub fn router() -> Router<Arc<AppState>> {
@@ -28,7 +28,7 @@ async fn recevoir(State(app): State<Arc<AppState>>, requete: Request) -> Reponse
     let (tete, corps) = requete.into_parts();
     let vide = Request::from_parts(tete, Body::empty());
     let a = Appel::from_request(vide, &app).await?;
-    // Le droit que demande Splunk pour cette route.
+    // The right Splunk asks for this route.
     a.exiger(&app, "edit_tcp")?;
     let ou = |nom: &str, defaut: &str| match a.param(nom) {
         "" => defaut.to_string(),

@@ -1,30 +1,30 @@
-//! Data models de Splunk : fichiers `data/models/<nom>.json`.
+//! Splunk data models: `data/models/<name>.json` files.
 //!
-//! Un modele est une arborescence d'objets. Un objet racine a une contrainte
-//! (`BaseEvent`) ou une recherche complete (`BaseSearch`) ; un objet fils
-//! herite des champs de son pere et ajoute sa propre contrainte.
-//! `datamodels.conf` ne porte que les reglages d'acceleration.
+//! A model is a tree of objects. A root object has a constraint (`BaseEvent`) or
+//! a complete search (`BaseSearch`); a child object inherits the fields of its
+//! parent and adds its own constraint. `datamodels.conf` only carries the
+//! acceleration settings.
 
 use crate::config::ConfFile;
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-/// Champs que tout objet a evenements recoit sans les declarer.
+/// Fields every event object receives without declaring them.
 pub const CHAMPS_DE_BASE: &[&str] = &["_time", "host", "source", "sourcetype"];
 
-/// Champ declare par un objet, ou produit par un de ses calculs.
+/// Field declared by an object, or produced by one of its computations.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Champ {
     pub nom: String,
-    /// Lignee de l'objet qui le definit : un fils peut redeclarer un champ de
-    /// son pere, pour le montrer ou le cacher.
+    /// Lineage of the object that defines it: a child may redeclare a field of its
+    /// parent, to show or hide it.
     pub proprietaire: String,
     pub requis: bool,
     pub cache: bool,
 }
 
-/// Un calcul, sous la forme de la commande UPL qui le realise.
+/// A computation, as the UPL command that performs it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Calcul {
     pub commande: &'static str,
@@ -34,15 +34,15 @@ pub struct Calcul {
 #[derive(Debug, Clone)]
 pub struct Objet {
     pub nom: String,
-    /// `BaseEvent`, `BaseSearch`, `BaseTransaction` ou un autre objet.
+    /// `BaseEvent`, `BaseSearch`, `BaseTransaction` or another object.
     pub parent: String,
-    /// Noms des ancetres puis de l'objet, separes par des points.
+    /// Names of the ancestors then of the object, separated by dots.
     pub lignee: String,
-    /// Champs propres, puis ceux que les calculs produisent.
+    /// Own fields, then those the computations produce.
     pub champs: Vec<Champ>,
     pub calculs: Vec<Calcul>,
     pub contraintes: Vec<String>,
-    /// Recherche d'un objet `BaseSearch`.
+    /// Search of a `BaseSearch` object.
     pub recherche: String,
     json: Value,
 }
@@ -52,7 +52,7 @@ impl Objet {
         self.parent.starts_with("Base")
     }
 
-    /// Filtre de l'objet : ses contraintes et la presence des champs requis.
+    /// Filter of the object: its constraints and the presence of the required fields.
     pub fn filtre(&self) -> String {
         let requis = self.champs.iter().filter(|c| c.requis);
         self.contraintes
@@ -67,13 +67,13 @@ impl Objet {
 #[derive(Debug, Clone)]
 pub struct Modele {
     pub nom: String,
-    /// Application qui le porte, ou `system`.
+    /// Application that carries it, or `system`.
     pub app: String,
     pub acceleration: bool,
-    /// Debut de ce qui est resume (`acceleration.earliest_time`) ; vide : tout.
+    /// Start of what is summarised (`acceleration.earliest_time`); empty: everything.
     pub depuis: String,
     pub objets: Vec<Objet>,
-    /// Description completee, telle que Splunk la rend.
+    /// Completed description, as Splunk returns it.
     pub json: Value,
 }
 
@@ -88,7 +88,7 @@ fn liste<'a>(v: &'a mut Value, cle: &str) -> &'a mut Vec<Value> {
     v[cle].as_array_mut().unwrap()
 }
 
-/// Un booleen JSON ; certains modeles l'ecrivent en texte.
+/// A JSON boolean; some models write it as text.
 pub fn vrai(v: &Value) -> bool {
     v.as_bool()
         .unwrap_or_else(|| matches!(v.as_str(), Some("true" | "1")))
@@ -128,8 +128,7 @@ fn completer_champ(c: &mut Value, lignee: &str) -> Champ {
     }
 }
 
-/// Vrai si une barre `|` separe deux commandes, hors guillemets et
-/// sous-recherches.
+/// True if a `|` bar separates two commands, outside quotes and subsearches.
 fn a_un_tube(s: &str) -> bool {
     let (mut cite, mut fonds, mut brut) = (false, 0, false);
     for c in s.chars() {
@@ -172,8 +171,8 @@ fn lire_calcul(c: &Value) -> Result<Calcul> {
         },
         "Rex" => Calcul {
             commande: "rex",
-            // `rex` lit l'expression entre guillemets sans autre echappement
-            // que celui du guillemet.
+            // `rex` reads the expression between quotes without any other escape than that
+            // of the quote.
             arguments: format!(
                 "field={} \"{}\" max_match=1",
                 if entree.is_empty() { "_raw" } else { &entree },
@@ -223,7 +222,7 @@ fn lire_calcul(c: &Value) -> Result<Calcul> {
 }
 
 impl Modele {
-    /// Lit un modele, et complete sa description comme le fait Splunk.
+    /// Reads a model, and completes its description as Splunk does.
     pub fn lire(nom: &str, contenu: &str) -> Result<Modele> {
         let mut j: Value = serde_json::from_str(contenu)?;
         let mut objets: Vec<Objet> = Vec::new();
@@ -295,7 +294,7 @@ impl Modele {
         })
     }
 
-    /// Refuse ce que Splunk refuse d'enregistrer.
+    /// Refuses what Splunk refuses to save.
     pub fn verifier(&self) -> Result<()> {
         for (i, o) in self.objets.iter().enumerate() {
             let permis = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
@@ -316,7 +315,7 @@ impl Modele {
         self.objets.iter().find(|o| o.nom == nom)
     }
 
-    /// Objets que `tstats` sait lire.
+    /// Objects `tstats` can read.
     pub fn racines(&self) -> impl Iterator<Item = &Objet> {
         self.objets.iter().filter(|o| o.parent == "BaseEvent")
     }
@@ -325,7 +324,7 @@ impl Modele {
         self.objets.iter().filter(move |e| e.parent == o.nom)
     }
 
-    /// De la racine jusqu'a l'objet.
+    /// From the root to the object.
     pub fn chaine<'a>(&'a self, o: &'a Objet) -> Vec<&'a Objet> {
         let mut l = vec![o];
         while let Some(p) = self.objet(&l[l.len() - 1].parent) {
@@ -335,7 +334,7 @@ impl Modele {
         l
     }
 
-    /// Description d'un objet, avec ce qu'il herite.
+    /// Description of an object, with what it inherits.
     pub fn objet_json(&self, o: &Objet) -> Value {
         let mut j = o.json.clone();
         let chaine = self.chaine(o);
@@ -345,7 +344,7 @@ impl Modele {
                 .flat_map(|a| a.json[cle].as_array().cloned().unwrap_or_default());
             j[cle] = tout.collect();
         }
-        // Le fils a le dernier mot sur un champ redeclare.
+        // The child has the last word on a redeclared field.
         let mut vus: Vec<Value> = Vec::new();
         for c in std::mem::take(liste(&mut j, "fields")) {
             let meme = |v: &&mut Value| ["owner", "fieldName"].iter().all(|k| v[*k] == c[*k]);
@@ -368,13 +367,13 @@ impl Modele {
     }
 }
 
-/// Ensemble des modeles, par nom.
+/// Set of the models, by name.
 #[derive(Debug, Clone, Default)]
 pub struct Modeles(pub BTreeMap<String, Modele>);
 
 impl Modeles {
-    /// Reunit les fichiers de modele et les reglages de `datamodels.conf`.
-    /// Un modele illisible est ecarte et signale.
+    /// Gathers the model files and the settings of `datamodels.conf`. An unreadable
+    /// model is set aside and reported.
     pub fn charger(fichiers: &BTreeMap<String, String>, conf: &ConfFile) -> Modeles {
         let mut m = BTreeMap::new();
         for (nom, contenu) in fichiers {

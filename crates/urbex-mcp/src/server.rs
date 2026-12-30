@@ -1,9 +1,8 @@
-//! Boucle du serveur MCP : lecture des requetes sur stdin, reponses sur stdout.
+//! Loop of the MCP server: reading requests on stdin, responses on stdout.
 //!
-//! Le transport est volontairement minimal : une ligne de stdin = une requete
-//! JSON-RPC, une ligne de stdout = une reponse. Les notifications ne
-//! produisent aucune reponse, et une ligne illisible n'interrompt jamais le
-//! serveur.
+//! The transport is deliberately minimal: a line of stdin = a JSON-RPC request, a
+//! line of stdout = a response. Notifications produce no response, and an
+//! unreadable line never interrupts the server.
 
 use crate::engine::Engine;
 use crate::protocol::{
@@ -14,14 +13,14 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 
-/// Version du protocole MCP annoncee par defaut.
+/// Version of the MCP protocol announced by default.
 pub const VERSION_PROTOCOLE: &str = "2025-11-25";
-/// Versions du protocole reconnues a l'initialisation.
+/// Versions of the protocol recognized at initialization.
 pub const VERSIONS_PROTOCOLE: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// Sert le protocole MCP sur les flux fournis.
+/// Serves the MCP protocol on the supplied streams.
 ///
-/// stdout est reserve au protocole : le journal de bord passe par stderr.
+/// stdout is reserved for the protocol: the log goes through stderr.
 pub fn servir(lecture: impl BufRead, ecriture: impl Write, engine: &Engine) -> Result<()> {
     let mut lecture = lecture;
     let mut ecriture = ecriture;
@@ -29,7 +28,7 @@ pub fn servir(lecture: impl BufRead, ecriture: impl Write, engine: &Engine) -> R
     loop {
         ligne.clear();
         if lecture.read_line(&mut ligne)? == 0 {
-            // Fin de flux : le client a ferme la conversation.
+            // End of stream: the client closed the conversation.
             break;
         }
         let contenu = ligne.trim();
@@ -38,22 +37,22 @@ pub fn servir(lecture: impl BufRead, ecriture: impl Write, engine: &Engine) -> R
         }
         if let Some(reponse) = traiter(engine, contenu) {
             writeln!(ecriture, "{}", serde_json::to_string(&reponse)?)?;
-            // Le client peut attendre la reponse avant d'ecrire la suite :
-            // on vide donc le tampon apres chaque reponse.
+            // The client may wait for the response before writing what follows: so flush the
+            // buffer after each response.
             ecriture.flush()?;
         }
     }
     Ok(())
 }
 
-/// Traite une ligne : renvoie la reponse a ecrire, ou None si la ligne est
-/// une notification.
+/// Processes a line: returns the response to write, or None if the line is a
+/// notification.
 pub fn traiter(engine: &Engine, ligne: &str) -> Option<Value> {
     let requete = match Requete::analyser(ligne) {
         Ok(requete) => requete,
         Err(e) => {
-            // Une ligne illisible est signalee puis ignoree : le serveur
-            // continue de servir les requetes suivantes.
+            // An unreadable line is reported then ignored: the server goes on serving the
+            // following requests.
             return Some(reponse_erreur(Value::Null, e.code, &e.message));
         }
     };
@@ -62,7 +61,7 @@ pub fn traiter(engine: &Engine, ligne: &str) -> Option<Value> {
         Ok(resultat) => reponse_succes(id, resultat),
         Err(e) => reponse_erreur(id, e.code, &e.message),
     };
-    // Une notification ne donne lieu a aucune reponse.
+    // A notification gives rise to no response.
     if requete.est_notification() {
         None
     } else {
@@ -70,7 +69,7 @@ pub fn traiter(engine: &Engine, ligne: &str) -> Option<Value> {
     }
 }
 
-/// Aiguille une methode vers son traitement.
+/// Routes a method to its processing.
 fn router(engine: &Engine, requete: &Requete) -> Result<Value, ErreurRpc> {
     match requete.methode.as_str() {
         "initialize" => Ok(initialiser(requete)),
@@ -103,10 +102,10 @@ fn router(engine: &Engine, requete: &Requete) -> Result<Value, ErreurRpc> {
     }
 }
 
-/// Resultat de l'initialisation.
+/// Result of the initialization.
 fn initialiser(requete: &Requete) -> Value {
-    // On reprend la version annoncee par le client si elle est connue,
-    // sinon on annonce la version du serveur.
+    // Take the version announced by the client if it is known, otherwise announce the
+    // version of the server.
     let version = requete
         .params
         .get("protocolVersion")
@@ -130,8 +129,8 @@ mod tests {
     use urbex_core::event::Event;
     use urbex_core::index::{BucketConfig, IndexStore};
 
-    /// Prepare un moteur contenant deux evenements, puis le rouvre depuis le
-    /// disque : c'est le chemin suivi par le serveur au demarrage.
+    /// Prepares an engine holding two events, then reopens it from disk: that is the
+    /// path the server follows at startup.
     fn moteur_de_test(nom: &str) -> (PathBuf, Engine) {
         let dossier = dossier_temporaire(nom);
         let data = dossier.join("data");
@@ -166,7 +165,7 @@ mod tests {
         (dossier, engine)
     }
 
-    /// Envoie des lignes au serveur et renvoie les reponses lues.
+    /// Sends lines to the server and returns the responses read.
     fn reponses(engine: &Engine, lignes: &[&str]) -> Vec<Value> {
         let entree = BufReader::new(Cursor::new(format!(
             "{}
@@ -185,12 +184,12 @@ mod tests {
             .collect()
     }
 
-    /// Extrait le champ « result » d'une reponse.
+    /// Extracts the "result" field of a response.
     fn resultat(reponse: &Value) -> &Value {
         reponse.get("result").expect("resultat de la reponse")
     }
 
-    /// Extrait le code d'erreur d'une reponse.
+    /// Extracts the error code of a response.
     fn code_erreur(reponse: &Value) -> i64 {
         reponse
             .get("error")
@@ -210,7 +209,7 @@ mod tests {
         );
         assert_eq!(reponses.len(), 1);
         let resultat = resultat(&reponses[0]);
-        // La version du client est reprise quand elle est connue.
+        // The version of the client is taken when it is known.
         assert_eq!(
             resultat.get("protocolVersion").and_then(|v| v.as_str()),
             Some("2025-06-18")
@@ -320,7 +319,7 @@ mod tests {
         );
         assert_eq!(code_erreur(&reponses[0]), -32700);
         assert!(reponses[0].get("id").is_some());
-        // La requete suivante est bien servie.
+        // The following request is indeed served.
         assert!(resultat(&reponses[1]).is_object());
         let _ = std::fs::remove_dir_all(&dossier);
     }

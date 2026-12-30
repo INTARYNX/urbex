@@ -1,4 +1,4 @@
-//! `chart`, `timechart`, `timewrap` et decoupage en intervalles (`bin`).
+//! `chart`, `timechart`, `timewrap` and splitting into intervals (`bin`).
 
 use super::agregats::{
     trier_series, verser, Accu, Agregat, Axe, Cle, Groupes, Plan, Reduit, Serie, F, SANS_SERIE,
@@ -30,7 +30,7 @@ const OPTIONS: &[&str] = &[
     "end",
 ];
 
-/// Decoupage d'un nombre en intervalles.
+/// Splitting of a number into intervals.
 #[derive(Clone)]
 pub enum Intervalle {
     Temps(Pas),
@@ -57,14 +57,14 @@ impl Intervalle {
         }
     }
 
-    /// Puissance de dix qui donne au plus `bins` intervalles.
+    /// Power of ten that gives at most `bins` intervals.
     fn automatique(etendue: f64, bins: usize, strict: bool) -> Intervalle {
         let mut e = if etendue > 0.0 {
             etendue.log10().floor() as i32 - 2
         } else {
             0
         };
-        // `chart` veut strictement moins d'intervalles que `bins`.
+        // `chart` wants strictly fewer intervals than `bins`.
         let trop = |e: i32| {
             let n = etendue / 10f64.powi(e);
             n > bins as f64 || (strict && n == bins as f64)
@@ -78,7 +78,7 @@ impl Intervalle {
         }
     }
 
-    /// Tous les intervalles entre deux valeurs.
+    /// All the intervals between two values.
     fn toutes(&self, (min, max): (f64, f64)) -> Vec<String> {
         let mut out = Vec::new();
         let mut x = match self {
@@ -101,7 +101,7 @@ impl Intervalle {
         if let (Intervalle::Temps(p), Some(t)) = (self, v.f64()) {
             return Val::nb(p.plancher(t));
         }
-        // Les bornes se calculent sur le nombre tel qu'il s'affiche.
+        // Bounds are computed on the number as displayed.
         let Some(x) = Nb::lire(&v.texte()).map(|n| n.v) else {
             return v.clone();
         };
@@ -136,7 +136,7 @@ fn minimum(o: &Options) -> f64 {
         .map_or(0.0, |p| p.secondes())
 }
 
-/// Agregat, ou expression sur des agregats : `eval(sum(x)/count) as r`.
+/// Aggregate, or expression on aggregates: `eval(sum(x)/count) as r`.
 struct Mesure {
     nom: String,
     aggs: Vec<Agregat>,
@@ -168,7 +168,7 @@ impl Mesure {
                 });
                 continue;
             }
-            // Chaque appel d'agregat devient un champ de l'expression.
+            // Each aggregate call becomes a field of the expression.
             let corps = &m[5..m.len() - 1];
             let mut aggs = Vec::new();
             let e = re.replace_all(corps, |c: &regex::Captures| match Agregat::lire(&c[0]) {
@@ -187,7 +187,7 @@ impl Mesure {
         Ok(out)
     }
 
-    /// Valeur d'une case ; `None` pour une case sans evenement.
+    /// Value of a cell; `None` for a cell without events.
     fn valeur(&self, a: Option<&[Accu]>, pas: f64) -> Val {
         let Some(a) = a.filter(|a| a.iter().any(|x| !x.vide())) else {
             return if self.calcul.is_none() && self.aggs[0].f.compte() {
@@ -212,7 +212,7 @@ impl Mesure {
     }
 }
 
-/// Condition `where max in top5` ou `where sum > 10` sur les series.
+/// Condition `where max in top5` or `where sum > 10` on the series.
 struct Choix {
     f: String,
     garder: Garde,
@@ -273,11 +273,11 @@ impl Demande {
         }
     }
 
-    /// Construit le tableau a partir des cases [abscisse, serie].
+    /// Builds the table from the [abscissa, series] cells.
     fn tableau(&self, mut cases: Groupes, pas: f64) -> (Vec<String>, HashMap<String, Ligne>) {
         let xs: HashSet<String> = cases.keys().map(|k| k[0].clone()).collect();
         cases.retain(|k, _| k[1] != SANS_SERIE);
-        // Place des accumulateurs de chaque mesure dans une case.
+        // Place of the accumulators of each measure in a cell.
         let mut fin = 0;
         let places: Vec<_> = self
             .mesures
@@ -296,7 +296,7 @@ impl Demande {
             .collect();
         trier_series(&mut series);
         if self.by.is_some() {
-            // Score d'une serie : cumul de ses cases pour la premiere mesure.
+            // Score of a series: total of its cells for the first measure.
             let mut scores: HashMap<&String, Vec<f64>> = HashMap::new();
             for (k, c) in &cases {
                 if let Some(v) = self.mesures[0]
@@ -370,7 +370,7 @@ impl Demande {
                 });
             }
         }
-        // Deux mesures du meme nom n'ont qu'une colonne.
+        // Two measures with the same name have only one column.
         let mut uniques = Vec::new();
         for c in &cols {
             if !uniques.contains(c) {
@@ -393,8 +393,8 @@ impl Demande {
         }
         let mut cols = uniques;
         if self.by.is_some() {
-            // Une serie sans aucune valeur n'a pas de colonne, ni une abscisse
-            // sans aucune valeur de ligne.
+            // A series without any value has no column, nor does an abscissa without any value
+            // have a row.
             cols.retain(|c| out.values().any(|l: &Ligne| !l[c].est_nul()));
             for l in out.values_mut() {
                 l.retain(|_, v| !v.est_nul());
@@ -408,7 +408,7 @@ impl Demande {
     }
 
     fn vide(&self, cols: &[String], pas: f64) -> Ligne {
-        // Une case sans evenement vaut 0 pour un comptage.
+        // A cell without events is worth 0 for a count.
         cols.iter()
             .map(|c| {
                 let m = self.mesures.iter().find(|m| m.nom == *c).or_else(|| {
@@ -423,7 +423,7 @@ impl Demande {
     }
 }
 
-/// Analyse commune a `chart` et `timechart` : (demande, over, by restants).
+/// Parsing common to `chart` and `timechart`: (request, over, remaining by).
 fn demande(args: &str) -> Result<(Demande, Vec<String>, Options)> {
     let o = Options::lire(args, OPTIONS);
     let m = &o.reste;
@@ -519,7 +519,7 @@ pub(super) fn chart<'a>(
         (Some(x), Some(i)) => d.plan(Axe::Decoupe(x.clone(), i.clone()), Some(x.clone())),
     };
     Ok(Prepare::pret(plan, move |r: Reduit| {
-        // Un decoupage demande laisse voir les intervalles vides.
+        // A requested splitting lets the empty intervals show.
         let (mut plages, mut largeur) = (Vec::new(), None);
         if let (Some(i), Some(etendue), true) = (&decoupe, r.etendue, o.bool("cont", true)) {
             plages = i.toutes(etendue);
@@ -558,7 +558,7 @@ impl Moteur<'_> {
             bail!("The argument '{c}' is invalid.");
         }
         d.by = axes.into_iter().next();
-        // Une borne absente est celle des donnees.
+        // An absent bound is that of the data.
         let bornes = match o.bool("fixedrange", true) {
             true => (self.periode.earliest, self.periode.latest),
             false => (None, None),
@@ -567,7 +567,7 @@ impl Moteur<'_> {
             let (debut, fin) = bornes;
             (debut.unwrap_or(e.0), fin.unwrap_or(e.1 + 0.001))
         };
-        // Le `span` d'un champ de decoupage ne vaut pas pour le temps.
+        // The `span` of a splitting field does not apply to time.
         let apres_by = args
             .to_lowercase()
             .split_once(" by ")
@@ -596,7 +596,7 @@ impl Moteur<'_> {
             let cont = o.bool("cont", true);
             let mut out = Vec::new();
             if cont {
-                // Des evenements hors de la periode (`eval _time=...`) l'etendent.
+                // Events outside the time range (`eval _time=...`) extend it.
                 let mut t = pas.plancher(debut.min(premier));
                 while t < fin || t <= dernier {
                     if out.len() >= 50_000 {
@@ -630,8 +630,8 @@ impl Moteur<'_> {
     }
 }
 
-/// Decoupage que demandent `span` ou `bins` ; `None` s'il faut d'abord
-/// connaitre l'etendue du champ, `Some(None)` s'il n'y a rien a decouper.
+/// Splitting asked by `span` or `bins`; `None` if the extent of the field has to be
+/// known first, `Some(None)` if there is nothing to split.
 pub(super) fn intervalle(
     champ: &str,
     o: &Options,
@@ -654,10 +654,10 @@ pub(super) fn intervalle(
         return Ok(Some(None));
     };
     if champ == "_time" {
-        // Comme `timechart` : la periode de la recherche, si elle en a une.
+        // Like `timechart`: the time range of the search, if it has one.
         (min, max) = (debut.unwrap_or(min), fin.unwrap_or(max));
     }
-    // `start` et `end` ne font qu'elargir l'etendue.
+    // `start` and `end` only widen the extent.
     for n in ["start", "end"] {
         if let Some(v) = o.texte(n).and_then(|v| v.parse::<f64>().ok()) {
             (min, max) = (min.min(v), max.max(v));
@@ -751,7 +751,7 @@ fn tab_vide(cols: Vec<String>) -> Tab {
     Tab::de(cols, Vec::new())
 }
 
-/// `timewrap 1d` : superpose les periodes successives d'un `timechart`.
+/// `timewrap 1d`: overlays the successive periods of a `timechart`.
 pub fn timewrap(args: &str, tab: Tab) -> Result<Tab> {
     let m = mots(args);
     let Some(pas) = m.first().and_then(|s| Pas::lire(s)) else {

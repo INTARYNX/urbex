@@ -1,6 +1,6 @@
-//! SQL Server. Il n'a pas de transaction en lecture seule : une requete de
-//! l'utilisateur passe par un curseur d'API, qui n'accepte qu'un seul `SELECT`, dans une
-//! transaction toujours annulee.
+//! SQL Server. It has no read-only transaction: a user's query goes through an API
+//! cursor, which accepts only a single `SELECT`, in a transaction that is always
+//! rolled back.
 
 use super::dialecte::{Dialecte, SqlServer as Langue};
 use super::{Base, Classe, Colonne, Connexion, Rangee};
@@ -20,12 +20,12 @@ pub struct SqlServer {
     decrite: Option<Decrite>,
 }
 
-/// La derniere requete decrite. Decrire coute au serveur plus que lire une vue
-/// de gestion : une requete rejouee sur la meme liaison ne l'est qu'une fois.
+/// The last query described. Describing costs the server more than reading a
+/// management view: a query run again on the same link is described only once.
 struct Decrite {
     sql: String,
     colonnes: Vec<Colonne>,
-    /// Colonnes recues a la premiere lecture ; d'autres ensuite sont une erreur.
+    /// Columns received at the first read; others afterwards are an error.
     recues: Option<Vec<(String, ColumnType)>>,
 }
 
@@ -33,14 +33,14 @@ fn dire(e: tiberius::error::Error) -> anyhow::Error {
     match &e {
         tiberius::error::Error::Server(t) => anyhow!("{}", t.message()),
         _ => {
-            // Le pilote ajoute des conseils pour qui ecrit du Rust.
+            // The driver adds advice for whoever writes Rust.
             let t = e.to_string();
             anyhow!("{}", t.split(" To connect anyway").next().unwrap_or(&t))
         }
     }
 }
 
-/// Classe d'un type decrit comme `decimal(10,2)`.
+/// Class of a type described as `decimal(10,2)`.
 fn classe(genre: &str) -> Classe {
     match genre.split('(').next().unwrap_or_default() {
         "tinyint" | "smallint" | "int" | "bigint" => Classe::Entier,
@@ -55,13 +55,13 @@ fn classe(genre: &str) -> Classe {
     }
 }
 
-/// `2026-01-05 10:00:00.5`, sans zero final.
+/// `2026-01-05 10:00:00.5`, without a final zero.
 fn instant(d: NaiveDateTime) -> String {
     let t = d.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
     t.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-/// Instant a `jours` d'une date, plus des nanosecondes.
+/// Instant at `jours` from a date, plus nanoseconds.
 fn depuis(annee: i32, jours: i64, nanos: i64) -> Option<NaiveDateTime> {
     NaiveDate::from_ymd_opt(annee, 1, 1)?
         .and_hms_opt(0, 0, 0)?
@@ -73,7 +73,7 @@ fn nanos(t: tiberius::time::Time) -> i64 {
     t.increments() as i64 * 10i64.pow(9 - u32::from(t.scale().min(7)))
 }
 
-/// Texte d'une valeur, tel qu'urbex la garde.
+/// Text of a value, as urbex keeps it.
 fn texte(v: ColumnData) -> Option<String> {
     use ColumnData as C;
     Some(match v {
@@ -102,7 +102,7 @@ fn texte(v: ColumnData) -> Option<String> {
         }
         C::Xml(v) => v?.to_string(),
         C::DateTime(v) => {
-            // En trois centiemes de seconde, arrondis a la milliseconde.
+            // In three hundredths of a second, rounded to the millisecond.
             let v = v?;
             let ms = (i64::from(v.seconds_fragments()) * 10 + 1) / 3;
             instant(depuis(1900, v.days().into(), ms * 1_000_000)?)
@@ -121,7 +121,7 @@ fn texte(v: ColumnData) -> Option<String> {
             let v = v?;
             instant(depuis(1, v.date().days().into(), nanos(v.time()))?)
         }
-        // Transmis en UTC ; le decalage n'est qu'un affichage.
+        // Transmitted in UTC; the offset is only a display.
         C::DateTimeOffset(v) => {
             let v = v?.datetime2();
             instant(depuis(1, v.date().days().into(), nanos(v.time()))?) + "+00"
@@ -144,7 +144,7 @@ impl SqlServer {
         config.database(&c.base);
         config.application_name("urbex");
         config.authentication(AuthMethod::sql_server(&c.utilisateur, mot_de_passe));
-        // Un groupe de disponibilite envoie les lectures a une copie.
+        // An availability group sends reads to a replica.
         config.readonly(!ecriture);
         config.command_timeout((delai > 0).then(|| Delai::from_secs(delai)));
         if c.ssl {
@@ -156,7 +156,7 @@ impl SqlServer {
                 config.trust_cert_ca_bundle(pem);
             }
         } else {
-            // Le mot de passe reste chiffre, sans controle du certificat.
+            // The password stays encrypted, without checking the certificate.
             config.encryption(EncryptionLevel::Off);
             config.trust_cert();
         }
@@ -169,7 +169,7 @@ impl SqlServer {
             let mut client = Client::connect(config, tcp.compat_write())
                 .await
                 .map_err(dire)?;
-            // Une date ecrite ne depend pas de la langue du compte.
+            // A written date does not depend on the account's language.
             client
                 .simple_query("SET LANGUAGE us_english; SET TEXTSIZE 2147483647; SET XACT_ABORT ON")
                 .await
@@ -189,7 +189,7 @@ impl SqlServer {
         })
     }
 
-    /// Execute un texte d'urbex, et rend ses derniers resultats.
+    /// Runs a text of urbex's, and returns its last results.
     fn demander(&mut self, sql: &str, p: &[&dyn ToSql]) -> Result<Vec<Row>> {
         let client = &mut self.client;
         self.fil.block_on(async {
@@ -200,7 +200,7 @@ impl SqlServer {
     }
 
     fn parcourir(&mut self, sql: &str, max: usize, largeur: usize) -> Result<Vec<Rangee>> {
-        // 16 et 1 : curseur a sens unique, en lecture seule.
+        // 16 and 1: forward-only cursor, read only.
         let ouvert = self.demander(
             "DECLARE @c int, @s int = 16, @l int = 1, @n int = 0; \
              EXEC sp_cursoropen @c OUTPUT, @P1, @s OUTPUT, @l OUTPUT, @n OUTPUT; SELECT @c",
@@ -213,7 +213,7 @@ impl SqlServer {
         let mut out: Vec<Rangee> = Vec::new();
         while out.len() < max {
             let n = LOT.min(max - out.len());
-            // 2 : les lignes suivantes.
+            // 2: the next rows.
             let l = self.demander(
                 "EXEC sp_cursorfetch @P1, 2, 0, @P2",
                 &[&curseur, &(n as i32)],
@@ -279,8 +279,8 @@ impl Base for SqlServer {
                     bail!("{}", t(4));
                 }
                 let genre = t(1);
-                // Un caractere de plus depasserait 4000, la limite d'un nvarchar
-                // borne, qui en occupe deux octets par caractere. -1 : `max`.
+                // One more character would exceed 4000, the limit of a bounded nvarchar, which
+                // takes two bytes per character. -1: `max`.
                 let limite = if genre.starts_with('n') { 8000 } else { 4000 };
                 let long = n(2) < 0 || n(2) >= limite;
                 Ok(Colonne {
@@ -318,7 +318,7 @@ impl Base for SqlServer {
         let r = textes.iter().try_for_each(|t| self.lot(t));
         let r = r.and_then(|_| self.lot("COMMIT"));
         if r.is_err() {
-            // Liaison rompue : le serveur annule de lui-meme.
+            // Broken link: the server rolls back by itself.
             let _ = self.lot("IF @@TRANCOUNT > 0 ROLLBACK");
         }
         r

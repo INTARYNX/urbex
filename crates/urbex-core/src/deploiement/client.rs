@@ -1,8 +1,8 @@
-//! Le client d'un serveur de deploiement, Splunk ou urbex : il demande a
-//! chaque tour quelles applications avoir, installe, met a jour et retire.
+//! The client of a deployment server, Splunk or urbex: at each turn it asks which
+//! applications to have, installs, updates and removes.
 //!
-//! Il ne touche qu'aux applications qu'il a lui-meme posees. Une reponse
-//! illisible, une panne ou un refus ne changent rien.
+//! It only touches the applications it put there itself. An unreadable answer, an
+//! outage or a refusal change nothing.
 
 use super::paquet::{self, nom_permis};
 use super::{encoder, nom_valide, xml, APPEL, BILAN, BONJOUR, CLIENT};
@@ -28,12 +28,12 @@ pub struct Reglages {
     pub guid: String,
     pub periode: Duration,
     etc: PathBuf,
-    /// Applications posees, gardees d'un demarrage a l'autre.
+    /// Applications put in place, kept from one start to the next.
     etat: PathBuf,
 }
 
 impl Reglages {
-    /// `None` sans serveur de deploiement.
+    /// `None` without a deployment server.
     pub fn lire(
         arbre: &ConfTree,
         etc: &Path,
@@ -97,7 +97,7 @@ impl Reglages {
     }
 }
 
-/// Le systeme, nomme comme par Splunk.
+/// The system, named as by Splunk.
 fn systeme() -> String {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => "windows-x64".into(),
@@ -106,7 +106,7 @@ fn systeme() -> String {
     }
 }
 
-/// Une application posee par ce client.
+/// An application put in place by this client.
 #[derive(Debug, Clone, PartialEq)]
 struct Posee {
     classe: String,
@@ -116,7 +116,7 @@ struct Posee {
     relancer: bool,
 }
 
-/// Une application que le serveur demande.
+/// An application the server asks for.
 #[derive(Debug, Clone, PartialEq)]
 struct Voulue {
     posee: Posee,
@@ -124,7 +124,7 @@ struct Voulue {
     source: String,
 }
 
-/// Lit une reponse `deployResponse`. Tout y est verifie avant d'agir.
+/// Reads a `deployResponse` answer. Everything in it is checked before acting.
 fn lire_reponse(texte: &str, etc: &Path) -> Result<BTreeMap<String, Voulue>> {
     let doc = roxmltree::Document::parse(texte).context("unreadable deployment list")?;
     let racine = doc.root_element();
@@ -148,7 +148,7 @@ fn lire_reponse(texte: &str, etc: &Path) -> Result<BTreeMap<String, Voulue>> {
             ensure!(!somme.is_empty(), "the app '{nom}' has no checksum");
             let relancer = oui("restartSplunkd") || oui("issueReload");
             if let Some(deja) = out.get_mut(nom) {
-                // Dans plusieurs classes : une seule installation.
+                // In several classes: a single installation.
                 deja.posee.relancer |= relancer;
                 continue;
             }
@@ -183,8 +183,8 @@ fn lire_reponse(texte: &str, etc: &Path) -> Result<BTreeMap<String, Voulue>> {
     Ok(out)
 }
 
-/// Le dossier que designe le serveur, comme `acceptSplunkHome` : sous
-/// `$SPLUNK_HOME/etc` seulement.
+/// The folder the server designates, like `acceptSplunkHome`: under
+/// `$SPLUNK_HOME/etc` only.
 fn destination(vers: &str, etc: &Path) -> Result<PathBuf> {
     let reste = vers.strip_prefix("$SPLUNK_HOME/etc/").unwrap_or_default();
     let sur = Path::new(reste)
@@ -197,7 +197,7 @@ fn destination(vers: &str, etc: &Path) -> Result<PathBuf> {
     Ok(etc.join(reste))
 }
 
-/// Copie un fichier ou un dossier.
+/// Copies a file or a folder.
 fn copier(de: &Path, vers: &Path) -> Result<()> {
     if !de.is_dir() {
         if let Some(d) = vers.parent() {
@@ -214,7 +214,7 @@ fn copier(de: &Path, vers: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Renomme un dossier. Sous Windows, un script qui finit le retient un peu.
+/// Renames a folder. Under Windows, a script that ends holds it for a while.
 fn deplacer(de: &Path, vers: &Path) -> Result<()> {
     let mut essais = 25;
     loop {
@@ -226,7 +226,7 @@ fn deplacer(de: &Path, vers: &Path) -> Result<()> {
     }
 }
 
-/// Un dossier qui s'efface avec sa variable.
+/// A folder that is erased with its variable.
 struct Atelier(PathBuf);
 
 impl Drop for Atelier {
@@ -256,8 +256,8 @@ impl Client {
         }
     }
 
-    /// Suit le serveur jusqu'a l'arret. Rend vrai quand une application
-    /// demande de redemarrer.
+    /// Follows the server until stop. Returns true when an application asks for a
+    /// restart.
     pub fn suivre(&mut self, arret: &Arret) -> bool {
         let r = &self.reglages;
         let uri = format!("{}:{}", r.serveur.host, r.serveur.port);
@@ -275,7 +275,7 @@ impl Client {
                 Err(e) => {
                     self.connexion = None;
                     let e = format!("{e:#}");
-                    // La meme panne n'est dite qu'une fois.
+                    // The same failure is only reported once.
                     if e != panne {
                         tracing::warn!("serveur de deploiement {uri} : {e}");
                     }
@@ -304,7 +304,7 @@ impl Client {
         }
     }
 
-    /// Une reponse en XML ; Splunk la compresse a l'occasion.
+    /// An XML answer; Splunk compresses it at times.
     fn demander(&self, chemin: &str, corps: &str) -> Result<String> {
         const MAX: u64 = 64 << 20;
         let r = self.poster(chemin, corps)?;
@@ -363,7 +363,7 @@ impl Client {
         self.poster(&chemin, "").map(drop)
     }
 
-    /// Publie un message et rend ceux qui attendaient ce client.
+    /// Publishes a message and returns those waiting for this client.
     fn publier(&self, id: &str, message: Option<(&str, &str)>) -> Result<Vec<String>> {
         let corps = match message {
             Some((canal, texte)) => format!(
@@ -383,10 +383,10 @@ impl Client {
         Ok(l.filter_map(|n| n.text().map(str::to_string)).collect())
     }
 
-    /// Un tour : la liste, puis ce qu'elle change.
+    /// A turn: the list, then what it changes.
     fn tour(&mut self) -> Result<bool> {
         let appel = "<phonehome token=\"default\" />";
-        // Un serveur qui a redemarre a oublie la session.
+        // A server that restarted has forgotten the session.
         let mut lus = None;
         if let Some(id) = &self.connexion {
             lus = self.publier(id, Some((APPEL, appel))).ok();
@@ -419,7 +419,7 @@ impl Client {
         Ok(relancer)
     }
 
-    /// Met les applications posees en accord avec la liste.
+    /// Brings the applications put in place in line with the list.
     fn appliquer(&mut self, voulues: &BTreeMap<String, Voulue>) -> (Vec<String>, bool) {
         let (mut bilan, mut relancer) = (Vec::new(), false);
         let mut noter = |nom: &str, p: &Posee, action: &str, r: &Result<()>| {
@@ -460,7 +460,7 @@ impl Client {
         for (nom, v) in voulues {
             if let Some(p) = self.posees.get_mut(nom) {
                 if p.somme == v.posee.somme && p.etat == v.posee.etat && p.dossier.is_dir() {
-                    // Le reglage qui servira a la retirer.
+                    // The setting that will serve to remove it.
                     p.relancer = v.posee.relancer;
                     p.classe = v.posee.classe.clone();
                     continue;
@@ -516,7 +516,7 @@ impl Client {
     }
 
     fn atelier(&self) -> Result<Atelier> {
-        // Sur le disque des applications : y passer est un renommage.
+        // On the disk of the applications: moving there is a rename.
         let d = self.reglages.etc.join(".deployment").join(guid_neuf());
         std::fs::create_dir_all(&d)?;
         Ok(Atelier(d))

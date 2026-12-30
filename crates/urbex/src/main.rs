@@ -1,8 +1,8 @@
-//! urbex : indexeur, search head ou manager de cluster, selon `server.conf`.
+//! urbex: indexer, search head or cluster manager, according to `server.conf`.
 //!
-//! La ligne de commande suit celle de Splunk : `start`, `search`,
-//! `add oneshot`, `list index`, `btool`, `hash-passwd`. Les options
-//! s'ecrivent avec un ou deux tirets.
+//! The command line follows Splunk's: `start`, `search`, `add oneshot`,
+//! `list index`, `btool`, `hash-passwd`. Options are written with one or two
+//! dashes.
 
 mod accuses;
 mod administration;
@@ -61,23 +61,22 @@ use urbex_core::langage::{self as moteur, Periode, Resultat, MAX_EVENEMENTS};
     about = "Urbex : indexation et recherche compatibles avec Splunk"
 )]
 struct Cli {
-    /// Repertoire des index ; par defaut $SPLUNK_DB, sinon ./data.
+    /// Directory of the indexes; by default $SPLUNK_DB, otherwise ./data.
     #[arg(long, global = true)]
     data: Option<PathBuf>,
-    /// Repertoire de configuration ; par defaut $SPLUNK_HOME/etc, sinon ./etc.
+    /// Configuration directory; by default $SPLUNK_HOME/etc, otherwise ./etc.
     #[arg(long, global = true)]
     etc: Option<PathBuf>,
-    /// Sans commande : `portable`.
+    /// Without a command: `portable`.
     #[command(subcommand)]
     command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Demarre le serveur, au premier plan.
+    /// Starts the server, in the foreground.
     Start {
-        /// Acceptee pour les scripts de Splunk : urbex reste toujours au
-        /// premier plan.
+        /// Accepted for Splunk's scripts: urbex always stays in the foreground.
         #[arg(long, hide = true)]
         nodaemon: bool,
         #[arg(long, hide = true)]
@@ -87,23 +86,22 @@ enum Command {
         #[arg(long, hide = true)]
         no_prompt: bool,
     },
-    /// Demarre urbex sans installation et ouvre le navigateur ; aussi ce que
-    /// fait un double-clic.
+    /// Starts urbex without installation and opens the browser; also what a
+    /// double-click does.
     Portable {
-        /// Dossier des donnees et des reglages ; par defaut `urbex-data`, a cote
-        /// du programme.
+        /// Folder of the data and settings; by default `urbex-data`, next to the program.
         #[arg(long)]
         dir: Option<PathBuf>,
         #[arg(long)]
         no_browser: bool,
     },
-    /// Execute une recherche UPL.
+    /// Runs a UPL search.
     Search {
         query: String,
-        /// Nombre de lignes rendues ; 0 pour toutes.
+        /// Number of rows returned; 0 for all.
         #[arg(long, default_value_t = 100)]
         maxout: usize,
-        /// rawdata, table, csv, json ou auto.
+        /// rawdata, table, csv, json or auto.
         #[arg(long, default_value = "auto")]
         output: String,
         #[arg(long = "earliest_time", default_value = "")]
@@ -111,30 +109,30 @@ enum Command {
         #[arg(long = "latest_time", default_value = "")]
         latest_time: String,
     },
-    /// Ajoute des donnees : `add oneshot <fichier>`.
+    /// Adds data: `add oneshot <file>`.
     Add {
         #[command(subcommand)]
         quoi: Ajout,
     },
-    /// Liste des objets : `list index`.
+    /// List of objects: `list index`.
     List {
         #[command(subcommand)]
         quoi: Liste,
     },
-    /// Affiche la configuration effective : `btool <fichier> list [stanza]`.
+    /// Shows the effective configuration: `btool <file> list [stanza]`.
     Btool {
         conf: String,
         #[arg(value_parser = ["list"])]
         action: String,
         stanza: Option<String>,
     },
-    /// Hache un mot de passe pour etc/passwd ou user-seed.conf.
+    /// Hashes a password for etc/passwd or user-seed.conf.
     HashPasswd { password: String },
 }
 
 #[derive(Subcommand)]
 enum Ajout {
-    /// Indexe un fichier une seule fois.
+    /// Indexes a file only once.
     Oneshot {
         fichier: PathBuf,
         #[arg(long, default_value = "main")]
@@ -153,7 +151,7 @@ enum Liste {
     Index,
 }
 
-/// Splunk ecrit ses options avec un seul tiret : `-index main`.
+/// Splunk writes its options with a single dash: `-index main`.
 fn deux_tirets(arg: String) -> String {
     let option = arg.strip_prefix('-').is_some_and(|a| {
         a.len() > 1
@@ -174,7 +172,7 @@ struct Ouvert {
     noeud: Arc<Noeud>,
 }
 
-/// Ouvre les index et les connaissances du search head.
+/// Opens the indexes and the knowledge objects of the search head.
 fn ouvrir(settings: &ServerSettings, etc: &Path, data: &Path) -> Result<Ouvert> {
     let tables = KvStore::des_applications(etc).unwrap_or_else(|e| {
         tracing::warn!("tables de correspondance indisponibles : {e:#}");
@@ -218,7 +216,7 @@ fn pipeline(settings: &ServerSettings, sortie: Arc<dyn EventSink>) -> IngestPipe
     )
 }
 
-/// Sortie des entrees locales : le pipeline de ce noeud.
+/// Output of the local inputs: the pipeline of this node.
 struct Locale {
     pipeline: IngestPipeline,
     store: Arc<IndexStore>,
@@ -248,12 +246,12 @@ impl Sortie for Locale {
             modifie: d.modifie,
             ..RawLine::new(d.texte.as_str(), d.meta.clone())
         };
-        // La file pleine fait attendre l'entree, sans rien perdre.
+        // A full queue makes the input wait, losing nothing.
         self.tokio.block_on(self.pipeline.submit(ligne))
     }
 
-    /// Un index inconnu perd l'evenement, comme chez Splunk : un forwarder
-    /// envoie ses propres journaux sans savoir ce qui existe ici.
+    /// An unknown index loses the event, as in Splunk: a forwarder sends its own logs
+    /// without knowing what exists here.
     fn soumettre(&self, lignes: &mut Vec<RawLine>) -> Result<()> {
         let connus = self.store.index_names();
         lignes.retain(|l| {
@@ -268,7 +266,7 @@ impl Sortie for Locale {
             .block_on(self.pipeline.soumettre(std::mem::take(lignes)))
     }
 
-    /// Chaque lot attend le disque : plus gros, il coute moins.
+    /// Each batch waits for the disk: the bigger it is, the less it costs.
     fn taille_lot(&self) -> usize {
         1 << 20
     }
@@ -278,7 +276,7 @@ impl Sortie for Locale {
     }
 }
 
-/// Les entrees de `inputs.conf` et `db_inputs.conf` en marche.
+/// The running inputs of `inputs.conf` and `db_inputs.conf`.
 struct EnMarche {
     releveurs: Arc<Mutex<Releveurs>>,
     vives: Arc<Mutex<Vives>>,
@@ -322,7 +320,7 @@ fn demarrer_entrees(
 }
 
 impl EnMarche {
-    /// Arrete les entrees, puis attend que tout ce qu'elles ont lu soit ecrit.
+    /// Stops the inputs, then waits for everything they read to be written.
     async fn arreter(self) {
         let (vives, releveurs) = (self.vives, self.releveurs);
         let _ = tokio::task::spawn_blocking(move || {
@@ -336,7 +334,7 @@ impl EnMarche {
     }
 }
 
-/// Sert des routes sur une adresse, en TLS si un certificat est donne.
+/// Serves routes on an address, in TLS if a certificate is given.
 async fn servir(adresse: String, routes: Router, tls: Option<PathBuf>, quoi: &str) -> Result<()> {
     let service = routes.into_make_service_with_connect_info::<SocketAddr>();
     let Some(pem) = tls else {
@@ -346,7 +344,7 @@ async fn servir(adresse: String, routes: Router, tls: Option<PathBuf>, quoi: &st
         tracing::info!("{quoi} sur http://{adresse}");
         return Ok(axum::serve(ecoute, service).await?);
     };
-    // `serverCert` reunit le certificat, sa cle et ses intermediaires.
+    // `serverCert` joins the certificate, its key and its intermediates.
     let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(&pem, &pem)
         .await
         .map_err(|e| anyhow!("serverCert illisible ({}) : {e}", pem.display()))?;
@@ -361,7 +359,7 @@ async fn servir(adresse: String, routes: Router, tls: Option<PathBuf>, quoi: &st
         .with_context(|| format!("ecoute sur {adresse}"))
 }
 
-/// Sert le front si `web.conf` le demande ; sinon, n'aboutit jamais.
+/// Serves the front if `web.conf` asks for it; otherwise, never completes.
 async fn servir_le_front(s: &ServerSettings, routes: Router) -> Result<()> {
     match &s.web {
         Some(_) if web::FRONT.is_empty() => {
@@ -376,7 +374,7 @@ async fn servir_le_front(s: &ServerSettings, routes: Router) -> Result<()> {
     std::future::pending().await
 }
 
-/// Ctrl+C, la fermeture de la fenetre ou de la session, ou l'arret du systeme.
+/// Ctrl+C, the closing of the window or session, or the shutdown of the system.
 async fn arret_demande() -> std::io::Result<()> {
     #[cfg(windows)]
     {
@@ -401,7 +399,7 @@ async fn arret_demande() -> std::io::Result<()> {
     }
 }
 
-/// Sert jusqu'a l'arret ; vrai si un redemarrage est demande.
+/// Serves until shutdown; true if a restart is asked.
 async fn demarrer(
     settings: ServerSettings,
     etc: PathBuf,
@@ -423,8 +421,8 @@ async fn demarrer(
     } = ouvrir(&settings, &etc, &data)?;
     store.ensure_index(urbex_core::audit::INDEX)?;
     if settings.cluster.mode == Mode::Peer {
-        // Seul un bucket ferme se copie : comme Splunk, le pair ferme les
-        // siens a chaque demarrage.
+        // Only a closed bucket is copied: like Splunk, the peer closes its own at each
+        // startup.
         for nom in store.index_names() {
             if let Err(e) = store.roll(&nom) {
                 tracing::warn!("fermeture du bucket de {nom} : {e:#}");
@@ -439,7 +437,7 @@ async fn demarrer(
         .ok_or_else(|| anyhow!("web.conf : mgmtHostPort invalide : {}", settings.bind))?;
     let hote = hote.to_string();
     let entrees = demarrer_entrees(&settings, &store, &contexte, &etc, &data)?;
-    // Les accuses de reception suivent les envois jusqu'a l'index.
+    // Acknowledgements follow the sendings up to the index.
     let oubli = settings.hec.as_ref().and_then(|h| h.oubli_canal);
     let accuses = Arc::new(accuses::Accuses::new(store.clone(), oubli));
     let collecte = hec::Collecte {
@@ -477,7 +475,7 @@ async fn demarrer(
         },
     );
     {
-        // Avant d'ouvrir le port : une liste incomplete ferait tout retirer.
+        // Before opening the port: an incomplete list would make everything be removed.
         let app = app.clone();
         tokio::task::spawn_blocking(move || {
             if let Err(e) = app.deploiement.recharger(app.objets.etc()) {
@@ -541,7 +539,7 @@ fn afficher(r: &Resultat, max: usize, forme: &str) -> Result<()> {
     Ok(())
 }
 
-/// Colonnes alignees, sous un trait.
+/// Aligned columns, under a line.
 fn table(r: &Resultat, max: usize) -> String {
     let mut lignes: Vec<Vec<String>> = vec![r.champs.clone()];
     lignes.extend(r.lignes.iter().take(max).map(|l| {
@@ -578,7 +576,7 @@ fn table(r: &Resultat, max: usize) -> String {
     out
 }
 
-/// Droits de la ligne de commande : ceux du role admin.
+/// Rights of the command line: those of the admin role.
 fn administrateur(etc: &Path) -> Result<Option<Identity>> {
     let c = Comptes::charger(etc)?;
     Ok(c.roles
@@ -597,7 +595,7 @@ async fn demarrer_portable(dir: Option<PathBuf>, navigateur: bool) -> Result<()>
     p.installer(&mut settings)?;
     let tickets = Some(p.tickets());
     if demarrer(settings, p.etc.clone(), p.data.clone(), tickets).await? {
-        // Rend le dossier a celui qui prend la suite.
+        // Gives the folder back to whoever takes over.
         drop(p);
         urbex_core::relance::relancer()?;
     }
@@ -656,7 +654,7 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| "./data".into());
 
     match command {
-        // Ces commandes n'ouvrent pas les index.
+        // These commands do not open the indexes.
         Command::HashPasswd { password } => {
             println!("{}", urbex_core::auth::hacher(&password)?);
             return Ok(());
@@ -701,7 +699,7 @@ async fn main() -> Result<()> {
             );
             let requete = moteur::completer(&query);
             let periode = Periode::lire(&earliest_time, &latest_time);
-            // Les indexeurs sont interroges par un client bloquant.
+            // The indexers are queried by a blocking client.
             let (r, avis) = tokio::task::spawn_blocking(move || {
                 let r = moteur::executer(&grappe, &requete, periode, MAX_EVENEMENTS);
                 (r, grappe.avis.into_inner().unwrap())

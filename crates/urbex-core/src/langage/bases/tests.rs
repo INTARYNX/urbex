@@ -1,8 +1,8 @@
-//! La traduction s'eprouve sur un vrai PostgreSQL : chaque recherche se joue
-//! traduite, puis calculee ici sur les lignes lues, et doit rendre la meme
-//! reponse. `URBEX_TEST_POSTGRES`, `URBEX_TEST_SQLSERVER`, `URBEX_TEST_ORACLE` et
-//! `URBEX_TEST_CLICKHOUSE`, de la forme `hote:port:compte:mot_de_passe:base`,
-//! designent les serveurs ; sans elles, ces tests ne font rien.
+//! The translation is tested on a real PostgreSQL: each search is played
+//! translated, then computed here on the rows read, and must give the same answer.
+//! `URBEX_TEST_POSTGRES`, `URBEX_TEST_SQLSERVER`, `URBEX_TEST_ORACLE` and
+//! `URBEX_TEST_CLICKHOUSE`, of the form `host:port:account:password:database`,
+//! designate the servers; without them, these tests do nothing.
 
 use super::*;
 use crate::backend::{Backend, SearchRequest};
@@ -26,7 +26,7 @@ const TOUJOURS: Periode = Periode {
     latest: None,
 };
 
-/// Une base qui note ce qu'on lui demande et rend toujours les memes lignes.
+/// A database that notes what it is asked and always returns the same rows.
 struct Notes {
     rangees: Vec<Rangee>,
     demandes: std::sync::Arc<Mutex<Vec<String>>>,
@@ -71,17 +71,17 @@ struct Serveur {
     rangees: Vec<Rangee>,
     demandes: std::sync::Arc<Mutex<Vec<String>>>,
     avis: Mutex<Vec<String>>,
-    /// `db_outputs.conf` et `db_lookups.conf`.
+    /// `db_outputs.conf` and `db_lookups.conf`.
     objets: String,
-    /// Fuseau de la base, dont les dates sont alors converties.
+    /// Time zone of the database, whose dates are then converted.
     fuseau: Option<Fuseau>,
     /// L'index `federated:v`.
     federe: Option<Federe>,
-    /// `props.conf` et `transforms.conf`.
+    /// `props.conf` and `transforms.conf`.
     regles: Option<std::sync::Arc<Contexte>>,
 }
 
-/// Une vraie base, dont la traduction peut etre coupee.
+/// A real database, whose translation can be cut off.
 struct Reelle(Partagee, bool);
 
 type Partagee = std::sync::Arc<Mutex<Box<dyn Base + Send>>>;
@@ -115,7 +115,7 @@ enum Sorte {
     Oracle,
 }
 
-/// Ouvre la base decrite par `hote:port:compte:mot_de_passe:base`.
+/// Opens the database described by `host:port:account:password:database`.
 fn joindre_base(p: &[String], sorte: Sorte, delai: u64) -> Result<Box<dyn Base + Send>> {
     let mut c = Connexion::default();
     c.hote = p[0].clone();
@@ -159,7 +159,7 @@ impl Backend for Serveur {
     fn sortie_de_base(&self, nom: &str) -> Result<(Sortie, Box<dyn Base>)> {
         let mut s = Sortie::lire(&parse_conf(&self.objets), nom)?;
         s.fuseau = self.fuseau;
-        // On ecrit dans la base elle-meme, sans conversion.
+        // Writes into the database itself, without conversion.
         let base = match &self.reelle {
             Some(p) => Box::new(Reelle(p.clone(), self.traduit)),
             None => self.base(nom, 1)?,
@@ -183,7 +183,7 @@ fn jouer(s: &Serveur, suite: &str) -> Result<Resultat> {
     jouer_sur(s, suite, "ventes")
 }
 
-/// `ENTIERE ` : la suite acheve d'abord le texte SQL.
+/// `ENTIERE `: the rest of the search completes the SQL text first.
 fn jouer_sur(s: &Serveur, suite: &str, table: &str) -> Result<Resultat> {
     let q = match suite.strip_prefix("ENTIERE ") {
         Some(suite) => format!("\"SELECT * FROM {table} {suite}"),
@@ -196,7 +196,7 @@ fn jouer_sur(s: &Serveur, suite: &str, table: &str) -> Result<Resultat> {
     executer(s, &q, TOUJOURS, 1_000_000)
 }
 
-/// Le SQL envoye pour une suite de commandes.
+/// The SQL sent for a sequence of commands.
 fn sql(suite: &str) -> Vec<String> {
     sql_de(suite, false)
 }
@@ -253,7 +253,7 @@ fn dbxoutput_ecrit_les_champs_de_sa_sortie() {
         )]
     );
 
-    // Rien a ecrire : la base n'est pas sollicitee.
+    // Nothing to write: the database is not asked anything.
     let (r, s) = ecrit("| makeresults | where 1=2 | dbxoutput output=s", false);
     r.unwrap();
     assert!(s.demandes.lock().unwrap().is_empty());
@@ -286,12 +286,12 @@ fn les_filtres_et_les_calculs_partent_dans_la_requete() {
             r#"WHERE "jour" >= '2026-01-01' GROUP BY nullif("ville"::text, '')"#
         )]
     );
-    // `head` fige les lignes avant les commandes suivantes.
+    // `head` freezes the rows before the following commands.
     assert_eq!(
         sql("| head 5 | stats count"),
         ["SELECT count(*) FROM (SELECT * FROM ventes LIMIT 5\n) AS q"]
     );
-    // La partie qui ne se traduit pas se calcule ici.
+    // The part that does not translate is computed here.
     assert_eq!(
         sql("| search montant>5 ville=é | stats count"),
         [r#"SELECT * FROM ventes WHERE "montant" > 5"#]
@@ -325,7 +325,7 @@ fn sql_server_compare_octet_par_octet() {
              COUNT_BIG([montant]), 2, SUM([montant]), count(*) FROM ventes GROUP BY {ville}"
         )]
     );
-    // Une requete triee garde son ordre : elle se lit sans etre entouree.
+    // A sorted query keeps its order: it is read without being wrapped.
     let triee = |suite: &str| {
         let s = Serveur {
             sql_server: true,
@@ -357,7 +357,7 @@ fn les_agregats_rendus_se_relisent() {
     };
     let r = jouer(&s, "| stats avg(montant) sum(montant) as s by ville").unwrap();
     assert_eq!(r.champs, ["ville", "avg(montant)", "s"]);
-    // Le groupe sans ville disparait ; la somme garde deux decimales.
+    // The group without a city disappears; the sum keeps two decimals.
     assert_eq!(r.lignes.len(), 1);
     assert_eq!(r.lignes[0]["avg(montant)"].texte(), "15.25");
     assert_eq!(r.lignes[0]["s"].texte(), "30.50");
@@ -466,7 +466,7 @@ input_column_map = [{\"name\":\"client\",\"alias\":\"id\"}]
 output_column_map = [{\"name\":\"nom\",\"alias\":\"nom_client\"}]
 ";
 
-/// `dbxoutput` et `dbxlookup lookup=` sur une vraie base.
+/// `dbxoutput` and `dbxlookup lookup=` on a real database.
 fn deux(sql_server: bool) -> Sorte {
     match sql_server {
         true => Sorte::SqlServer,
@@ -509,7 +509,7 @@ fn ecrire_et_relire(ici: &[String], table: &str, sql_server: bool) {
         base.lock().unwrap().ecrire(&[q]).unwrap()
     };
 
-    // Les valeurs restent des valeurs, et les lignes continuent.
+    // Values remain values, and the rows go on.
     let r = jouer(
         "| makeresults count=2 | streamstats count as id | eval _time=1766188800.5+id, \
          nom=if(id=1, \"L'Isle'); DELETE FROM x; -- é中\\\\\", null()), montant=id*1.25, \
@@ -532,7 +532,7 @@ fn ecrire_et_relire(ici: &[String], table: &str, sql_server: bool) {
         ]
     );
 
-    // A l'heure de la base, et de retour a celle du serveur.
+    // At the database's time, and back to the server's.
     vider();
     let paris = Serveur {
         reelle: Some(base.clone()),
@@ -558,7 +558,7 @@ fn ecrire_et_relire(ici: &[String], table: &str, sql_server: bool) {
     vider();
     jouer("| makeresults | eval id=1, montant=1 | dbxoutput output=cle").unwrap();
 
-    // La derniere valeur d'une cle l'emporte ; une cle absente s'ajoute.
+    // The last value of a key wins; an absent key is added.
     let suite = "| makeresults count=4 | streamstats count as n | eval id=if(n>2, n, 2), \
                  nom=\"n\".n, montant=n | dbxoutput output=cle";
     jouer(suite).unwrap();
@@ -577,7 +577,7 @@ fn ecrire_et_relire(ici: &[String], table: &str, sql_server: bool) {
     assert_eq!(noms.len(), 2, "{noms:?}");
     assert!(noms.iter().all(|p| p.0 == "nom_client"));
 
-    // Une ligne refusee annule sa transaction, pas les precedentes.
+    // A refused row cancels its transaction, not the previous ones.
     vider();
     let faux = "| makeresults count=5 | streamstats count as id | eval montant=if(id=4, 9999, id)";
     let e = jouer(&format!("{faux} | dbxoutput output=ajout")).unwrap_err();
@@ -587,7 +587,7 @@ fn ecrire_et_relire(ici: &[String], table: &str, sql_server: bool) {
     assert!(format!("{e:#}").contains("Only the first 2 rows"), "{e:#}");
     assert_eq!(lire("id"), ["1", "2"]);
 
-    // Beaucoup de lignes.
+    // Many rows.
     vider();
     let q = "| makeresults count=20000 | streamstats count as id | eval montant=1, nom=\"abc\"";
     for sortie in ["ajout", "cle"] {
@@ -607,7 +607,7 @@ fn ecrire_et_relire(ici: &[String], table: &str, sql_server: bool) {
     base.lock().unwrap().ecrire(&[q]).unwrap();
 }
 
-/// Serveur d'essai donne par une variable d'environnement.
+/// Test server given by an environment variable.
 fn acces(variable: &str) -> Option<Vec<String>> {
     let v = std::env::var(variable).ok()?;
     Some(v.split(':').map(String::from).collect())
@@ -625,7 +625,7 @@ fn postgres_rend_ce_que_rendent_ses_lignes() {
         );
         postgres::Client::connect(&acces, postgres::NoTls).unwrap()
     };
-    // Une base a soi : rien d'existant n'est touche.
+    // A database of its own: nothing existing is touched.
     let base = format!("urbex_test_{}", std::process::id());
     let mut admin = joindre(&p[4]);
     admin
@@ -636,14 +636,14 @@ fn postgres_rend_ce_que_rendent_ses_lignes() {
     let mut ici = p.clone();
     ici[4] = base.clone();
     let faux = comparer(&ici, "ventes", Sorte::Postgres);
-    // `host` et `sourcetype` lus dans des colonnes, avec des valeurs absentes.
+    // `host` and `sourcetype` read from columns, with absent values.
     c.batch_execute(
         "CREATE VIEW ventes_hotes AS SELECT id, code AS host, ville, teinte, montant, heure_tz \
          FROM ventes",
     )
     .unwrap();
-    // La meme table sans sa colonne `_time`, qui retiendrait les calculs dans
-    // le temps.
+    // The same table without its `_time` column, which would hold back the
+    // computations over time.
     c.batch_execute(
         "CREATE VIEW ventes_datees AS SELECT id, ville, code, montant, libre, double, simple, \
          grand, jour, heure, heure_tz, actif, teinte, fixe, extra, \"Nom Etrange\" FROM ventes",
@@ -668,7 +668,7 @@ fn sql_server_rend_ce_que_rendent_ses_lignes() {
     let Some(p) = acces("URBEX_TEST_SQLSERVER") else {
         return;
     };
-    // Une table a soi, dans la base designee.
+    // A table of its own, in the designated database.
     let table = format!("urbex_test_{}", std::process::id());
     let joindre = || {
         let mut c = Connexion::default();
@@ -690,7 +690,7 @@ fn sql_server_rend_ce_que_rendent_ses_lignes() {
         "CREATE VIEW {table}_datees AS SELECT id, ville, code, montant, libre, [double], simple, \
          grand, jour, heure, heure_tz, actif, teinte, fixe, extra, [Nom Etrange] FROM {table}"
     );
-    // Une vue se cree seule dans son lot.
+    // A view is created alone in its batch.
     c.lot(&hotes).unwrap();
     c.lot(&datees).unwrap();
     comparer_federes(&p, &format!("dbo.{table}"), Sorte::SqlServer);
@@ -718,8 +718,7 @@ fn sql_server_voit_changer_les_colonnes_d_une_requete_rejouee() {
     des_colonnes_changees_se_voient(&mut c, &format!("urbex_colonnes_{}", std::process::id()));
 }
 
-/// La requete n'est decrite qu'une fois ; ses colonnes ne doivent pas changer
-/// de nom en silence.
+/// The query is only described once; its columns must not change name silently.
 fn des_colonnes_changees_se_voient(c: &mut SqlServer, table: &str) {
     c.lot(&format!(
         "CREATE TABLE {table} (a int, b int); INSERT {table} VALUES (1, 2)"
@@ -783,7 +782,7 @@ fn clickhouse_rend_ce_que_rendent_ses_lignes() {
         c.base = base.to_string();
         ClickHouse::ouvrir(&c, &p[3], None, 60).unwrap()
     };
-    // Une base a soi : rien d'existant n'est touche.
+    // A database of its own: nothing existing is touched.
     let base = format!("urbex_test_{}", std::process::id());
     let mut admin = joindre(&p[4]);
     admin.lot(&format!("CREATE DATABASE {base}")).unwrap();
@@ -829,7 +828,7 @@ fn oracle_rend_ce_que_rendent_ses_lignes() {
     let Some(p) = acces("URBEX_TEST_ORACLE") else {
         return;
     };
-    // Des tables a soi, dans le schema du compte.
+    // Tables of its own, in the schema of the account.
     let table = format!("urbex_test_{}", std::process::id());
     let mut c = joindre_base(&p, Sorte::Oracle, 60).unwrap();
     let booleens = oracle_a_des_booleens(&mut *c);
@@ -867,7 +866,7 @@ fn oracle_rend_ce_que_rendent_ses_lignes() {
     juger(faux);
 }
 
-/// Oracle n'en a que depuis la version 23.
+/// Oracle only has it since version 23.
 fn oracle_a_des_booleens(c: &mut dyn Base) -> bool {
     c.decrire("SELECT TRUE AS a FROM dual").is_ok()
 }
@@ -878,7 +877,7 @@ fn sans_booleen(q: &str) -> String {
         .replace("THEN FALSE", "THEN 'false'")
 }
 
-/// Les types propres a Oracle, `dbxoutput` et `dbxlookup lookup=`.
+/// The types specific to Oracle, `dbxoutput` and `dbxlookup lookup=`.
 #[test]
 fn oracle_garde_ce_qu_on_y_ecrit() {
     let Some(p) = acces("URBEX_TEST_ORACLE") else {
@@ -953,7 +952,7 @@ fn oracle_garde_ce_qu_on_y_ecrit() {
          ok=if(id=1,\"true\",\"false\"), \"Le Champ\"=\"中\" | dbxoutput output=ajout",
     )
     .unwrap();
-    // Un DATE garde l'heure, sans ses fractions.
+    // A DATE keeps the time, without its fractions.
     assert_eq!(
         colonnes("id, nom, montant, quand, mur, jour, ok, Le Nom"),
         [
@@ -975,7 +974,7 @@ fn oracle_garde_ce_qu_on_y_ecrit() {
     executer(&paris, q, TOUJOURS, 1000).unwrap();
     assert_eq!(colonnes("mur"), ["2025-12-20 00:00:00.5"]);
 
-    // La derniere valeur d'une cle l'emporte ; une cle absente s'ajoute.
+    // The last value of a key wins; an absent key is added.
     vider();
     jouer("| makeresults | eval id=1, montant=1 | dbxoutput output=cle").unwrap();
     let suite = "| makeresults count=4 | streamstats count as n | eval id=if(n>2, n, 2), \
@@ -996,7 +995,7 @@ fn oracle_garde_ce_qu_on_y_ecrit() {
     jouer(suite).unwrap();
     assert_eq!(colonnes("id").iter().filter(|v| *v == "9").count(), 1);
 
-    // Une ligne refusee annule sa transaction, pas les precedentes.
+    // A refused row cancels its transaction, not the previous ones.
     vider();
     let faux = "| makeresults count=5 | streamstats count as id | eval montant=if(id=4, 9999, id)";
     for sortie in ["ajout", "cle"] {
@@ -1008,7 +1007,7 @@ fn oracle_garde_ce_qu_on_y_ecrit() {
     assert!(format!("{e:#}").contains("Only the first 2 rows"), "{e:#}");
     assert_eq!(colonnes("id"), ["1", "2"]);
 
-    // Une cle CHAR, et de longs textes.
+    // A CHAR key, and long texts.
     vider();
     for (sortie, taille) in [("longs", 200_000), ("fixes", 1_000), ("fixes", 5_000)] {
         let t = "é".repeat(taille / 2);
@@ -1050,8 +1049,8 @@ fn juger((faux, total): (Vec<String>, usize)) {
     );
 }
 
-/// Joue chaque recherche traduite, puis calculee ici. Rend celles qui
-/// different, et le nombre de recherches.
+/// Plays each search translated, then computed here. Returns those that differ, and
+/// the number of searches.
 fn comparer(ici: &[String], table: &str, sorte: Sorte) -> (Vec<String>, usize) {
     let serveur = |traduit, fuseau| Serveur {
         fuseau,
@@ -1088,7 +1087,7 @@ fn comparer(ici: &[String], table: &str, sorte: Sorte) -> (Vec<String>, usize) {
     for c in champs {
         for v in valeurs {
             for op in ["=", "!=", ">=", "<"] {
-                // Sur un tel entier, la base est exacte et urbex ne l'est pas.
+                // On such an integer, the database is exact and urbex is not.
                 if !(c == "grand" && v.starts_with("9007")) {
                     suites.push(format!("| search {c}{op}\"{v}\" | stats count sum(id)"));
                 }
@@ -1149,7 +1148,7 @@ fn comparer(ici: &[String], table: &str, sorte: Sorte) -> (Vec<String>, usize) {
         suites.push(s.to_string());
     }
     if sorte == Sorte::SqlServer {
-        // Comparer une colonne longue ne la coupe pas.
+        // Comparing a long column does not cut it.
         let longue = "CROSS APPLY (SELECT CAST(REPLICATE('x', 4998) \
                       + CHOOSE(1 + id % 3, 'ab', 'AB', 'a') AS varchar(5000)) AS longue) AS l\"";
         for s in ["stats dc(longue)", "search longue=*b | stats count sum(id)"] {
@@ -1168,7 +1167,7 @@ fn comparer(ici: &[String], table: &str, sorte: Sorte) -> (Vec<String>, usize) {
         suites.push(format!("ENTIERE {q}"));
     }
     if sorte == Sorte::Oracle {
-        // Un nom sans guillemets y passe en majuscules.
+        // A name without quotes becomes upper case there.
         for s in suites.iter_mut() {
             for (nu, cite) in [
                 (
@@ -1203,7 +1202,7 @@ fn comparer(ici: &[String], table: &str, sorte: Sorte) -> (Vec<String>, usize) {
             .chunks(suites.len().div_ceil(8))
             .map(|l| t.spawn(|| faire(l, None)))
             .collect();
-        // Des dates converties ne se comparent plus dans la base.
+        // Converted dates no longer compare in the database.
         let dates: Vec<String> = suites
             .iter()
             .filter(|s| s.contains("heure"))
@@ -1217,7 +1216,7 @@ fn comparer(ici: &[String], table: &str, sorte: Sorte) -> (Vec<String>, usize) {
         fils.flat_map(|f| f.join().unwrap()).collect()
     });
 
-    // Rien ne s'ecrit, meme par une fonction ou plusieurs instructions.
+    // Nothing gets written, even by a function or several statements.
     let mut b = joindre_base(ici, sorte, 2).unwrap();
     for q in [
         "DELETE FROM ventes",
@@ -1256,7 +1255,7 @@ fn comparer(ici: &[String], table: &str, sorte: Sorte) -> (Vec<String>, usize) {
             ] {
                 assert!(b.lire(&q.replace("ventes", table), 10).is_err(), "{q}");
             }
-            // Une requete trop longue s'arrete, et n'empeche pas d'en ouvrir une autre.
+            // A too long query is stopped, and does not prevent opening another.
             let longue = "SELECT COUNT(*) FROM all_objects a, all_objects b, all_objects c";
             assert!(b.lire(longue, 10).is_err());
         }
@@ -1277,8 +1276,8 @@ fn lignes(r: &Resultat) -> Vec<Vec<(String, String)>> {
     l
 }
 
-/// Egaux, a la derniere decimale pres : une moyenne ou un ecart type calcule
-/// autrement peut y differer.
+/// Equal, to the last decimal: a mean or a standard deviation computed differently
+/// may differ there.
 fn pareils(a: &Rendu, b: &Rendu) -> bool {
     let proches = |x: &str, y: &str| {
         let long = |t: &str| t.contains('.') || t.len() > 19;
@@ -1296,8 +1295,8 @@ fn pareils(a: &Rendu, b: &Rendu) -> bool {
         })
 }
 
-/// `index=federated:v` rend la meme chose que la table lue en entier et filtree
-/// par urbex, avec ou sans periode, et la base recoit bien le travail.
+/// `index=federated:v` gives the same thing as the table read entirely and filtered
+/// by urbex, with or without a time range, and the database does receive the work.
 fn comparer_federes(ici: &[String], entiere: &str, sorte: Sorte) {
     let partagee = std::sync::Arc::new(Mutex::new(joindre_base(ici, sorte, 60).unwrap()));
     let (datees, hotes) = (format!("{entiere}_datees"), format!("{entiere}_hotes"));
@@ -1349,7 +1348,7 @@ fn comparer_federes(ici: &[String], entiere: &str, sorte: Sorte) {
         "| timechart span=1mon count",
         "| chart count over _time span=30m by actif",
         "| where montant>5 | stats count",
-        // Entre dates egales, la base choisit l'ordre : seules les dates se comparent.
+        // Between equal dates, the database chooses the order: only dates are compared.
         "| head 7 | table _time",
     ];
     let periodes = [
@@ -1405,7 +1404,7 @@ fn comparer_federes(ici: &[String], entiere: &str, sorte: Sorte) {
         groupes > joues / 10,
         "{groupes} calculs envoyes sur {joues}"
     );
-    // Les regles livrees, qui visent d'autres sourcetypes, ne retiennent rien.
+    // The shipped rules, which target other sourcetypes, keep nothing.
     let mut arbre = crate::config::ConfTree::default();
     for (nom, texte) in [
         (
@@ -1426,7 +1425,7 @@ fn comparer_federes(ici: &[String], entiere: &str, sorte: Sorte) {
         Default::default(),
         Default::default(),
     );
-    // Les calculs dans le temps partent bien dans la base.
+    // Computations over time are indeed sent to the database.
     for (date, zone) in [("heure_tz", ""), ("heure", "UTC+2"), ("_time", "")] {
         let s = Serveur {
             regles: Some(livrees.clone()),
@@ -1447,7 +1446,7 @@ fn comparer_federes(ici: &[String], entiere: &str, sorte: Sorte) {
         faux[..faux.len().min(8)].join("\n")
     );
     comparer_les_origines(&serveur, &datees, &hotes);
-    // Un index inconnu ne rend rien, et deux sources ne se melangent pas.
+    // An unknown index returns nothing, and two sources do not mix.
     let s = serveur(true, "", "");
     let jouer = |q: &str| executer(&s, q, TOUJOURS, 1000);
     assert!(jouer("search index=federated:absent")
@@ -1467,12 +1466,12 @@ fn comparer_federes(ici: &[String], entiere: &str, sorte: Sorte) {
     }
 }
 
-/// `host`, `source` et `sourcetype` filtres et regroupes par la base, qu'ils
-/// viennent d'une colonne ou soient les memes pour toute la table.
+/// `host`, `source` and `sourcetype` filtered and grouped by the database, whether
+/// they come from a column or are the same for the whole table.
 fn comparer_les_origines(serveur: &dyn Fn(bool, &str, &str) -> Serveur, datees: &str, hotes: &str) {
     let par_source = format!("source={datees}");
     let tables = [
-        // La table, les colonnes designees pour `host` et `sourcetype`.
+        // The table, the columns designated for `host` and `sourcetype`.
         (datees, "", ""),
         (datees, "ville", "teinte"),
         (datees, "id", "absente"),
@@ -1526,8 +1525,8 @@ fn comparer_les_origines(serveur: &dyn Fn(bool, &str, &str) -> Serveur, datees: 
                         b.1.iter().take(3).collect::<Vec<_>>()
                     ));
                 }
-                // Un regroupement sans filtre part toujours dans la base, sauf
-                // d'une colonne qui n'est pas du texte.
+                // A grouping without a filter is always sent to the database, except of a column
+                // that is not text.
                 if condition.is_empty() && hote != "id" {
                     assert!(
                         sql.contains("count(*)"),

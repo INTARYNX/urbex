@@ -1,6 +1,6 @@
-//! Entretien des resumes de data models, dans un fil a part : un premier resume
-//! peut durer, et ne doit retarder ni la retention ni l'enregistrement. Un
-//! second fil confie aux indexeurs les modeles de ce search head.
+//! Maintenance of data model summaries, in a separate thread: a first summary may
+//! take long, and must delay neither retention nor saving. A second thread entrusts
+//! the indexers with the models of this search head.
 
 use crate::noeud::Noeud;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,21 +11,20 @@ use std::time::Duration;
 use urbex_core::index::IndexStore;
 use urbex_core::langage::resumes;
 
-/// Pause entre deux passages. Un passage sans rien a faire ne lit que des
-/// repertoires.
+/// Pause between two passes. A pass with nothing to do only reads directories.
 const PAUSE: Duration = Duration::from_secs(30);
 
-/// Un passage ; ce qu'il recoit dit s'il doit s'arreter.
+/// One pass; what it receives says whether it must stop.
 type Passage = Box<dyn Fn(&dyn Fn() -> bool) + Send>;
 
-/// Un fil qui repete un passage, et la sonnette qui abrege sa pause.
+/// A thread that repeats a pass, and the bell that shortens its pause.
 struct Fil {
     sonnette: SyncSender<()>,
     fil: JoinHandle<()>,
 }
 
-/// La pause attend une sonnette et non `park` : `thread::scope`, dont les
-/// passages se servent, reveille le fil qui l'appelle et annulerait la pause.
+/// The pause waits for a bell and not `park`: `thread::scope`, which the passes use,
+/// wakes the calling thread and would cancel the pause.
 fn repeter(arret: &Arc<AtomicBool>, passage: Passage) -> Fil {
     let (sonnette, sonne) = sync_channel(1);
     let vu = arret.clone();
@@ -69,8 +68,8 @@ impl Entretien {
         }
     }
 
-    /// Attend la fin du passage en cours : apres un redemarrage, un autre
-    /// processus tient les memes fichiers.
+    /// Waits for the end of the current pass: after a restart, another process holds the
+    /// same files.
     pub fn arreter(self) {
         self.arret.store(true, Ordering::Relaxed);
         for f in self.fils {
@@ -93,7 +92,7 @@ mod tests {
         let f = repeter(
             &arret,
             Box::new(move |_| {
-                // Comme une question posee a tous les indexeurs.
+                // Like a question asked to all the indexers.
                 std::thread::scope(|s| s.spawn(|| ()).join().unwrap());
                 n.fetch_add(1, Ordering::Relaxed);
             }),

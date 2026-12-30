@@ -1,16 +1,16 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Valeur de champ typée, alignée sur la sémantique de champ de Splunk.
+/// Typed field value, aligned with Splunk's field semantics.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum FieldValue {
     Str(String),
     Num(f64),
     Bool(bool),
-    /// Champ multi-valeur : liste ordonnée de valeurs.
+    /// Multivalued field: ordered list of values.
     Multi(Vec<FieldValue>),
-    /// Valeur absente (champ non renseigné, expression sans résultat).
+    /// Missing value (field not set, expression without result).
     Null,
 }
 
@@ -31,10 +31,9 @@ impl FieldValue {
         }
     }
 
-    /// Valeurs d'un champ multi-valeur.
+    /// Values of a multivalued field.
     ///
-    /// Une valeur simple est vue comme une liste d'un élément, Null comme
-    /// une liste vide.
+    /// A single value is seen as a list of one element, Null as an empty list.
     pub fn as_list(&self) -> Vec<FieldValue> {
         match self {
             FieldValue::Multi(valeurs) => valeurs.clone(),
@@ -43,15 +42,14 @@ impl FieldValue {
         }
     }
 
-    /// Vrai si le champ porte plusieurs valeurs.
+    /// True if the field carries several values.
     pub fn is_multi(&self) -> bool {
         matches!(self, FieldValue::Multi(_))
     }
 
-    /// Rendu textuel canonique, utilisé pour les comparaisons et l'affichage.
+    /// Canonical text rendering, used for comparisons and display.
     ///
-    /// Un champ multi-valeur est rendu avec un séparateur de ligne, comme
-    /// l'affichage Splunk.
+    /// A multivalued field is rendered with a line separator, like Splunk's display.
     pub fn to_text(&self) -> String {
         match self {
             FieldValue::Str(s) => s.clone(),
@@ -72,7 +70,7 @@ impl FieldValue {
         }
     }
 
-    /// Convertit une valeur JSON en valeur de champ (tableaux -> Multi).
+    /// Converts a JSON value into a field value (arrays -> Multi).
     pub fn from_json(value: &serde_json::Value) -> FieldValue {
         use serde_json::Value;
         match value {
@@ -86,7 +84,7 @@ impl FieldValue {
         }
     }
 
-    /// Convertit la valeur en JSON (une liste devient un tableau).
+    /// Converts the value into JSON (a list becomes an array).
     pub fn to_json(&self) -> serde_json::Value {
         use serde_json::Value;
         match self {
@@ -103,26 +101,26 @@ impl FieldValue {
     }
 }
 
-/// Un événement indexé : les métadonnées Splunk plus les champs extraits.
+/// An indexed event: Splunk's metadata plus the extracted fields.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Event {
-    /// Horodatage en millisecondes depuis l'époque Unix.
+    /// Timestamp in milliseconds since the Unix epoch.
     pub time: i64,
     pub index: String,
     pub host: String,
     pub source: String,
     pub sourcetype: String,
-    /// Événement brut tel qu'il a été reçu.
+    /// Raw event as it was received.
     pub raw: String,
-    /// Champs extraits (index-time et search-time confondus à la lecture).
+    /// Extracted fields (index-time and search-time mixed at reading).
     pub fields: BTreeMap<String, FieldValue>,
 }
 
 impl Event {
-    /// Résout un nom de champ : métadonnées d'abord, champs extraits ensuite.
+    /// Resolves a field name: metadata first, extracted fields next.
     ///
-    /// La valeur est renvoyée par copie : les métadonnées sont calculées, on
-    /// ne peut donc pas|prêter une référence à un temporaire.
+    /// The value is returned as a copy: metadata is computed, so a reference to a
+    /// temporary cannot be lent.
     pub fn field(&self, name: &str) -> Option<FieldValue> {
         match name {
             "_time" => return Some(FieldValue::Num(self.time as f64)),
@@ -183,7 +181,7 @@ mod tests {
         assert_eq!(json, r#"["a","b"]"#);
         let relu: FieldValue = serde_json::from_str(&json).unwrap();
         assert_eq!(relu, v);
-        // Une chaine simple ne devient pas une liste.
+        // A single string does not become a list.
         let simple: FieldValue = serde_json::from_str(r#""a""#).unwrap();
         assert_eq!(simple, FieldValue::Str("a".to_string()));
     }

@@ -1,4 +1,5 @@
-//! Ports `[tcp://]`, `[tcp-ssl:]`, `[splunktcp:]`, `[splunktcp-ssl:]` et `[udp://]`. Aucun n'est ouvert sans sa stanza.
+//! `[tcp://]`, `[tcp-ssl:]`, `[splunktcp:]`, `[splunktcp-ssl:]` and `[udp://]`
+//! ports. None is open without its stanza.
 
 use super::file_disque::devant;
 use super::{
@@ -18,21 +19,21 @@ use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, TrySendError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Connexions simultanees par port TCP ; les suivantes sont refusees.
+/// Simultaneous connections per TCP port; the following ones are refused.
 const CONNEXIONS: usize = 256;
-/// Un forwarder garde la sienne ouverte.
+/// A forwarder keeps its own open.
 const FORWARDERS: usize = 2048;
-/// Pas de scrutation des sockets, pour voir une demande d'arret.
+/// Polling step of the sockets, to see a stop request.
 const PAS: Duration = Duration::from_millis(200);
 
-/// Temps laisse a un client pour etablir le chiffrement.
+/// Time given to a client to set up encryption.
 const POIGNEE_DE_MAIN: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Genre {
     Tcp,
     TcpSsl,
-    /// Des forwarders Splunk, en clair puis chiffres.
+    /// Splunk forwarders, clear then encrypted.
     Cuit,
     CuitSsl,
     Udp,
@@ -51,8 +52,8 @@ impl Genre {
     }
 }
 
-/// Reglages TLS d'une stanza, deja completes par ceux de `[SSL]`. Sans
-/// `serverCert`, c'est le certificat du serveur.
+/// TLS settings of a stanza, already completed by those of `[SSL]`. Without
+/// `serverCert`, it is the server's certificate.
 pub(super) fn chiffrement(s: &Stanza, server: &ConfFile, etc: &Path) -> Result<Arc<ServerConfig>> {
     let ici = || format!("inputs.conf [{}]", s.nom);
     let home = etc.parent().unwrap_or(Path::new("."));
@@ -85,13 +86,13 @@ pub(super) fn chiffrement(s: &Stanza, server: &ConfFile, etc: &Path) -> Result<A
             .ok_or_else(|| anyhow!("{} : requireClientCert demande sslRootCAPath", ici()))?;
         e.clients = Some(lire("sslRootCAPath", ca)?);
     } else if !(e.noms.is_empty() && e.alternatifs.is_empty()) {
-        // Un nom que personne ne controle donnerait une fausse surete.
+        // A name nobody checks would give a false safety.
         bail!("{} : un nom a verifier demande requireClientCert", ici());
     }
     config_port(&pem, &e).with_context(ici)
 }
 
-/// Valeur de `connection_host`.
+/// Value of `connection_host`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Hote {
     Ip,
@@ -99,7 +100,7 @@ pub enum Hote {
     Conf,
 }
 
-/// Une regle de `acceptFrom`.
+/// A rule of `acceptFrom`.
 #[derive(Debug, Clone, PartialEq)]
 enum Reseaux {
     Tous,
@@ -111,30 +112,30 @@ enum Reseaux {
 pub struct Reseau {
     pub commun: Commun,
     pub genre: Genre,
-    /// Chiffrement d'un port `[tcp-ssl:]`.
+    /// Encryption of a `[tcp-ssl:]` port.
     pub tls: Option<Arc<ServerConfig>>,
     pub port: u16,
-    /// `[splunktcptoken://]` : jetons admis ; vide, aucun n'est demande.
+    /// `[splunktcptoken://]`: accepted tokens; empty, none is asked.
     jetons: Vec<String>,
-    /// Emetteur nomme dans la stanza ; tous sans lui.
+    /// Sender named in the stanza; all without it.
     distant: Option<Reseaux>,
     hote: Hote,
-    /// `acceptFrom` : la premiere regle qui convient decide.
+    /// `acceptFrom`: the first matching rule decides.
     regles: Vec<(bool, Reseaux)>,
     garder_priorite: bool,
     sans_horodatage: bool,
     /// `rawTcpDoneTimeout`
     silence: Duration,
-    /// `queueSize` : octets en attente d'un port UDP.
+    /// `queueSize`: bytes waiting of a UDP port.
     file: usize,
     tampon: Option<usize>,
-    /// `SPLUNK_BINDIP` : la seule adresse d'ecoute.
+    /// `SPLUNK_BINDIP`: the only listening address.
     liaison: Option<IpAddr>,
     /// `listenOnIPv6` : (IPv4, IPv6).
     familles: (bool, bool),
 }
 
-/// Une adresse IPv4 recue par une socket IPv6 redevient IPv4.
+/// An IPv4 address received by an IPv6 socket becomes IPv4 again.
 fn simple(ip: IpAddr) -> IpAddr {
     ip.to_canonical()
 }
@@ -153,10 +154,10 @@ fn dans_bloc(ip: IpAddr, base: IpAddr, bits: u8) -> bool {
     }
 }
 
-/// Nom DNS d'une adresse.
+/// DNS name of an address.
 pub fn nom_dns(ip: IpAddr) -> Option<String> {
     let nom = dns_lookup::lookup_addr(&ip).ok()?;
-    // Sans enregistrement inverse, le systeme rend l'adresse elle-meme.
+    // Without a reverse record, the system returns the address itself.
     (nom.parse::<IpAddr>().is_err()).then_some(nom)
 }
 
@@ -170,7 +171,7 @@ impl Reseaux {
         }
         if let Some((base, bits)) = v.split_once('/') {
             let bits: u8 = bits.parse().with_context(|| format!("reseau '{v}'"))?;
-            // `192.0.2/24` : les octets manquants valent zero.
+            // `192.0.2/24`: the missing bytes are zero.
             let points = base.matches('.').count();
             let base = if base.contains(':') || points >= 3 {
                 base.to_string()
@@ -199,8 +200,8 @@ impl Reseaux {
                     std::net::ToSocketAddrs::to_socket_addrs(&(nom, 0))
                         .is_ok_and(|mut l| l.any(|a| simple(a.ip()) == ip))
                 };
-                // Le nom inverse est choisi par l'emetteur : il ne compte que
-                // s'il designe bien son adresse.
+                // The reverse name is chosen by the sender: it only counts if it does designate
+                // its address.
                 if motif.contains('*') {
                     nom_dns(ip).is_some_and(|n| {
                         crate::joker::suit_joker(&n.to_ascii_lowercase(), motif) && designe(&n)
@@ -247,8 +248,8 @@ impl Reseau {
                 "sslVersions",
                 "sslCommonNameToCheck",
                 "sslAltNameToCheck",
-                // Sans objet : la cle est en clair, et TLS 1.2 et 1.3 se
-                // passent ici de renegociation et de compression.
+                // Without object: the key is in clear, and TLS 1.2 and 1.3 do without
+                // renegotiation and compression here.
                 "sslPassword",
                 "password",
                 "allowSslRenegotiation",
@@ -370,10 +371,10 @@ impl Reseau {
     }
 }
 
-/// Une stanza TCP et sa sortie, precedee ou non d'une file sur disque.
+/// A TCP stanza and its output, preceded or not by an on-disk queue.
 type Port = (Reseau, Arc<dyn Sortie>);
 
-/// Ouvre les ports. Les stanzas d'un meme port TCP partagent son ecoute.
+/// Opens the ports. The stanzas of one TCP port share its listener.
 pub(super) fn demarrer(
     reseaux: Vec<Reseau>,
     sortie: &Arc<dyn Sortie>,
@@ -407,7 +408,7 @@ pub(super) fn demarrer(
         }
     }
     for (_, mut stanzas) in tcp {
-        // Une stanza qui nomme l'emetteur passe avant celle qui les prend tous.
+        // A stanza that names the sender comes before the one that takes them all.
         stanzas.sort_by_key(|(r, _)| r.distant.is_none());
         let adresses: std::collections::BTreeSet<_> =
             stanzas.iter().flat_map(|(r, _)| r.adresses()).collect();
@@ -429,7 +430,7 @@ pub(super) fn demarrer(
     Ok(fils)
 }
 
-/// Refuse un port qu'un autre programme occupe.
+/// Refuses a port another program occupies.
 pub(super) fn libre(r: &Reseau) -> Result<()> {
     for a in r.adresses() {
         let essai = match r.genre {
@@ -444,7 +445,7 @@ pub(super) fn libre(r: &Reseau) -> Result<()> {
 fn prise(a: SocketAddr, genre: socket2::Type) -> std::io::Result<socket2::Socket> {
     let s = socket2::Socket::new(socket2::Domain::for_address(a), genre, None)?;
     if a.is_ipv6() {
-        // IPv4 a sa propre socket : les deux ecoutes peuvent coexister.
+        // IPv4 has its own socket: both listeners can coexist.
         s.set_only_v6(true)?;
     }
     Ok(s)
@@ -452,7 +453,7 @@ fn prise(a: SocketAddr, genre: socket2::Type) -> std::io::Result<socket2::Socket
 
 fn ouvrir_tcp(a: SocketAddr) -> std::io::Result<TcpListener> {
     let s = prise(a, socket2::Type::STREAM)?;
-    // Sous Windows, cette option laisserait un autre programme prendre le port.
+    // Under Windows, this option would let another program take the port.
     #[cfg(not(windows))]
     s.set_reuse_address(true)?;
     s.bind(&a.into())?;
@@ -465,7 +466,7 @@ fn ouvrir_tcp(a: SocketAddr) -> std::io::Result<TcpListener> {
 fn ouvrir_udp(a: SocketAddr, tampon: Option<usize>) -> std::io::Result<UdpSocket> {
     let s = prise(a, socket2::Type::DGRAM)?;
     if let Some(mut n) = tampon {
-        // Comme Splunk : moitie moins tant que le systeme refuse.
+        // Like Splunk: half less as long as the system refuses.
         while n > 0 && s.set_recv_buffer_size(n).is_err() {
             n /= 2;
         }
@@ -509,7 +510,7 @@ fn servir_tcp(l: TcpListener, stanzas: &[Port], analyse: &Analyse, arret: &Arret
         ouvertes.fetch_add(1, Ordering::SeqCst);
         let stanzas = stanzas.to_vec();
         let (ouvertes, analyse, arret) = (ouvertes.clone(), analyse.clone(), arret.clone());
-        // Une recherche DNS peut durer : elle ne retarde que cet emetteur.
+        // A DNS lookup may take long: it only delays this sender.
         fils.push(std::thread::spawn(move || {
             let ip = simple(de.ip());
             match stanzas.iter().find(|(r, _)| r.accepte(ip)) {
@@ -558,7 +559,7 @@ fn servir_tcp(l: TcpListener, stanzas: &[Port], analyse: &Analyse, arret: &Arret
     }
 }
 
-/// Des attentes courtes, pour voir une demande d'arret.
+/// Short waits, to see a stop request.
 fn preparer(flux: &TcpStream) -> std::io::Result<()> {
     flux.set_nonblocking(false)?;
     flux.set_write_timeout(Some(PAS))?;
@@ -567,7 +568,7 @@ fn preparer(flux: &TcpStream) -> std::io::Result<()> {
 
 type Chiffre = StreamOwned<ServerConnection, TcpStream>;
 
-/// Etablit le chiffrement ; un client muet est abandonne.
+/// Sets up encryption; a silent client is abandoned.
 fn chiffrer(flux: TcpStream, tls: &Arc<ServerConfig>, arret: &Arret) -> std::io::Result<Chiffre> {
     let conn = ServerConnection::new(tls.clone()).map_err(std::io::Error::other)?;
     let mut f = StreamOwned::new(conn, flux);
@@ -607,7 +608,7 @@ fn lire_tcp(
             Ok(n) => *n == 0,
             Err(e) => !attente(e),
         } || arret.demande();
-        // Apres `rawTcpDoneTimeout`, le dernier evenement est complet.
+        // After `rawTcpDoneTimeout`, the last event is complete.
         let suite = recu.vider(fin || dernier.elapsed() >= silence, sortie, arret);
         if fin || !suite {
             return lu.map(|_| ()).or_else(|e| match attente(&e) {
@@ -618,24 +619,24 @@ fn lire_tcp(
     }
 }
 
-/// Un datagramme et son emetteur.
+/// A datagram and its sender.
 type Paquet = (IpAddr, Vec<u8>);
 
-/// Un fil recoit, l'autre livre : une sortie en panne ne bloque pas la
-/// reception, mais au-dela de `queueSize` les datagrammes sont perdus.
+/// One thread receives, the other delivers: a failing output does not block
+/// reception, but beyond `queueSize` datagrams are lost.
 fn servir_udp(
     s: UdpSocket,
     r: Arc<Reseau>,
     sortie: Arc<dyn Sortie>,
     arret: Arret,
 ) -> [std::thread::JoinHandle<()>; 2] {
-    // La file est bornee en octets ; le canal ne l'est que par securite.
+    // The queue is bounded in bytes; the channel only for safety.
     let (tx, rx) = sync_channel::<Paquet>(65_536);
     let occupe = Arc::new(AtomicUsize::new(0));
     let (r2, occupe2, arret2) = (r.clone(), occupe.clone(), arret.clone());
     let reception = std::thread::spawn(move || {
         let mut octets = vec![0u8; 65_536];
-        // Les noms DNS des regles ne sont pas redemandes a chaque paquet.
+        // The DNS names of the rules are not asked again at each packet.
         let mut permis: HashMap<IpAddr, (bool, Instant)> = HashMap::new();
         let (mut perdus, mut avis) = (0u64, Instant::now());
         while !arret2.demande() {
@@ -646,7 +647,7 @@ fn servir_udp(
             let (n, de) = match s.recv_from(&mut octets) {
                 Ok(x) => x,
                 Err(e) if attente(&e) => continue,
-                // Windows : un envoi precedent n'a pas trouve son port.
+                // Windows: a previous send did not find its port.
                 Err(e) if e.kind() == ErrorKind::ConnectionReset => continue,
                 Err(e) => {
                     tracing::warn!("udp:{} : {e}", r2.port);
@@ -694,7 +695,7 @@ fn livrer_udp(
     sortie: &dyn Sortie,
     arret: &Arret,
 ) {
-    // Un lot par emetteur ; le nom DNS est garde avec lui.
+    // One batch per sender; the DNS name is kept with it.
     let mut lots: HashMap<IpAddr, (Donnees, Instant, usize)> = HashMap::new();
     loop {
         let recu = rx.recv_timeout(PAS);
@@ -736,8 +737,8 @@ fn livrer_udp(
 }
 
 impl Reseau {
-    /// Un datagramme syslog : la priorite `<34>` est retiree, puis la date et
-    /// l'emetteur sont ajoutes a un message qui n'en porte pas.
+    /// A syslog datagram: the priority `<34>` is removed, then date and sender are
+    /// added to a message that carries none.
     fn message(&self, texte: &str, host: &str, maintenant: i64) -> String {
         let texte = texte.trim_end_matches(['\r', '\n', '\0']);
         let sans = texte.strip_prefix('<').and_then(|t| t.split_once('>'));
@@ -750,7 +751,7 @@ impl Reseau {
             _ => texte,
         };
         let sortie = if self.garder_priorite { texte } else { reste };
-        // Le numero de version de la RFC 5424 precede la date.
+        // The version number of RFC 5424 comes before the date.
         let debut: String = reste.trim_start_matches("1 ").chars().take(40).collect();
         if self.sans_horodatage || crate::time::commence_par_une_date(&debut) {
             return sortie.to_string();
@@ -785,7 +786,7 @@ mod tests {
     fn demarrer(nom: &str, stanza: &str) -> (Arc<Recus>, Arret) {
         let d = dossier(nom);
         let e: Entrees = lire(&d.join("etc"), stanza);
-        // Un essai ne s'ouvre jamais au reseau.
+        // A test never opens to the network.
         let mut adresses = e.reseaux.iter().flat_map(Reseau::adresses);
         assert!(adresses.all(|a| a.ip().is_loopback()));
         let (s, a) = (Arc::new(Recus::default()), Arret::default());
@@ -793,7 +794,7 @@ mod tests {
         (s, a)
     }
 
-    // D'apres la documentation : l'adresse exacte, malgre `listenOnIPv6`.
+    // According to the documentation: the exact address, despite `listenOnIPv6`.
     #[test]
     fn splunk_bindip_designe_l_adresse_d_ecoute() {
         let etc = dossier("bindip").join("etc");
@@ -814,7 +815,7 @@ mod tests {
         );
         assert_eq!(adresses("SPLUNK_BINDIP=::1"), ["[::1]:2", "[::1]:1"]);
         assert_eq!(adresses(""), ["0.0.0.0:2", "[::]:2", "0.0.0.0:1"]);
-        // Une adresse illisible ferme les ports.
+        // An unreadable address closes the ports.
         assert!(adresses("SPLUNK_BINDIP = 127.0.0").is_empty());
     }
 
@@ -838,7 +839,7 @@ mod tests {
         let r = une("acces2", "[tcp://10.0.0.1:1]\nacceptFrom = 10.0.0.0/8\n");
         assert!(r.accepte(ip("10.0.0.1")) && !r.accepte(ip("10.0.0.2")));
         assert!(une("acces3", "[tcp:1]").accepte(ip("10.0.0.2")));
-        // Une regle illisible n'ouvre pas le port.
+        // An unreadable rule does not open the port.
         let e = lire(&dossier("acces4"), "[tcp:1]\nacceptFrom = 10.0.0.0/99\n");
         assert!(e.vide());
     }
@@ -885,7 +886,7 @@ mod tests {
         s.attendre("un\n");
         c.write_all(b"ux\nfin").unwrap();
         s.attendre("un\ndeux\n");
-        // La fermeture complete la derniere ligne.
+        // Closing completes the last line.
         drop(c);
         s.attendre("un\ndeux\nfin");
         let m = s.recus.lock().unwrap()[0].meta.clone();
@@ -896,7 +897,7 @@ mod tests {
         arret.demander();
     }
 
-    /// Un certificat signe par l'autorite de `auth`, et sa cle.
+    /// A certificate signed by the `auth` authority, and its key.
     fn certificat(auth: &Path, nom: &str) -> String {
         let pem = std::fs::read_to_string(auth.join("ca.pem")).unwrap();
         let ca = std::fs::read_to_string(auth.join("cacert.pem")).unwrap();
@@ -911,7 +912,7 @@ mod tests {
         p.signed_by(&cle, &signataire).unwrap().pem() + &cle.serialize_pem()
     }
 
-    /// Envoie un texte par TLS ; rend faux si le serveur refuse.
+    /// Sends a text over TLS; returns false if the server refuses.
     #[allow(deprecated)]
     fn envoyer_tls(p: u16, ca: &[u8], client: Option<&str>, texte: &str) -> bool {
         crate::tls::installer_fournisseur();
@@ -945,7 +946,7 @@ mod tests {
         }
         f.conn.send_close_notify();
         let _ = f.flush();
-        // En TLS 1.3, un refus n'arrive qu'a la lecture.
+        // In TLS 1.3, a refusal only arrives at the read.
         matches!(f.read(&mut [0; 8]), Ok(0))
     }
 
@@ -973,7 +974,7 @@ mod tests {
             assert!(envoyer_tls(p, &ca, None, "un\ndeux"));
             s.attendre("un\ndeux");
             assert_eq!(s.recus.lock().unwrap()[0].meta.source, format!("tcp:{p}"));
-            // Un client en clair ne livre rien.
+            // A client in clear delivers nothing.
             let mut c = TcpStream::connect(("127.0.0.1", p)).unwrap();
             c.write_all(b"en clair, et assez long pour un en-tete\n")
                 .unwrap();
@@ -1012,7 +1013,7 @@ mod tests {
             ("[tcp-ssl:1]\nrequireClientCert = 1\n", 0),
             ("[tcp-ssl:1]\nsslCommonNameToCheck = a\n", 0),
             ("[tcp-ssl:1]\nsslVersions = tls1.1\n", 0),
-            // Le meme port, en clair et chiffre.
+            // The same port, clear and encrypted.
             ("[tcp-ssl:1]\n[tcp:1]\n", 1),
         ] {
             assert_eq!(lire(etc, inputs).reseaux.len(), n, "{inputs}");
@@ -1034,7 +1035,7 @@ mod tests {
         };
         let _ = c.write_all(b"un\n");
         c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-        // Le serveur ferme la connexion.
+        // The server closes the connection.
         assert!(!matches!(c.read(&mut [0; 8]), Ok(n) if n > 0));
         assert_eq!(s.texte(), "");
         arret.demander();
@@ -1067,11 +1068,11 @@ mod tests {
             };
             c.write_all(texte.as_bytes()).unwrap();
             c.shutdown(std::net::Shutdown::Write).unwrap();
-            // Le serveur ferme une fois tout ecrit dans la file.
+            // The server closes once everything is written in the queue.
             c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
             assert!(matches!(c.read(&mut [0; 8]), Ok(0)));
         };
-        // La sortie refuse tout : l'emetteur n'attend pas.
+        // The output refuses everything: the sender does not wait.
         let (s, fils, arret) = demarrer(usize::MAX);
         envoyer("un\n");
         envoyer("deux\n");
@@ -1083,7 +1084,7 @@ mod tests {
         envoyer("trois\n");
         s.attendre("un\ndeux\ntrois\n");
         arret.demander();
-        // Plus petite que la file en memoire, elle est refusee.
+        // Smaller than the memory queue, it is refused.
         let e = lire(&d.join("etc"), "[tcp:1]\npersistentQueueSize = 100KB\n");
         assert!(e.vide());
     }
@@ -1097,7 +1098,7 @@ mod tests {
         );
         let c = UdpSocket::bind("127.0.0.1:0").unwrap();
         std::thread::sleep(Duration::from_millis(300));
-        // Au-dela de `queueSize`, le datagramme est perdu, pas la suite.
+        // Beyond `queueSize`, the datagram is lost, not what follows.
         for m in ["<13>un", "trop long pour la file d'attente", "deux\n"] {
             c.send_to(m.as_bytes(), ("127.0.0.1", p)).unwrap();
         }

@@ -1,5 +1,5 @@
-//! Tests d'integration : chacun demarre de vrais noeuds sur des ports
-//! libres, avec son propre `etc` et ses propres index.
+//! Integration tests: each starts real nodes on free ports, with its own `etc` and
+//! its own indexes.
 
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -13,7 +13,7 @@ const BINAIRE: &str = env!("CARGO_BIN_EXE_urbex");
 const SECRET: &str = "essai-local";
 const JETON: &str = "11111111-2222-3333-4444-555555555555";
 
-/// Un noeud : son repertoire, ses ports et son processus.
+/// A node: its directory, its ports and its process.
 struct Noeud {
     rep: PathBuf,
     port: u16,
@@ -22,7 +22,7 @@ struct Noeud {
     fuseau: &'static str,
 }
 
-/// Un port libre, jamais rendu deux fois : le systeme peut redonner le meme.
+/// A free port, never returned twice: the system may give the same one again.
 fn port_libre() -> u16 {
     static DONNES: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
     loop {
@@ -62,8 +62,8 @@ fn json_de(corps: &str) -> Value {
 }
 
 impl Noeud {
-    /// Prepare un noeud : la configuration livree, un compte admin, la
-    /// collecte ouverte et les fichiers donnes en plus.
+    /// Prepares a node: the shipped configuration, an admin account, the collector open
+    /// and the additional files given.
     fn preparer(nom: &str, conf: &[(&str, &str)]) -> Noeud {
         let rep = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-integration")
@@ -85,7 +85,7 @@ impl Noeud {
             );
         }
         n.ecrire("splunk-launch.conf", "SPLUNK_BINDIP=127.0.0.1\n");
-        // Les appels des tests sont en clair ; system/local peut l'inverser.
+        // The calls of the tests are in clear text; system/local can reverse that.
         n.ecrire(
             "apps/essai/local/server.conf",
             "[sslConfig]\nenableSplunkdSSL = false\n",
@@ -161,7 +161,7 @@ impl Noeud {
 
     fn arreter(&mut self) {
         if let Some(mut e) = self.enfant.take() {
-            // Un serveur relance par l'API est l'enfant du premier.
+            // A server restarted through the API is the child of the first one.
             #[cfg(windows)]
             let _ = Command::new("taskkill")
                 .args(["/T", "/F", "/PID", &e.id().to_string()])
@@ -206,7 +206,7 @@ impl Noeud {
         (code, corps.to_string())
     }
 
-    /// Ouvre une session et rend sa cle.
+    /// Opens a session and returns its key.
     fn connecter(&self, compte: &str, secret: &str) -> String {
         let corps = format!("username={compte}&password={secret}&output_mode=json");
         let (code, corps) = self.appel(self.port, "POST", "/services/auth/login", "", &corps);
@@ -214,7 +214,7 @@ impl Noeud {
         json_de(&corps)["sessionKey"].as_str().unwrap().to_string()
     }
 
-    /// Appel JSON de l'API de gestion.
+    /// JSON call of the management API.
     fn api(&self, cle: &str, methode: &str, chemin: &str, corps: &str) -> (u16, Value) {
         let (chemin, corps) = if methode == "POST" {
             (chemin.to_string(), format!("output_mode=json&{corps}"))
@@ -289,14 +289,14 @@ fn la_connexion_a_les_formes_de_splunk() {
         (code, &v["messages"][0]["text"]),
         (404, &json!("Not Found"))
     );
-    // Sans output_mode, un flux Atom.
+    // Without output_mode, an Atom feed.
     let (_, corps) = n.appel(n.port, "GET", "/services/server/info", &cle, "");
     assert!(corps.contains("<title>server-info</title>"), "{corps}");
 
     let jeton = format!("/services/authentication/httpauth-tokens/{cle}");
     assert_eq!(n.api(&cle, "DELETE", &jeton, "").0, 200);
     assert_eq!(n.api(&cle, "GET", "/services/data/indexes", "").0, 401);
-    // Le compte vient de user-seed.conf ; son mot de passe n'est pas garde.
+    // The account comes from user-seed.conf; its password is not kept.
     let passwd = n.lire_etc("passwd");
     assert!(passwd.starts_with(":admin:$6$") && !passwd.contains(SECRET));
 }
@@ -327,7 +327,7 @@ fn un_role_limite_les_capacites_et_les_index() {
     assert_eq!(n.noms(&bob, users), ["bob"]);
     assert_eq!(n.noms(&admin, users), ["admin", "bob"]);
 
-    // L'audit est un index interne : seul l'administrateur le lit.
+    // The audit is an internal index: only the administrator reads it.
     let q = "search index=_audit action=authorization info=denied | table user capability";
     assert_eq!(
         n.chercher(&admin, q),
@@ -342,7 +342,7 @@ fn un_role_limite_les_capacites_et_les_index() {
         .noms(&admin, "/services/data/indexes")
         .contains(&"_audit".into()));
 
-    // Ecrire une table demande `output_file`, que `user` a et qu'un role peut perdre.
+    // Writing a table asks for `output_file`, which `user` has and a role can lose.
     let ecrire = "| makeresults | eval a=1 | table a | outputlookup append=true notes.csv";
     n.chercher(&bob, ecrire);
     assert_eq!(n.compter(&bob, "| inputlookup notes.csv"), 1);
@@ -354,7 +354,7 @@ fn un_role_limite_les_capacites_et_les_index() {
     );
     assert_eq!(code, 201, "{v}");
     let lea = n.connecter("lea", "motdepasse");
-    // `collect` demande `run_collect`, et un index qui existe.
+    // `collect` asks for `run_collect`, and an existing index.
     let absent = "| makeresults | collect index=absent";
     for (cle, requete, raison) in [
         (&lea, ecrire, "output_file"),
@@ -372,7 +372,7 @@ fn un_role_limite_les_capacites_et_les_index() {
     assert_eq!(n.compter(&bob, "search index=main note=vu"), 1);
     assert_eq!(n.compter(&admin, "| inputlookup notes.csv"), 1);
 
-    // Un job n'est visible que de son compte et de l'administrateur.
+    // A job is only visible to its account and to the administrator.
     let (_, v) = n.api(
         &admin,
         "POST",
@@ -382,7 +382,7 @@ fn un_role_limite_les_capacites_et_les_index() {
     let job = format!("/services/search/jobs/{}", v["sid"].as_str().unwrap());
     assert_eq!(n.api(&bob, "GET", &job, "").0, 404);
     assert_eq!(n.api(&admin, "GET", &job, "").0, 200);
-    // Planifier demande schedule_search, que `user` n'a pas.
+    // Scheduling asks for schedule_search, which `user` does not have.
     let corps = "name=p&search=index%3Dmain&is_scheduled=1&cron_schedule=0%20*%20*%20*%20*";
     assert_eq!(
         n.api(&bob, "POST", "/services/saved/searches", corps).0,
@@ -454,13 +454,13 @@ fn la_collecte_repond_comme_splunk() {
     );
     let (code, corps) = n.appel(n.hec, "GET", "/services/collector/health", "", "");
     assert_eq!((code, json_de(&corps)), (200, r("HEC is healthy", 17)));
-    // La collecte n'est pas servie par le port de gestion.
+    // The collector is not served by the management port.
     assert_ne!(
         n.appel(n.port, "POST", evt, JETON, "{\"event\":\"x\"}").0,
         200
     );
 
-    // Un evenement reste entier ; un texte brut suit props.conf.
+    // An event stays whole; a raw text follows props.conf.
     let corps = "{\"event\":\"ligne 1\\nligne 2\",\"fields\":{\"niveau\":\"3\"}}{\"event\":{\"b\":1,\"a\":2},\"time\":1700000000.5}";
     assert_eq!(n.collecter(evt, corps), (200, r("Success", 0)));
     let acces =
@@ -528,7 +528,7 @@ fn la_collecte_accuse_reception() {
         r("Invalid data format", 6)
     );
 
-    // Trois envois numerotes par canal ; un envoi refuse n'a pas de numero.
+    // Three numbered sendings per channel; a refused sending has no number.
     for i in 0..3 {
         let corps = format!("{{\"event\":\"envoi {i}\"}}").repeat(50);
         let attendu = json!({ "text": "Success", "code": 0, "ackId": i });
@@ -544,11 +544,11 @@ fn la_collecte_accuse_reception() {
         }
         recus == [true; 3]
     }));
-    // Un accuse ne se rend qu'une fois.
+    // An acknowledgement is only returned once.
     let v = appel(&n, "suivi", &avec(ack), &demande(&[0])).1;
     assert_eq!(v, json!({ "acks": { "0": false } }));
 
-    // Ce qui est confirme survit a un arret brutal, sans doublon.
+    // What is confirmed survives a brutal stop, without duplicates.
     n.arreter();
     n.relancer();
     let cle = n.connecter("admin", SECRET);
@@ -595,7 +595,7 @@ fn la_ligne_de_commande_suit_splunk() {
 
 #[test]
 fn les_entrees_d_inputs_conf_sont_indexees() {
-    // Windows reserve des ports UDP que TCP laisse libres.
+    // Windows reserves UDP ports that TCP leaves free.
     let udp = std::net::UdpSocket::bind("127.0.0.1:0").and_then(|s| s.local_addr());
     let (tcp, udp) = (port_libre(), udp.unwrap().port());
     let n = Noeud::preparer("entrees", &[]);
@@ -674,10 +674,10 @@ fn les_entrees_d_inputs_conf_sont_indexees() {
         assert!(host.is_empty() || lu.1 == host, "{lu:?}");
     }
     assert_eq!(n.compter(&cle, "search index=main nom=x n=1"), 1);
-    // `batch` supprime ce qu'il a lu, `monitor` non.
+    // `batch` removes what it has read, `monitor` does not.
     assert!(attendre(15, || !log.join("lot/a.csv").exists()));
     assert!(log.join("web01.log").exists());
-    // Un redemarrage ne relit rien ; le script, lui, repart.
+    // A restart reads nothing again; the script, however, starts again.
     n.arreter();
     n.relancer();
     let cle = n.connecter("admin", SECRET);
@@ -708,7 +708,7 @@ fn les_entrees_se_reglent_par_l_api() {
         n.api(&cle, "POST", &format!("{ns}/{genre}"), corps)
     };
 
-    // Un simple compte voit les entrees, sans les jetons, et ne change rien.
+    // A plain account sees the inputs, without the tokens, and changes nothing.
     let users = "/services/authentication/users";
     let bob = "name=bob&password=motdepasse&roles=user";
     assert_eq!(n.api(&cle, "POST", users, bob).0, 201);
@@ -727,7 +727,7 @@ fn les_entrees_se_reglent_par_l_api() {
         assert_eq!(code, 403, "{genre} : {v}");
     }
 
-    // Un fichier : lu aussitot, compte, regle, coupe puis retire.
+    // A file: read at once, counted, set, disabled then removed.
     let log = n.rep.join("journal d'app.log");
     std::fs::write(&log, "ligne un\n").unwrap();
     let chemin = std::path::absolute(&log).unwrap();
@@ -749,7 +749,7 @@ fn les_entrees_se_reglent_par_l_api() {
     let un = format!("{base}/monitor/{chemin}");
     let (_, v) = n.api(&cle, "GET", &un, "");
     assert_eq!(v["entry"][0]["content"]["filecount"], 1);
-    // Splunk code deux fois les `/` d'un nom.
+    // Splunk encodes twice the `/` of a name.
     let deux = un.replace("%2F", "%252F").replace("%5C", "%255C");
     assert_eq!(n.api(&cle, "GET", &deux, "").0, 200);
     let ajouter = |t: &str| {
@@ -770,7 +770,7 @@ fn les_entrees_se_reglent_par_l_api() {
     assert_eq!(n.api(&cle, "POST", &format!("{un}/enable"), "").0, 200);
     assert!(attendre(20, || n.compter(&cle, "search sourcetype=app2") == 2));
 
-    // Deux ports, ouverts et fermes sans redemarrage.
+    // Two ports, opened and closed without restarting.
     let (tcp, autre) = (port_libre(), port_libre());
     let udp = std::net::UdpSocket::bind("127.0.0.1:0").and_then(|s| s.local_addr());
     let udp = udp.unwrap().port();
@@ -858,11 +858,11 @@ fn les_entrees_se_reglent_par_l_api() {
     assert_eq!(n.api(&cle, "GET", &port, "").0, 404);
     assert!(attendre(10, || TcpStream::connect(("127.0.0.1", tcp)).is_err()));
 
-    // Une entree livree se coupe, mais ne se supprime pas.
+    // A shipped input can be disabled, but not removed.
     let livree = format!("{base}/monitor/%2Flivre%2Fpar%2Fl%2Fapp");
     assert_eq!(n.api(&cle, "DELETE", &livree, "").0, 409);
 
-    // Un jeton neuf sert aussitot ; coupe, il est refuse.
+    // A new token serves at once; disabled, it is refused.
     let (code, v) = creer(&n, "http", "name=appli&index=main&sourcetype=hec");
     assert_eq!(
         (code, &v["entry"][0]["name"]),
@@ -884,7 +884,7 @@ fn les_entrees_se_reglent_par_l_api() {
     assert_eq!(envoyer(&n, n.hec), 403);
     assert_eq!(n.api(&cle, "POST", &un, "disabled=0").0, 200);
 
-    // La collecte change de port, se ferme et se rouvre.
+    // The collector changes port, closes and reopens.
     let reglage = format!("{base}/http/http");
     for (corps, attendu) in [
         (format!("port={}", n.port), "already used by urbex"),
@@ -911,7 +911,7 @@ fn les_entrees_se_reglent_par_l_api() {
     assert_eq!(n.api(&cle, "DELETE", &un, "").0, 200);
     assert_eq!(envoyer(&n, autre), 403);
 
-    // Tout est ecrit : un redemarrage garde les reglages.
+    // Everything is written: a restart keeps the settings.
     n.arreter();
     n.hec = autre;
     n.relancer();
@@ -973,7 +973,7 @@ fn les_scripts_se_reglent_par_l_api() {
     );
     assert!(attendre(20, || n.compter(&cle, "search sourcetype=dit") >= 1));
 
-    // Le nom code deux fois ses `/` dans les liens, comme chez Splunk.
+    // The name encodes its `/` twice in links, as in Splunk.
     let un = format!("{base}/{}", chemin.replace('%', "%25"));
     let (code, v) = n.api(&cle, "POST", &format!("{un}/disable"), "");
     assert_eq!(
@@ -988,7 +988,7 @@ fn les_scripts_se_reglent_par_l_api() {
 fn les_jobs_se_controlent() {
     let n = Noeud::preparer("jobs", &[]).demarrer();
     let cle = n.connecter("admin", SECRET);
-    // Les deux adresses de Splunk servent les memes jobs.
+    // Splunk's two addresses serve the same jobs.
     for base in [
         "/services/search/jobs",
         "/servicesNS/admin/search/search/v2/jobs",
@@ -1019,7 +1019,7 @@ fn les_jobs_se_controlent() {
             assert_eq!((code, &v["messages"][0]["text"]), (attendu, &json!(texte)));
         }
     }
-    // Les panneaux d'un tableau de bord partagent une recherche de base.
+    // The panels of a dashboard share a base search.
     let (_, v) = n.api(
         &cle,
         "POST",
@@ -1054,7 +1054,7 @@ fn les_jobs_se_controlent() {
         let (code, v) = n.api(&cle, "GET", &chemin, "");
         assert_eq!((code, &v["messages"][0]["text"]), (400, &json!(texte)));
     }
-    // Sans output_mode, Splunk repond en XML.
+    // Without output_mode, Splunk answers in XML.
     let soumettre = |q: &str| {
         let corps = format!("search={}", encoder(q));
         n.appel(n.port, "POST", "/services/search/jobs", &cle, &corps)
@@ -1084,7 +1084,7 @@ fn l_export_rend_les_resultats_sans_job() {
         "{corps}"
     );
     assert_eq!(corps.lines().count(), 4);
-    // En JSON, un objet par ligne.
+    // In JSON, one object per line.
     let (_, corps) = exporter(&cle, &format!("{q}&output_mode=json"));
     let lignes: Vec<Value> = corps.lines().map(json_de).collect();
     assert_eq!((lignes.len(), &lignes[2]["lastrow"]), (3, &json!(true)));
@@ -1113,7 +1113,7 @@ fn un_index_cree_par_l_api_est_dans_indexes_conf() {
         "/services/collector",
         "{\"event\":\"x\",\"index\":\"web_prod\"}",
     );
-    // Sans `index=`, seuls les index par defaut du role sont cherches.
+    // Without `index=`, only the default indexes of the role are searched.
     assert!(attendre(20, || n.compter(&cle, "search index=web_prod") == 1));
     assert_eq!(n.compter(&cle, "search x"), 0);
     assert_eq!(n.compter(&cle, "search index=main OR x"), 0);
@@ -1163,7 +1163,7 @@ fn un_index_de_metriques_ne_repond_qu_a_mstats() {
     let corps: String = corps.iter().map(Value::to_string).collect();
     assert_eq!(n.collecter("/services/collector", &corps).0, 200);
 
-    // Le genre de l'index vient d'indexes.conf apres un redemarrage.
+    // The kind of the index comes from indexes.conf after a restart.
     for _ in 0..2 {
         let cle = n.connecter("admin", SECRET);
         assert_eq!(n.compter(&cle, "search index=main"), 1);
@@ -1353,7 +1353,7 @@ fn une_vue_se_partage_avec_ses_droits() {
     assert_eq!(n.api(&bob, "GET", &une("bob"), "").0, 404);
     assert_eq!(n.api(&bob, "GET", &une("ana"), "").0, 403);
 
-    // Partagee : visible de tous, modifiable par son proprietaire et `power`.
+    // Shared: visible to all, modifiable by its owner and `power`.
     for (corps, attendu) in [
         ("sharing=app", 400),
         ("owner=ana&sharing=tous", 400),
@@ -1396,7 +1396,7 @@ fn une_vue_se_partage_avec_ses_droits() {
         |cle: &str| n.api(cle, "GET", &partagee, "").1["entry"][0]["content"]["label"].clone();
     assert_eq!(label(&bob), "deux");
 
-    // Droits par role ; le proprietaire garde les siens.
+    // Rights by role; the owner keeps theirs.
     let corps = "owner=ana&sharing=app&perms.read=power&perms.write=admin";
     let (_, d) = acl(&ana, &partagee, corps);
     assert_eq!(d["perms"], json!({ "read": ["power"], "write": ["admin"] }));
@@ -1404,7 +1404,7 @@ fn une_vue_se_partage_avec_ses_droits() {
     assert!(n.noms(&eve, "/servicesNS/-/-/data/ui/views").is_empty());
     assert_eq!(n.api(&ana, "POST", &partagee, &xml("trois")).0, 200);
 
-    // Globale : vue depuis une autre application.
+    // Global: seen from another application.
     std::fs::create_dir_all(n.rep.join("etc/apps/autre/default")).unwrap();
     let ailleurs = "/servicesNS/bob/autre/data/ui/views";
     let corps = "owner=ana&sharing=app&perms.read=*";
@@ -1416,11 +1416,11 @@ fn une_vue_se_partage_avec_ses_droits() {
     );
     assert_eq!(n.noms(&bob, ailleurs), ["v"]);
 
-    // Un simple compte ne partage pas ; redevenue privee, la vue disparait.
+    // A plain account does not share; private again, the view disappears.
     assert_eq!(creer(&eve, "eve"), 201);
     assert_eq!(acl(&eve, &une("eve"), "owner=eve&sharing=app").0, 403);
     assert_eq!(acl(&admin, &une("eve"), "owner=eve&sharing=app").0, 409);
-    // Ses droits l'attendent pour le partage suivant.
+    // Its rights wait for it for the next sharing.
     let corps = "owner=ana&sharing=app&perms.read=user&perms.write=";
     assert_eq!(acl(&ana, &partagee, corps).0, 200);
     let gardes = json!({ "read": ["user"], "write": [""] });
@@ -1446,7 +1446,7 @@ fn une_vue_se_partage_avec_ses_droits() {
         .contains("views/v"));
 }
 
-/// Ecoute sur un port libre et garde ce que `servir` rend de chaque connexion.
+/// Listens on a free port and keeps what `servir` returns for each connection.
 fn ecouter(
     servir: impl Fn(TcpStream) -> String + Send + 'static,
 ) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
@@ -1501,7 +1501,7 @@ fn faux_webhook(mut f: TcpStream) -> String {
     String::from_utf8(recu).unwrap()
 }
 
-/// Un programme d'alerte qui range son entree, ou ses arguments, dans `sortie`.
+/// An alert program that stores its input, or its arguments, in `sortie`.
 fn programme_d_alerte(n: &Noeud, chemin: &str, entree: bool) -> String {
     let (nom, texte) = match (cfg!(windows), entree) {
         (true, true) => ("bat", "@findstr \"^\" >> \"%SPLUNK_HOME%\\recus.txt\"\r\n@echo.>> \"%SPLUNK_HOME%\\recus.txt\"\r\n"),
@@ -1571,7 +1571,7 @@ fn les_alertes_se_declenchent_agissent_et_se_taisent() {
         let r = n.api(cle, "GET", &format!("{base}/alerts/fired_alerts/{nom}"), "");
         r.1["entry"].as_array().map_or(0, Vec::len)
     };
-    // La trace de l'action suit la fin de celle-ci.
+    // The trace of the action follows its end.
     let faites =
         "search index=_audit action=alert_action info=succeeded \"X\" | dedup alert_action";
     let faites = |nom: &str| n.compter(&cle, &faites.replace("X", nom));
@@ -1583,8 +1583,8 @@ fn les_alertes_se_declenchent_agissent_et_se_taisent() {
         std::fs::read_to_string(n.rep.join("journal.txt")).unwrap()
     );
 
-    // Courrier : le mot de passe est chiffre sur place, l'adresse d'un autre
-    // domaine est retiree, les resultats sont dans le corps et en piece.
+    // Mail: the password is encrypted in place, the address of another domain is
+    // removed, the results are in the body and attached.
     assert!(!n
         .lire_etc("system/local/alert_actions.conf")
         .contains("cache"));
@@ -1604,7 +1604,7 @@ fn les_alertes_se_declenchent_agissent_et_se_taisent() {
         (&c["severity"], &c["actions"], &c["digest_mode"]),
         (&json!(5), &json!("email"), &json!(true))
     );
-    // Les resultats restent consultables aussi longtemps que le message.
+    // The results remain available as long as the message.
     let sid = c["sid"].as_str().unwrap();
     let (_, v) = n.api(&cle, "GET", &format!("/services/search/jobs/{sid}"), "");
     assert_eq!(v["entry"][0]["content"]["ttl"], 86_400);
@@ -1635,7 +1635,7 @@ fn les_alertes_se_declenchent_agissent_et_se_taisent() {
     );
     assert!(note.contains("fichier"), "{note}");
 
-    // Une action par resultat, avec les reglages de l'application.
+    // One action per result, with the settings of the application.
     let recus = std::fs::read_to_string(n.rep.join("recus.txt")).unwrap();
     let recus = recus.lines().filter(|l| !l.trim().is_empty());
     let recus: Vec<Value> = recus.map(json_de).collect();
@@ -1651,12 +1651,12 @@ fn les_alertes_se_declenchent_agissent_et_se_taisent() {
         (&r["configuration"]["ton"], &r["owner"]),
         (&json!("bas"), &json!("admin"))
     );
-    // La session donnee au programme est fermee a sa fin.
+    // The session given to the program is closed when it ends.
     let session = r["session_key"].as_str().unwrap();
     assert_eq!(n.api(session, "GET", "/services/server/info", "").0, 401);
     assert_eq!(tirees(&cle, "Muette"), 0);
 
-    // Un redemarrage rejoue la minute : l'alerte sous silence n'ecrit plus.
+    // A restart replays the minute: the silenced alert no longer writes.
     let suites = tirees(&cle, "Suites");
     n.arreter();
     n.relancer();
@@ -1775,7 +1775,7 @@ fn un_data_model_accelere_se_resume() {
     let seuls = "| tstats summariesonly=t count from datamodel=Web where Acces.code=1";
     assert_eq!(n.chercher(&cle, seuls), [json!({ "count": "0" })]);
 
-    // Un bucket ferme se resume en entier, des le demarrage.
+    // A closed bucket is summarized entirely, right from startup.
     n.api(
         &cle,
         "POST",
@@ -1792,7 +1792,7 @@ fn un_data_model_accelere_se_resume() {
     assert_eq!(e["summary.last_error"], "");
     assert_eq!(n.chercher(&cle, seuls), [json!({ "count": "25" })]);
 
-    // Un resume ne montre pas un index interdit au role.
+    // A summary does not show an index forbidden to the role.
     let corps = format!("name=bob&password={SECRET}&roles=ailleurs");
     let users = "/services/authentication/users";
     assert_eq!(n.api(&cle, "POST", users, &corps).0, 201);
@@ -1825,7 +1825,7 @@ fn les_indexeurs_tiennent_les_resumes_d_un_search_head() {
         "[distributedSearch]\nservers = http://127.0.0.1:{}, http://127.0.0.1:{}\n",
         a.port, b.port
     );
-    // Seul le search head connait le modele.
+    // Only the search head knows the model.
     let tete = Noeud::preparer(
         "resumes-tete",
         &[
@@ -1862,7 +1862,7 @@ fn les_indexeurs_tiennent_les_resumes_d_un_search_head() {
     ];
     assert_eq!(tete.chercher(&cle, seuls), attendu);
 
-    // Ce qui arrive ensuite se lit, et rien ne compte deux fois.
+    // What arrives afterwards is read, and nothing counts twice.
     a.collecter("/services/collector", "{\"event\":\"code=1 u=neuf\"}");
     let tous = "| tstats count dc(Acces.u) as u from datamodel=Web where Acces.code=1";
     let total = [json!({ "count": "26", "u": "16" })];
@@ -1873,14 +1873,14 @@ fn les_indexeurs_tiennent_les_resumes_d_un_search_head() {
     );
     assert_eq!(tete.chercher(&cle, seuls), attendu);
 
-    // Un resume ne montre pas un index interdit au role.
+    // A summary does not show an index forbidden to the role.
     let corps = format!("name=bob&password={SECRET}&roles=ailleurs");
     let users = "/services/authentication/users";
     assert_eq!(tete.api(&cle, "POST", users, &corps).0, 201);
     let bob = tete.connecter("bob", SECRET);
     assert!(tete.chercher(&bob, seuls).is_empty());
 
-    // Sans le secret, un indexeur ne rend ni ne prend rien.
+    // Without the secret, an indexer neither returns nor takes anything.
     let guid = "/services/streams/bundle/G/none";
     for (methode, route, corps) in [
         ("POST", "/services/streams/summaries/extent", "[]"),
@@ -1890,14 +1890,14 @@ fn les_indexeurs_tiennent_les_resumes_d_un_search_head() {
         assert_eq!(b.appel(b.port, methode, route, "faux", corps).0, 401);
     }
 
-    // Un indexeur garde ses resumes et ses consignes ; muet, il se signale.
+    // An indexer keeps its summaries and instructions; silent, it is reported.
     a.arreter();
     let erreur = etat()["summary.last_error"].as_str().unwrap().to_string();
     assert!(erreur.contains("Unable to reach the indexer"), "{erreur}");
     a.relancer();
     assert!(attendre(20, || tete.chercher(&cle, seuls) == attendu));
 
-    // Un modele qui n'est plus accelere perd ses resumes partout.
+    // A model no longer accelerated loses its summaries everywhere.
     let acl = "/servicesNS/nobody/web/datamodel/model/Web";
     let arreter = "acceleration=%7B%22enabled%22%3Afalse%7D";
     assert_eq!(tete.api(&cle, "POST", acl, arreter).0, 200);
@@ -1943,7 +1943,7 @@ fn un_data_model_se_cree_et_se_change_par_l_api() {
     };
     let corps = |c: &str| format!("name=Web&description={}", decrire(c));
 
-    // Le front y lit le genre des champs.
+    // The front reads the kind of fields there.
     let jobs = "/services/search/jobs";
     let corps_job = "search=search%20index%3Dmain&exec_mode=blocking";
     let (_, v) = n.api(&cle, "POST", jobs, corps_job);
@@ -1952,7 +1952,7 @@ fn un_data_model_se_cree_et_se_change_par_l_api() {
     assert_eq!(v["fields"]["code"]["numeric_count"], 2);
     assert_eq!(v["fields"]["host"]["numeric_count"], 0);
 
-    // Une verification n'ecrit rien.
+    // A verification writes nothing.
     let essai = format!("{}&provisional=true", corps("index=main"));
     assert_eq!(n.api(&cle, "POST", base, &essai).0, 201);
     assert_eq!(n.noms(&cle, base), ["Livre"]);
@@ -1980,7 +1980,7 @@ fn un_data_model_se_cree_et_se_change_par_l_api() {
     let q = "| tstats count from datamodel=Web";
     assert_eq!(n.chercher(&cle, q), [json!({ "count": "2" })]);
 
-    // Sans redemarrage, et sans toucher a l'autre reglage.
+    // Without restarting, and without touching the other setting.
     let un = format!("{base}/Web");
     let accel = "acceleration=%7B%22enabled%22%3Atrue%2C%22earliest_time%22%3A%22-1mon%22%7D";
     assert_eq!(n.api(&cle, "POST", &un, accel).0, 200);
@@ -1995,7 +1995,7 @@ fn un_data_model_se_cree_et_se_change_par_l_api() {
     );
     assert_eq!(n.chercher(&cle, q), [json!({ "count": "1" })]);
 
-    // Un simple compte lit, sans rien changer.
+    // A plain account reads, without changing anything.
     let users = "/services/authentication/users";
     let bob = "name=bob&password=motdepasse&roles=user";
     assert_eq!(n.api(&cle, "POST", users, bob).0, 201);
@@ -2012,8 +2012,8 @@ fn un_data_model_se_cree_et_se_change_par_l_api() {
         .contains("[Web]"));
 }
 
-/// Le front envoie un CSV par une recherche : valeurs encodees, lignes separees
-/// par `!`, cellules par `;`. Une grande table fait une grande recherche.
+/// The front sends a CSV through a search: encoded values, rows separated by `!`,
+/// cells by `;`. A big table makes a big search.
 #[test]
 fn une_table_s_envoie_par_une_recherche() {
     let fichiers = [("apps/web/lookups/codes.csv", "code,sens\n500,erreur\n")];
@@ -2033,7 +2033,7 @@ fn une_table_s_envoie_par_une_recherche() {
         n.chercher(&cle, "| inputlookup petite.csv"),
         [json!({ "id": "007", "nom client": "x, \"y\" `m` |\n\\n$a$!;" })]
     );
-    // Plus de 2 Mo, la limite par defaut du serveur HTTP.
+    // More than 2 MB, the default limit of the HTTP server.
     let long = "v".repeat(120);
     let l: Vec<String> = (0..20_000).map(|i| format!("{i};{long}")).collect();
     assert_eq!(
@@ -2052,7 +2052,7 @@ fn une_table_s_envoie_par_une_recherche() {
     assert_eq!(e["content"]["size"], 21);
     assert_eq!(e["content"]["fields_array"], json!(["code", "sens"]));
     assert!(e["content"]["lastModifiedTime"].as_u64().unwrap() > 1_700_000_000);
-    // Une table garde son application.
+    // A table keeps its application.
     ecrire("404;absent", "codes.csv");
     assert!(n.lire_etc("apps/web/lookups/codes.csv").contains("absent"));
     let retrait = "/servicesNS/nobody/web/data/lookup-table-files/codes.csv";
@@ -2079,7 +2079,7 @@ fn le_premier_demarrage_cree_un_certificat() {
             .unwrap()
             .with_token(Some(JETON.into()))
     };
-    // Sans l'autorite, le certificat est refuse.
+    // Without the authority, the certificate is refused.
     let e = client("localhost", n.hec).get("/services/collector/health");
     let e = format!("{:#}", e.unwrap_err()).to_lowercase();
     assert!(e.contains("certificat"), "{e}");
@@ -2089,7 +2089,7 @@ fn le_premier_demarrage_cree_un_certificat() {
         assert_eq!(r.unwrap().status, 200);
     }
 
-    // Un search head interroge ce noeud avec l'autorite, ou sans controle.
+    // A search head queries this node with the authority, or without verification.
     let pairs = format!(
         "[distributedSearch]\nservers = https://127.0.0.1:{}\n",
         n.port
@@ -2122,14 +2122,14 @@ fn le_premier_demarrage_cree_un_certificat() {
         );
     }
 
-    // Le certificat reste le meme au demarrage suivant.
+    // The certificate stays the same at the next start.
     let avant = n.lire_etc("auth/server.pem");
     n.arreter();
     n.relancer();
     assert_eq!(n.lire_etc("auth/server.pem"), avant);
 }
 
-/// Evenements `code=... host=...` de deux index, dans la collecte d'un noeud.
+/// `code=... host=...` events of two indexes, into the collector of a node.
 fn semer(n: &Noeud) {
     let ev = |index: &str, hote: &str, code: u16| {
         json!({ "index": index, "host": hote, "event": format!("code={code} h={hote}") })
@@ -2203,7 +2203,7 @@ fn les_filtres_de_role_s_appliquent_partout() {
     ] {
         let cle = compte(nom, roles);
         assert_eq!(hotes(&cle, q), attendu, "{nom}");
-        // Ni une sous-recherche, ni tstats, ni un OR n'y echappent.
+        // Neither a subsearch, nor tstats, nor an OR escapes it.
         for q in [
             "| makeresults | append [search index=* | table h] | where isnotnull(h) | dedup h | sort h | table h",
             "| tstats count where index=* by host | rename host as h | table h",
@@ -2223,7 +2223,7 @@ fn les_filtres_de_role_s_appliquent_partout() {
     assert_eq!(l, [json!({ "index": "main", "count": "1" })]);
     let visibles = tete.noms(&sans, "/services/data/indexes");
     assert!(!visibles.contains(&"secret".into()), "{visibles:?}");
-    // Un filtre illisible ferme l'acces.
+    // An unreadable filter closes access.
     let casse = compte("uc", "roles=casse");
     let corps = "exec_mode=oneshot&search=search%20index%3D*";
     assert_eq!(
@@ -2277,7 +2277,7 @@ fn les_roles_et_les_limites_des_index_se_reglent_par_l_api() {
     let (code, v) = n.api(&admin, "POST", &format!("{users}/admin"), "roles=user");
     assert!(code == 400 && dit(&v).contains("no account"), "{v}");
 
-    // Un changement vaut pour les sessions ouvertes.
+    // A change applies to the open sessions.
     let corps = "name=eve&password=motdepasse&roles=compta";
     assert_eq!(n.api(&admin, "POST", users, corps).0, 201);
     let eve = n.connecter("eve", "motdepasse");
@@ -2312,7 +2312,7 @@ fn les_roles_et_les_limites_des_index_se_reglent_par_l_api() {
     ] {
         assert_eq!(n.api(&admin, "POST", &ventes, faux).0, 400, "{faux}");
     }
-    // Gel vers une archive, puis sans archive.
+    // Freezing to an archive, then without an archive.
     let gel = "coldToFrozenDir=%24SPLUNK_HOME/gel/%24_index_name";
     let (code, v) = n.api(&admin, "POST", &ventes, gel);
     assert_eq!(code, 200, "{v}");
@@ -2349,7 +2349,7 @@ fn les_roles_et_les_limites_des_index_se_reglent_par_l_api() {
     assert!(code == 200 && libre.unwrap() > 0.0, "{v}");
     assert_eq!(n.api(&eve, "GET", disques, "").0, 403);
 
-    // Scripts des tableaux : tous lisent l'autorisation, un administrateur la donne.
+    // Dashboard scripts: everyone reads the authorization, an administrator gives it.
     let conf = "/servicesNS/nobody/system/configs/conf-app";
     let oui = "name=urbex%3Anmon&dashboard_scripts=1";
     assert_eq!(n.api(&eve, "POST", conf, oui).0, 403);
@@ -2377,7 +2377,7 @@ fn les_roles_et_les_limites_des_index_se_reglent_par_l_api() {
     assert_eq!(n.api(&admin, "DELETE", &un_script, "").0, 200);
     assert_eq!(n.api(&admin, "DELETE", &un_script, "").0, 404);
 
-    // Un role livre ou qui sert reste.
+    // A shipped role, or one in use, stays.
     for (nom, raison) in [
         ("compta", "'eve'"),
         ("user", "inherited"),
@@ -2419,7 +2419,7 @@ fn macros_et_recherches_sauvegardees_se_reutilisent() {
         n.api(cle, "POST", chemin, &l.collect::<Vec<_>>().join("&"))
     };
 
-    // Une macro se cree par l'API et sert aussitot, a son compte seulement.
+    // A macro is created through the API and serves at once, for its account only.
     let chemin = "/servicesNS/admin/search/admin/macros";
     let m = [
         ("name", "code(1)"),
@@ -2452,7 +2452,7 @@ fn macros_et_recherches_sauvegardees_se_reutilisent() {
     let t = v["messages"][0]["text"].as_str().unwrap();
     assert!(t.contains("macro 'code' that cannot be found"), "{t}");
 
-    // savedsearch : variables, periode propre, suite du pipeline.
+    // savedsearch: variables, own time range, rest of the pipeline.
     let sauvees = "/services/saved/searches";
     let r = [
         ("name", "par code"),
@@ -2489,7 +2489,7 @@ fn macros_et_recherches_sauvegardees_se_reutilisent() {
         "{t}"
     );
 
-    // loadjob relit un job, le sien seulement.
+    // loadjob reads a job again, one's own only.
     let corps = "exec_mode=blocking&search=search%20index%3Dmain%20%7C%20stats%20count%20by%20host";
     let (_, v) = n.api(&cle, "POST", "/services/search/jobs", corps);
     let sid = v["sid"].as_str().unwrap();
@@ -2502,7 +2502,7 @@ fn macros_et_recherches_sauvegardees_se_reutilisent() {
     let t = refus(&cle, &format!("| loadjob {sid} events=true"));
     assert!(t.contains("There are no events in the artifacts"), "{t}");
 
-    // rest lit l'API avec les droits du compte.
+    // rest reads the API with the rights of the account.
     let q = "| rest /services/data/indexes count=0 | search title=main | table title eai:acl.sharing disabled";
     assert_eq!(
         n.chercher(&cle, q),
@@ -2547,7 +2547,7 @@ fn un_search_head_interroge_ses_indexeurs() {
     );
     b.collecter("/services/collector", "{\"event\":\"code=200 a\"}");
     let cle = tete.connecter("admin", SECRET);
-    // Deux evenements identiques sur deux indexeurs sont deux evenements.
+    // Two identical events on two indexers are two events.
     assert!(attendre(20, || tete.compter(&cle, "search index=main") == 3));
     let l = tete.chercher(&cle, "search index=main | stats count by code");
     assert_eq!(
@@ -2556,7 +2556,7 @@ fn un_search_head_interroge_ses_indexeurs() {
     );
     let q = "| dbinspect | stats dc(guId) as noeuds sum(eventCount) as n";
     assert_eq!(tete.chercher(&cle, q), [json!({ "noeuds": "2", "n": "3" })]);
-    // Sans le secret, un indexeur ne rend rien.
+    // Without the secret, an indexer returns nothing.
     for (route, corps) in [("search", "{}"), ("buckets", "[{},false]")] {
         let route = format!("/services/streams/{route}");
         let (code, _) = a.appel(a.port, "POST", &route, "faux", corps);
@@ -2572,7 +2572,7 @@ fn un_search_head_interroge_ses_indexeurs() {
     assert_eq!(c["eventCount"], 2);
     let avis = c["messages"][0]["text"].as_str().unwrap();
     assert!(avis.contains("might be incomplete"), "{avis}");
-    // Une recherche sans job le dit aussi.
+    // A search without a job says it too.
     let corps = "exec_mode=oneshot&search=search%20index%3Dmain";
     let (_, v) = tete.api(&cle, "POST", "/services/search/jobs", corps);
     assert_eq!(v["messages"], c["messages"]);
@@ -2626,7 +2626,7 @@ fn un_autre_serveur_se_lit_comme_un_index() {
                 "[federated:loin]\nfederated.provider = loin\nfederated.dataset = index:main\n\
                  [federated:faux]\nfederated.provider = faux\nfederated.dataset = index:main\n",
             ),
-            // Les regles d'ici ne touchent pas aux evenements de la-bas.
+            // The rules from here do not touch the events from over there.
             (
                 "system/local/props.conf",
                 "[acces]\nEVAL-double = \"ici\"\n",
@@ -2658,21 +2658,21 @@ fn un_autre_serveur_se_lit_comme_un_index() {
         "| stats count by index",
         "code=500 [search index=main n=5 | fields code] | stats count",
         "| streamstats count as rang | where rang<4 | table n rang",
-        // Le lookup se fait ici, sur ce que la-bas a rendu.
+        // The lookup is done here, on what over there returned.
         "| head 5 | append [| makeresults | eval n=1] | stats count",
         "| top limit=2 msg",
         "code=1 | stats count",
         "code=1 | table n",
     ] {
         let ailleurs = ici.chercher(&cle, &format!("search index=federated:loin {q}"));
-        // La sous-recherche d'ici ne trouve rien : son index est vide.
+        // The subsearch from here finds nothing: its index is empty.
         if q.contains("[search index=main") {
             continue;
         }
         let direct = loin.chercher(&la_bas, &format!("search index=main {q}"));
         assert_eq!(json!(sans(ailleurs)), json!(direct), "{q}");
     }
-    // Dans un autre fuseau, les jours sont ceux du compte d'ici.
+    // In another time zone, the days are those of the account here.
     let q = "search index=federated:loin | timechart span=1d count";
     let corps = |tz: &str| {
         format!(
@@ -2688,7 +2688,7 @@ fn un_autre_serveur_se_lit_comme_un_index() {
         "{v}"
     );
     assert_eq!(jours("JST-9")["results"][0]["count"], "8");
-    // Un modele, un tstats ou une sous-recherche lisent aussi de la-bas.
+    // A model, a tstats or a subsearch read from over there too.
     let l = ici.chercher(
         &cle,
         "| makeresults | append [search index=federated:loin code=200] | stats count(code) as n",
@@ -2696,7 +2696,7 @@ fn un_autre_serveur_se_lit_comme_un_index() {
     assert_eq!(json!(l), json!([{ "n": "20" }]));
     let l = ici.chercher(&cle, "| tstats count where index=federated:loin by host");
     assert_eq!(l.len(), 4, "{l:?}");
-    // La panne se dit, et le mot de passe ne reste pas en clair.
+    // The failure is said, and the password does not remain in clear text.
     let corps = format!(
         "exec_mode=oneshot&search={}",
         encoder("search index=federated:faux")
@@ -2762,12 +2762,12 @@ fn le_cluster_copie_ses_buckets_et_survit_a_un_pair() {
         "la copie doit arriver chez le pair 2"
     );
 
-    // La copie existe, mais n'est pas comptee deux fois.
+    // The copy exists, but is not counted twice.
     let cle = tete.connecter("admin", SECRET);
     for _ in 0..5 {
         assert_eq!(tete.compter(&cle, "search index=main"), 5);
     }
-    // Sans le pair 1, sa copie chez le pair 2 devient primaire.
+    // Without peer 1, its copy on peer 2 becomes primary.
     p1.arreter();
     assert!(attendre(30, || tete.compter(&cle, "search index=main") == 5));
     p1.relancer();
@@ -2805,7 +2805,7 @@ fn les_bases_se_configurent_sans_redemarrage() {
     let local = |g: &str| n.lire_etc(&format!("apps/splunk_app_db_connect/local/{g}.conf"));
     let dit = |v: &Value| v["messages"][0]["text"].as_str().unwrap().to_string();
 
-    // Le mot de passe est chiffre sur le disque et ne ressort pas.
+    // The password is encrypted on disk and does not come back out.
     let (code, v) = n.api(
         &cle,
         "POST",
@@ -2872,7 +2872,7 @@ fn les_bases_se_configurent_sans_redemarrage() {
         "{v}"
     );
 
-    // Une entree se verifie, tourne aussitot, et dit ce qui ne va pas.
+    // An input is checked, runs at once, and says what is wrong.
     let lue = "connection=ventes&sourcetype=s&interval=3600&mode=batch&query=SELECT%201";
     for (corps, raison) in [
         (lue.replace("ventes", "non"), "'non' does not exist"),
@@ -2902,7 +2902,7 @@ fn les_bases_se_configurent_sans_redemarrage() {
     let (_, v) = n.api(&cle, "GET", &format!("{entrees}/e"), "");
     assert_eq!(v["entry"][0]["content"]["disabled"], json!(true));
 
-    // Ce qui sert ne se supprime pas ; ce qui est livre non plus.
+    // What is in use cannot be removed; what is shipped neither.
     for (chemin, raison) in [
         (un.clone(), "[ventes] in db_connections.conf"),
         (format!("{cnx}/ventes"), "[e] in db_inputs.conf"),
@@ -2912,7 +2912,7 @@ fn les_bases_se_configurent_sans_redemarrage() {
         assert!(code == 409 && dit(&v).contains(raison), "{v}");
     }
 
-    // Un lecteur se sert des bases sans les changer ; un compte simple ne voit rien.
+    // A reader uses the databases without changing them; a plain account sees nothing.
     for (nom, role) in [("lea", "db_connect_user"), ("max", "user")] {
         let role = format!("name={nom}&password=motdepasse&roles={role}");
         let (code, v) = n.api(&cle, "POST", "/services/authentication/users", &role);
@@ -2920,7 +2920,7 @@ fn les_bases_se_configurent_sans_redemarrage() {
     }
     let lea = n.connecter("lea", "motdepasse");
     assert_eq!(n.noms(&lea, &cnx), ["ventes"]);
-    // Les droits de l'application l'emportent sur ceux par defaut.
+    // The rights of the application take precedence over the default ones.
     assert_eq!(n.noms(&lea, &ids), ["lecteur"]);
     assert_eq!(
         n.api(&lea, "POST", &format!("{cnx}/ventes"), "host=h").0,
@@ -2954,7 +2954,7 @@ fn les_dates_suivent_le_fuseau_du_serveur() {
     n.fuseau = "Europe/Paris";
     let n = n.demarrer();
     let cle = n.connecter("admin", SECRET);
-    // Le 25 octobre 2026, Paris passe de +02:00 a +01:00 : le jour dure 25 h.
+    // On 25 October 2026, Paris goes from +02:00 to +01:00: the day lasts 25 h.
     let journal = "2026-10-24 23:30:00 a=1\n2026-10-25 00:30:00 a=2\n2026-10-25 23:30:00 a=3\n\
                    2026-10-26 00:30:00 a=4\n2026-10-26 12:00:00Z a=5\n";
     for (genre, corps) in [("date", journal), ("ailleurs", "2026-10-25 23:30:00 a=6\n")] {
@@ -2979,7 +2979,7 @@ fn les_dates_suivent_le_fuseau_du_serveur() {
             "1792985400"
         ]
     );
-    // Les comptes de l'index et la lecture des evenements s'accordent.
+    // The counts of the index and the reading of events agree.
     let jours = json!([
         {"_time": "2026-10-24T00:00:00.000+02:00", "n": "1"},
         {"_time": "2026-10-25T00:00:00.000+02:00", "n": "2"},
@@ -2999,7 +2999,7 @@ fn les_dates_suivent_le_fuseau_du_serveur() {
             .collect();
         assert_eq!(json!(lignes), jours, "{suite}");
     }
-    // Une borne ecrite est a l'heure du serveur.
+    // A written bound is at the server's time.
     let q = "search index=main earliest=10/25/2026:00:00:00 latest=10/26/2026:00:00:00";
     assert_eq!(n.compter(&cle, q), 2);
 }
@@ -3023,7 +3023,7 @@ fn chaque_compte_cherche_dans_son_fuseau() {
     );
     assert_eq!((zone(&lea), zone(&bob)), (json!("Europe/Paris"), json!("")));
 
-    // 23 h 30 en UTC est deja le lendemain a Paris.
+    // 23:30 in UTC is already the next day in Paris.
     let corps = r#"{"time": 1793057400, "event": "a=1"}"#;
     assert_eq!(n.collecter("/services/collector/event", corps).0, 200);
     let q = "search index=main earliest=0 | bin span=1d _time | eval h=strftime(1793057400,\"%F %R %Z\") | table _time h";
@@ -3032,16 +3032,16 @@ fn chaque_compte_cherche_dans_son_fuseau() {
     let paris = json!([{"_time": "2026-10-27T00:00:00.000+01:00", "h": "2026-10-27 00:30 CET"}]);
     assert_eq!(json!(n.chercher(&lea, q)), paris);
     assert_eq!(json!(n.chercher(&bob, q)), utc);
-    // Une borne ecrite aussi.
+    // A written bound too.
     let q = "search index=main earliest=10/27/2026:00:00:00 latest=10/28/2026:00:00:00";
     assert_eq!((n.compter(&lea, q), n.compter(&bob, q)), (1, 0));
-    // L'export porte l'abreviation du compte.
+    // The export carries the abbreviation of the account.
     let corps = "output_mode=csv&search=".to_string()
         + &encoder("search index=main earliest=0 | table _time");
     let (_, csv) = n.appel(n.port, "POST", "/services/search/jobs/export", &lea, &corps);
     assert!(csv.contains("2026-10-27 00:30:00.000 CET"), "{csv}");
 
-    // Chacun regle le sien, sans son mot de passe ; pas celui d'un autre.
+    // Everyone sets their own, without their password; not another's.
     let soi = format!("{users}/bob");
     assert_eq!(n.api(&bob, "POST", &soi, "tz=Asia/Kolkata").0, 200);
     assert_eq!(zone(&bob), "Asia/Kolkata");
@@ -3062,7 +3062,7 @@ fn chaque_compte_cherche_dans_son_fuseau() {
     );
 }
 
-/// Une archive `.tgz` d'application.
+/// A `.tgz` application archive.
 fn archive(fichiers: &[(&str, &str)]) -> Vec<u8> {
     let mut brut = Vec::new();
     for (nom, texte) in fichiers {
@@ -3143,7 +3143,7 @@ fn une_application_s_installe_se_coupe_et_se_retire() {
     assert_eq!(n.collecter("/services/collector/event", ligne).0, 200);
     assert!(attendre(20, || n.compter(&admin, "search index=main") == 1));
 
-    // Un apercu ne change rien.
+    // A preview changes nothing.
     let (code, v) = envoyer(&admin, "&preview=1", &archive_1);
     assert_eq!(code, 200, "{v}");
     let c = &v["entry"][0]["content"];
@@ -3159,7 +3159,7 @@ fn une_application_s_installe_se_coupe_et_se_retire() {
     assert_eq!(c["state_change_requires_restart"], false);
     assert!(!n.noms(&admin, apps).contains(&"visites".to_string()));
 
-    // Ce que l'application apporte sert aussitot.
+    // What the application brings serves at once.
     let q = "search `vues` | lookup pages.csv page OUTPUT nom | table page nom";
     let sert = |cle: &str| {
         let corps = format!("exec_mode=oneshot&search={}", encoder(q));
@@ -3176,7 +3176,7 @@ fn une_application_s_installe_se_coupe_et_se_retire() {
     let statique = "/static/app/visites/a.js";
     assert_eq!(n.appel(n.port, "GET", statique, "", "").0, 200);
 
-    // Une mise a jour garde les reglages d'ici.
+    // An update keeps the settings from here.
     let (code, v) = envoyer(&admin, "", &archive_1);
     assert!(code == 409 && dit(&v).contains("already exists"), "{v}");
     let macros = "/servicesNS/nobody/visites/data/macros";
@@ -3197,7 +3197,7 @@ fn une_application_s_installe_se_coupe_et_se_retire() {
     assert_eq!(n.lire_etc("apps/visites/lookups/moi.csv"), "a\n1\n");
     assert_eq!(n.appel(n.port, "GET", statique, "", "").0, 404);
 
-    // Coupee, elle n'apporte plus rien ; remise, elle sert encore.
+    // Disabled, it brings nothing more; put back, it serves again.
     let une = format!("{apps}/visites");
     let (code, v) = n.api(&admin, "POST", &format!("{une}/disable"), "");
     assert_eq!(
@@ -3210,7 +3210,7 @@ fn une_application_s_installe_se_coupe_et_se_retire() {
     assert_eq!(n.api(&admin, "POST", &format!("{une}/enable"), "").0, 200);
     assert!(sert(&admin));
 
-    // Une configuration qui bloquerait le serveur est rendue a l'ancienne.
+    // A configuration that would block the server is reverted to the old one.
     for (fichier, texte, raison) in [
         (
             "indexes.conf",
@@ -3234,7 +3234,7 @@ fn une_application_s_installe_se_coupe_et_se_retire() {
         assert!(sert(&admin));
     }
 
-    // Ni les applications d'urbex, ni un compte sans droit.
+    // Neither urbex's applications, nor an account without the right.
     let (code, v) = envoyer(&admin, "", &archive(&[("Search/default/app.conf", "")]));
     assert!(code == 400 && dit(&v).contains("belongs to urbex"), "{v}");
     assert_eq!(
@@ -3249,7 +3249,7 @@ fn une_application_s_installe_se_coupe_et_se_retire() {
     assert_eq!(n.api(&eve, "DELETE", &une, "").0, 403);
     assert!(n.noms(&eve, apps).contains(&"visites".to_string()));
 
-    // Les formes de Splunk : une archive du serveur, une application neuve.
+    // Splunk's forms: an archive on the server, a new application.
     let f = n.rep.join("autre.spl");
     std::fs::write(&f, archive(&[("autre/default/app.conf", "[ui]\n")])).unwrap();
     let corps = format!("filename=1&name={}", encoder(&f.to_string_lossy()));
@@ -3265,7 +3265,7 @@ fn une_application_s_installe_se_coupe_et_se_retire() {
         (200, &json!("Autre"))
     );
 
-    // Retiree, elle emporte l'accord donne a ses scripts.
+    // Removed, it takes with it the permission given to its scripts.
     assert_eq!(n.api(&admin, "DELETE", &une, "").0, 200);
     assert!(!n.rep.join("etc/apps/visites").exists());
     assert!(!n.rep.join("etc/.install").exists());
@@ -3277,8 +3277,8 @@ fn une_application_s_installe_se_coupe_et_se_retire() {
     assert!(n.noms(&admin, apps).contains(&"neuve".to_string()));
 }
 
-/// Les `.conf` se lisent et se changent par `configs/conf-*`, comme chez
-/// Splunk ; ce qui empecherait de demarrer est refuse sans rien changer.
+/// `.conf` files are read and changed through `configs/conf-*`, as in Splunk; what
+/// would prevent startup is refused without changing anything.
 #[test]
 fn les_fichiers_conf_se_reglent_par_l_api() {
     let n = Noeud::preparer(
@@ -3300,7 +3300,7 @@ fn les_fichiers_conf_se_reglent_par_l_api() {
     };
     let contenu = |v: &Value| v["entry"][0]["content"].clone();
 
-    // Une macro vaut aussitot.
+    // A macro applies at once.
     let macros = "search/configs/conf-macros";
     let (code, r) = conf(
         "POST",
@@ -3320,8 +3320,8 @@ fn les_fichiers_conf_se_reglent_par_l_api() {
     );
     assert_eq!(r["results"][0]["count"], "3", "{r}");
 
-    // Livree par une application, elle se change sans se supprimer ; videe,
-    // une cle revient a sa valeur livree.
+    // Shipped by an application, it can be changed without being removed; emptied, a
+    // key goes back to its shipped value.
     let livree = "livree/configs/conf-macros/livree";
     let (_, r) = conf("POST", livree, "definition=index%3Dautre");
     assert_eq!(contenu(&r)["definition"], "index=autre");
@@ -3330,14 +3330,14 @@ fn les_fichiers_conf_se_reglent_par_l_api() {
     let (_, r) = conf("POST", livree, "definition=");
     assert_eq!(contenu(&r)["definition"], "index=main");
 
-    // Un nom a `/`, code deux fois comme le veut Splunk.
+    // A name with `/`, encoded twice as Splunk wants it.
     let props = "search/configs/conf-props";
     let (code, r) = conf("POST", props, "name=source%3A%3A/var/x*&TRUNCATE=5");
     assert_eq!(code, 201, "{r}");
     let source = format!("{props}/source%3A%3A%252Fvar%252Fx*");
     assert_eq!(contenu(&conf("GET", &source, "").1)["TRUNCATE"], "5");
     assert_eq!(conf("DELETE", &source, "").0, 200);
-    // Un tag de chemin s'ecrit aussi par `properties`, comme chez Splunk.
+    // A path tag is also written through `properties`, as in Splunk.
     let tag = "source=%252Fvar%252Fx";
     let corps = format!("name={tag}&prod=enabled");
     assert_eq!(conf("POST", "search/configs/conf-tags", &corps).0, 201);
@@ -3351,7 +3351,7 @@ fn les_fichiers_conf_se_reglent_par_l_api() {
     assert_eq!(code, 400, "{r}");
     assert!(!n.lire_etc("apps/search/local/props.conf").contains("faux"));
 
-    // Un secret s'ecrit, et ne se relit pas.
+    // A secret can be written, and cannot be read back.
     let courriel = "system/configs/conf-alert_actions/email";
     let (code, r) = conf("POST", courriel, "auth_password=tres-secret&from=a%40b.fr");
     assert_eq!(code, 200, "{r}");
@@ -3361,7 +3361,7 @@ fn les_fichiers_conf_se_reglent_par_l_api() {
     conf("POST", courriel, "auth_password=********");
     assert_eq!(n.lire_etc("system/local/alert_actions.conf"), ecrit);
 
-    // Ce qui empecherait de demarrer est refuse.
+    // What would prevent startup is refused.
     let avant = n.lire_etc("system/local/web.conf");
     let web = "system/configs/conf-web/settings";
     for faux in ["sans-port", "127.0.0.1:0"] {
@@ -3374,12 +3374,12 @@ fn les_fichiers_conf_se_reglent_par_l_api() {
 
     let (_, r) = n.api(&cle, "GET", "/services/properties?count=0", "");
     assert!(r.to_string().contains("\"props\""), "{r}");
-    // Un fichier inconnu est vide, et ne s'ecrit pas.
+    // An unknown file is empty, and cannot be written.
     let inconnu = "search/configs/conf-passwords";
     assert_eq!(conf("GET", inconnu, "").1["entry"], json!([]));
     assert_eq!(conf("POST", inconnu, "name=x&y=z").0, 400);
 
-    // Sans le droit, rien ne se lit.
+    // Without the right, nothing is read.
     let (code, r) = n.api(
         &cle,
         "POST",
@@ -3394,8 +3394,8 @@ fn les_fichiers_conf_se_reglent_par_l_api() {
     assert_eq!(n.api(&lecteur, "POST", relance, "").0, 403);
 }
 
-/// Un reglage lu au demarrage s'annonce, puis vaut apres le redemarrage que
-/// demande l'API.
+/// A setting read at startup is announced, then applies after the restart the API
+/// asks for.
 #[test]
 fn le_serveur_redemarre_par_l_api() {
     let n = Noeud::preparer("redemarrage", &[]).demarrer();
@@ -3491,7 +3491,7 @@ fn un_fichier_se_depose_par_l_api() {
     assert_eq!(r["entry"][0]["content"]["bytes"], csv.len());
     let json = "[{\"time\":\"2026-12-01T10:00:00Z\",\"ms\":3},{\"time\":\"2026-12-01T10:00:01Z\",\"ms\":4}]";
     assert_eq!(deposer(&cle, "sourcetype=_json&source=a.json", json).0, 200);
-    // Cherchable des la reponse.
+    // Searchable as soon as the response.
     let r = n.chercher(
         &cle,
         "search index=main source=a.csv | table _time host city amount",
@@ -3516,7 +3516,7 @@ fn un_fichier_se_depose_par_l_api() {
     let (code, r) = n.api(&cle, "POST", "/services/authentication/users", lecteur);
     assert!(code < 300, "{r}");
     assert_eq!(deposer(&n.connecter("lea", "motdepasse"), "", "x").0, 403);
-    // Sans `urbex portable`, aucun ticket n'ouvre de session.
+    // Without `urbex portable`, no ticket opens a session.
     let (_, r) = n.api("", "GET", "/services/auth/portable", "");
     assert_eq!(r["enabled"], false);
     assert_eq!(
@@ -3525,9 +3525,9 @@ fn un_fichier_se_depose_par_l_api() {
     );
 }
 
-/// Annuaire de `URBEX_TEST_LDAP`, `hote:port:mot de passe`, dont la racine est
-/// `dc=example,dc=org` et l'administrateur `cn=admin` : la branche `ou=urbex`
-/// y est refaite.
+/// Directory of `URBEX_TEST_LDAP`, `host:port:password`, whose root is
+/// `dc=example,dc=org` and administrator `cn=admin`: the `ou=urbex` branch is
+/// rebuilt there.
 struct Annuaire {
     adresse: String,
     port: u16,
@@ -3623,7 +3623,7 @@ impl Annuaire {
         r.unwrap().success().unwrap();
     }
 
-    /// Ouvre un port chiffre devant l'annuaire, avec ce certificat.
+    /// Opens an encrypted port in front of the directory, with this certificate.
     fn chiffrer(&self, pem: &str) -> u16 {
         let config = urbex_core::tls::config_port(pem, &Default::default()).unwrap();
         let port = port_libre();
@@ -3675,7 +3675,7 @@ fn un_annuaire_ouvre_des_sessions() {
             .0
     };
 
-    // Une strategie sans ce qu'il lui faut, ou inconnue, est refusee.
+    // A strategy without what it needs, or unknown, is refused.
     let port = ldap.port.to_string();
     let (code, r) = ecrire("", &[("name", "corp"), ("host", &ldap.adresse)]);
     assert_eq!(code, 400, "{r}");
@@ -3712,7 +3712,7 @@ fn un_annuaire_ouvre_des_sessions() {
     );
     assert_eq!(code, 200, "{r}");
 
-    // Aucun role : personne n'entre encore.
+    // No role: nobody gets in yet.
     assert_eq!(entrer("alice", "alice-secret"), 401);
     let groupes = "/services/admin/LDAP-groups";
     assert_eq!(n.noms(&cle, groupes), ["admins", "equipe", "lecteurs"]);
@@ -3741,9 +3741,9 @@ fn un_annuaire_ouvre_des_sessions() {
         ("*", "alice-secret", 401),
         ("alice)(uid=*", "alice-secret", 401),
         ("bob", "bob-secret", 200),
-        // Sans groupe, un compte n'entre pas.
+        // Without a group, an account does not get in.
         ("carol", "carol-secret", 401),
-        // Un nom local reste local, et un nom ne sort pas de son dossier.
+        // A local name stays local, and a name does not leave its folder.
         ("admin", "faux-secret", 401),
         ("ADMIN", "faux-secret", 401),
         ("a/b", "chemin-secret", 401),
@@ -3764,13 +3764,13 @@ fn un_annuaire_ouvre_des_sessions() {
     assert_eq!(bob["email"], "bob@example.org");
     assert_eq!(bob["roles"], json!(["power", "user"]));
 
-    // Ce que tient l'annuaire ne se change pas ici ; le fuseau, si.
+    // What the directory holds is not changed here; the time zone is.
     let modifier = |corps: &str| n.api(&cle, "POST", &format!("{users}/bob"), corps).0;
     assert_eq!(modifier("roles=admin"), 400);
     assert_eq!(modifier("password=motdepasse"), 400);
     assert_eq!(modifier("tz=Europe/Paris"), 200);
 
-    // `Basic`, comme le font les scripts.
+    // `Basic`, as scripts do.
     let basic = |secret: &str| {
         use std::fmt::Write as _;
         let mut brut = String::new();
@@ -3789,7 +3789,7 @@ fn un_annuaire_ouvre_des_sessions() {
     assert_eq!(basic("autre"), 401);
     assert_eq!((basic("bob-secret"), basic("bob-secret")), (200, 200));
 
-    // Les groupes contenus dans d'autres comptent si on le demande.
+    // Groups contained in others count if asked.
     let (code, r) = ecrire("/corp", &[("nestedGroups", "1")]);
     assert_eq!(code, 200, "{r}");
     let cle_de_bob = n.connecter("bob", "bob-secret");
@@ -3797,10 +3797,10 @@ fn un_annuaire_ouvre_des_sessions() {
         compte("bob")["roles"],
         json!(["db_connect_user", "power", "user"])
     );
-    // Un role change vaut pour les sessions deja ouvertes.
+    // A changed role applies to the sessions already open.
     assert_eq!(donner("equipe", "").0, 200);
     assert_eq!(compte("bob")["roles"], json!(["db_connect_user"]));
-    // Sans role, le compte part, et sa session avec lui.
+    // Without a role, the account leaves, and its session with it.
     let contexte = "/services/authentication/current-context";
     assert_eq!(n.api(&cle_de_bob, "GET", contexte, "").0, 200);
     assert_eq!(donner("lecteurs", "").0, 200);
@@ -3808,7 +3808,7 @@ fn un_annuaire_ouvre_des_sessions() {
     assert_eq!(basic("bob-secret"), 401);
     assert_eq!(n.noms(&cle, users), ["admin", "alice"]);
 
-    // Des groupes qui citent des noms, et non des entrees.
+    // Groups that cite names, and not entries.
     let posix = [
         ("groupMemberAttribute", "memberUid"),
         ("groupMappingAttribute", "uid"),
@@ -3822,7 +3822,7 @@ fn un_annuaire_ouvre_des_sessions() {
     ];
     assert_eq!(ecrire("/corp", &retour).0, 200);
 
-    // Chiffre : seul un certificat reconnu passe, sauf avis contraire.
+    // Encrypted: only a recognized certificate passes, unless told otherwise.
     let certificats = n.rep.join("certificats");
     urbex_core::tls::creer_certificat(&certificats, &["127.0.0.1".into()]).unwrap();
     let pem = std::fs::read_to_string(certificats.join("server.pem")).unwrap();
@@ -3848,7 +3848,7 @@ fn un_annuaire_ouvre_des_sessions() {
     assert_eq!(code, 200, "{r}");
     assert_eq!(entrer("alice", "alice-secret"), 200);
 
-    // Sans annuaire, ses comptes ne restent pas.
+    // Without a directory, its accounts do not remain.
     let cle_d_alice = n.connecter("alice", "alice-secret");
     assert_eq!(ecrire("/authentication", &[("authType", "Splunk")]).0, 200);
     assert_eq!(n.api(&cle_d_alice, "GET", contexte, "").0, 401);
@@ -3870,7 +3870,7 @@ fn base64(octets: &[u8]) -> String {
     out
 }
 
-/// Ce qu'un fournisseur d'identite repond pour `nom`, l'assertion signee.
+/// What an identity provider answers for `nom`, the assertion signed.
 fn reponse_saml(demande: &str, port: u16, nom: &str, groupe: &str) -> String {
     let s = urbex_core::saml::signature::Signataire::lire(CLE_SAML, "").unwrap();
     let instant = |ecart: i64| {
@@ -3899,7 +3899,7 @@ fn reponse_saml(demande: &str, port: u16, nom: &str, groupe: &str) -> String {
     )
 }
 
-/// Certificat et cle qui ne servent qu'aux essais.
+/// Certificate and key that only serve the tests.
 const CLE_SAML: &str = include_str!("../../urbex-core/src/saml/essai.pem");
 
 #[test]
@@ -3912,7 +3912,7 @@ fn un_fournisseur_saml_ouvre_des_sessions() {
     assert!(!ouvert());
     assert_eq!(n.appel(n.port, "POST", saml, "", "").0, 404);
 
-    // Les metadonnees donnent les reglages et rangent le certificat.
+    // The metadata give the settings and store the certificate.
     let certificat = CLE_SAML.split("-----").nth(2).unwrap();
     let xml = format!(
         "<EntityDescriptor xmlns=\"urn:oasis:names:tc:SAML:2.0:metadata\" entityID=\"https://idp/a\"><IDPSSODescriptor>\
@@ -3954,7 +3954,7 @@ fn un_fournisseur_saml_ouvre_des_sessions() {
     assert_eq!(n.noms(&cle, groupes), ["exploitants"]);
     assert_eq!(n.api(&cle, "POST", groupes, "name=x&roles=nul").0, 400);
 
-    // Une demande : ce que garde le navigateur, et le nom que voit le fournisseur.
+    // A request: what the browser keeps, and the name the provider sees.
     let demander = || {
         let (code, r) = n.appel(n.port, "POST", saml, "", "");
         assert_eq!(code, 200, "{r}");
@@ -3967,7 +3967,7 @@ fn un_fournisseur_saml_ouvre_des_sessions() {
         let id = d.split(" ID=\"").nth(1).unwrap().split('"').next().unwrap();
         (r["state"].as_str().unwrap().to_string(), id.to_string())
     };
-    // Le retour du fournisseur : le code donne au navigateur.
+    // The return from the provider: the code given to the browser.
     let rendre = |xml: &str| {
         let corps = format!("SAMLResponse={}", encoder(&STANDARD.encode(xml)));
         let mut flux = TcpStream::connect(("127.0.0.1", n.port)).unwrap();
@@ -4004,18 +4004,19 @@ fn un_fournisseur_saml_ouvre_des_sessions() {
     assert_eq!(statut, 200, "{r}");
     assert_eq!(r["entry"][0]["content"]["username"], "alice");
     assert_eq!(r["entry"][0]["content"]["roles"], json!(["power", "user"]));
-    // Ni le code ni la reponse ne servent deux fois.
+    // Neither the code nor the response serves twice.
     assert_eq!(finir(&code, &etat).0, 400);
     assert_eq!(rendre(&bonne), "refused");
 
-    // Un autre navigateur n'a pas le `state` : le code ne lui sert a rien.
+    // Another browser does not have the `state`: the code is of no use to it.
     let (etat, id) = demander();
     let (autre, _) = demander();
     let code = rendre(&reponse_saml(&id, n.port, "alice", "exploitants"));
     assert_eq!(finir(&code, &autre).0, 400);
     assert_eq!(finir(&code, &etat).0, 400);
 
-    // Demande inventee, nom local, groupe sans role, `admin` venu du fournisseur.
+    // Invented request, local name, group without a role, `admin` come from the
+    // provider.
     let faux = format!("_{}", "0".repeat(77));
     assert_eq!(
         rendre(&reponse_saml(&faux, n.port, "alice", "exploitants")),
@@ -4037,14 +4038,14 @@ fn un_fournisseur_saml_ouvre_des_sessions() {
     let users = "/services/authentication/users";
     assert_eq!(n.noms(&cle, users), ["admin", "alice"]);
 
-    // Un role retire ferme la session deja ouverte.
+    // A removed role closes the session already open.
     let un = format!("{groupes}/exploitants");
     assert_eq!(n.api(&cle, "DELETE", &un, "").0, 200);
     assert_eq!(n.api(&cle_d_alice, "GET", contexte, "").0, 401);
     assert_eq!(n.noms(&cle, users), ["admin"]);
 }
 
-/// Un forwarder pour un essai.
+/// A forwarder for a test.
 fn forwarder(port: u16, jeton: &str, tls: bool) -> urbex_core::s2s::envoi::Groupe {
     use urbex_core::s2s::envoi::{Groupe, Moi, Reglages};
     use urbex_core::tls::{config_client, Confiance};
@@ -4100,7 +4101,7 @@ fn les_forwarders_de_splunk_sont_recus() {
     );
     let mut n = n.demarrer();
     let cle = n.connecter("admin", SECRET);
-    // Sans le jeton, rien n'entre.
+    // Without the token, nothing gets in.
     let intrus = forwarder(clair, "J-2", false);
     let _ = intrus.envoyer(&lignes("2026-12-30 08:00:00 intrus\n"));
     let g = forwarder(clair, "J-1", false);
@@ -4120,7 +4121,7 @@ fn les_forwarders_de_splunk_sont_recus() {
         (&l[2]["host"], &l[2]["source"]),
         (&json!("web01"), &json!("/var/log/app.log"))
     );
-    // Le serveur redemarre : ce qui n'est pas accuse repart, une seule fois.
+    // The server restarts: what is not acknowledged goes again, only once.
     n.arreter();
     let envoi = std::thread::spawn(move || {
         while g.envoyer(&lignes("2026-12-30 08:00:04 quatre\n")).is_err() {
@@ -4133,7 +4134,7 @@ fn les_forwarders_de_splunk_sont_recus() {
     let _g = envoi.join().unwrap();
     let cle = n.connecter("admin", SECRET);
     assert!(attendre(20, || n.compter(&cle, q) == 4));
-    // Le recepteur ecrit lui-meme la ligne qui fait connaitre le forwarder.
+    // The receiver itself writes the line that makes the forwarder known.
     let vu = "search index=_internal group=tcpin_connections hostname=web01 fwdType=urbex";
     assert!(attendre(45, || n.compter(&cle, vu) > 0));
 }
@@ -4149,7 +4150,7 @@ fn les_ports_des_forwarders_se_reglent_par_l_api() {
     assert_eq!(n.noms(&cle, base), [port.to_string()]);
     let ouvert = || TcpStream::connect(("127.0.0.1", port)).is_ok();
     assert!(attendre(10, ouvert));
-    // Le meme port ne sert pas aussi en texte.
+    // The same port does not also serve in plain text.
     let (code, v) = n.api(
         &cle,
         "POST",

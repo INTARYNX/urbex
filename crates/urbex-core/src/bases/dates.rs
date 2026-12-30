@@ -1,4 +1,4 @@
-//! Dates d'une base rendues a l'heure du serveur (`localTimezoneConversionEnabled`).
+//! Dates of a database returned at the server's time (`localTimezoneConversionEnabled`).
 
 use super::dialecte::Dialecte;
 use super::objets::Sortie;
@@ -7,8 +7,8 @@ use crate::time::{fuseau_du_serveur, Fuseau};
 use anyhow::Result;
 use chrono::{Datelike, NaiveDateTime};
 
-/// `2026-01-05 10:00:00.5`, lue dans un fuseau, a l'heure du serveur. Une autre
-/// ecriture reste telle quelle.
+/// `2026-01-05 10:00:00.5`, read in a time zone, at the server's time. Another
+/// writing stays as is.
 pub fn convertir(v: String, fuseau: Fuseau) -> String {
     const FORME: &str = "%Y-%m-%d %H:%M:%S";
     let (secondes, fraction) = v.split_at(v.find('.').unwrap_or(v.len()));
@@ -16,14 +16,14 @@ pub fn convertir(v: String, fuseau: Fuseau) -> String {
         return v;
     };
     let t = crate::time::locale(fuseau.instant(d));
-    // Une borne comme 9999-12-31 ne sort pas du calendrier.
+    // A bound like 9999-12-31 does not leave the calendar.
     if !(1..=9999).contains(&t.year()) {
         return v;
     }
     format!("{}{fraction}", t.format(FORME))
 }
 
-/// Une base dont les dates sans fuseau se lisent a l'heure du serveur.
+/// A database whose dates without time zone are read at the server's time.
 pub struct Convertie {
     base: Box<dyn Base>,
     fuseau: Fuseau,
@@ -78,11 +78,11 @@ impl Base for Convertie {
     }
 }
 
-/// Date qu'attend une colonne pour un instant en millisecondes. `None` : la
-/// colonne n'est pas une date. `fuseau` : celui de la base, sinon du serveur.
+/// Date a column expects for an instant in milliseconds. `None`: the column is
+/// not a date. `fuseau`: that of the database, otherwise the server's.
 pub fn ecrite(ms: i64, c: &Colonne, fuseau: Option<Fuseau>) -> Option<String> {
     let t = chrono::DateTime::from_timestamp_millis(ms)?;
-    // Une colonne qui porte son fuseau recoit l'instant en UTC.
+    // A column that carries its time zone receives the instant in UTC.
     let f = match c.situee {
         true => Fuseau::Fixe(0),
         false => fuseau.unwrap_or_else(fuseau_du_serveur),
@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn une_date_change_de_fuseau_dans_les_deux_sens() {
         let paris = Fuseau::lire("Europe/Paris").unwrap();
-        // Les tests tournent en UTC.
+        // Tests run in UTC.
         let lue = |v: &str| convertir(v.to_string(), paris);
         assert_eq!(
             lue("2026-07-01 01:30:00.123456"),

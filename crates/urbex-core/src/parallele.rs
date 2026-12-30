@@ -1,4 +1,4 @@
-//! Partage d'un travail entre les coeurs de la machine.
+//! Sharing of a job between the cores of the machine.
 
 use crate::time::{au_fuseau, fuseau_du_compte};
 use std::cell::Cell;
@@ -6,11 +6,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 thread_local! {
-    /// Nombre de fils permis a ce qui se lance d'ici ; 0 : tous.
+    /// Number of threads allowed to what is launched from here; 0: all.
     static AU_PLUS: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Execute `f` sans occuper plus de `n` coeurs a la fois.
+/// Runs `f` without occupying more than `n` cores at a time.
 pub fn sur_peu_de_fils<T>(n: usize, f: impl FnOnce() -> T) -> T {
     let avant = AU_PLUS.replace(n);
     let r = f();
@@ -18,8 +18,8 @@ pub fn sur_peu_de_fils<T>(n: usize, f: impl FnOnce() -> T) -> T {
     r
 }
 
-/// Applique `f` a des lots d'au moins `minimum` elements, en parallele, et rend
-/// les resultats dans l'ordre. Sans element, `f` recoit un lot vide.
+/// Applies `f` to batches of at least `minimum` elements, in parallel, and returns
+/// the results in order. Without elements, `f` receives an empty batch.
 pub fn sur_les_lots<T: Sync, R: Send>(
     l: &[T],
     minimum: usize,
@@ -30,7 +30,7 @@ pub fn sur_les_lots<T: Sync, R: Send>(
         0 => fils,
         n => fils.min(n),
     };
-    // Des lots plus nombreux que les fils : un coeur lent ne retarde pas tout.
+    // More batches than threads: a slow core does not delay everything.
     let taille = l.len().div_ceil(fils * 3).max(minimum);
     if l.len() <= taille {
         return vec![f(l)];

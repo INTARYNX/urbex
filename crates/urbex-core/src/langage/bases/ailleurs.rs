@@ -1,6 +1,6 @@
-//! `index=federated:<nom>` sur un autre Splunk, ou un autre urbex. Il parle la
-//! meme langue : il execute lui-meme le debut de la recherche, avec ses propres
-//! champs, eventtypes et tags, et urbex acheve. Son jugement fait foi.
+//! `index=federated:<name>` on another Splunk, or another urbex. It speaks the same
+//! language: it runs the start of the search itself, with its own fields,
+//! eventtypes and tags, and urbex finishes. Its judgement prevails.
 
 use super::federe::{est_federee, federe_nomme, nommes, Lieu};
 use super::MAX_LIGNES;
@@ -16,22 +16,22 @@ use anyhow::{anyhow, Result};
 use chrono::Datelike;
 use std::sync::atomic::Ordering;
 
-/// Champ que Splunk ajoute aux evenements venus d'ailleurs.
+/// Field Splunk adds to events that came from elsewhere.
 const FOURNISSEUR: &str = "splunk_federated_provider";
 
 pub(in crate::langage) struct Ailleurs {
     pub source: Splunk,
     pub client: Client,
-    /// Nom complet de l'index federe.
+    /// Full name of the federated index.
     pub index: String,
 }
 
-/// Un texte de recherche entre guillemets.
+/// A search text between quotes.
 fn cite(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Un nom de champ : les guillemets n'y servent que s'il le faut.
+/// A field name: quotes are only used there if needed.
 fn nomme(s: &str) -> String {
     let simple = |c: char| c.is_ascii_alphanumeric() || "_.:{}@-".contains(c);
     match !s.is_empty() && s.chars().all(simple) {
@@ -40,8 +40,8 @@ fn nomme(s: &str) -> String {
     }
 }
 
-/// Une valeur comparee : entre guillemets, Splunk range un nombre comme un
-/// texte, et `90` n'est plus inferieur a `500`.
+/// A compared value: between quotes, Splunk ranks a number as a text, and `90` is
+/// no longer less than `500`.
 fn nombre_ou_cite(s: &str) -> String {
     let chiffre = s
         .trim_start_matches('-')
@@ -53,8 +53,8 @@ fn nombre_ou_cite(s: &str) -> String {
     }
 }
 
-/// Une condition, ecrite comme dans une recherche. Un index nomme a ete choisi
-/// ici : la-bas, seul l'index lu compte.
+/// A condition, written as in a search. A named index was chosen here: over there,
+/// only the index read counts.
 fn ecrire(r: &R, index: &str) -> String {
     let tous = |l: &[R], lien: &str| {
         let l: Vec<String> = l.iter().map(|r| ecrire(r, index)).collect();
@@ -64,7 +64,7 @@ fn ecrire(r: &R, index: &str) -> String {
         R::Tout => "*".into(),
         R::Ou(l) if l.is_empty() => "(NOT *)".into(),
         R::Et(l) => {
-            // Un `*` de trop prive Splunk de ses raccourcis.
+            // One `*` too many deprives Splunk of its shortcuts.
             let mut l: Vec<String> = l.iter().map(|r| ecrire(r, index)).collect();
             l.retain(|c| c != "*");
             match l.len() {
@@ -90,9 +90,9 @@ fn ecrire(r: &R, index: &str) -> String {
     }
 }
 
-/// Vrai si la source peut executer cette commande a la place d'urbex : elle ne
-/// lit que ses lignes, n'ecrit rien et ne demande aucun objet d'ici. `fuseau` :
-/// la source connait le fuseau du compte.
+/// True if the source can run this command in place of urbex: it only reads its
+/// rows, writes nothing and asks for no object from here. `fuseau`: the source
+/// knows the time zone of the account.
 fn confiable(nom: &str, fuseau: bool) -> bool {
     match nom {
         "eval" | "where" | "convert" | "bin" | "bucket" | "discretize" | "timechart" | "chart" => {
@@ -130,13 +130,13 @@ fn confiable(nom: &str, fuseau: bool) -> bool {
     }
 }
 
-/// Vrai si la commande rend une table, dont l'ordre des colonnes compte.
+/// True if the command returns a table, whose column order matters.
 fn rend_une_table(nom: &str) -> bool {
     est_reductible(nom) || nom == "table"
 }
 
 impl Moteur<'_> {
-    /// Vrai si la recherche vise un autre Splunk.
+    /// True if the search targets another Splunk.
     pub(in crate::langage) fn chez_un_splunk(&self, r: &R) -> bool {
         let mut l = Vec::new();
         nommes(r, &mut l);
@@ -145,8 +145,8 @@ impl Moteur<'_> {
         est_federee(r) && l.into_iter().any(federe)
     }
 
-    /// Fait executer par la source la recherche et les commandes qu'elle peut
-    /// prendre. Rend le resultat et le nombre de commandes faites.
+    /// Has the source run the search and the commands it can take. Returns the result
+    /// and the number of commands done.
     pub(in crate::langage) fn au_loin(
         &mut self,
         r: &Recherche,
@@ -162,7 +162,7 @@ impl Moteur<'_> {
             if !confiable(nom, fuseau.is_some()) {
                 break;
             }
-            // Une sous-recherche se fait ici : elle peut lire d'autres index.
+            // A subsearch is done here: it may read other indexes.
             let args = match nom.as_str() {
                 _ if crochets(args).is_empty() => args.clone(),
                 "search" | "where" | "eval" => self.substituer(args).map_err(sur_erreur(nom))?,
@@ -182,7 +182,7 @@ impl Moteur<'_> {
         Ok((tab, faites))
     }
 
-    /// Les evenements d'une recherche, juges par la source.
+    /// The events of a search, judged by the source.
     pub(in crate::langage) fn lire_ailleurs(
         &self,
         s: &Ailleurs,
@@ -193,7 +193,7 @@ impl Moteur<'_> {
         Ok(self.demander(s, r, &[], utiles, fuseau)?.0.lignes)
     }
 
-    /// Le fuseau du compte, si Splunk peut le suivre sur toute la periode.
+    /// The account's time zone, if Splunk can follow it over the whole range.
     fn fuseau_transmis(&self) -> Option<String> {
         let annee = |t: f64| Some(chrono::DateTime::from_timestamp(t as i64, 0)?.year());
         let ici = annee(now_millis() as f64 / 1000.0)?;
@@ -202,7 +202,7 @@ impl Moteur<'_> {
         fuseau_courant().posix(de.clamp(1970, ici), a.clamp(ici, ici + 10))
     }
 
-    /// Les lignes rendues, et le nombre d'evenements que la source a lus.
+    /// The rows returned, and the number of events the source read.
     fn demander(
         &self,
         s: &Ailleurs,
@@ -224,7 +224,7 @@ impl Moteur<'_> {
         for (nom, args) in suite {
             requete += &format!(" | {nom} {args}");
         }
-        // Une ligne de plus dit s'il en restait.
+        // One extra row says whether some were left.
         requete += &format!(" | head {}", max + 1);
         let utiles = utiles.filter(|u| !u.is_empty() && u.iter().all(|c| !c.contains('*')));
         if let Some(u) = utiles {
@@ -292,7 +292,7 @@ mod tests {
             let r = analyser(q).unwrap().r;
             let ecrit = ecrire(&r, "federated:x");
             let relu = analyser(&ecrit).unwrap().r;
-            // Un `Et` d'un seul membre se relit sans lui : la forme ecrite tranche.
+            // An `And` with a single member reads back without it: the written form decides.
             assert_eq!(ecrire(&relu, "federated:x"), ecrit, "{q}");
         }
     }

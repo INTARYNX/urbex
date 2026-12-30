@@ -1,9 +1,9 @@
-//! `dbxquery`, `dbxlookup` et `dbxoutput`, et la traduction en SQL des commandes qui suivent
-//! `dbxquery`.
+//! `dbxquery`, `dbxlookup` and `dbxoutput`, and the translation into SQL of the
+//! commands that follow `dbxquery`.
 //!
-//! Une condition ou un calcul n'est traduit que si la base repond exactement
-//! comme urbex le ferait sur les lignes lues. Tout le reste, a partir de la
-//! premiere commande non traduite, se calcule ici.
+//! A condition or a computation is only translated if the database answers exactly
+//! as urbex would on the rows read. Everything else, from the first command not
+//! translated, is computed here.
 
 use super::agregats::{verser, Accu, Arg, Axe, Cle, Plan, Reduit, Resume, F, SANS_SERIE};
 use super::commandes::sur_erreur;
@@ -22,7 +22,7 @@ use crate::time::fuseau_courant;
 use anyhow::{anyhow, bail, Result};
 use std::collections::BTreeSet;
 
-/// Lignes rendues sans `maxrows`, comme DB Connect.
+/// Rows returned without `maxrows`, like DB Connect.
 const MAX_LIGNES: usize = 100_000;
 const DELAI: usize = 600;
 
@@ -38,14 +38,14 @@ fn operateur(op: &str) -> Option<&'static str> {
     })
 }
 
-/// `champ op valeur` dans la langue de `search`.
+/// `field op value` in the language of `search`.
 fn terme(s: &Source, champ: &str, op: &str, v: &str) -> Option<String> {
     if champ == "tag" || champ.starts_with("tag::") {
         return None;
     }
     let d = s.dialecte;
     let Some(c) = s.colonne(champ) else {
-        // Un champ absent ne verifie aucune comparaison, meme `!=`.
+        // An absent field satisfies no comparison, not even `!=`.
         return Some(d.faux().into());
     };
     if matches!(c.classe, Classe::Autre | Classe::Convertie) {
@@ -58,7 +58,7 @@ fn terme(s: &Source, champ: &str, op: &str, v: &str) -> Option<String> {
     if let Some(n) = Nb::lire(v) {
         return d.nombre(c, o, &n, false).filter(|_| c.classe.numerique());
     }
-    // Hors ASCII, la base peut changer la casse autrement qu'urbex.
+    // Outside ASCII, the database may change case differently from urbex.
     if v.is_empty() || !v.is_ascii() || (v.contains('/') && cidr(v, "0.0.0.0").is_some()) {
         return None;
     }
@@ -74,7 +74,7 @@ fn joindre(l: Vec<String>, par: &str) -> String {
     format!("({})", l.join(par))
 }
 
-/// Condition de `search`, si la base peut la verifier exactement.
+/// Condition of `search`, if the database can check it exactly.
 fn condition(s: &Source, r: &R) -> Option<String> {
     let tous = |l: &[R]| {
         l.iter()
@@ -87,20 +87,20 @@ fn condition(s: &Source, r: &R) -> Option<String> {
         R::Ou(l) if l.is_empty() => s.dialecte.faux().into(),
         R::Et(l) => joindre(tous(l)?, " AND "),
         R::Ou(l) => joindre(tous(l)?, " OR "),
-        // Une comparaison a une valeur absente est fausse, pas inconnue.
+        // A comparison with an absent value is false, not unknown.
         R::Non(r) => s.dialecte.non(&condition(s, r)?),
         R::Mot { .. } | R::Exact { .. } => return None,
         R::Champ { nom, op, val } => terme(s, nom, op, val)?,
     })
 }
 
-/// Condition de `where`.
+/// Condition of `where`.
 fn expression(s: &Source, e: &E) -> Option<String> {
     let comparer = |op: &str, champ: &str, v: &Val| -> Option<String> {
         let c = s.colonne(champ)?;
         let o = operateur(op)?;
         match v {
-            // Au-dela, un nombre de `where` a perdu des chiffres.
+            // Beyond that, a number of `where` has lost digits.
             Val::Num(n) if c.classe.numerique() && n.v.abs() < 9e15 => {
                 s.dialecte.nombre(c, o, n, true)
             }
@@ -157,7 +157,7 @@ fn expression(s: &Source, e: &E) -> Option<String> {
     })
 }
 
-/// Colonnes d'un `SELECT`, sans doublon.
+/// Columns of a `SELECT`, without duplicate.
 #[derive(Default)]
 struct Choix(Vec<String>);
 
@@ -170,7 +170,7 @@ impl Choix {
     }
 }
 
-/// Place, dans une ligne rendue, de ce qui refait un agregat.
+/// Place, in a returned row, of what rebuilds an aggregate.
 #[derive(Default)]
 struct Places {
     n: usize,
@@ -194,7 +194,7 @@ fn places(s: &Source, x: &mut Choix, f: F, arg: &Arg) -> Option<Places> {
         _ => return None,
     };
     let Some(c) = s.colonne(champ) else {
-        // Champ absent : ni valeur ni nombre.
+        // Absent field: neither value nor number.
         return connue(f).then(|| Places {
             n: x.rang("0".into()),
             ..Default::default()
@@ -222,7 +222,7 @@ fn places(s: &Source, x: &mut Choix, f: F, arg: &Arg) -> Option<Places> {
     }
     p.nombres = Some(rang(Mesure::Nombres)?);
     if bornes || f == F::Sum {
-        // Ces resultats prennent les decimales de leurs valeurs.
+        // These results take the decimals of their values.
         p.decimales = Some(rang(Mesure::Decimales)?);
     }
     if bornes {
@@ -237,9 +237,8 @@ fn places(s: &Source, x: &mut Choix, f: F, arg: &Arg) -> Option<Places> {
     Some(p)
 }
 
-/// Premiere et derniere valeur d'un champ, pour l'etendue d'un tableau dans le
-/// temps. Sans les decimales d'un `min`, que SQL Server ne sait pas toujours
-/// donner.
+/// First and last value of a field, for the extent of a table over time. Without
+/// the decimals of a `min`, which SQL Server cannot always give.
 fn etendue_de(s: &Source, x: &mut Choix, champ: &str) -> Option<Places> {
     let Some(c) = s.colonne(champ) else {
         return Some(Places {
@@ -247,7 +246,7 @@ fn etendue_de(s: &Source, x: &mut Choix, champ: &str) -> Option<Places> {
             ..Default::default()
         });
     };
-    // Une date n'a pas d'etendue numerique.
+    // A date has no numeric extent.
     if !c.classe.numerique() {
         return None;
     }
@@ -260,8 +259,8 @@ fn etendue_de(s: &Source, x: &mut Choix, champ: &str) -> Option<Places> {
     })
 }
 
-/// Agregats qu'une base peut calculer. `var` et `stdev` n'en sont pas : reunir
-/// les resultats de plusieurs groupes en change le dernier chiffre.
+/// Aggregates a database can compute. `var` and `stdev` are not: joining the
+/// results of several groups changes their last digit.
 fn connue(f: F) -> bool {
     matches!(
         f,
@@ -269,19 +268,19 @@ fn connue(f: F) -> bool {
     )
 }
 
-/// Un plan traduit, et comment en relire les lignes.
+/// A translated plan, and how to read its rows back.
 struct Traduit {
     sql: String,
-    /// Nombre de colonnes de la cle, en tete.
+    /// Number of columns of the key, at the head.
     cles: usize,
     agregats: Vec<Places>,
     lignes: usize,
-    /// Bornes du champ dont `timechart` veut l'etendue, avec ses agregats.
+    /// Bounds of the field whose extent `timechart` wants, with its aggregates.
     etendue: Option<Places>,
 }
 
-/// Largeur des intervalles demandes a la base, en secondes : celle du pas s'il
-/// est fixe, sinon une tranche que journees, semaines et mois reunissent.
+/// Width of the intervals asked from the database, in seconds: that of the step if
+/// it is fixed, otherwise a slice that days, weeks and months gather.
 fn intervalle(u: Unite, n: f64) -> f64 {
     match u {
         Unite::Fixe(u) => u * n,
@@ -289,7 +288,7 @@ fn intervalle(u: Unite, n: f64) -> f64 {
     }
 }
 
-/// Cle de regroupement par un champ.
+/// Grouping key by a field.
 fn groupe(s: &Source, champ: &str) -> Option<Groupe> {
     let c = s.colonne(champ);
     Some(Groupe {
@@ -331,7 +330,7 @@ fn traduire(s: &Source, plan: &Plan) -> Option<Traduit> {
             if let Some(c) = &serie.champ {
                 par.push(groupe(c)?);
             }
-            // Les cases peuvent se reunir ensuite, pas leurs valeurs distinctes.
+            // Cells can be joined afterwards, not their distinct values.
             if plan.aggs.iter().any(|a| a.f == F::Dc) {
                 return None;
             }
@@ -428,7 +427,7 @@ impl Traduit {
     }
 }
 
-/// Cle d'un groupe rendu ; `None` si ses lignes n'entrent dans aucun.
+/// Key of a returned group; `None` if its rows enter none.
 fn cle(
     plan: &Plan,
     l: &[Option<String>],
@@ -458,7 +457,7 @@ fn cle(
     Some(vec![abscisse, serie])
 }
 
-/// Texte SQL d'un argument, eventuellement encode comme dans une adresse.
+/// SQL text of an argument, possibly encoded as in an address.
 fn decoder(sql: &str) -> String {
     if sql.contains(char::is_whitespace) || !sql.contains("%20") {
         return sql.to_string();
@@ -475,7 +474,7 @@ fn decoder(sql: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Valeurs de `params`, separees par des virgules ; `"a,b"` n'en fait qu'une.
+/// Values of `params`, separated by commas; `"a,b"` makes only one.
 fn valeurs(params: &str) -> Vec<String> {
     let (mut out, mut mot, mut cite) = (Vec::new(), String::new(), false);
     for c in params.chars() {
@@ -489,12 +488,12 @@ fn valeurs(params: &str) -> Vec<String> {
     out
 }
 
-/// La base d'un `dbxquery`, et ce qu'on lui demande.
+/// The database of a `dbxquery`, and what is asked of it.
 struct Lecture {
     nom: String,
     base: Box<dyn Base>,
     source: Source,
-    /// `maxrows` ecrit dans la commande.
+    /// `maxrows` written in the command.
     max: Option<usize>,
 }
 
@@ -509,7 +508,7 @@ impl Lecture {
     }
 }
 
-/// Nombre de lignes que garde `head`.
+/// Number of rows `head` keeps.
 fn debut(args: &str) -> Option<usize> {
     match args.trim().trim_start_matches("limit=") {
         "" => Some(10),
@@ -517,8 +516,8 @@ fn debut(args: &str) -> Option<usize> {
     }
 }
 
-/// Ajoute une commande a la requete. Faux si elle reste a faire, meme si
-/// une partie de sa condition a deja ete ajoutee.
+/// Adds a command to the query. False if it remains to be done, even if part of its
+/// condition has already been added.
 fn traduire_commande(s: &mut Source, nom: &str, args: &str) -> Result<bool> {
     let args = match nom {
         "search" | "where" if !crochets(args).is_empty() => return Ok(false),
@@ -602,7 +601,7 @@ impl Moteur<'_> {
         Lecture::new(nom, base, &sql, max)
     }
 
-    /// Lignes que rend une source, dans l'ordre de la base.
+    /// Rows a source returns, in the order of the database.
     fn lignes_de_la_base(&self, d: &mut Lecture) -> Result<Tab> {
         let max = d.max.unwrap_or(MAX_LIGNES).min(self.limite);
         let sql = d.source.lignes();
@@ -610,7 +609,7 @@ impl Moteur<'_> {
         let mut rangees = d.base.lire(&sql, max.saturating_add(1))?;
         if rangees.len() > max {
             rangees.truncate(max);
-            // `maxrows` ecrit est une demande, pas une perte.
+            // A written `maxrows` is a request, not a loss.
             if d.max.is_none_or(|m| m > max) {
                 self.backend.avertir(format!(
                     "dbxquery: only the first {max} rows were read. Results may be incomplete: filter in the query or set maxrows."
@@ -638,8 +637,8 @@ impl Moteur<'_> {
             .informer(format!("SQL sent to '{connexion}': {sql}"));
     }
 
-    /// `dbxquery` et les commandes suivantes que la base sait faire. Rend le
-    /// resultat et le nombre de commandes faites.
+    /// `dbxquery` and the following commands the database can do. Returns the result
+    /// and the number of commands done.
     pub(super) fn depuis_une_base(
         &mut self,
         commandes: &[(String, String)],
@@ -656,8 +655,8 @@ impl Moteur<'_> {
         Ok((tab, 1))
     }
 
-    /// Traduit ce qui peut l'etre des commandes qui suivent `dbxquery`.
-    /// `None` : rien ne s'y prete, et la source reste intacte.
+    /// Translates what can be of the commands that follow `dbxquery`. `None`: nothing
+    /// lends itself to it, and the source stays untouched.
     fn avancer(
         &self,
         d: &mut Lecture,
@@ -666,7 +665,7 @@ impl Moteur<'_> {
         let erreur = sur_erreur("dbxquery");
         let mut s = d.source.clone();
         let mut faites = 1;
-        // Borner d'abord : une requete triee ne peut l'etre qu'en la completant.
+        // Bound first: a sorted query can only be bounded by completing it.
         if let Some(n) = d.max {
             if !s.limiter(n) {
                 return Ok(None);
@@ -688,8 +687,8 @@ impl Moteur<'_> {
             }
             faites += 1;
         }
-        // Lues a travers une autre requete, des lignes triees ne le seraient
-        // plus : seuls les calculs peuvent alors partir.
+        // Read through another query, sorted rows would no longer be: only computations
+        // can then be sent.
         let intacte = |d: &mut Lecture| {
             d.source = bornee;
             let tab = self.lignes_de_la_base(d).map_err(&erreur)?;
@@ -740,8 +739,8 @@ impl Moteur<'_> {
         Ok(Some((tab?, faites + 1)))
     }
 
-    /// `dbxlookup` : complete les lignes par celles d'une requete, demandees
-    /// par paquets de cles.
+    /// `dbxlookup`: completes the rows with those of a query, asked for in batches of
+    /// keys.
     pub(super) fn dbxlookup(&self, args: &str, tab: Tab) -> Result<Tab> {
         const OPTIONS: &[&str] = &["connection", "query", "chunksize", "lookup"];
         let (mut options, mut reste) = (Vec::new(), Vec::new());
@@ -766,7 +765,7 @@ impl Moteur<'_> {
                     bail!("With 'lookup', only the 'chunksize' argument is allowed.");
                 }
                 let c = self.backend.consultation(nom)?;
-                // Dits comme les ecrirait la commande.
+                // Said as the command would write them.
                 let dire = |l: Vec<(String, String)>| {
                     l.into_iter()
                         .flat_map(|(col, champ)| [col, "AS".into(), champ])
@@ -805,8 +804,7 @@ impl Moteur<'_> {
         if let Some(c) = colonnes.iter().find(|c| d.source.colonne(c).is_none()) {
             bail!("The query does not return the column '{c}'.");
         }
-        // Une premiere cle suffit a restreindre la requete ; les autres se
-        // comparent ici.
+        // A first key is enough to restrict the query; the others are compared here.
         let (premiere, champ) = &cles[0];
         let champ = champ.as_ref().unwrap_or(premiere);
         let cherchees: BTreeSet<String> = tab
@@ -823,7 +821,7 @@ impl Moteur<'_> {
         let cherchees: Vec<String> = cherchees
             .into_iter()
             .filter_map(|v| match entiers {
-                // Une cle entiere se compare sans conversion : l'index sert.
+                // An integer key is compared without conversion: the index serves.
                 true => v.parse::<i64>().ok().map(|n| n.to_string()),
                 false => Some(langue.litteral(&v)),
             })
@@ -842,7 +840,7 @@ impl Moteur<'_> {
         colonnes.iter().for_each(|c| table.add_column(c.clone()));
         for l in cherchees.chunks(paquet) {
             let mut s = d.source.clone();
-            // Oracle refuse une liste de plus de 1 000 valeurs.
+            // Oracle refuses a list of more than 1,000 values.
             let listes = l.chunks(1_000);
             let listes = listes.map(|l| format!("{gauche} IN ({})", l.join(", ")));
             s.filtrer(format!("({})", listes.collect::<Vec<_>>().join(" OR ")));
@@ -854,8 +852,8 @@ impl Moteur<'_> {
         self.completer_par(&table, &reste, tab)
     }
 
-    /// `dbxoutput` : ecrit les lignes dans la table d'une sortie ; elles
-    /// continuent ensuite leur chemin.
+    /// `dbxoutput`: writes the rows into the table of an output; they then go on their
+    /// way.
     pub(super) fn dbxoutput(&self, args: &str, tab: &Tab) -> Result<()> {
         let o = Options::lire(args, &["output"]);
         if let Some(m) = o.reste.first() {
@@ -868,7 +866,7 @@ impl Moteur<'_> {
         let colonnes = s.decrire(&mut *base)?;
         let valeur = |l: &Ligne, champ: &str, c: &Colonne| -> Option<String> {
             let v = l.get(champ)?.valeurs().join("\n");
-            // Les dates d'urbex sont des secondes, pas celles d'une base.
+            // urbex dates are seconds, not those of a database.
             let date =
                 matches!(champ, "_time" | "_indextime").then(|| objets::date(&v, c, s.fuseau));
             Some(date.flatten().unwrap_or(v)).filter(|v| !v.is_empty())
@@ -882,7 +880,7 @@ impl Moteur<'_> {
             l.collect()
         });
         let toutes = tab.lignes.len();
-        // Une ligne sans aucun des champs n'a rien a ecrire.
+        // A row without any of the fields has nothing to write.
         let lignes: Vec<Rangee> = lignes.filter(|l| l.iter().any(Option::is_some)).collect();
         let mut ecrites = 0;
         for l in lignes.chunks(if s.lot == 0 { usize::MAX } else { s.lot }) {

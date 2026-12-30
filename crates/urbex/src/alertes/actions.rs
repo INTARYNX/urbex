@@ -1,5 +1,5 @@
-//! Actions des alertes. Leurs reglages viennent de la recherche, puis
-//! d'`alert_actions.conf`.
+//! Alert actions. Their settings come from the search, then from
+//! `alert_actions.conf`.
 
 use super::conditions::{raison, toujours};
 use super::courrier;
@@ -29,14 +29,14 @@ use urbex_core::langage::{self as moteur, Periode, Resultat, MAX_EVENEMENTS};
 
 pub const CONF: &str = "alert_actions.conf";
 
-/// Reglages livres, pour un `etc` qui n'a pas ce fichier.
+/// Shipped settings, for an `etc` that does not have this file.
 static LIVRES: LazyLock<ConfFile> = LazyLock::new(|| {
     parse_conf(include_str!(
         "../../../../etc/system/default/alert_actions.conf"
     ))
 });
 
-/// Actions executees par urbex ; les autres sont des programmes.
+/// Actions urbex runs; the others are programs.
 const CONNUES: &[&str] = &[
     "email",
     "logevent",
@@ -47,18 +47,18 @@ const CONNUES: &[&str] = &[
     "webhook",
 ];
 
-/// Une action d'une recherche, et ses reglages.
+/// An action of a search, and its settings.
 pub struct Action {
     pub nom: String,
     conf: Cles,
-    /// Ceux de la recherche : `action.<nom>.*`.
+    /// Those of the search: `action.<name>.*`.
     propres: BTreeMap<String, String>,
-    /// Application qui declare une action a programme.
+    /// Application that declares a program action.
     dossier: Option<PathBuf>,
 }
 
 impl Action {
-    /// Vide si le reglage manque.
+    /// Empty if the setting is missing.
     pub fn param(&self, nom: &str) -> &str {
         match self.propres.get(nom).map(|v| v.trim()) {
             Some(v) if !v.is_empty() => v,
@@ -66,7 +66,7 @@ impl Action {
         }
     }
 
-    /// Reglage que la recherche ne peut pas changer.
+    /// Setting the search cannot change.
     pub fn du_systeme(&self, nom: &str) -> &str {
         self.conf.get(nom).map_or("", |v| v.trim())
     }
@@ -75,7 +75,7 @@ impl Action {
         booleen(self.param(nom))
     }
 
-    /// Vrai si la recherche donne sa propre valeur.
+    /// True if the search gives its own value.
     pub fn remplace(&self, nom: &str) -> bool {
         self.propres.get(nom).is_some_and(|v| !v.trim().is_empty())
     }
@@ -89,14 +89,14 @@ impl Action {
     }
 }
 
-/// Noms des actions demandees par une recherche.
+/// Names of the actions a search asks for.
 pub fn demandees(r: &Recherche) -> Vec<&str> {
     let actives = r.params.iter().filter(|(_, v)| booleen(v));
     let noms = actives.filter_map(|(k, _)| k.strip_prefix("action."));
     noms.filter(|a| !a.contains('.')).collect()
 }
 
-/// Nulle si aucune application ne declare cette action.
+/// Null if no application declares this action.
 pub fn lire(app: &AppState, r: &Recherche, nom: &str) -> Option<Action> {
     let (mut conf, dossier) = app
         .objets
@@ -120,7 +120,7 @@ pub fn lire(app: &AppState, r: &Recherche, nom: &str) -> Option<Action> {
     })
 }
 
-/// Toutes les actions connues d'une application, pour l'API.
+/// All the actions known to an application, for the API.
 pub fn toutes(app: &AppState, espace: &str) -> Vec<Action> {
     let mut noms = app.objets.noms_de_stanzas(CONF, espace);
     noms.extend(CONNUES.iter().map(|n| n.to_string()));
@@ -134,7 +134,7 @@ pub fn toutes(app: &AppState, espace: &str) -> Vec<Action> {
 }
 
 impl Action {
-    /// Reglages publies : les secrets sont masques.
+    /// Published settings: secrets are masked.
     pub fn contenu(&self) -> Value {
         let l = self.conf.iter().map(|(k, v)| {
             let secret = ["password", "secret", "token", "key"]
@@ -151,7 +151,7 @@ impl Action {
     }
 }
 
-/// Refuse une action inconnue, ou a qui il manque l'essentiel.
+/// Refuses an action that is unknown, or lacks the essentials.
 pub fn valider(app: &AppState, r: &Recherche) -> Result<(), String> {
     for nom in demandees(r) {
         let a = lire(app, r, nom).ok_or_else(|| {
@@ -181,7 +181,7 @@ pub fn valider(app: &AppState, r: &Recherche) -> Result<(), String> {
     Ok(())
 }
 
-/// Un declenchement a traiter : tous les resultats, ou un seul.
+/// A trigger to process: all the results, or a single one.
 pub struct Envoi {
     pub app: Arc<AppState>,
     pub r: Recherche,
@@ -192,7 +192,7 @@ pub struct Envoi {
     /// Declenchement, en secondes.
     pub instant: i64,
     pub duree_ms: i64,
-    /// Rang du resultat quand les actions partent pour chacun.
+    /// Rank of the result when actions fire for each one.
     pub rang: Option<usize>,
 }
 
@@ -203,7 +203,7 @@ impl Envoi {
         home.unwrap_or(Path::new(".")).to_path_buf()
     }
 
-    /// Adresse du front, si l'administrateur la donne.
+    /// Address of the front, if the administrator gives it.
     fn front(&self, a: &Action) -> Option<String> {
         let h = a.param("hostname").trim_end_matches('/');
         if h.is_empty() {
@@ -234,12 +234,12 @@ impl Envoi {
             self.r.app,
             self.r.proprietaire,
             self.r.app,
-            // Le nom est lui-meme une partie d'adresse.
+            // The name is itself a part of an address.
             nom.replace('%', "%25")
         )
     }
 
-    /// Premier resultat, tel que l'API le rend.
+    /// First result, as the API returns it.
     fn premier(&self) -> Value {
         let l = self.resultat.lignes.first();
         l.map_or(json!({}), |l| self.resultat.objet(l))
@@ -251,7 +251,7 @@ impl Envoi {
         for (api, conf) in crate::objets::RENOMS {
             v.insert(conf.to_string(), r.param(api).to_string());
         }
-        // Un message ne doit pas livrer le compte du serveur de courrier.
+        // A message must not give away the account of the mail server.
         for k in a.noms().filter(|k| !k.starts_with("auth_")) {
             v.insert(format!("action.{}.{k}", a.nom), a.param(k).to_string());
         }
@@ -333,8 +333,7 @@ impl Envoi {
         }
     }
 
-    /// Applique une suite de commandes aux resultats, avec les droits du
-    /// proprietaire.
+    /// Applies a sequence of commands to the results, with the owner's rights.
     pub fn poursuivre(&self, suite: &str) -> Result<Resultat> {
         let sid = self
             .app
@@ -348,7 +347,7 @@ impl Envoi {
         issue
     }
 
-    /// Ecrit les resultats en CSV compresse, pour un programme.
+    /// Writes the results as compressed CSV, for a program.
     fn fichier(&self) -> Result<Resultats> {
         let base = self.home().join("var/run/splunk/dispatch").join(&self.sid);
         let chemin = match self.rang {
@@ -366,7 +365,7 @@ impl Envoi {
                 .as_bytes(),
         )?;
         gz.finish()?;
-        // Un programme part de son propre repertoire.
+        // A program starts from its own directory.
         Ok(Resultats {
             base,
             chemin: std::path::absolute(chemin)?,
@@ -389,8 +388,7 @@ impl Envoi {
                 self.poursuivre(&suite).map(drop)
             }
             "populate_lookup" => {
-                // Un chemin designe le fichier d'une application ; urbex
-                // connait les tables par leur nom.
+                // A path designates the file of an application; urbex knows tables by their name.
                 let dest = a.param("dest");
                 let nom = dest.rsplit(['/', '\\']).next().unwrap_or(dest);
                 self.poursuivre(&format!("outputlookup {}", entre_guillemets(nom)))
@@ -405,7 +403,7 @@ impl Envoi {
             bail!("summary_index : _type = metric n'est pas pris en charge");
         }
         let j = self.jetons(a);
-        // Reglages de l'action ; les autres cles deviennent des champs.
+        // Settings of the action; the other keys become fields.
         const REGLAGES: &[&str] = &[
             "command",
             "forceCsvResults",
@@ -433,7 +431,7 @@ impl Envoi {
         self.poursuivre(&suite).map(drop)
     }
 
-    /// Ecrit un evenement compose par l'alerte.
+    /// Writes an event composed by the alert.
     fn journaliser(&self, a: &Action) -> Result<()> {
         let j = self.jetons(a);
         let lire = |nom: &str| j.remplacer(a.param(nom));
@@ -471,8 +469,8 @@ impl Envoi {
         Ok(())
     }
 
-    /// Action `script` : le programme recoit neuf arguments, aussi donnes en
-    /// variables `SPLUNK_ARG_<n>`.
+    /// `script` action: the program receives nine arguments, also given as
+    /// `SPLUNK_ARG_<n>` variables.
     fn script(&self, a: &Action) -> Result<()> {
         let nom = nom_de_script(a.param("filename"))?;
         let (etc, home) = (self.app.objets.etc(), self.home());
@@ -501,8 +499,7 @@ impl Envoi {
         ];
         let mut c = interprete(&programme)?;
         for (i, v) in args.iter().enumerate() {
-            // Un fichier de commandes de Windows refuse un argument a
-            // plusieurs lignes.
+            // A Windows batch file refuses a multi-line argument.
             let v = v.replace(['\r', '\n'], " ");
             c.env(format!("SPLUNK_ARG_{i}"), &v);
             if i > 0 {
@@ -514,8 +511,8 @@ impl Envoi {
         })
     }
 
-    /// Action declaree par une application : son programme lit la description
-    /// de l'alerte sur son entree.
+    /// Action declared by an application: its program reads the description of the
+    /// alert on its input.
     fn programme(&self, a: &Action) -> Result<()> {
         let etc = self.app.objets.etc();
         let app = a
@@ -583,8 +580,8 @@ impl Envoi {
         })
     }
 
-    /// Lance un programme et attend sa fin. `entree` recoit une session du
-    /// proprietaire, fermee ensuite.
+    /// Launches a program and waits for its end. `entree` receives a session of the
+    /// owner, closed afterwards.
     fn lancer(
         &self,
         mut c: Command,
@@ -612,7 +609,7 @@ impl Envoi {
     }
 }
 
-/// Fichier de resultats d'un declenchement ; il ne survit pas a l'action.
+/// Results file of a trigger; it does not survive the action.
 struct Resultats {
     base: PathBuf,
     chemin: PathBuf,
@@ -621,7 +618,7 @@ struct Resultats {
 impl Drop for Resultats {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.chemin);
-        // Seulement s'ils sont vides : une autre action peut s'en servir.
+        // Only if they are empty: another action may be using them.
         let _ = std::fs::remove_dir(self.base.join("per_result_alert"));
         let _ = std::fs::remove_dir(&self.base);
     }
@@ -635,7 +632,7 @@ fn attendre(mut c: Command, entree: String, delai: Duration, nom: &str) -> Resul
         .spawn()
         .with_context(|| format!("lancement de {nom}"))?;
     if let Some(mut stdin) = enfant.stdin.take() {
-        // Un programme peut finir sans lire son entree.
+        // A program may finish without reading its input.
         std::thread::spawn(move || stdin.write_all(entree.as_bytes()));
     }
     if let Some(stderr) = enfant.stderr.take() {
@@ -664,7 +661,7 @@ fn attendre(mut c: Command, entree: String, delai: Duration, nom: &str) -> Resul
     }
 }
 
-/// Windows ne lit pas la ligne `#!` d'un script : elle nomme l'interprete.
+/// Windows does not read the `#!` line of a script: it names the interpreter.
 fn interprete(programme: &Path) -> Result<Command> {
     let ext = programme.extension().and_then(|e| e.to_str());
     let direct = ["bat", "cmd", "exe", "com", "py"];
@@ -682,7 +679,7 @@ fn interprete(programme: &Path) -> Result<Command> {
     Ok(c)
 }
 
-/// Un nom de fichier, sans chemin.
+/// A file name, without a path.
 fn nom_de_script(nom: &str) -> Result<&str> {
     let nom = nom.trim();
     if nom.is_empty() || nom.starts_with('.') || nom.contains(['/', '\\', ':', '\0', '\n', '$']) {
@@ -695,7 +692,7 @@ fn entre_guillemets(t: &str) -> String {
     format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Code un texte pour une adresse.
+/// Encodes a text for an address.
 pub fn pour_adresse(t: &str) -> String {
     t.bytes()
         .map(|c| match c {
@@ -738,8 +735,8 @@ fn description_xml(
     out + "  </result>\n</alert>\n"
 }
 
-/// Vrai si une cle `allowlist.*` admet l'adresse. Une liste vide n'admet
-/// rien, la ou Splunk admet tout.
+/// True if an `allowlist.*` key admits the address. An empty list admits nothing,
+/// where Splunk admits everything.
 fn dans_la_liste(url: &str, a: &Action) -> Result<bool> {
     let l = a.conf.iter().filter(|(k, _)| k.starts_with("allowlist."));
     for (k, v) in l {
@@ -752,7 +749,7 @@ fn dans_la_liste(url: &str, a: &Action) -> Result<bool> {
     Ok(false)
 }
 
-/// Adresse et chemin d'un webhook ; 80 est le port par defaut de http.
+/// Address and path of a webhook; 80 is the default port of http.
 fn adresse_http(url: &str) -> Result<(HttpClient, String)> {
     let (schema, reste) = url
         .split_once("://")
@@ -784,7 +781,7 @@ mod tests {
         );
         assert_eq!(adresse_http("https://exemple.test").unwrap().0.port, 443);
         assert!(adresse_http("exemple.test").is_err());
-        // Une variable remplacee ne doit pas ajouter d'en-tete.
+        // A replaced variable must not add a header.
         assert!(adresse_http("http://a/b\r\nX: y").is_err());
     }
 

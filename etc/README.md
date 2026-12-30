@@ -1,19 +1,17 @@
 # Configuration
 
-Ce repertoire est le `$SPLUNK_HOME/etc` de Splunk : memes fichiers, memes cles,
-meme precedence (`system/local`, puis `apps/<app>/local`, `apps/<app>/default`,
-`system/default`).
+This directory is Splunk's `$SPLUNK_HOME/etc`: same files, same keys, same precedence
+(`system/local`, then `apps/<app>/local`, `apps/<app>/default`, `system/default`).
 
-`system/default` porte les valeurs livrees : ne pas le modifier. Les reglages
-vont dans `system/local` ou dans une application.
+`system/default` holds the shipped values: do not change it. Settings go to
+`system/local` or to an app.
 
-Aucun compte n'est livre. Avant le premier demarrage, creer
-`system/local/user-seed.conf` :
+No account is shipped. Before the first start, create `system/local/user-seed.conf`:
 
     [user_info]
     USERNAME = admin
-    PASSWORD = <8 caracteres au moins>
+    PASSWORD = <at least 8 characters>
 
-urbex en tire `passwd`. Supprimer ensuite `user-seed.conf`.
+urbex derives `passwd` from it. Delete `user-seed.conf` afterwards.
 
-Le detail des fichiers est dans `docs/configuration.md`.
+The files are described in `docs/configuration.md`.

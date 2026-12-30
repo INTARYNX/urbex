@@ -1,16 +1,16 @@
-//! Mots d'un evenement, tels que l'index les range.
+//! Words of an event, as the index stores them.
 //!
-//! Un mot est une suite de lettres et de chiffres, en minuscules : tout le reste
-//! separe. Une recherche ecarte les evenements qui n'ont pas ses mots, puis
-//! relit le texte brut de ceux qui restent.
+//! A word is a sequence of letters and digits, in lower case: everything else
+//! separates. A search sets aside the events that do not have its words, then
+//! rereads the raw text of those that remain.
 
 use crate::langage::Nb;
 
-/// Un mot plus long n'est pas indexe : le chercher n'ecarterait que des
-/// evenements a tort.
+/// A longer word is not indexed: searching for it would only set events aside
+/// wrongly.
 const LONGUEUR_MAX: usize = 40;
 
-/// Mots indexes d'un texte, sans ceux que l'index ignore.
+/// Indexed words of a text, without those the index ignores.
 pub fn jetons(texte: &str) -> impl Iterator<Item = String> + '_ {
     texte
         .split(|c: char| !c.is_alphanumeric())
@@ -19,9 +19,9 @@ pub fn jetons(texte: &str) -> impl Iterator<Item = String> + '_ {
         .filter(|m| m.len() < LONGUEUR_MAX)
 }
 
-/// Forme courte des nombres qu'un texte ecrit autrement : `200.0`, `1e3`,
-/// `007`. Une valeur de champ est toujours une suite entiere de ces
-/// caracteres, car ce qui la borne n'en fait pas partie.
+/// Short form of the numbers a text writes differently: `200.0`, `1e3`, `007`. A
+/// field value is always a whole sequence of these characters, because what bounds
+/// it is not part of them.
 pub fn nombres(texte: &str) -> impl Iterator<Item = String> + '_ {
     texte
         .split(|c: char| !(c.is_ascii_alphanumeric() || "+-.".contains(c)))
@@ -32,13 +32,14 @@ pub fn nombres(texte: &str) -> impl Iterator<Item = String> + '_ {
         })
 }
 
-/// Ecarte vite ce qui n'est pas un nombre, ou s'ecrit deja au plus court.
+/// Quickly sets aside what is not a number, or is already written in its shortest
+/// form.
 fn peut_changer(s: &str) -> bool {
     let corps = s.strip_prefix(['-', '+']).unwrap_or(s).as_bytes();
     if !matches!(corps.first(), Some(b'0'..=b'9' | b'.')) {
         return false;
     }
-    // Un entier de moins de seize chiffres est exact en virgule flottante.
+    // An integer of fewer than sixteen digits is exact in floating point.
     let court = !s.starts_with('+') && corps[0] != b'0' && corps.len() < 16;
     !court || corps.iter().any(|c| !c.is_ascii_digit())
 }
@@ -61,7 +62,7 @@ mod tests {
     fn les_nombres_ont_une_forme_courte() {
         let l = nombres("a=200.0 b=200 c=1e3 d=-007 e=1.2.3.4 f=x1 t=12:30.50");
         assert_eq!(l.collect::<Vec<_>>(), ["200", "1000", "-7", "30.5"]);
-        // Le tri rapide n'ecarte que ce qui ne donnerait rien.
+        // The quick sort only sets aside what would give nothing.
         for t in "0 -0 00 7 -7 +7 .5 5. -.5 . - + 1e2 1e x e5 inf nan NaN 1x 0x1 12345678901234567 123456789012345 1.0"
             .split(' ')
         {

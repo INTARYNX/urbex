@@ -1,5 +1,5 @@
-//! Roles distribues : le search head interroge les indexeurs, le manager
-//! coordonne les pairs, un pair indexe et copie ses buckets.
+//! Distributed roles: the search head queries the indexers, the manager coordinates
+//! the peers, a peer indexes and copies its buckets.
 
 use crate::api::AppState;
 use crate::objets::Objets;
@@ -35,22 +35,22 @@ use urbex_core::langage::Resultat;
 use urbex_core::paquet::composer;
 use urbex_core::time::now_millis;
 
-/// Ce qu'un noeud sait des autres.
+/// What a node knows about the others.
 pub struct Noeud {
     pub guid: String,
     pub nom: String,
     pub cluster: ClusterConfig,
     pub registre: Registre,
     reseau: Reseau,
-    /// Adresse annoncee au manager.
+    /// Address announced to the manager.
     uri: String,
     /// `distsearch.conf`
     pairs_recherche: Vec<String>,
-    /// Derniere liste de pairs rendue par le manager.
+    /// Last list of peers returned by the manager.
     connus: Mutex<Vec<String>>,
-    /// Derniere issue de chaque indexeur interroge.
+    /// Last outcome of each queried indexer.
     etats: Mutex<BTreeMap<String, bool>>,
-    /// Ce que des search heads confient a ce noeud.
+    /// What search heads entrust to this node.
     pub paquets: Paquets,
 }
 
@@ -58,8 +58,8 @@ impl Noeud {
     pub fn new(s: &ServerSettings, guid: String, data: &std::path::Path) -> anyhow::Result<Noeud> {
         let schema = if s.tls { "https" } else { "http" };
         let adresse = s.cluster.adresse.clone().unwrap_or_else(|| {
-            // Une ecoute sur toutes les adresses n'en designe aucune : le
-            // manager completera par celle d'ou vient l'appel.
+            // Listening on all addresses designates none: the manager will complete with that
+            // the call comes from.
             s.bind.replace("0.0.0.0:", ":").replace("[::]:", ":")
         });
         if !s.pairs_recherche.is_empty() && s.cluster.secret.is_none() {
@@ -82,8 +82,8 @@ impl Noeud {
         })
     }
 
-    /// Envoie aux indexeurs les data models acceleres d'ici, pour qu'ils en
-    /// tiennent les resumes.
+    /// Sends the indexers the accelerated data models of here, so that they keep their
+    /// summaries.
     pub fn confier_les_modeles(&self, c: &Contexte) {
         let (uris, _) = self.indexeurs();
         if uris.is_empty() {
@@ -101,8 +101,8 @@ impl Noeud {
         }
     }
 
-    /// Ajoute a chaque etat les resumes des indexeurs ; rend ceux qui ne
-    /// repondent pas.
+    /// Adds to each state the summaries of the indexers; returns those that do not
+    /// answer.
     pub fn completer_les_etats(&self, etats: &mut [Etat]) -> Vec<String> {
         let mut vises: Vec<&mut Etat> = etats.iter_mut().filter(|e| e.cible.is_some()).collect();
         let cibles: Vec<_> = vises.iter().filter_map(|e| e.cible.clone()).collect();
@@ -127,7 +127,7 @@ impl Noeud {
         muets
     }
 
-    /// Indexeurs a interroger, et le message d'un manager injoignable.
+    /// Indexers to query, and the message of an unreachable manager.
     fn indexeurs(&self) -> (BTreeSet<String>, Option<String>) {
         let mut uris: BTreeSet<String> = self.pairs_recherche.iter().cloned().collect();
         let mut avis = None;
@@ -141,7 +141,7 @@ impl Noeud {
                 let mut connus = self.connus.lock().unwrap();
                 match self.reseau.pairs(manager) {
                     Ok(l) => *connus = l,
-                    // Les pairs repondent encore sans leur manager.
+                    // The peers still answer without their manager.
                     Err(e) => {
                         tracing::warn!("manager {manager} injoignable : {e:#}");
                         avis = Some(format!(
@@ -156,7 +156,7 @@ impl Noeud {
         (uris, avis)
     }
 
-    /// Vrai si l'appel porte le secret du cluster.
+    /// True if the call carries the cluster secret.
     fn reconnait(&self, en_tetes: &HeaderMap) -> bool {
         let Some(secret) = &self.cluster.secret else {
             return false;
@@ -175,17 +175,17 @@ impl Noeud {
     }
 }
 
-/// Les index vus par une recherche : ceux du noeud et ceux des indexeurs,
-/// dans la limite des droits du compte.
+/// The indexes a search sees: those of the node and those of the indexers, within
+/// the limits of the account's rights.
 pub struct Grappe {
     pub store: Arc<IndexStore>,
     pub noeud: Arc<Noeud>,
-    /// Sans compte, aucune restriction : recherches du systeme.
+    /// Without an account, no restriction: searches of the system.
     pub id: Option<Identity>,
     pub avis: Mutex<Vec<String>>,
     pub infos: Mutex<Vec<String>>,
     objets: Arc<Objets>,
-    /// Absent en ligne de commande : ni jobs ni API.
+    /// Absent on the command line: neither jobs nor API.
     app: Option<Arc<AppState>>,
 }
 
@@ -214,7 +214,7 @@ impl Grappe {
         }
     }
 
-    /// Objet d'un `.conf` : celui du compte, sinon celui d'une application.
+    /// Object of a `.conf`: that of the account, otherwise that of an application.
     fn objet(&self, fichier: &str, nom: &str) -> Option<Cles> {
         let compte = self.id.as_ref().map(|id| id.username.as_str());
         self.objets.chercher(fichier, compte, nom)
@@ -222,8 +222,8 @@ impl Grappe {
 }
 
 impl Grappe {
-    /// La demande, limitee aux index que le compte peut lire ; rien s'il n'en
-    /// lit aucun.
+    /// The request, limited to the indexes the account can read; nothing if it reads
+    /// none.
     fn restreindre(&self, req: &SearchRequest) -> Option<SearchRequest> {
         let mut req = req.clone();
         if let Some(id) = &self.id {
@@ -236,7 +236,7 @@ impl Grappe {
         Some(req)
     }
 
-    /// Une recherche lit plusieurs pages : chaque avis n'y figure qu'une fois.
+    /// A search reads several pages: each notice appears there only once.
     fn signaler_les_illisibles(&self, req: &SearchRequest) {
         let mut avis = self.avis.lock().unwrap();
         for texte in self.store.avis(req) {
@@ -246,8 +246,8 @@ impl Grappe {
         }
     }
 
-    /// Reponses des indexeurs, demandees ensemble ; ceux qui ne repondent pas
-    /// laissent un avis.
+    /// Answers of the indexers, asked together; those that do not answer leave a
+    /// notice.
     fn distribuer<T: Send>(&self, appel: impl Fn(&str) -> anyhow::Result<T> + Sync) -> Vec<T> {
         let (uris, avis) = self.noeud.indexeurs();
         self.avis.lock().unwrap().extend(avis);
@@ -269,7 +269,7 @@ impl Grappe {
     }
 }
 
-/// Buckets de ce noeud, signes de son nom et de son guid.
+/// Buckets of this node, signed with its name and its guid.
 fn buckets_du_noeud(
     store: &IndexStore,
     noeud: &Noeud,
@@ -286,7 +286,8 @@ fn buckets_du_noeud(
     Ok(l)
 }
 
-/// Lit une adresse de l'API, au nom d'un compte, sans passer par le reseau.
+/// Reads an address of the API, in the name of an account, without going through the
+/// network.
 async fn lire_api(
     app: Arc<AppState>,
     id: Identity,
@@ -308,7 +309,7 @@ async fn lire_api(
     Ok(Ok(serde_json::from_slice(&corps).unwrap_or_default()))
 }
 
-/// Pose la meme question a tous les indexeurs, en parallele.
+/// Asks all the indexers the same question, in parallel.
 fn interroger<T: Send>(
     uris: &BTreeSet<String>,
     question: impl Fn(&str) -> anyhow::Result<T> + Sync,
@@ -336,7 +337,7 @@ impl Backend for Grappe {
     }
 
     fn index_defaut(&self) -> Vec<String> {
-        // Un role sans index par defaut ne cherche rien sans `index=`.
+        // A role without a default index searches nothing without `index=`.
         self.id.as_ref().map_or_else(Vec::new, |id| {
             if id.droits.index_defaut.is_empty() {
                 vec![String::new()]
@@ -387,7 +388,7 @@ impl Backend for Grappe {
         let (Some(app), Some(id)) = (&self.app, &self.id) else {
             anyhow::bail!("The rest command needs a running server and a user.");
         };
-        // Le moteur tourne deja hors des fils asynchrones.
+        // The engine already runs outside the asynchronous threads.
         let corps = tokio::runtime::Handle::current().block_on(lire_api(
             app.clone(),
             id.clone(),
@@ -447,12 +448,12 @@ impl Backend for Grappe {
     }
 
     fn collect(&self, index: &str, events: &[Event]) -> anyhow::Result<()> {
-        // Les index internes gardent les traces du serveur.
+        // Internal indexes keep the traces of the server.
         let admin = |id: &Identity| id.can("admin_all_objects");
         if index.starts_with('_') && !self.id.as_ref().is_none_or(admin) {
             anyhow::bail!("You do not have permission to write to index '{index}'.");
         }
-        // Comme la collecte : une faute de frappe ne cree pas un index.
+        // Like the collector: a typo does not create an index.
         if !self.store.index_names().iter().any(|n| n == index) {
             anyhow::bail!("The index '{index}' does not exist.");
         }
@@ -479,8 +480,8 @@ impl Backend for Grappe {
         if pages.len() == 1 {
             return Ok(pages.remove(0));
         }
-        // Une page pleine s'arrete a une date : en deca, ce noeud a encore des
-        // evenements que la page suivante demandera.
+        // A full page stops at a date: before it, this node still has events the next page
+        // will ask for.
         let limite = req.limit.max(1);
         let seuil = pages
             .iter()
@@ -511,8 +512,8 @@ impl Backend for Grappe {
             recherche,
             ..d.clone()
         };
-        // Un indexeur muet, ou qui ne sait pas compter : la lecture des
-        // evenements prend le relais, avec ses avertissements.
+        // A silent indexer, or one that cannot count: reading the events takes over, with
+        // its warnings.
         let (uris, avis) = self.noeud.indexeurs();
         if avis.is_some() {
             return Ok(None);
@@ -600,7 +601,7 @@ fn echec(code: StatusCode, e: impl std::fmt::Display) -> Response {
     crate::rest::erreur(code, &e.to_string(), &Default::default())
 }
 
-/// Un indexeur rend ses evenements au search head.
+/// An indexer returns its events to the search head.
 async fn chercher(State(app): App, h: HeaderMap, Json(req): Json<SearchRequest>) -> Reponse {
     if !app.noeud.reconnait(&h) {
         return Err(refuse());
@@ -613,7 +614,7 @@ async fn chercher(State(app): App, h: HeaderMap, Json(req): Json<SearchRequest>)
     Ok(Json(events).into_response())
 }
 
-/// Un indexeur decrit ses buckets au search head.
+/// An indexer describes its buckets to the search head.
 async fn inspecter(
     State(app): App,
     h: HeaderMap,
@@ -631,7 +632,7 @@ async fn inspecter(
     Ok(Json(l).into_response())
 }
 
-/// Un indexeur rend ses comptes au search head ; `null` s'il ne le peut pas.
+/// An indexer returns its counts to the search head; `null` if it cannot.
 async fn compter(State(app): App, h: HeaderMap, Json(d): Json<DemandeDeComptes>) -> Reponse {
     if !app.noeud.reconnait(&h) {
         return Err(refuse());
@@ -644,7 +645,7 @@ async fn compter(State(app): App, h: HeaderMap, Json(d): Json<DemandeDeComptes>)
     Ok(Json(comptes).into_response())
 }
 
-/// Un indexeur rend ce que ses resumes savent d'un data model.
+/// An indexer returns what its summaries know of a data model.
 async fn rendre_les_resumes(
     State(app): App,
     h: HeaderMap,
@@ -661,7 +662,7 @@ async fn rendre_les_resumes(
     Ok(octets.into_response())
 }
 
-/// Un indexeur dit ou en sont ses resumes.
+/// An indexer says where its summaries stand.
 async fn mesurer_les_resumes(
     State(app): App,
     h: HeaderMap,
@@ -683,8 +684,8 @@ async fn mesurer_les_resumes(
     Ok(Json(l).into_response())
 }
 
-/// Un search head annonce son paquet ; rend vrai s'il est deja connu. `none` :
-/// il n'en a plus.
+/// A search head announces its bundle; returns true if it is already known. `none`:
+/// it has none any more.
 async fn annoncer_un_paquet(
     State(app): App,
     AxPath((guid, empreinte)): AxPath<(String, String)>,
@@ -823,7 +824,7 @@ async fn lister_indexeurs(State(app): App, a: Appel) -> Reponse {
 
 // ----------------------------------------------------------------- pair
 
-/// Tache d'un pair : annonce ses buckets, applique les consignes du manager.
+/// Task of a peer: announces its buckets, applies the manager's instructions.
 pub fn suivre_manager(store: Arc<IndexStore>, noeud: Arc<Noeud>) {
     let manager = noeud.cluster.manager_uri.clone();
     let mut joignable = true;
@@ -856,7 +857,8 @@ pub fn suivre_manager(store: Arc<IndexStore>, noeud: Arc<Noeud>) {
     }
 }
 
-/// Copie un bucket. Un echec est rattrape : le manager redemandera la copie.
+/// Copies a bucket. A failure is made up for: the manager will ask for the copy
+/// again.
 fn copier(store: &IndexStore, noeud: &Noeud, cle: &(String, String), vers: &[String]) {
     let buckets = store.immutable_buckets();
     let Some((_, _, chemin)) = buckets.iter().find(|b| b.0 == cle.0 && b.1 == cle.1) else {

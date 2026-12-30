@@ -1,4 +1,4 @@
-//! Fonctions d'agregation de `stats` et des commandes voisines.
+//! Aggregation functions of `stats` and neighbouring commands.
 
 use super::expr::{self, E};
 use super::geo::Grille;
@@ -36,7 +36,7 @@ pub enum F {
     EarliestTime,
     LatestTime,
     Rate,
-    /// `per_second` et ses variantes : somme par unite de temps.
+    /// `per_second` and its variants: sum per unit of time.
     Par(f64),
     Sparkline,
 }
@@ -94,12 +94,12 @@ impl F {
         })
     }
 
-    /// Vaut 0, et non rien, quand aucun evenement ne correspond.
+    /// Is 0, and not nothing, when no event matches.
     pub fn compte(&self) -> bool {
         matches!(self, F::Count | F::Dc)
     }
 
-    /// Calcule sur les valeurs distinctes et leur nombre.
+    /// Computes over the distinct values and their number.
     fn compte_les_valeurs(&self) -> bool {
         matches!(self, F::Dc | F::Mode | F::Values)
     }
@@ -108,7 +108,7 @@ impl F {
         matches!(self, F::Median | F::Perc(_) | F::ExactPerc(_))
     }
 
-    /// Depend de la date de chaque valeur.
+    /// Depends on the date of each value.
     fn est_date(&self) -> bool {
         matches!(
             self,
@@ -129,12 +129,12 @@ pub struct Agregat {
     pub f: F,
     pub arg: Arg,
     pub nom: String,
-    /// Aucun `as` : le nom est celui de l'expression.
+    /// No `as`: the name is that of the expression.
     pub par_defaut: bool,
 }
 
 impl Agregat {
-    /// Lit `avg(x)`, `count`, `count(eval(a=1))`.
+    /// Reads `avg(x)`, `count`, `count(eval(a=1))`.
     pub fn lire(mot: &str) -> Result<Agregat> {
         let invalide = || anyhow::anyhow!("The argument '{mot}' is invalid.");
         let (nom, arg) = match mot.find('(') {
@@ -157,12 +157,12 @@ impl Agregat {
         } else if arg.to_lowercase().starts_with("eval(") && arg.ends_with(')') {
             Arg::Eval(expr::analyser(&arg[5..arg.len() - 1])?)
         } else {
-            // Des apostrophes font partie du nom, comme chez Splunk.
+            // Apostrophes are part of the name, as in Splunk.
             Arg::Champ(nu(arg))
         };
         Ok(Agregat {
             f,
-            // Splunk nomme la colonne sans les guillemets ni les espaces du bord.
+            // Splunk names the column without the quotes or the edge spaces.
             nom: match &arg {
                 Arg::Champ(c) => format!("{nom}({c})"),
                 _ => mot.to_string(),
@@ -172,7 +172,7 @@ impl Agregat {
         })
     }
 
-    /// Lit une suite d'agregats et de leurs `as`.
+    /// Reads a series of aggregates and their `as`.
     pub fn liste(mots: &[String]) -> Result<Vec<Agregat>> {
         let mut out: Vec<Agregat> = Vec::new();
         let mut i = 0;
@@ -190,7 +190,7 @@ impl Agregat {
         Ok(out)
     }
 
-    /// Agregats de `stats` : `values` et `values()` y valent `values(*)`.
+    /// `stats` aggregates: `values` and `values()` are `values(*)` there.
     pub fn liste_stats(mots: &[String]) -> Result<Vec<Agregat>> {
         let entiers = mots.iter().enumerate().map(|(i, m)| {
             let nom = m.strip_suffix("()").unwrap_or(m);
@@ -219,7 +219,7 @@ impl Agregat {
         Ok(l)
     }
 
-    /// Remplace un agregat a joker par un agregat par champ existant.
+    /// Replaces a wildcard aggregate by one aggregate per existing field.
     pub fn developper(liste: Vec<Agregat>, champs: &[String]) -> Vec<Agregat> {
         let mut out = Vec::new();
         for a in liste {
@@ -236,7 +236,7 @@ impl Agregat {
                             for x in caps {
                                 nom = nom.replacen('*', &x, 1);
                             }
-                            // `sum(x*) as *` devant `x` : sans nom, rien.
+                            // `sum(x*) as *` in front of `x`: without a name, nothing.
                             if nom.is_empty() {
                                 continue;
                             }
@@ -261,17 +261,17 @@ impl Agregat {
         }
     }
 
-    /// L'accumulateur d'un calcul fait ailleurs.
+    /// The accumulator of a computation made elsewhere.
     pub fn resume(&self, r: Resume) -> Accu {
         Accu::resume(self.f, r)
     }
 
-    /// Ajoute une ligne a un accumulateur.
+    /// Adds a row to an accumulator.
     pub fn pousser(&self, a: &mut Accu, l: &Ligne) {
         self.pousser_fois(a, l, 1);
     }
 
-    /// Ajoute a un accumulateur une ligne qui vaut pour `fois` lignes egales.
+    /// Adds to an accumulator a row that counts for `fois` equal rows.
     pub fn pousser_fois(&self, a: &mut Accu, l: &Ligne, fois: u64) {
         let t = || l.get("_time").and_then(Val::f64).unwrap_or(0.0);
         match &self.arg {
@@ -296,8 +296,8 @@ impl Agregat {
     }
 }
 
-/// Somme compensee (Neumaier) : elle ne depend pas, a l'affichage, de l'ordre
-/// ni du decoupage des additions.
+/// Compensated sum (Neumaier): at display, it depends neither on the order nor on
+/// the splitting of additions.
 #[derive(Debug, Clone, Copy, Default)]
 struct Somme {
     total: f64,
@@ -320,10 +320,10 @@ impl Somme {
     }
 }
 
-/// Nombre de valeurs que garde `list`.
+/// Number of values `list` keeps.
 const MAX_LISTE: usize = 100;
 
-/// Etat d'une agregation en cours.
+/// State of an aggregation in progress.
 #[derive(Debug, Clone, Default)]
 pub struct Accu {
     f: Option<F>,
@@ -331,20 +331,20 @@ pub struct Accu {
     nombres: u64,
     somme: Somme,
     carres: f64,
-    /// Moyenne et ecarts cumules (methode de Welford).
+    /// Mean and cumulative deviations (Welford's method).
     moy: f64,
     ecarts: f64,
     dec: i32,
-    /// Un nombre exact non entier a ete vu : pas d'arrondi a l'affichage.
+    /// An exact non-integer number was seen: no rounding at display.
     exact: bool,
     min: Option<Nb>,
     max: Option<Nb>,
     min_t: Option<String>,
     max_t: Option<String>,
-    /// Valeurs de `list`, dans l'ordre.
+    /// Values of `list`, in order.
     liste: Vec<String>,
     comptes: HashMap<String, u64>,
-    /// Nombre de valeurs distinctes, compte ailleurs.
+    /// Number of distinct values, counted elsewhere.
     distinctes: Option<u64>,
     centiles: Vec<f64>,
     premier: Option<String>,
@@ -354,13 +354,13 @@ pub struct Accu {
     temps: Vec<f64>,
 }
 
-/// Agregat calcule ailleurs, par une base de donnees.
+/// Aggregate computed elsewhere, by a database.
 #[derive(Default)]
 pub struct Resume {
     pub n: u64,
     pub nombres: u64,
     pub somme: f64,
-    /// Ce que l'arrondi de `somme` a laisse.
+    /// What the rounding of `somme` left.
     pub restes: [f64; 2],
     pub carres: f64,
     pub decimales: i32,
@@ -389,7 +389,7 @@ impl Accu {
             } else {
                 0.0
             },
-            // Une base ne calcule ni `var` ni `stdev`.
+            // A database computes neither `var` nor `stdev`.
             ecarts: 0.0,
             dec: r.decimales,
             min: nb(&r.min),
@@ -448,7 +448,7 @@ impl Accu {
                 if self.tard.as_ref().is_none_or(|x| t > x.0) {
                     self.tard = Some((t, s.to_string()));
                 }
-                // `rate` a aussi besoin du maximum.
+                // `rate` also needs the maximum.
                 if !matches!(f, F::Rate) {
                     return;
                 }
@@ -468,7 +468,7 @@ impl Accu {
             self.centiles
                 .extend(std::iter::repeat_n(nb.v, fois as usize));
         }
-        // Un par un : les arrondis sont ceux d'autant de lignes.
+        // One by one: the roundings are those of as many rows.
         for _ in 0..fois {
             self.nombres += 1;
             self.somme.ajouter(nb.v);
@@ -489,8 +489,8 @@ impl Accu {
         }
     }
 
-    /// Ajoute une valeur qu'un `dc` calcule ailleurs a vue. Les valeurs se
-    /// reunissent comme ici, quand des groupes ou des series n'en font plus qu'un.
+    /// Adds a value a `dc` computed elsewhere saw. Values are joined as here, when
+    /// groups or series become one.
     pub fn voir(&mut self, valeur: String) {
         self.n += 1;
         *self.comptes.entry(valeur).or_default() += 1;
@@ -504,7 +504,7 @@ impl Accu {
         self.n == 0
     }
 
-    /// Ajoute les valeurs d'un accumulateur qui suit celui-ci.
+    /// Adds the values of an accumulator that follows this one.
     pub fn fusionner(&mut self, b: Accu) {
         if self.vide() {
             *self = b;
@@ -592,11 +592,10 @@ impl Accu {
             F::Dc => Val::nb(self.distinctes.unwrap_or(self.comptes.len() as u64) as f64),
             F::Sum | F::Par(_) if self.nombres == 0 => Val::Nul,
             F::Sum => self.avec_dec(self.somme.valeur()),
-            // Divise par la largeur du seau dans `timechart`.
+            // Divides by the bucket width in `timechart`.
             F::Par(u) => Val::nb(self.somme.valeur() * u),
             F::Avg => nombres(self.somme.valeur() / n),
-            // Les bornes prennent les decimales du groupe : 10 et 2.5 ont
-            // pour maximum 10.0.
+            // Bounds take the decimals of the group: 10 and 2.5 have 10.0 as maximum.
             F::Min => match &self.min {
                 Some(m) if self.dec > m.dec.unwrap_or(0) => self.avec_dec(m.v),
                 Some(m) => Val::Num(m.clone()),
@@ -617,7 +616,7 @@ impl Accu {
             F::Varp => nombres(variance(n)),
             F::Sumsq => nombres(self.carres),
             F::Mode => {
-                // A egalite, la premiere valeur dans l'ordre des textes.
+                // On a tie, the first value in text order.
                 let mode = self
                     .comptes
                     .iter()
@@ -659,8 +658,7 @@ impl Accu {
             F::Rate => match (&self.tot, &self.tard) {
                 (Some(a), Some(b)) if b.0 > a.0 => match (Nb::lire(&a.1), Nb::lire(&b.1)) {
                     (Some(x), Some(y)) => {
-                        // Un compteur retombe : il est reparti de zero apres
-                        // son maximum.
+                        // A counter falls back: it started again from zero after its maximum.
                         let max = self.max.as_ref().map_or(y.v, |m| m.v);
                         let perdu = if max > y.v { max } else { 0.0 };
                         Val::nb((y.v - x.v + perdu) / (b.0 - a.0))
@@ -673,14 +671,14 @@ impl Accu {
         }
     }
 
-    /// Instants vus, pour `sparkline`.
+    /// Instants seen, for `sparkline`.
     pub fn instants(&self) -> &[f64] {
         &self.temps
     }
 }
 
-/// Combinaisons des valeurs de regroupement d'une ligne ; aucune si un des
-/// champs manque.
+/// Combinations of the grouping values of a row; none if one of the fields is
+/// missing.
 pub fn cles(l: &Ligne, by: &[String]) -> Vec<Vec<String>> {
     let mut out = vec![Vec::new()];
     for c in by {
@@ -699,25 +697,25 @@ pub fn cles(l: &Ligne, by: &[String]) -> Vec<Vec<String>> {
     out
 }
 
-/// Regroupement a calculer sur des lignes. Il se calcule par morceaux, dans
-/// l'ordre des lignes, puis les morceaux se fusionnent.
+/// Grouping to compute on rows. It is computed in pieces, in row order, then the
+/// pieces are merged.
 pub struct Plan {
     pub cle: Cle,
     pub aggs: Vec<Agregat>,
-    /// Champ dont on releve la plus petite et la plus grande valeur.
+    /// Field whose smallest and largest value are recorded.
     pub etendue: Option<String>,
-    /// Releve aussi les noms des champs.
+    /// Also records the field names.
     pub colonnes: bool,
 }
 
 pub enum Cle {
     Champs(Vec<String>),
-    /// Case d'un tableau : son abscisse et sa serie.
+    /// Cell of a table: its abscissa and its series.
     Case {
         x: Axe,
         serie: Serie,
     },
-    /// Case de la carte a chaque niveau de zoom, puis champs.
+    /// Cell of the map at each zoom level, then fields.
     Carte(Grille, Vec<String>),
 }
 
@@ -725,22 +723,22 @@ pub enum Axe {
     Aucun,
     Champ(String),
     Decoupe(String, Intervalle),
-    /// Debut de l'intervalle qui contient `_time`.
+    /// Start of the interval containing `_time`.
     Temps(Pas),
 }
 
-/// Series d'un tableau : le champ, et le nom des lignes qui ne l'ont pas.
+/// Series of a table: the field, and the name of the rows that do not have it.
 pub struct Serie {
     pub champ: Option<String>,
     pub sans_valeur: Option<String>,
 }
 
-/// Serie d'une ligne qui n'en a pas : son abscisse compte quand meme.
+/// Series of a row that has none: its abscissa counts anyway.
 pub const SANS_SERIE: &str = "\0";
 
 pub type Groupes = HashMap<Vec<String>, Vec<Accu>>;
 
-/// Resultat d'un plan sur une partie des lignes.
+/// Result of a plan on part of the rows.
 #[derive(Default)]
 pub struct Reduit {
     pub groupes: Groupes,
@@ -750,7 +748,7 @@ pub struct Reduit {
 }
 
 impl Cle {
-    /// Les groupes ou entre une ligne.
+    /// The groups a row enters.
     pub fn de(&self, l: &Ligne) -> Vec<Vec<String>> {
         match self {
             Cle::Champs(by) => cles(l, by),
@@ -815,7 +813,7 @@ impl Plan {
         }
     }
 
-    /// Ne releve que l'etendue d'un champ, ou les noms des champs.
+    /// Only records the extent of a field, or the field names.
     pub fn releve(etendue: Option<String>) -> Plan {
         Plan {
             cle: Cle::Champs(Vec::new()),
@@ -825,19 +823,18 @@ impl Plan {
         }
     }
 
-    /// Vrai si le resultat depend de l'ordre des lignes, et pas seulement de
-    /// leurs dates.
+    /// True if the result depends on the order of rows, and not only on their dates.
     pub fn suit_l_ordre(&self) -> bool {
         let ordre = |a: &Agregat| matches!(a.f, F::First | F::Last | F::List);
         self.aggs.iter().any(ordre)
     }
 
-    /// Vrai si le calcul lit `_time` sans le nommer.
+    /// True if the computation reads `_time` without naming it.
     pub fn lit_l_heure(&self) -> bool {
         self.pas().is_some() || self.aggs.iter().any(|a| a.f.est_date())
     }
 
-    /// Pas de l'axe du temps.
+    /// Step of the time axis.
     pub fn pas(&self) -> Option<&Pas> {
         match &self.cle {
             Cle::Case {
@@ -851,7 +848,7 @@ impl Plan {
         }
     }
 
-    /// Vrai si chaque valeur de ce champ a son groupe.
+    /// True if each value of this field has its group.
     pub fn groupe_par(&self, champ: &str) -> bool {
         match &self.cle {
             Cle::Champs(by) | Cle::Carte(_, by) => by.iter().any(|c| c == champ),
@@ -861,7 +858,7 @@ impl Plan {
         }
     }
 
-    /// Ajoute a `lus` les champs lus. Faux s'il les lui faut tous.
+    /// Adds to `lus` the fields read. False if it needs them all.
     pub fn lus(&self, lus: &mut HashSet<String>) -> bool {
         match &self.cle {
             Cle::Champs(by) => lus.extend(by.iter().cloned()),
@@ -892,7 +889,7 @@ impl Plan {
         self.reduire_pesees(lignes.iter().map(|l| (l, 1)))
     }
 
-    /// Le meme calcul, quand chaque ligne vaut pour plusieurs lignes egales.
+    /// The same computation, when each row counts for several equal rows.
     pub fn reduire_pesees<'a>(&self, lignes: impl Iterator<Item = (&'a Ligne, u64)>) -> Reduit {
         let mut r = Reduit::default();
         for (l, fois) in lignes {
@@ -924,7 +921,7 @@ impl Plan {
     }
 }
 
-/// Fusionne des accumulateurs avec ceux de la meme cle.
+/// Merges accumulators with those of the same key.
 pub fn verser(groupes: &mut Groupes, k: Vec<String>, accus: Vec<Accu>) {
     match groupes.entry(k) {
         std::collections::hash_map::Entry::Vacant(e) => drop(e.insert(accus)),
@@ -942,7 +939,7 @@ impl Reduit {
         self.etendue = Some((a.min(min), b.max(max)));
     }
 
-    /// Ajoute le resultat des lignes qui suivent.
+    /// Adds the result of the following rows.
     pub fn fusionner(&mut self, b: Reduit) {
         self.lignes += b.lignes;
         self.colonnes.extend(b.colonnes);
@@ -954,13 +951,13 @@ impl Reduit {
         }
     }
 
-    /// Groupes tries comme des textes.
+    /// Groups sorted as texts.
     pub fn tries(self) -> BTreeMap<Vec<String>, Vec<Accu>> {
         self.groupes.into_iter().collect()
     }
 }
 
-/// Une ligne par groupe ; sans `by`, un groupe meme sans ligne.
+/// One row per group; without `by`, one group even without rows.
 pub fn stats(lignes: &[Ligne], aggs: &[Agregat], by: &[String]) -> Vec<(Vec<String>, Vec<Accu>)> {
     let plan = Plan::par_champs(aggs.to_vec(), by.to_vec());
     let mut g = plan.reduire(lignes).tries();
@@ -971,10 +968,10 @@ pub fn stats(lignes: &[Ligne], aggs: &[Agregat], by: &[String]) -> Vec<(Vec<Stri
     g.into_iter().collect()
 }
 
-/// Compare deux cles de regroupement de `chart`.
+/// Compares two grouping keys of `chart`.
 pub fn trier_series(l: &mut [String]) {
-    // `200` et `200.0` sont egaux en nombres : le texte les departage, sinon leur
-    // ordre changerait d'une recherche a l'autre.
+    // `200` and `200.0` are equal as numbers: the text breaks the tie, otherwise their
+    // order would change from one search to another.
     l.sort_by(|a, b| comparer(a, b).then_with(|| a.cmp(b)));
 }
 

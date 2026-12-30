@@ -1,5 +1,5 @@
-//! Condition d'une alerte : `counttype`, `relation` et `quantity`, sous leur
-//! nom d'API.
+//! Condition of an alert: `counttype`, `relation` and `quantity`, under their API
+//! names.
 
 use crate::objets::Recherche;
 use std::collections::HashSet;
@@ -26,8 +26,7 @@ const RELATIONS: &[&str] = &[
     "rises by perc",
 ];
 
-/// Ce qu'une alerte compare : les resultats, ou leurs `host` ou `source`
-/// distincts.
+/// What an alert compares: the results, or their distinct `host`s or `source`s.
 pub fn compter(r: &Recherche, resultat: &Resultat) -> usize {
     let champ = match r.param("alert_type") {
         "number of hosts" => "host",
@@ -39,7 +38,7 @@ pub fn compter(r: &Recherche, resultat: &Resultat) -> usize {
     distinctes.len()
 }
 
-/// Une planification sans condition : un rapport, pas une alerte.
+/// A schedule without a condition: a report, not an alert.
 pub fn toujours(r: &Recherche) -> bool {
     matches!(r.param("alert_type"), "" | "always")
 }
@@ -49,7 +48,7 @@ pub fn relative(r: &Recherche) -> bool {
     !toujours(r) && (c.starts_with("drops by") || c.starts_with("rises by"))
 }
 
-/// Seuil, et vrai s'il est en pour cent.
+/// Threshold, and true if it is in percent.
 fn seuil(r: &Recherche) -> Result<(f64, bool), String> {
     let t = r.param("alert_threshold");
     let (nombre, marque) = match t.strip_suffix('%') {
@@ -70,8 +69,8 @@ fn seuil(r: &Recherche) -> Result<(f64, bool), String> {
     Ok((n.into(), pour_cent))
 }
 
-/// `precedent` : le nombre de l'execution d'avant ; sans lui, une variation
-/// n'est jamais remplie.
+/// `precedent`: the count of the previous execution; without it, a variation is
+/// never met.
 pub fn comparer(r: &Recherche, nombre: usize, precedent: Option<usize>) -> Result<bool, String> {
     let (seuil, pour_cent) = seuil(r)?;
     let n = nombre as f64;
@@ -97,7 +96,7 @@ pub fn comparer(r: &Recherche, nombre: usize, precedent: Option<usize>) -> Resul
     })
 }
 
-/// La condition en toutes lettres.
+/// The condition in words.
 pub fn raison(r: &Recherche) -> String {
     let (genre, seuil) = (r.param("alert_type"), r.param("alert_threshold"));
     let relation = match r.param("alert_comparator") {
@@ -118,7 +117,7 @@ pub fn raison(r: &Recherche) -> String {
     }
 }
 
-/// Refuse une alerte qui ne pourrait jamais etre jugee.
+/// Refuses an alert that could never be judged.
 pub fn valider(r: &Recherche) -> Result<(), String> {
     let genre = r.param("alert_type");
     if !TYPES.contains(&genre) {
@@ -161,13 +160,13 @@ pub fn valider(r: &Recherche) -> Result<(), String> {
     Ok(())
 }
 
-/// Vrai si les actions partent pour chaque resultat.
+/// True if actions fire for each result.
 pub fn par_resultat(r: &Recherche) -> bool {
     let t = r.param("alert.digest_mode");
     !t.is_empty() && !r.active("alert.digest_mode")
 }
 
-/// Duree pendant laquelle une alerte partie se tait.
+/// Duration during which a fired alert stays silent.
 pub fn silence(r: &Recherche) -> Option<i64> {
     if !r.active("alert.suppress") {
         return None;

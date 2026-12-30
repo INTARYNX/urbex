@@ -1,6 +1,6 @@
-//! Connaissances du search head, appliquees a chaque recherche et jamais a
-//! l'indexation : extractions de `props.conf` et `transforms.conf`,
-//! `eventtypes.conf`, `tags.conf` et data models.
+//! Knowledge of the search head, applied at each search and never at indexing:
+//! extractions of `props.conf` and `transforms.conf`, `eventtypes.conf`,
+//! `tags.conf` and data models.
 
 use crate::config::{booleen, ConfFile};
 use crate::datamodel::Modeles;
@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// Tags de `tags.conf` : `[champ=valeur]` puis `tag = enabled`. La valeur est
-/// comparee telle quelle, casse comprise et sans joker.
+/// Tags of `tags.conf`: `[field=value]` then `tag = enabled`. The value is compared
+/// as is, case included and without wildcard.
 #[derive(Debug, Clone, Default)]
 pub struct Tags(pub BTreeMap<String, BTreeMap<String, BTreeSet<String>>>);
 
@@ -34,7 +34,7 @@ impl Tags {
         t
     }
 
-    /// Tags d'une valeur de champ.
+    /// Tags of a field value.
     pub fn de(&self, champ: &str, valeur: &str) -> impl Iterator<Item = &String> {
         self.0
             .get(champ)
@@ -44,13 +44,13 @@ impl Tags {
     }
 }
 
-/// Dit pourquoi une expression reguliere ne se compile pas ; vide, elle convient.
+/// Says why a regular expression does not compile; empty, it is fine.
 pub fn expression_valide(expr: &str) -> Result<(), String> {
     let r = fancy_regex::Regex::new(expr);
     r.map(drop).map_err(|e| e.to_string())
 }
 
-/// Decode `%3A` ; une sequence invalide reste telle quelle.
+/// Decodes `%3A`; an invalid sequence stays as is.
 pub fn decoder(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -100,43 +100,43 @@ fn lire_eventtypes(conf: &ConfFile) -> Vec<EventType> {
         .collect()
 }
 
-/// Extraction d'une stanza de `props.conf` ou de `transforms.conf`.
+/// Extraction of a stanza of `props.conf` or `transforms.conf`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Extraction {
     pub regex: String,
-    /// Champ lu, `_raw` par defaut.
+    /// Field read, `_raw` by default.
     pub source: String,
-    /// `FORMAT` d'une transformation : `nom::$1`, ou `$1::$2`.
+    /// `FORMAT` of a transform: `name::$1`, or `$1::$2`.
     pub format: Vec<(String, String)>,
-    /// `DELIMS` et `FIELDS` d'une transformation, a la place de la regex.
+    /// `DELIMS` and `FIELDS` of a transform, in place of the regex.
     pub delims: Vec<String>,
     pub champs: Vec<String>,
-    /// `MV_ADD` : garde toutes les valeurs.
+    /// `MV_ADD`: keeps all the values.
     pub multiple: bool,
-    /// `CLEAN_KEYS = false` : garde les noms lus tels quels.
+    /// `CLEAN_KEYS = false`: keeps the names read as they are.
     pub noms_bruts: bool,
 }
 
-/// Regles d'une stanza de `props.conf`.
+/// Rules of a `props.conf` stanza.
 #[derive(Debug, Clone, Default)]
 pub struct Regles {
-    /// EXTRACT-* puis REPORT-*.
+    /// EXTRACT-* then REPORT-*.
     pub extractions: Vec<Extraction>,
     pub kv_mode: Option<String>,
-    /// FIELDALIAS-* : (source, alias, vrai si l'alias ne remplace rien).
+    /// FIELDALIAS-*: (source, alias, true if the alias replaces nothing).
     pub alias: Vec<(String, String, bool)>,
-    /// EVAL-<champ>
+    /// EVAL-<field>
     pub calculs: Vec<(String, String)>,
-    /// LOOKUP-* : arguments de la commande `lookup`.
+    /// LOOKUP-*: arguments of the `lookup` command.
     pub lookups: Vec<String>,
 }
 
-/// Regles de recherche de `props.conf`, par stanza : `[<sourcetype>]`,
-/// `[host::<motif>]` ou `[source::<motif>]`.
+/// Search rules of `props.conf`, per stanza: `[<sourcetype>]`, `[host::<pattern>]`
+/// or `[source::<pattern>]`.
 #[derive(Debug, Clone, Default)]
 pub struct Props(pub Vec<(String, Regles)>);
 
-/// Separe les mots, en gardant les textes entre guillemets.
+/// Separates the words, keeping texts between quotes.
 fn mots(s: &str) -> Vec<String> {
     crate::langage::mots(s)
         .iter()
@@ -225,7 +225,7 @@ impl Regles {
     }
 }
 
-/// Une definition de `transforms.conf` renvoie a son fichier.
+/// A definition of `transforms.conf` refers to its file.
 fn lookup(transforms: &ConfFile, valeur: &str) -> String {
     let (nom, reste) = valeur.split_once(' ').unwrap_or((valeur, ""));
     let fichier = transforms.valeur(nom, "filename").unwrap_or(nom);
@@ -243,8 +243,8 @@ impl Props {
         )
     }
 
-    /// Regles d'un evenement, de la moins a la plus prioritaire :
-    /// sourcetype, puis host, puis source.
+    /// Rules of an event, from least to most priority: sourcetype, then host, then
+    /// source.
     pub fn pour(&self, sourcetype: &str, host: &str, source: &str) -> Vec<&Regles> {
         let mut l: Vec<(u8, &Regles)> = self
             .0
@@ -265,7 +265,7 @@ impl Props {
     }
 }
 
-/// Motif de chemin : `...` traverse les repertoires, `*` non.
+/// Path pattern: `...` crosses directories, `*` does not.
 pub fn chemin(motif: &str, source: &str) -> bool {
     let expr = regex::escape(motif)
         .replace("\\.\\.\\.", ".*")
@@ -273,29 +273,29 @@ pub fn chemin(motif: &str, source: &str) -> bool {
     regex::Regex::new(&format!("^{expr}$")).is_ok_and(|r| r.is_match(source))
 }
 
-/// Une stanza de `.conf`, par cle.
+/// A `.conf` stanza, by key.
 pub type Cles = BTreeMap<String, String>;
 
-/// Tout ce que le search head sait des donnees.
+/// Everything the search head knows about the data.
 #[derive(Debug, Clone, Default)]
 pub struct Connaissances {
     pub modeles: Modeles,
     pub tags: Tags,
     pub eventtypes: Vec<EventType>,
     pub props: Props,
-    /// Stanzas de `macros.conf`.
+    /// Stanzas of `macros.conf`.
     pub macros: BTreeMap<String, Cles>,
-    /// Change avec tout ce qui donne ses champs a un evenement.
+    /// Changes with everything that gives an event its fields.
     pub empreinte: u64,
-    /// Les textes dont tout ceci est lu.
+    /// The texts all this is read from.
     pub sources: Arc<Sources>,
 }
 
-/// Configuration fusionnee des connaissances, telle qu'un search head l'envoie
-/// a ses indexeurs.
+/// Merged configuration of the knowledge, as a search head sends it to its
+/// indexers.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Sources {
-    /// Stanzas de chaque `.conf`.
+    /// Stanzas of each `.conf`.
     confs: BTreeMap<String, BTreeMap<String, Cles>>,
     /// Data models, en JSON.
     pub modeles: BTreeMap<String, String>,

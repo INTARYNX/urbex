@@ -1,11 +1,11 @@
-//! Le protocole entre un forwarder Splunk et ce qui le recoit (S2S), sur les
-//! ports `[splunktcp:]`. Releve sur les echanges de Splunk 10.
+//! The protocol between a Splunk forwarder and what receives it (S2S), on the
+//! `[splunktcp:]` ports. Observed on the exchanges of Splunk 10.
 //!
-//! Une connexion s'ouvre par 400 octets, puis des trames se suivent. Un premier
-//! octet nul annonce un message en cles et valeurs, la forme d'origine : elle
-//! sert toujours a se presenter. Les autres octets sont ceux de la version 4 :
-//! `FE` declare un canal (source, host, sourcetype), `FC` porte un evenement,
-//! `FA` et `FB` accusent reception, `FF` dit le fuseau, `F9` compresse la suite.
+//! A connection opens with 400 bytes, then frames follow. A first null byte
+//! announces a key and value message, the original form: it is always used to
+//! introduce oneself. The other bytes are those of version 4: `FE` declares a
+//! channel (source, host, sourcetype), `FC` carries an event, `FA` and `FB`
+//! acknowledge, `FF` says the time zone, `F9` compresses what follows.
 
 pub mod envoi;
 
@@ -17,24 +17,24 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 
 const SIGNATURE: &[u8] = b"--splunk-cooked-mode-v";
-/// Signature, nom de l'emetteur et port de gestion.
+/// Signature, name of the sender and management port.
 const OUVERTURE: usize = 128 + 256 + 16;
-/// Un message plus gros est refuse, comme chez Splunk.
+/// A bigger message is refused, as in Splunk.
 const MESSAGE_MAX: usize = 64 << 20;
-/// Canaux ouverts a la fois. Un forwarder en reutilise 300, comme annonce.
+/// Channels open at a time. A forwarder reuses 300 of them, as announced.
 const CANAUX_MAX: usize = 4096;
 const CHAMPS_MAX: u64 = 65_536;
 
-/// Ce que ce recepteur sait faire, dit au forwarder.
+/// What this receiver can do, told to the forwarder.
 pub const CAPACITES: &str = "cap_response=success;cap_flush_key=true;idx_can_send_hb=false;\
                              idx_can_recv_token=true;v4=true;channel_limit=300;pl=6";
 
-/// Ce que porte un evenement (`FC`).
+/// What an event (`FC`) carries.
 mod drapeau {
     pub const FLUX: u64 = 1 << 1;
     pub const NUMERO: u64 = 1 << 2;
     pub const INSTANT: u64 = 1 << 3;
-    /// Deja coupe et date : un evenement entier, non un morceau de texte.
+    /// Already cut and dated: a whole event, not a piece of text.
     pub const ENTIER: u64 = 1 << 6;
     pub const FIN: u64 = 1 << 9;
     /// Toujours poses par Splunk.
@@ -45,40 +45,40 @@ mod drapeau {
 pub struct Evenement {
     /// Numero a accuser ; 0 : aucun.
     pub numero: u64,
-    /// Le flux auquel ce morceau de texte fait suite.
+    /// The stream this piece of text follows on from.
     pub canal: String,
     pub meta: EventMeta,
-    /// Champs indexes par le forwarder.
+    /// Fields indexed by the forwarder.
     pub champs: Vec<(String, String)>,
     pub brut: Vec<u8>,
-    /// Date de l'evenement, ou du fichier d'ou vient le texte.
+    /// Date of the event, or of the file the text comes from.
     pub ms: Option<i64>,
     pub entier: bool,
-    /// Rien ne suivra dans ce canal avant un autre debut.
+    /// Nothing will follow in this channel before another start.
     pub fin: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Trame {
-    /// Ce que l'emetteur sait faire.
+    /// What the sender can do.
     Capacites(String),
-    /// Qui envoie : version, systeme, GUID.
+    /// Who sends: version, system, GUID.
     Annonce {
         infos: BTreeMap<String, String>,
         jeton: String,
-        /// Il comprend les accuses de la version 4.
+        /// It understands version 4 acknowledgements.
         nouveau: bool,
     },
     Evenement(Box<Evenement>),
     Fuseau(Option<Fuseau>),
     /// Numeros recus, bornes comprises.
     Accuse(u64, u64),
-    /// Reponse d'un recepteur aux capacites.
+    /// Answer of a receiver to the capabilities.
     Reponse(String),
 }
 
 enum Faute {
-    /// La suite n'est pas arrivee.
+    /// The rest has not arrived.
     Court,
     Faux(String),
 }
@@ -108,7 +108,7 @@ impl<'a> Curseur<'a> {
         Ok(self.prendre(1)?[0])
     }
 
-    /// Entier a taille variable : sept bits par octet, les plus faibles d'abord.
+    /// Variable-size integer: seven bits per byte, the lowest first.
     fn nombre(&mut self) -> Lu<u64> {
         let mut n = 0;
         for rang in 0..10 {
@@ -130,7 +130,7 @@ impl<'a> Curseur<'a> {
         Ok(String::from_utf8_lossy(self.long()?).into_owned())
     }
 
-    /// Texte dont la longueur annoncee compte un zero final, qui n'y est pas.
+    /// Text whose announced length counts a final zero, which is not there.
     fn nom(&mut self) -> Lu<String> {
         let n = self.nombre()?.max(1) - 1;
         let t = self.prendre(usize::try_from(n).unwrap_or(usize::MAX))?;
@@ -149,11 +149,11 @@ impl<'a> Curseur<'a> {
 #[derive(Default)]
 struct Canal {
     meta: EventMeta,
-    /// Noms des colonnes, que ses evenements designent par leur rang.
+    /// Names of the columns, which its events designate by their rank.
     noms: Vec<String>,
 }
 
-/// Decode ce qui arrive, par morceaux de toute taille.
+/// Decodes what arrives, in pieces of any size.
 pub struct Lecteur {
     octets: Vec<u8>,
     lu: usize,
@@ -168,7 +168,7 @@ fn sans(v: &str, prefixe: &str) -> String {
 }
 
 impl Lecteur {
-    /// Lit un emetteur, qui commence par se nommer.
+    /// Reads a sender, which starts by naming itself.
     pub fn d_un_emetteur() -> Lecteur {
         Lecteur {
             octets: Vec::new(),
@@ -179,7 +179,7 @@ impl Lecteur {
         }
     }
 
-    /// Lit les reponses d'un recepteur.
+    /// Reads the answers of a receiver.
     pub fn d_un_recepteur() -> Lecteur {
         Lecteur {
             ouvert: true,
@@ -199,7 +199,7 @@ impl Lecteur {
         Ok(())
     }
 
-    /// La trame suivante, si elle est entiere.
+    /// The next frame, if it is whole.
     pub fn suivante(&mut self) -> Result<Option<Trame>> {
         loop {
             let mut c = Curseur {
@@ -301,19 +301,19 @@ fn trame(
     }
 }
 
-/// Valeurs que Splunk designe par un numero.
+/// Values Splunk designates by a number.
 fn valeur_connue(n: u64) -> Option<&'static str> {
     Some(match n {
         60 => "null",
         61 => "false",
         62 => "true",
-        // Jours, mois et fuseau de `date_*` : deduits de la date ici.
+        // Days, months and time zone of `date_*`: deduced from the date here.
         _ => return None,
     })
 }
 
-/// `_subsecond` : au-dessus du premier bit a 1, les chiffres ; en dessous,
-/// autant de bits que de zeros devant eux. `.05` : 0b101_10.
+/// `_subsecond`: above the first bit set to 1, the digits; below, as many bits as
+/// there are zeros in front of them. `.05`: 0b101_10.
 fn millisecondes(n: u64) -> i64 {
     if n == 0 {
         return 0;
@@ -326,7 +326,7 @@ fn millisecondes(n: u64) -> i64 {
     fraction(&format!("{}{chiffres}", "0".repeat(zeros)))
 }
 
-/// Chiffres apres la virgule des secondes.
+/// Digits after the decimal point of the seconds.
 fn fraction(chiffres: &str) -> i64 {
     let c = chiffres.chars().chain("000".chars()).take(3);
     c.collect::<String>().parse().unwrap_or(0)
@@ -361,7 +361,7 @@ fn evenement(c: &mut Curseur, canaux: &HashMap<u64, Canal>) -> Lu<Trame> {
     if n > CHAMPS_MAX {
         return faux("trop de champs");
     }
-    // Un extrait designe des octets du texte, qui vient apres les champs.
+    // An extract designates bytes of the text, which comes after the fields.
     enum Valeur {
         Texte(String),
         Extrait(u64, usize, usize),
@@ -377,7 +377,7 @@ fn evenement(c: &mut Curseur, canaux: &HashMap<u64, Canal>) -> Lu<Trame> {
                 Some(n) => (true, Some(n.clone())),
                 None => return faux("colonne jamais declaree"),
             },
-            // `date_*`, `timestartpos`... ; seule la fraction de seconde sert.
+            // `date_*`, `timestartpos`...; only the fraction of a second is used.
             _ => (true, (c.nombre()? == 0).then(|| "_subsecond".into())),
         };
         let valeur = match genre >> 2 & 7 {
@@ -425,7 +425,7 @@ fn evenement(c: &mut Curseur, canaux: &HashMap<u64, Canal>) -> Lu<Trame> {
     Ok(assembler(e, autres))
 }
 
-/// Complete un evenement par ce que Splunk range a cote : index, source...
+/// Completes an event with what Splunk puts aside: index, source...
 fn assembler(mut e: Evenement, mut autres: BTreeMap<String, String>) -> Trame {
     let mut pour = |cle: &str, prefixe: &str, dans: &mut String| {
         if let Some(v) = autres.remove(cle) {
@@ -453,7 +453,7 @@ fn assembler(mut e: Evenement, mut autres: BTreeMap<String, String>) -> Trame {
     }
 }
 
-/// Message en cles et valeurs. Compresse, ses longueurs s'ecrivent a l'envers.
+/// Key and value message. Compressed, its lengths are written backwards.
 fn message(c: &mut Curseur) -> Lu<Option<Trame>> {
     let n = c.entier(false)?;
     let corps = c.prendre(n)?;
@@ -534,8 +534,8 @@ fn champs_d_un_message(c: &mut Curseur, petit: bool) -> Lu<Option<Trame>> {
     Ok(Some(assembler(e, l)))
 }
 
-/// `_meta` : `nom::valeur` separes par des blancs, entre guillemets s'il y en a
-/// dedans.
+/// `_meta`: `name::value` separated by blanks, between quotes if there are some
+/// inside.
 fn lire_meta(texte: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut reste = texte.trim_start();
@@ -557,8 +557,8 @@ fn lire_meta(texte: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Un mot, ou un texte entre guillemets, et ce qui le suit. Un `nom` s'arrete
-/// aussi a `::`.
+/// A word, or a text between quotes, and what follows it. A `name` also stops at
+/// `::`.
 fn mot(texte: &str, nom: bool) -> (String, &str) {
     let Some(cite) = texte.strip_prefix('"') else {
         let blanc = texte.find(char::is_whitespace).unwrap_or(texte.len());
@@ -584,8 +584,8 @@ fn mot(texte: &str, nom: bool) -> (String, &str) {
 
 const ENTETE_FUSEAU: &str = "### SERIALIZED TIMEZONE FORMAT 1.0";
 
-/// Fuseau du forwarder : celui des dates qui n'en portent pas. Splunk en donne
-/// la table (`Y` : un decalage ; `@` : l'instant ou il commence), sans son nom.
+/// Time zone of the forwarder: that of the dates that carry none. Splunk gives its
+/// table (`Y`: an offset; `@`: the instant it starts), without its name.
 fn fuseau(texte: &str) -> Option<Fuseau> {
     let mut decalages: Vec<i64> = Vec::new();
     let mut bascules: Vec<(i64, usize)> = Vec::new();
@@ -630,7 +630,7 @@ fn fuseau(texte: &str) -> Option<Fuseau> {
     trouve
 }
 
-/// La meme table, pour un fuseau d'ici.
+/// The same table, for a time zone from here.
 fn table_du_fuseau(f: Fuseau) -> String {
     let au = |t: i64| {
         let t = DateTime::from_timestamp(t, 0).unwrap_or_default();
@@ -704,7 +704,7 @@ fn ecrire_texte(out: &mut Vec<u8>, t: &[u8]) {
     out.extend_from_slice(t);
 }
 
-/// Message en cles et valeurs.
+/// Key and value message.
 pub fn ecrire_message(champs: &[(&str, &str)]) -> Vec<u8> {
     let mut m = (champs.len() as u32).to_be_bytes().to_vec();
     let mut ajouter = |t: &str| {
@@ -722,7 +722,7 @@ pub fn ecrire_message(champs: &[(&str, &str)]) -> Vec<u8> {
     out
 }
 
-/// Accuse les numeros, par plages. `nouveau` : a la maniere de la version 4.
+/// Acknowledges the numbers, by ranges. `nouveau`: the version 4 way.
 pub fn accuser(numeros: &mut Vec<u64>, nouveau: bool) -> Vec<u8> {
     numeros.sort_unstable();
     numeros.dedup();
@@ -748,7 +748,7 @@ pub fn accuser(numeros: &mut Vec<u64>, nouveau: bool) -> Vec<u8> {
     out
 }
 
-/// Ce qu'un emetteur dit de lui.
+/// What a sender says about itself.
 pub struct Identite<'a> {
     pub nom: &'a str,
     pub guid: &'a str,
@@ -759,7 +759,7 @@ pub struct Identite<'a> {
     pub chiffre: bool,
 }
 
-/// Les premiers octets d'une connexion, avant la reponse du recepteur.
+/// The first bytes of a connection, before the answer of the receiver.
 pub fn se_presenter(qui: &Identite) -> Vec<u8> {
     let mut out = vec![0; OUVERTURE];
     out[..SIGNATURE.len()].copy_from_slice(SIGNATURE);
@@ -773,20 +773,20 @@ pub fn se_presenter(qui: &Identite) -> Vec<u8> {
     out
 }
 
-/// Ecrit en version 4 : garde les canaux deja declares d'une connexion.
+/// Writes in version 4: keeps the already declared channels of a connection.
 #[derive(Default)]
 pub struct Ecrivain {
     canaux: HashMap<EventMeta, u64>,
     numero: u64,
-    /// Octets deja envoyes sur chaque canal, pour situer la suite.
+    /// Bytes already sent on each channel, to situate what follows.
     places: Vec<u64>,
 }
 
-/// Canaux declares a la fois ; au-dela, ils sont reutilises (`channel_limit`).
+/// Channels declared at a time; beyond, they are reused (`channel_limit`).
 const CANAUX_ECRITS: u64 = 300;
 
 impl Ecrivain {
-    /// Suite de la presentation, une fois le recepteur connu.
+    /// Rest of the introduction, once the receiver is known.
     pub fn annoncer(&mut self, qui: &Identite, ms: i64, fuseau: Fuseau) -> Vec<u8> {
         let infos = format!(
             "ForwarderInfo build=urbex version={} os={} arch={} hostname={} guid={} fwdType=uf \
@@ -832,7 +832,7 @@ impl Ecrivain {
         if let Some(n) = self.canaux.get(&m) {
             return *n;
         }
-        // Le plus simple des partages : tout redeclarer.
+        // The simplest way of sharing: declare everything again.
         if self.canaux.len() as u64 >= CANAUX_ECRITS {
             self.canaux.clear();
             self.places.clear();
@@ -859,7 +859,7 @@ impl Ecrivain {
         n
     }
 
-    /// Une trame `FC` ; rend son numero.
+    /// An `FC` frame; returns its number.
     fn trame(
         &mut self,
         out: &mut Vec<u8>,
@@ -900,7 +900,7 @@ impl Ecrivain {
             ecrire_texte(out, v.as_bytes());
         }
         if fraction {
-            // Trois chiffres : les zeros de tete sont des bits a zero.
+            // Three digits: the leading zeros are zero bits.
             let zeros = 3 - reste.to_string().len() as u32;
             out.extend_from_slice(&[0x42, 0]);
             ecrire_nombre(out, (reste << 1 | 1) << zeros);
@@ -914,7 +914,7 @@ impl Ecrivain {
         self.numero
     }
 
-    /// Du texte fait d'evenements entiers, a couper par le recepteur.
+    /// Text made of whole events, to be cut by the receiver.
     pub fn texte(
         &mut self,
         out: &mut Vec<u8>,
@@ -928,12 +928,12 @@ impl Ecrivain {
         self.trame(out, m, &[], 0, b"", FIN)
     }
 
-    /// Une fin sans texte. Splunk n'accuse un texte qu'a la trame d'apres.
+    /// An end without text. Splunk only acknowledges a text at the following frame.
     pub fn fin(&mut self, out: &mut Vec<u8>, m: &EventMeta) -> u64 {
         self.trame(out, m, &[], 0, b"", drapeau::FIN)
     }
 
-    /// Un evenement deja coupe et date.
+    /// An event already cut and dated.
     pub fn evenement(
         &mut self,
         out: &mut Vec<u8>,
@@ -971,7 +971,7 @@ mod tests {
         }
     }
 
-    /// Lit tout, par morceaux de `pas` octets.
+    /// Reads everything, in pieces of `pas` bytes.
     fn lire(octets: &[u8], pas: usize) -> Result<Vec<Trame>> {
         let mut l = Lecteur::d_un_emetteur();
         let mut out = Vec::new();
@@ -1031,7 +1031,7 @@ mod tests {
         };
         assert!(*nouveau);
         assert_eq!((&*infos["hostname"], &*infos["guid"]), ("web01", "G-1"));
-        // Un autre nom convient s'il a les memes dates.
+        // Another name is fine if it has the same dates.
         let Trame::Fuseau(Some(f)) = &l[2] else {
             panic!("{:?}", l[2]);
         };
@@ -1056,7 +1056,7 @@ mod tests {
         for pas in [1, 50, c.len()] {
             assert_eq!(lire(&c, pas).unwrap(), clair);
         }
-        // L'ancienne forme compresse chaque message, longueurs a l'envers.
+        // The old form compresses each message, lengths backwards.
         let mut m = Vec::new();
         for t in ["__s2s_capabilities", "ack=0"] {
             m.extend((t.len() as u32 + 1).to_le_bytes());
@@ -1080,7 +1080,7 @@ mod tests {
         o.extend(b"\x0d\x00\x01\x02"); // colonne a : extrait
         o.extend(b"\x11\x01\x03\x04"); // colonne bb : guillemets doubles
         o.extend(b"\x07\x01j\x02ok");
-        o.extend(b"\x0b\x01v\x3e"); // valeur connue : true
+        o.extend(b"\x0b\x01v\x3e"); // known value: true
         o.extend(b"\x03\x01n\x2a"); // entier
         o.extend(b"\x42\x00\x16"); // _subsecond : .05
         o.extend(b"\x42\x01\x0b"); // date_second
@@ -1139,7 +1139,7 @@ mod tests {
 
     #[test]
     fn la_fraction_de_seconde_suit_splunk() {
-        // Releve : code de `_subsecond`, millisecondes.
+        // Observed: `_subsecond` code, milliseconds.
         for (code, ms) in [(0, 0), (0b1011, 500), (0b10110, 50), (247, 123), (76, 9)] {
             assert_eq!(millisecondes(code), ms, "{code}");
         }

@@ -1,276 +1,286 @@
-# Référence de l'API REST
+# REST API reference
 
-L'API reprend les routes, paramètres, codes et formes de Splunk. Elle écoute sur
-`mgmtHostPort` (8089) ; la collecte HTTP a son propre port (8088).
+The API takes Splunk's routes, parameters, codes and shapes. It listens on
+`mgmtHostPort` (8089); HTTP collection has its own port (8088).
 
 ## 1. Conventions
 
-- Les paramètres d'un `POST` sont un formulaire, pas du JSON.
-- La réponse est en **Atom (XML)** par défaut ; `output_mode=json` donne le JSON.
-- `/servicesNS/<compte>/<app>/…` désigne un espace, `-` valant « tous ».
-  `/services/…` prend l'espace du compte connecté.
-- `count` (30 par défaut, 0 pour tout), `offset` et `search` (`name=erreur*`)
-  s'appliquent aux listes.
-- Une erreur s'écrit `{"messages":[{"type":"ERROR","text":"…"}]}`.
+- The parameters of a `POST` are a form, not JSON.
+- The answer is **Atom (XML)** by default; `output_mode=json` gives JSON.
+- `/servicesNS/<account>/<app>/…` names a namespace, `-` meaning "all".
+  `/services/…` takes the namespace of the signed-in account.
+- `count` (30 by default, 0 for all), `offset` and `search` (`name=error*`)
+  apply to lists.
+- An error is written `{"messages":[{"type":"ERROR","text":"…"}]}`.
 
-| Code | Quand |
+| Code | When |
 |---|---|
-| 400 | paramètre ou recherche invalide |
-| 401 | pas de session, ou session expirée |
-| 403 | capacité manquante, nommée dans le message |
-| 404 | objet inconnu |
-| 409 | l'objet existe déjà |
+| 400 | invalid parameter or search |
+| 401 | no session, or expired session |
+| 403 | missing capability, named in the message |
+| 404 | unknown object |
+| 409 | the object already exists |
 
-## 2. Authentification
+## 2. Authentication
 
 ```bash
 CA=$SPLUNK_HOME/etc/auth/cacert.pem
-CLE=$(curl -s --cacert $CA https://127.0.0.1:8089/services/auth/login \
+KEY=$(curl -s --cacert $CA https://127.0.0.1:8089/services/auth/login \
   -d username=admin -d password=... -d output_mode=json | jq -r .sessionKey)
-curl -s --cacert $CA -H "Authorization: Splunk $CLE" \
+curl -s --cacert $CA -H "Authorization: Splunk $KEY" \
   'https://127.0.0.1:8089/services/data/indexes?output_mode=json'
 ```
 
-L'authentification `Basic` est aussi acceptée. Une session vit
-`sessionTimeout` après son dernier usage et disparaît au redémarrage.
-`DELETE /services/authentication/httpauth-tokens/<clé>` la ferme. Les jetons JWT de
-Splunk (`authorization/tokens`) n'existent pas.
+`Basic` authentication is accepted too. A session lives `sessionTimeout` after its last
+use and disappears at restart. `DELETE /services/authentication/httpauth-tokens/<key>`
+closes it. Splunk's JWT tokens (`authorization/tokens`) do not exist.
 
 ## 3. Routes
 
-| Méthode | Route sous `/services` | Capacité |
+| Method | Route under `/services` | Capability |
 |---|---|---|
 | POST | `auth/login` | — |
 | GET | `authentication/current-context` | — |
-| GET, POST, DELETE | `authentication/users[/{nom}]` | `edit_user` pour écrire ou voir les autres |
-| GET, POST, DELETE | `authorization/roles[/{nom}]` | `edit_roles` pour écrire |
+| GET, POST, DELETE | `authentication/users[/{name}]` | `edit_user` to write or to see the others |
+| GET, POST, DELETE | `authorization/roles[/{name}]` | `edit_roles` to write |
 | GET | `authorization/capabilities` | — |
-| GET, POST | `admin/LDAP-groups[/{stratégie},{groupe}]` | `change_authentication` ; `roles` attribue un groupe d'annuaire |
-| GET, POST, DELETE | `admin/SAML-groups[/{groupe}]` | `change_authentication` ; `roles` |
-| POST | `admin/SAML-idp-metadata` | `change_authentication` ; lit `idpMetadataPayload` et range son certificat |
+| GET, POST | `admin/LDAP-groups[/{strategy},{group}]` | `change_authentication`; `roles` gives roles to a directory group |
+| GET, POST, DELETE | `admin/SAML-groups[/{group}]` | `change_authentication`; `roles` |
+| POST | `admin/SAML-idp-metadata` | `change_authentication`; reads `idpMetadataPayload` and stores its certificate |
 | GET | `admin/SAML-sp-metadata` | `change_authentication` |
-| GET, POST | `auth/saml` | — ; propre à urbex : état, puis début d'une connexion SAML |
-| POST | `auth/saml/session` | — ; propre à urbex : `code` et `state` contre une `sessionKey` |
-| GET, POST | `auth/portable` | — ; propre à urbex : état, puis le `ticket` d'`urbex portable` contre une `sessionKey` |
-| POST | `receivers/simple` | `edit_tcp` ; le corps est un fichier, 512 Mo au plus ; `index`, `source`, `sourcetype`, `host` |
+| GET, POST | `auth/saml` | — ; urbex only: state, then start of a SAML sign-in |
+| POST | `auth/saml/session` | — ; urbex only: `code` and `state` for a `sessionKey` |
+| GET, POST | `auth/portable` | — ; urbex only: state, then the `ticket` of `urbex portable` for a `sessionKey` |
+| POST | `receivers/simple` | `edit_tcp`; the body is a file, 512 MB at most; `index`, `source`, `sourcetype`, `host` |
 | GET | `server/info` | — |
 | GET | `server/status/partitions-space` | `list_introspection` |
-| GET, POST, DELETE | `data/inputs/monitor[/{chemin}]` | `list_inputs` ; `edit_monitor` pour écrire |
-| GET, POST, DELETE | `data/inputs/tcp/raw[/{port}]` | `list_inputs` ; `edit_tcp` |
-| GET, POST, DELETE | `data/inputs/tcp/cooked[/{port}]` | `list_inputs` ; `edit_splunktcp` ; ports des forwarders |
-| GET, POST, DELETE | `data/inputs/udp[/{port}]` | `list_inputs` ; `edit_udp` |
-| GET, POST, DELETE | `data/inputs/script[/{chemin}]` | `list_inputs` ; `edit_scripted` |
-| GET, POST, DELETE | `data/inputs/http[/{jeton}]` | `list_token_http` ; `edit_token_http` |
-| GET, POST | `data/inputs/http/http` | les mêmes ; réglages de la collecte |
-| POST | `data/inputs/…/{nom}/enable`, `…/disable` | celle qui écrit |
-| GET, POST, DELETE | `data/indexes[/{nom}]` | `indexes_edit` pour écrire |
-| POST | `data/indexes/{nom}/roll-hot-buckets` | `indexes_edit` |
-| GET, POST, DELETE | `apps/local[/{nom}]` | `install_apps` pour écrire |
-| POST | `apps/local/{nom}/enable`, `/disable` | `install_apps` |
-| POST | `apps/upload` | `install_apps` ; propre à urbex |
-| GET, DELETE | `deployment/server/clients[/{guid}]` | `list_deployment_server` ; `edit_deployment_server` pour oublier une machine |
-| GET, POST, DELETE | `deployment/server/serverclasses[/{classe}]` | les mêmes ; un motif donné remplace les deux listes |
-| GET, POST | `deployment/server/applications[/{app}]` | les mêmes ; `serverclass` range l'application, `unmap=1` l'en retire |
-| GET, POST | `deployment/server/config[/_reload]` | les mêmes |
-| POST | `deployment/server/upload` | `edit_deployment_server` ; propre à urbex : dépose une archive |
-| POST | `broker/…`, `streams/deployment` | — ; appels des forwarders, sans compte |
-| GET, POST, DELETE | `configs/conf-app`, `configs/conf-app/urbex:{app}` | lecture : tous ; écriture : `admin_all_objects` |
-| GET, POST, DELETE | `configs/conf-{fichier}[/{stanza}]` | `admin_all_objects`, et la capacité propre à l'objet |
+| GET, POST, DELETE | `data/inputs/monitor[/{path}]` | `list_inputs`; `edit_monitor` to write |
+| GET, POST, DELETE | `data/inputs/tcp/raw[/{port}]` | `list_inputs`; `edit_tcp` |
+| GET, POST, DELETE | `data/inputs/tcp/cooked[/{port}]` | `list_inputs`; `edit_splunktcp`; forwarder ports |
+| GET, POST, DELETE | `data/inputs/udp[/{port}]` | `list_inputs`; `edit_udp` |
+| GET, POST, DELETE | `data/inputs/script[/{path}]` | `list_inputs`; `edit_scripted` |
+| GET, POST, DELETE | `data/inputs/http[/{token}]` | `list_token_http`; `edit_token_http` |
+| GET, POST | `data/inputs/http/http` | the same; settings of the collection |
+| POST | `data/inputs/…/{name}/enable`, `…/disable` | the one that writes |
+| GET, POST, DELETE | `data/indexes[/{name}]` | `indexes_edit` to write |
+| POST | `data/indexes/{name}/roll-hot-buckets` | `indexes_edit` |
+| GET, POST, DELETE | `apps/local[/{name}]` | `install_apps` to write |
+| POST | `apps/local/{name}/enable`, `/disable` | `install_apps` |
+| POST | `apps/upload` | `install_apps`; urbex only |
+| GET, DELETE | `deployment/server/clients[/{guid}]` | `list_deployment_server`; `edit_deployment_server` to forget a machine |
+| GET, POST, DELETE | `deployment/server/serverclasses[/{class}]` | the same; a given pattern replaces both lists |
+| GET, POST | `deployment/server/applications[/{app}]` | the same; `serverclass` puts the application in, `unmap=1` takes it out |
+| GET, POST | `deployment/server/config[/_reload]` | the same |
+| POST | `deployment/server/upload` | `edit_deployment_server`; urbex only: drops an archive |
+| POST | `broker/…`, `streams/deployment` | — ; calls from forwarders, without an account |
+| GET, POST, DELETE | `configs/conf-app`, `configs/conf-app/urbex:{app}` | read: everyone; write: `admin_all_objects` |
+| GET, POST, DELETE | `configs/conf-{file}[/{stanza}]` | `admin_all_objects`, and the capability of the object |
 | GET | `properties` | `admin_all_objects` |
-| POST | `properties/{fichier}/{stanza}` | comme `configs/conf-{fichier}` |
-| GET | `messages[/{nom}]` | `admin_all_objects` |
+| POST | `properties/{file}/{stanza}` | as `configs/conf-{file}` |
+| GET | `messages[/{name}]` | `admin_all_objects` |
 | POST | `server/control/restart` | `restart_splunkd` |
-| GET, DELETE | `data/lookup-table-files[/{nom}]` | `upload_lookup_files` pour supprimer ; une table s'écrit par une recherche `outputlookup` |
-| GET, POST, DELETE | `datamodel/model[/{nom}]` | écriture : `admin_all_objects`, dans l'espace `nobody` ; `description` et `acceleration` en JSON, `provisional=true` vérifie sans écrire |
-| GET | `admin/summarization[/tstats:DM_{app}_{modèle}]` | — ; état des modèles accélérés : `summary.complete` (de 0 à 1), `summary.size` (octets), `summary.buckets`, `summary.last_error` |
-| GET | `search/tags[/{tag}]`, `search/fields/{champ}/tags` | — |
-| GET | `saved/eventtypes[/{nom}]` | — |
-| GET, POST, DELETE | `saved/searches[/{nom}]` | `schedule_search` pour planifier |
-| GET, POST, DELETE | `data/macros[/{nom}]`, `admin/macros[/{nom}]` | — |
-| POST | `saved/searches/{nom}/dispatch` | `search` |
-| GET, DELETE | `alerts/fired_alerts[/{nom}]` | — |
+| GET, DELETE | `data/lookup-table-files[/{name}]` | `upload_lookup_files` to delete; a table is written by an `outputlookup` search |
+| GET, POST, DELETE | `datamodel/model[/{name}]` | write: `admin_all_objects`, in the `nobody` namespace; `description` and `acceleration` as JSON, `provisional=true` checks without writing |
+| GET | `admin/summarization[/tstats:DM_{app}_{model}]` | — ; state of accelerated models: `summary.complete` (0 to 1), `summary.size` (bytes), `summary.buckets`, `summary.last_error` |
+| GET | `search/tags[/{tag}]`, `search/fields/{field}/tags` | — |
+| GET | `saved/eventtypes[/{name}]` | — |
+| GET, POST, DELETE | `saved/searches[/{name}]` | `schedule_search` to schedule |
+| GET, POST, DELETE | `data/macros[/{name}]`, `admin/macros[/{name}]` | — |
+| POST | `saved/searches/{name}/dispatch` | `search` |
+| GET, DELETE | `alerts/fired_alerts[/{name}]` | — |
 | GET | `alerts/alert_actions` | — |
-| GET | `saved/searches/{nom}/suppress` | — |
-| POST | `saved/searches/{nom}/acknowledge` | — |
-| GET, POST, DELETE | `data/ui/views[/{nom}]` | — |
-| GET | `data/ui/nav[/{nom}]` | — ; menus des applications |
-| GET, POST | `data/ui/views/{nom}/acl` | droits d'écriture sur la vue |
+| GET | `saved/searches/{name}/suppress` | — |
+| POST | `saved/searches/{name}/acknowledge` | — |
+| GET, POST, DELETE | `data/ui/views[/{name}]` | — |
+| GET | `data/ui/nav[/{name}]` | — ; menus of applications |
+| GET, POST | `data/ui/views/{name}/acl` | write rights on the view |
 | | `search/jobs…`, `search/v2/jobs…` | `search` |
 | GET | `cluster/manager/peers` | `list_indexer_cluster` |
 | GET | `search/distributed/peers` | `edit_search_server` |
 
-`acl` partage une vue comme chez Splunk : `owner` et `sharing` (`user`, `app`, `global`) sont
-obligatoires, `perms.read` et `perms.write` sont des listes de rôles séparés par des virgules.
-Une vue partagée se modifie et se supprime dans `/servicesNS/nobody/{app}/…` ; l'écrire dans
-l'espace d'un compte lui en fait une version privée. Seules les vues ont cette route.
+`acl` shares a view as in Splunk: `owner` and `sharing` (`user`, `app`, `global`) are
+mandatory, `perms.read` and `perms.write` are lists of roles separated by commas. A shared
+view is changed and deleted in `/servicesNS/nobody/{app}/…`; writing it in an account's
+namespace makes a private version of it. Only views have this route.
 
-Une macro à arguments porte leur nombre dans son nom : `erreurs(1)`.
-Sur `data/indexes`, l'API règle `frozenTimePeriodInSecs`, `maxTotalDataSizeMB`, `homePath.maxDataSizeMB`,
-`coldPath.maxDataSizeMB` et `coldToFrozenDir`, à la
-création comme ensuite. **Une limite plus basse supprime les plus anciens buckets dans la minute** (ou les archive, avec
-`coldToFrozenDir`). Le dossier d'archive est un chemin absolu, hors des dossiers des index ; il est créé
-aussitôt. Vide, les données gelées sont de nouveau supprimées. Les autres clés se règlent dans `indexes.conf`.
+A macro with arguments carries their number in its name: `errors(1)`.
+On `data/indexes`, the API sets `frozenTimePeriodInSecs`, `maxTotalDataSizeMB`,
+`homePath.maxDataSizeMB`, `coldPath.maxDataSizeMB` and `coldToFrozenDir`, at creation and
+afterwards. **A lower limit deletes the oldest buckets within a minute** (or archives them,
+with `coldToFrozenDir`). The archive directory is an absolute path, outside the index
+directories; it is created at once. Empty, frozen data is deleted again. The other keys are
+set in `indexes.conf`.
 
-`configs/conf-app` ne montre que les autorisations de scripts : une stanza `[urbex:<app>]` avec
-`dashboard_scripts = 1`, dans `etc/system/local/app.conf`, permet aux tableaux classiques d'exécuter le
-JavaScript de cette application. Une application ne peut pas s'autoriser dans son propre `app.conf`.
+`configs/conf-app` only shows the script permissions: an `[urbex:<app>]` stanza with
+`dashboard_scripts = 1`, in `etc/system/local/app.conf`, lets classic dashboards run the
+JavaScript of that application. An application cannot grant it to itself in its own
+`app.conf`.
 
-### Fichiers `.conf`
+### `.conf` files
 
-`configs/conf-{fichier}` lit et écrit les stanzas, avec les adresses et les réponses de Splunk. Fichiers
-acceptés : `alert_actions`, `datamodels`, `db_lookups`, `db_outputs`, `distsearch`, `eventtypes`,
-`federated`, `indexes`, `inputs`, `limits`, `macros`, `props`, `server`, `tags`, `transforms`, `web` ;
-`properties` en donne la liste.
+`configs/conf-{file}` reads and writes stanzas, with Splunk's addresses and answers.
+Accepted files: `alert_actions`, `datamodels`, `db_lookups`, `db_outputs`, `distsearch`,
+`eventtypes`, `federated`, `indexes`, `inputs`, `limits`, `macros`, `props`, `server`,
+`tags`, `transforms`, `web`; `properties` gives the list.
 
-- Une création va dans l'application de l'adresse (`servicesNS/nobody/<app>/…`), `search` par défaut. Une
-  modification va dans le `local` de l'application qui l'emporte pour cette stanza.
-- Une valeur vide rend la clé à sa valeur livrée. Une stanza livrée se change, mais ne se supprime pas (409).
-- **Mots de passe et secrets** : rendus `********` ; renvoyer cette valeur ne change rien. `auth_password`
-  d'`alert_actions` est chiffré dans le fichier ; `pass4SymmKey` y reste en clair.
-- Une expression régulière fausse, ou un réglage avec lequel urbex ne démarrerait plus, est refusé (400) et
-  le fichier revient comme avant. Une clé inconnue est acceptée, comme chez Splunk.
-- Le reste vaut aussitôt. Ce qui attend un redémarrage est nommé par `messages`, sous `restart_required` ;
-  l'annonce disparaît si la valeur d'origine revient. Splunk, lui, n'annonce rien pour ces fichiers.
-- Splunk ne trouve pas dans `configs` une stanza dont le nom contient `%2F`, comme un tag de chemin ; il la
-  trouve dans `properties`. urbex accepte les deux.
+- A creation goes to the application of the address (`servicesNS/nobody/<app>/…`),
+  `search` by default. A change goes to the `local` of the application that wins for that
+  stanza.
+- An empty value gives the key back its shipped value. A shipped stanza can be changed, but
+  not deleted (409).
+- **Passwords and secrets**: returned as `********`; sending that value back changes
+  nothing. `auth_password` of `alert_actions` is encrypted in the file; `pass4SymmKey`
+  stays in clear there.
+- A wrong regular expression, or a setting with which urbex would no longer start, is
+  refused (400) and the file goes back as before. An unknown key is accepted, as in Splunk.
+- The rest applies at once. What waits for a restart is named by `messages`, under
+  `restart_required`; the notice disappears if the original value comes back. Splunk
+  announces nothing for these files.
+- Splunk does not find in `configs` a stanza whose name contains `%2F`, such as a tag on a
+  path; it finds it in `properties`. urbex accepts both.
 
-`server/control/restart` répond, puis redémarre ; les sessions sont perdues.
+`server/control/restart` answers, then restarts; sessions are lost.
 
-### Applications
+### Apps
 
-`POST apps/local` avec `name=<chemin sur le serveur>` et `filename=1` installe une archive, comme sur
-Splunk ; sans `filename`, il crée une application vide (`label`, `version`, `author`, `description`,
-`visible`). `POST apps/upload` reçoit l'archive dans le corps de l'appel ; `preview=1` rend ce qu'elle
-contient sans rien installer. `update=1` remplace une application en place, sinon la réponse est 409.
+`POST apps/local` with `name=<path on the server>` and `filename=1` installs an archive, as
+in Splunk; without `filename`, it creates an empty application (`label`, `version`,
+`author`, `description`, `visible`). `POST apps/upload` receives the archive in the body of
+the call; `preview=1` returns what it holds without installing anything. `update=1`
+replaces an application in place, otherwise the answer is 409.
 
-- Formats : `.tgz`, `.spl`, `.tar`, `.zip` ; un seul dossier, au plus 128 Mo, 512 Mo et 20 000 fichiers
-  déballée. Un chemin qui sort du dossier, un lien, ou un nom interdit par Windows font refuser
-  l'archive. Les fichiers cachés sont laissés de côté.
-- Une mise à jour garde `local/`, `metadata/local.meta` et les tables absentes de l'archive.
-- Vues, recherches, macros, tags, extractions, tables, bases, rôles et entrées suivent aussitôt.
-  `state_change_requires_restart` dit qu'un redémarrage est nécessaire : `indexes.conf`, `server.conf`,
-  `web.conf`, `limits.conf`, `distsearch.conf`, ou la découpe et la date dans `props.conf`.
-- Si le serveur ne pouvait plus démarrer, ou si aucun compte ne gardait `edit_user`, tout revient comme
-  avant et la réponse est 400.
-- `search`, `splunk_httpinput`, `splunk_app_db_connect` et `user-prefs` ne se remplacent ni ne se retirent.
-- Retirer une application retire aussi l'accord donné à ses scripts. Les objets privés des comptes
-  restent dans `etc/users`.
-- **`install_apps` vaut un accès au serveur** : une application peut apporter des programmes qu'il lance.
+- Formats: `.tgz`, `.spl`, `.tar`, `.zip`; a single folder, at most 128 MB, 512 MB and
+  20,000 files once unpacked. A path that leaves the folder, a link, or a name forbidden by
+  Windows gets the archive refused. Hidden files are left out.
+- An update keeps `local/`, `metadata/local.meta` and the tables the archive does not have.
+- Views, searches, macros, tags, extractions, tables, databases, roles and inputs follow at
+  once. `state_change_requires_restart` says a restart is needed: `indexes.conf`,
+  `server.conf`, `web.conf`, `limits.conf`, `distsearch.conf`, or line breaking and dates
+  in `props.conf`.
+- If the server could no longer start, or if no account kept `edit_user`, everything goes
+  back as before and the answer is 400.
+- `search`, `splunk_httpinput`, `splunk_app_db_connect` and `user-prefs` can be neither
+  replaced nor removed.
+- Removing an application also removes the permission given to its scripts. Private objects
+  of accounts stay in `etc/users`.
+- **`install_apps` amounts to access to the server**: an application can bring programs that
+  the server runs.
 
-Une entrée changée par l'API va dans `inputs.conf`, dans l'application qui la déclare (`search`, ou
-`splunk_httpinput` pour un jeton), et vaut aussitôt. Seule l'entrée touchée redémarre ; tous les fichiers
-surveillés vont ensemble. Un jeton créé sans `token` reçoit un GUID. `data/inputs/http/http` accepte
-`disabled`, `port` et `enableSSL`. Un port déjà pris, un index absent ou interne sont refusés. Une entrée
-livrée avec une application se coupe, mais ne se supprime pas. Un script se crée avec `name` (chemin
-absolu ou `$SPLUNK_HOME/…`, dans un des dossiers permis) et `interval`. Les ports chiffrés (`tcp-ssl`),
-journaux de Windows et `batch` passent par `configs/conf-inputs`.
+An input changed through the API goes to `inputs.conf`, in the application that declares it
+(`search`, or `splunk_httpinput` for a token), and applies at once. Only the input touched
+restarts; all monitored files go together. A token created without `token` receives a GUID.
+`data/inputs/http/http` accepts `disabled`, `port` and `enableSSL`. A port already taken, a
+missing or internal index are refused. An input shipped with an application can be turned
+off, but not deleted. A script is created with `name` (absolute path or `$SPLUNK_HOME/…`,
+in one of the allowed directories) and `interval`. Encrypted ports (`tcp-ssl`), Windows
+logs and `batch` go through `configs/conf-inputs`.
 
-Un rôle accepte `imported_roles`, `capabilities`, `srchIndexesAllowed`, `srchIndexesDisallowed`,
-`srchIndexesDefault` (répétés, ou séparés par `;`) et `srchFilter`. Une liste envoyée remplace la
-précédente ; vide, elle l'efface. Le changement va dans `etc/system/local/authorize.conf` et vaut aussitôt,
-même pour les sessions ouvertes. Un rôle livré, porté par un compte ou hérité par un autre ne se supprime
-pas. urbex refuse un changement qui ne laisserait aucun compte avec `edit_user`. Ces refus sont propres
-à urbex : Splunk 10.9 supprime un rôle porté par un compte et le retire de ce compte. Les quotas de recherche des rôles n'existent pas.
+A role accepts `imported_roles`, `capabilities`, `srchIndexesAllowed`,
+`srchIndexesDisallowed`, `srchIndexesDefault` (repeated, or separated by `;`) and
+`srchFilter`. A list sent replaces the previous one; empty, it erases it. The change goes to
+`etc/system/local/authorize.conf` and applies at once, even to open sessions. A shipped
+role, one held by an account or inherited by another cannot be deleted. urbex refuses a
+change that would leave no account with `edit_user`. These refusals are urbex's own: Splunk
+10.9 deletes a role held by an account and removes it from that account. Search quotas of
+roles do not exist.
 
-`authorization/roles` donne les droits propres au rôle et, sous `imported_*`, ceux dont
-il hérite. `configs/conf-fields` est accepté sans effet. Les tags, eventtypes et data models se
-modifient par [`configs/conf-*`](#fichiers-conf). Les entrées portent les champs
-utiles de Splunk, pas tous : `data/indexes` en rend une quinzaine sur une centaine.
-La liste de `data/indexes` ne montre que les index d'événements ; `datatype=metric` ou
-`datatype=all` montre les autres. `datatype=metric` à la création donne un index de
-métriques.
+`authorization/roles` gives the rights of the role itself and, under `imported_*`, those it
+inherits. `configs/conf-fields` is accepted without effect. Tags, eventtypes and data models
+are changed through [`configs/conf-*`](#conf-files). Entries carry the useful fields of
+Splunk, not all of them: `data/indexes` returns about fifteen out of a hundred. The list of
+`data/indexes` only shows event indexes; `datatype=metric` or `datatype=all` shows the
+others. `datatype=metric` at creation gives a metrics index.
 
-## 4. Recherches
+## 4. Searches
 
-`POST search/jobs` :
+`POST search/jobs`:
 
-| Paramètre | Rôle |
+| Parameter | Role |
 |---|---|
-| `search` | la recherche, **avec sa commande** : `search index=main` ou `\| tstats …` |
-| `earliest_time`, `latest_time` | période : `-24h`, `@d`, `now`, secondes depuis 1970 |
-| `exec_mode` | `normal`, `blocking` (répond à la fin) ou `oneshot` (rend les résultats, avec dans `messages` les avertissements qu'aurait le job) |
-| `tz` | fuseau de la recherche, au lieu de celui du compte : `Europe/Paris`, ou la forme POSIX (`CET-1CEST,M3.5.0,M10.5.0/3`), seule que Splunk accepte |
+| `search` | the search, **with its command**: `search index=main` or `\| tstats …` |
+| `earliest_time`, `latest_time` | time range: `-24h`, `@d`, `now`, seconds since 1970 |
+| `exec_mode` | `normal`, `blocking` (answers at the end) or `oneshot` (returns the results, with in `messages` the warnings a job would have) |
+| `tz` | time zone of the search, instead of the account's: `Europe/Paris`, or the POSIX form (`CET-1CEST,M3.5.0,M10.5.0/3`), the only one Splunk accepts |
 
-La réponse est `201` avec un `sid`. Comme chez Splunk, `index=main` seul est refusé :
-ajouter `search` est le travail de l'interface ou de la ligne de commande.
+The answer is `201` with a `sid`. As in Splunk, `index=main` alone is refused: adding
+`search` is the job of the interface or of the command line.
 
-| Route | Rôle |
+| Route | Role |
 |---|---|
-| `GET search/jobs/{sid}` | état : `dispatchState`, `isDone`, `isFailed`, `eventCount`, `resultCount`, `messages` |
-| `GET …/{sid}/results` | résultats ; `count` vaut 100 par défaut, 0 pour tout ; `204` tant que la recherche tourne |
-| `POST …/v2/jobs/{sid}/results` | les mêmes, après les commandes de `search` : c'est le post-traitement des tableaux de bord |
-| `GET …/{sid}/events` | événements ; vide pour une recherche statistique |
-| `GET …/{sid}/summary` | résumé des champs |
-| `POST …/{sid}/control` | `action` : `cancel`, `finalize` (sans résultat partiel) ou `touch` |
-| `DELETE …/{sid}` | supprime le job |
-| `GET`, `POST search/jobs/export` | résultats directs, sans job |
+| `GET search/jobs/{sid}` | state: `dispatchState`, `isDone`, `isFailed`, `eventCount`, `resultCount`, `messages` |
+| `GET …/{sid}/results` | results; `count` is 100 by default, 0 for all; `204` while the search runs |
+| `POST …/v2/jobs/{sid}/results` | the same, after the commands of `search`: this is the post-processing of dashboards |
+| `GET …/{sid}/events` | events; empty for a statistical search |
+| `GET …/{sid}/summary` | field summary |
+| `POST …/{sid}/control` | `action`: `cancel`, `finalize` (without partial result) or `touch` |
+| `DELETE …/{sid}` | deletes the job |
+| `GET`, `POST search/jobs/export` | direct results, without a job |
 
-`output_mode` vaut `json`, `csv`, `xml` ou `raw`. Un job expire dix minutes après
-son dernier usage. `export` répond en un bloc, une fois la recherche finie.
+`output_mode` is `json`, `csv`, `xml` or `raw`. A job expires ten minutes after its last
+use. `export` answers in one block, once the search is over.
 
-## 5. Recherches planifiées et alertes
+## 5. Scheduled searches and alerts
 
 ```bash
-curl -s --cacert $CA -H "Authorization: Splunk $CLE" \
+curl -s --cacert $CA -H "Authorization: Splunk $KEY" \
   https://127.0.0.1:8089/servicesNS/admin/search/saved/searches \
-  -d name=erreurs --data-urlencode 'search=index=web status>=500' \
+  -d name=errors --data-urlencode 'search=index=web status>=500' \
   -d is_scheduled=1 --data-urlencode 'cron_schedule=*/5 * * * *' \
   -d dispatch.earliest_time=-5m -d dispatch.latest_time=now \
   -d alert_type='number of events' -d alert_comparator='greater than' -d alert_threshold=10 \
   -d alert.track=1 -d actions=webhook -d action.webhook.param.url=http://127.0.0.1:9000/hook
 ```
 
-- `alert_type` : `always` (un rapport), `number of events`, `number of hosts`,
-  `number of sources` ou `custom`. Pour `custom`, `alert_condition` est une suite de
-  commandes appliquée aux résultats, par exemple `where count > 10` : l'alerte part s'il
-  reste une ligne.
-- `alert_comparator` : `greater than`, `less than`, `equal to`, `not equal to`, `drops by`,
-  `rises by`. Ces deux derniers comparent à l'exécution précédente, écart égal compris ;
-  `alert_threshold` y accepte un pourcentage (`10%`). La première exécution ne déclenche rien.
-- `alert.suppress=1` et `alert.suppress.period=30m` font taire l'alerte après un
-  déclenchement. `alert.suppress.group_name` fait taire ensemble les alertes d'un même
-  compte. Le silence survit à un redémarrage ; modifier l'alerte le lève.
-- `alert.digest_mode=0` lance les actions pour chaque résultat. Le silence porte alors sur
-  les valeurs d'`alert.suppress.fields`, obligatoire dans ce cas.
-- `actions` : `email`, `webhook`, `script`, `lookup`, `populate_lookup`, `summary_index`,
-  `logevent`, ou une action déclarée par une application. Leurs réglages sont dans
-  [configuration.md](configuration.md#101-actions-des-alertes). Une action inconnue est refusée.
-- « now » est la minute prévue par le cron : deux exécutions se suivent sans trou.
-- `alert.track` vide ou `auto` : l'alerte est gardée si une de ses actions le demande
-  (`email`, `script`), jamais pour un rapport.
-- `GET saved/searches/{nom}/suppress` dit si l'alerte se tait et pour combien de secondes ;
-  `POST saved/searches/{nom}/acknowledge` lève ce silence.
-- `GET alerts/alert_actions` liste les actions et leurs réglages, secrets masqués.
-- `fired_alerts` donne le nombre de déclenchements par alerte, `-` portant le total.
-  `fired_alerts/{nom}` répond `404` tant que l'alerte ne s'est jamais déclenchée. Un
-  déclenchement est conservé pendant `alert.expires` (24 h par défaut), redémarrage compris ;
-  `DELETE fired_alerts/{sid}` l'efface.
+- `alert_type`: `always` (a report), `number of events`, `number of hosts`,
+  `number of sources` or `custom`. For `custom`, `alert_condition` is a chain of commands
+  applied to the results, for example `where count > 10`: the alert fires if a row is left.
+- `alert_comparator`: `greater than`, `less than`, `equal to`, `not equal to`, `drops by`,
+  `rises by`. The last two compare with the previous run, equal gap included;
+  `alert_threshold` accepts a percentage there (`10%`). The first run fires nothing.
+- `alert.suppress=1` and `alert.suppress.period=30m` silence the alert after it fired.
+  `alert.suppress.group_name` silences together the alerts of one account. The silence
+  survives a restart; changing the alert lifts it.
+- `alert.digest_mode=0` runs the actions for each result. The silence then bears on the
+  values of `alert.suppress.fields`, mandatory in that case.
+- `actions`: `email`, `webhook`, `script`, `lookup`, `populate_lookup`, `summary_index`,
+  `logevent`, or an action declared by an application. Their settings are in
+  [configuration.md](configuration.md#101-alert-actions). An unknown action is refused.
+- "now" is the minute planned by the cron: two runs follow each other without a gap.
+- `alert.track` empty or `auto`: the alert is kept if one of its actions asks for it
+  (`email`, `script`), never for a report.
+- `GET saved/searches/{name}/suppress` says whether the alert is silent and for how many
+  seconds; `POST saved/searches/{name}/acknowledge` lifts that silence.
+- `GET alerts/alert_actions` lists the actions and their settings, secrets masked.
+- `fired_alerts` gives the number of firings per alert, `-` carrying the total.
+  `fired_alerts/{name}` answers `404` as long as the alert has never fired. A firing is kept
+  for `alert.expires` (24 h by default), restarts included; `DELETE fired_alerts/{sid}`
+  erases it.
 
-## 6. Collecte HTTP (HEC)
+## 6. HTTP collection (HEC)
 
-Port 8088, ouvert par `inputs.conf` (voir [configuration.md](configuration.md)).
+Port 8088, opened by `inputs.conf` (see [configuration.md](configuration.md)).
 
 ```bash
 curl --cacert $CA https://127.0.0.1:8088/services/collector \
   -H 'Authorization: Splunk 11111111-2222-3333-4444-555555555555' \
-  -d '{"event":{"action":"achat"},"host":"web-01","index":"web","time":1798365600.5}'
+  -d '{"event":{"action":"purchase"},"host":"web-01","index":"web","time":1798365600.5}'
 
 curl --cacert $CA 'https://127.0.0.1:8088/services/collector/raw?sourcetype=access_combined&host=web-01' \
   -H 'Authorization: Splunk 11111111-2222-3333-4444-555555555555' --data-binary @access.log
 ```
 
-- `collector` et `collector/event` : des objets JSON à la suite. Chaque `event` est
-  un événement entier, sans découpage ; `fields` porte des champs indexés.
-- Une mesure est un événement `"metric"` envoyé vers un index de métriques. Ses `fields`
-  portent `metric_name:<métrique>` et sa valeur, ou la paire `metric_name` et `_value` ;
-  les autres sont ses dimensions :
-  `{"event":"metric","index":"mesures","fields":{"metric_name:cpu.idle":10.5,"region":"eu"}}`.
-  Cette forme suit la documentation de Splunk. Un événement sans mesure y est accepté,
-  mais aucune recherche ne le rend.
-- `collector/raw` : du texte, découpé et horodaté selon `props.conf`.
-- `collector/health` : sonde.
+- `collector` and `collector/event`: JSON objects one after the other. Each `event` is a
+  whole event, without line breaking; `fields` carries indexed fields.
+- A measure is a `"metric"` event sent to a metrics index. Its `fields` carry
+  `metric_name:<metric>` and its value, or the pair `metric_name` and `_value`; the others
+  are its dimensions:
+  `{"event":"metric","index":"measures","fields":{"metric_name:cpu.idle":10.5,"region":"eu"}}`.
+  This form follows Splunk's documentation. An event without a measure is accepted there,
+  but no search returns it.
+- `collector/raw`: text, split and timestamped according to `props.conf`.
+- `collector/health`: probe.
 
-| HTTP | `code` | Texte |
+| HTTP | `code` | Text |
 |---|---|---|
 | 200 | 0 | `Success` |
 | 401 | 2 | `Token is required` |
@@ -287,18 +297,18 @@ curl --cacert $CA 'https://127.0.0.1:8088/services/collector/raw?sourcetype=acce
 | 400 | 14 | `ACK is disabled` |
 | 400 | 15 | `Error in handling indexed fields` |
 
-Un envoi refusé n'est jamais indexé à moitié.
+A refused send is never half indexed.
 
-### Accusés de réception
+### Acknowledgements
 
-Avec `useACK = true`, chaque envoi porte un canal, un GUID choisi par l'émetteur, dans
-l'en-tête `X-Splunk-Request-Channel` ou le paramètre `channel`. La réponse donne le numéro
-de l'envoi dans ce canal, et `collector/ack` dit s'il est sur le disque :
+With `useACK = true`, each send carries a channel, a GUID chosen by the sender, in the
+`X-Splunk-Request-Channel` header or the `channel` parameter. The answer gives the number
+of the send in that channel, and `collector/ack` says whether it is on disk:
 
 ```bash
 curl --cacert $CA https://127.0.0.1:8088/services/collector \
   -H 'Authorization: Splunk 11111111-2222-3333-4444-555555555555' \
-  -H 'X-Splunk-Request-Channel: fe0ecfad-13d5-401b-847d-77833bd77131' -d '{"event":"achat"}'
+  -H 'X-Splunk-Request-Channel: fe0ecfad-13d5-401b-847d-77833bd77131' -d '{"event":"purchase"}'
 # {"text":"Success","code":0,"ackId":0}
 
 curl --cacert $CA https://127.0.0.1:8088/services/collector/ack \
@@ -307,18 +317,17 @@ curl --cacert $CA https://127.0.0.1:8088/services/collector/ack \
 # {"acks":{"0":true,"1":false}}
 ```
 
-- `true` signifie que les événements survivent à une panne de courant. Il n'est rendu
-  qu'une fois ; l'envoi est ensuite oublié et redevient `false`.
-- Un envoi dont un événement n'a pas pu être écrit reste à `false` : l'émetteur le renvoie.
-- Les numéros sont en mémoire : un redémarrage les oublie, sans perdre les événements.
-- Au-delà d'un million d'envois non confirmés dans un canal, ou d'un million de canaux :
-  code 9.
+- `true` means the events survive a power cut. It is returned only once; the send is then
+  forgotten and becomes `false` again.
+- A send of which one event could not be written stays `false`: the sender sends it again.
+- Numbers are in memory: a restart forgets them, without losing the events.
+- Beyond a million unconfirmed sends in a channel, or a million channels: code 9.
 
-## 7. Échanges entre nœuds
+## 7. Exchanges between nodes
 
-`streams/search`, `streams/count`, `streams/buckets` (pour `dbinspect`),
-`streams/summaries`, `streams/summaries/extent` et `streams/bundle` (data models accélérés),
-`cluster/manager/generation`, `cluster/peer/buckets/…` et
-`POST cluster/manager/peers` servent aux nœuds d'urbex entre eux et exigent
-`pass4SymmKey`. Leur format est propre à urbex : un nœud Splunk ne peut pas
-rejoindre un cluster urbex, ni l'inverse.
+`streams/search`, `streams/count`, `streams/buckets` (for `dbinspect`),
+`streams/summaries`, `streams/summaries/extent` and `streams/bundle` (accelerated data
+models), `cluster/manager/generation`, `cluster/peer/buckets/…` and
+`POST cluster/manager/peers` serve urbex nodes among themselves and require
+`pass4SymmKey`. Their format is urbex's own: a Splunk node cannot join an urbex cluster,
+nor the reverse.

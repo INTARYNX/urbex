@@ -1,6 +1,5 @@
-//! Planificateur du search head : lance les recherches de
-//! `savedsearches.conf` a leur heure, juge leur condition d'alerte et
-//! execute leurs actions.
+//! Scheduler of the search head: launches the searches of `savedsearches.conf` at
+//! their time, judges their alert condition and runs their actions.
 
 mod actions;
 mod conditions;
@@ -29,11 +28,10 @@ use urbex_core::langage::{completer, Ligne, Periode, Resultat, Val};
 use urbex_core::secrets;
 use urbex_core::time::au_fuseau;
 
-/// Resultats au-dela desquels un job planifie n'est pas garde longtemps : ils
-/// restent en memoire.
+/// Results beyond which a scheduled job is not kept long: they stay in memory.
 const MAX_GARDES: usize = 10_000;
 
-/// Separe les parties d'une cle ; aucun nom n'en porte.
+/// Separates the parts of a key; no name carries it.
 const SEP: char = '\u{1f}';
 
 fn un_jour() -> i64 {
@@ -48,36 +46,36 @@ struct Declenchement {
     sid: String,
     /// Secondes depuis 1970.
     instant: i64,
-    /// Duree de conservation, `alert.expires`.
+    /// Retention time, `alert.expires`.
     #[serde(default = "un_jour")]
     duree: i64,
     #[serde(default)]
     severite: u8,
     #[serde(default)]
     actions: String,
-    /// `alert_type`, a l'instant du declenchement.
+    /// `alert_type`, at the instant of the trigger.
     #[serde(default)]
     genre: String,
-    /// Nombre d'alertes quand les actions partent pour chaque resultat.
+    /// Number of alerts when actions fire for each result.
     #[serde(default)]
     par_resultat: Option<usize>,
 }
 
-/// Ce que le planificateur retient d'une execution a l'autre.
+/// What the scheduler remembers from one execution to the next.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Memoire {
-    /// Fin du silence de chaque alerte, ou de chaque resultat d'une alerte.
+    /// End of the silence of each alert, or of each result of an alert.
     silences: BTreeMap<String, i64>,
-    /// Dernier nombre d'une alerte qui surveille une variation.
+    /// Last count of an alert that watches a variation.
     nombres: BTreeMap<String, usize>,
 }
 
-/// Alertes declenchees et silences, conserves d'un demarrage a l'autre.
+/// Triggered alerts and silences, kept from one startup to the next.
 pub struct Alertes {
     dossier: PathBuf,
     declenchees: Mutex<Vec<Declenchement>>,
     memoire: Mutex<Memoire>,
-    /// Executions en cours de chaque recherche.
+    /// Executions in progress of each search.
     en_cours: Mutex<HashMap<String, usize>>,
 }
 
@@ -102,7 +100,7 @@ fn cle_de(r: &Recherche) -> String {
     cle(&r.proprietaire, &r.app, &r.nom)
 }
 
-/// Cle de silence d'une alerte ; celles d'un groupe se taisent ensemble.
+/// Silence key of an alert; those of a group go silent together.
 fn cle_du_silence(r: &Recherche) -> String {
     match r.param("alert.suppress.group_name") {
         "" => cle_de(r),
@@ -139,8 +137,8 @@ impl Alertes {
         self.ecrire(DECLENCHEES, &*l);
     }
 
-    /// Garde les lignes qui ne sont pas sous silence, et y met les gardees.
-    /// `cles` : une par ligne, ou une seule pour toutes.
+    /// Keeps the rows that are not silenced, and silences the kept ones. `cles`: one per
+    /// row, or a single one for all.
     fn filtrer(&self, cles: &[String], t: i64, silence: i64) -> Vec<usize> {
         let mut m = self.memoire.lock().unwrap();
         m.silences.retain(|_, fin| *fin > t);
@@ -157,7 +155,7 @@ impl Alertes {
         gardes
     }
 
-    /// Fin du silence d'une alerte, ou du dernier de ses resultats.
+    /// End of the silence of an alert, or of the last of its results.
     fn silence(&self, r: &Recherche, t: i64) -> Option<i64> {
         let base = cle_du_silence(r);
         let m = self.memoire.lock().unwrap();
@@ -166,7 +164,7 @@ impl Alertes {
         fins.map(|(_, fin)| *fin).filter(|fin| *fin > t).max()
     }
 
-    /// Note le nombre d'une execution et rend celui de la precedente.
+    /// Records the count of an execution and returns that of the previous one.
     fn noter(&self, r: &Recherche, nombre: usize) -> Option<usize> {
         let mut m = self.memoire.lock().unwrap();
         let avant = m.nombres.insert(cle_de(r), nombre);
@@ -186,12 +184,12 @@ impl Alertes {
         }
     }
 
-    /// Une alerte modifiee ou supprimee repart de zero.
+    /// A modified or removed alert starts from zero.
     pub fn oublier(&self, proprietaire: &str, app: &str, nom: &str) {
         self.lever(&cle(proprietaire, app, nom));
     }
 
-    /// Reserve une execution, si `max` ne tournent pas deja.
+    /// Reserves an execution, if `max` are not already running.
     fn reserver(self: &Arc<Self>, r: &Recherche) -> Option<Reservation> {
         let max = r.param("max_concurrent").parse().unwrap_or(1).max(1);
         let cle = cle_de(r);
@@ -219,8 +217,8 @@ impl Drop for Reservation {
     }
 }
 
-/// Chiffre les mots de passe encore en clair du serveur de courrier et des
-/// annuaires.
+/// Encrypts the passwords still in clear text of the mail server and of the
+/// directories.
 pub fn proteger(etc: &std::path::Path) -> anyhow::Result<()> {
     let mut dossiers = vec![etc.join("system/local")];
     if let Ok(l) = std::fs::read_dir(etc.join("apps")) {
@@ -240,7 +238,7 @@ pub fn proteger(etc: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Refuse ce qui ne pourrait jamais se declencher ni partir.
+/// Refuses what could never fire or be sent.
 pub fn valider(app: &AppState, r: &Recherche) -> Result<(), String> {
     conditions::valider(r)?;
     actions::valider(app, r)
@@ -267,7 +265,7 @@ pub fn router() -> Router<Arc<AppState>> {
         )
 }
 
-/// Vrai si l'appelant voit cette alerte declenchee.
+/// True if the caller sees this triggered alert.
 fn visible(a: &Appel, d: &Declenchement) -> bool {
     d.instant + d.duree > maintenant()
         && (d.proprietaire == a.id.username || d.proprietaire == PERSONNE)
@@ -278,7 +276,7 @@ fn maintenant() -> i64 {
     urbex_core::time::now_millis() / 1000
 }
 
-/// Nombre de declenchements par alerte ; `-` porte le total.
+/// Number of triggers per alert; `-` carries the total.
 async fn toutes(State(app): App, a: Appel) -> Reponse {
     let mut comptes: BTreeMap<String, usize> = BTreeMap::from([("-".to_string(), 0)]);
     let l = app.alertes.declenchees.lock().unwrap();
@@ -298,7 +296,7 @@ async fn toutes(State(app): App, a: Appel) -> Reponse {
     Ok(a.liste(CHEMIN, entrees))
 }
 
-/// Declenchements d'une alerte ; `-` les donne tous.
+/// Triggers of an alert; `-` gives them all.
 async fn declenchees(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
     let fuseau = app.objets.fuseau(&a.id.username);
     let iso = |t: i64| au_fuseau(fuseau, || iso(t as f64));
@@ -325,14 +323,14 @@ async fn declenchees(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> 
             })),
         })
         .collect();
-    // Splunk repond 404 tant que l'alerte ne s'est jamais declenchee.
+    // Splunk answers 404 as long as the alert has never triggered.
     if entrees.is_empty() && nom != "-" {
         return Err(a.inconnu(&nom));
     }
     Ok(a.liste(CHEMIN, entrees))
 }
 
-/// Oublie un declenchement, designe par son sid.
+/// Forgets a trigger, designated by its sid.
 async fn effacer(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Reponse {
     let mut l = app.alertes.declenchees.lock().unwrap();
     let avant = l.len();
@@ -379,7 +377,7 @@ async fn silence(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Repo
     Ok(a.objet(StatusCode::OK, "/services/saved/searches", e))
 }
 
-/// Leve le silence d'une alerte, et de son groupe.
+/// Lifts the silence of an alert, and of its group.
 async fn acquitter(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
     let r = crate::objets::trouver(&app, &a, &nom)?;
     if r.proprietaire != a.id.username && !a.id.can("admin_all_objects") {
@@ -389,7 +387,7 @@ async fn acquitter(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Re
     Ok(a.liste("/services/saved/searches", Vec::new()))
 }
 
-/// Duree de vie d'un job : des secondes, ou `2p` pour deux periodes.
+/// Lifetime of a job: seconds, or `2p` for two periods.
 fn vie(texte: &str, periode: i64) -> i64 {
     match texte.trim().strip_suffix('p') {
         Some(n) => n.parse::<i64>().unwrap_or(2).saturating_mul(periode),
@@ -397,7 +395,7 @@ fn vie(texte: &str, periode: i64) -> i64 {
     }
 }
 
-/// Cle de silence de chaque resultat : les valeurs des champs choisis.
+/// Silence key of each result: the values of the chosen fields.
 fn cles_des_resultats(r: &Recherche, resultat: &Resultat) -> Vec<String> {
     let champs = conditions::champs_du_silence(r);
     let base = cle_du_silence(r);
@@ -409,20 +407,20 @@ fn cles_des_resultats(r: &Recherche, resultat: &Resultat) -> Vec<String> {
     resultat.lignes.iter().map(une).collect()
 }
 
-/// Execute une recherche planifiee a la minute `minute`, en secondes.
+/// Runs a scheduled search at minute `minute`, in seconds.
 async fn executer(app: &Arc<AppState>, r: &Recherche, minute: i64) -> Result<(), String> {
     let id = if r.proprietaire == PERSONNE {
         None
     } else {
         let id = app.comptes.read().unwrap().identite_de(&r.proprietaire);
-        // Un compte supprime, ou qui a perdu ce droit, ne planifie plus.
+        // A removed account, or one that lost this right, no longer schedules.
         if !id.as_ref().is_some_and(|id| id.can("schedule_search")) {
             return Err(format!("le compte {} n'en a pas le droit", r.proprietaire));
         }
         id
     };
     let toujours = conditions::toujours(r);
-    // « now » est la minute prevue : deux executions se suivent sans trou.
+    // "now" is the planned minute: two executions follow without a gap.
     let fuseau = app.objets.fuseau(&r.proprietaire);
     let periode = au_fuseau(fuseau, || {
         Periode::a_l_instant(
@@ -497,7 +495,7 @@ async fn executer(app: &Arc<AppState>, r: &Recherche, minute: i64) -> Result<(),
             None => tracing::warn!("alerte « {} » : action {nom} inconnue", r.nom),
         }
     }
-    // `auto` : suivre une alerte dont une action le demande, jamais un rapport.
+    // `auto`: track an alert of which an action asks for it, never a report.
     let suivie = match r.param("alert.track") {
         "" | "auto" => !toujours && partantes.iter().any(|a| a.actif("track_alert")),
         t => booleen(t),
@@ -559,7 +557,7 @@ async fn executer(app: &Arc<AppState>, r: &Recherche, minute: i64) -> Result<(),
             par_resultat: par_resultat.then_some(lots.len()),
         });
     }
-    // Un message porte un lien vers les resultats : ils restent consultables.
+    // A message carries a link to the results: they remain available.
     let longue = partantes.iter().map(|a| vie(a.param("ttl"), intervalle));
     garder(longue.max().unwrap_or(0).max(vie_simple));
 
@@ -576,7 +574,7 @@ async fn executer(app: &Arc<AppState>, r: &Recherche, minute: i64) -> Result<(),
     suite.await.map_err(|e| e.to_string())
 }
 
-/// Execute une action et trace son issue : une panne n'arrete pas les autres.
+/// Runs an action and records its outcome: a failure does not stop the others.
 fn agir(e: &Envoi, a: &actions::Action) {
     let issue = e.executer(a);
     let etat = if issue.is_ok() { "succeeded" } else { "failed" };
@@ -592,10 +590,10 @@ fn agir(e: &Envoi, a: &actions::Action) {
     e.app.audit(trace);
 }
 
-/// Tache de fond : regarde quatre fois par minute ce qui est du.
+/// Background task: looks four times a minute at what is due.
 pub async fn planificateur(app: Arc<AppState>) {
     let mut horloge = tokio::time::interval(Duration::from_secs(15));
-    // Derniere minute traitee : une recherche ne part qu'une fois par minute.
+    // Last minute processed: a search only starts once a minute.
     let mut derniere = 0;
     loop {
         horloge.tick().await;
@@ -667,14 +665,14 @@ mod tests {
         let cles = [cle_du_silence(&r)];
         assert_eq!(l.filtrer(&cles, 600, 300), [0]);
         assert!(l.filtrer(&cles, 660, 300).is_empty());
-        // Un redemarrage ne la fait pas parler, et la fin est exacte.
+        // A restart does not make it speak, and the end is exact.
         let l = Alertes::ouvrir(d);
         assert_eq!(l.silence(&r, 700), Some(900));
         assert!(l.filtrer(&cles, 840, 300).is_empty());
         assert_eq!(l.filtrer(&cles, 900, 300), [0]);
         l.oublier("a", "search", "n");
         assert_eq!(l.filtrer(&cles, 960, 300), [0]);
-        // Une alerte dont le nom commence pareil garde le sien.
+        // An alert whose name starts the same keeps its own.
         l.oublier("a", "search", "");
         assert_eq!(l.silence(&r, 960), Some(1260));
     }

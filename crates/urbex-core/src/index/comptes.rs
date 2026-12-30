@@ -1,15 +1,15 @@
-//! Comptes exacts, lus dans les colonnes de l'index sans lire d'evenement.
+//! Exact counts, read in the index columns without reading events.
 
 use super::*;
 use tantivy::columnar::{Column, StrColumn};
 
-/// Documents comptes d'un trait, et par fil : un grand segment se partage.
+/// Documents counted at a stretch, and per thread: a large segment is shared.
 const MORCEAU: DocId = 500_000;
 
-/// Documents lus a la fois dans une colonne.
+/// Documents read at once in a column.
 const LOT: usize = 1024;
 
-/// Nombre de cases au-dela duquel les groupes passent dans une table.
+/// Number of slots beyond which groups go into a table.
 const CASES_DENSES: u64 = 1 << 16;
 
 #[derive(Clone, Copy)]
@@ -33,11 +33,11 @@ impl Cumul {
     }
 }
 
-/// Les colonnes d'un segment que la demande oblige a lire.
+/// The columns of a segment the request forces to read.
 struct Colonnes<'a> {
     index: &'a str,
     dates: Option<Column<i64>>,
-    /// Par metadonnee, dans l'ordre host, source, sourcetype.
+    /// Per metadata, in the order host, source, sourcetype.
     textes: [Option<StrColumn>; 3],
     earliest: i64,
     latest: i64,
@@ -46,14 +46,14 @@ struct Colonnes<'a> {
 }
 
 impl Colonnes<'_> {
-    /// Nombre de rangs d'une metadonnee ; le rang 0 est celui de l'absence.
+    /// Number of ranks of a metadata; rank 0 is that of absence.
     fn rangs(&self, i: usize) -> u64 {
         self.textes[i]
             .as_ref()
             .map_or(1, |c| c.num_terms() as u64 + 1)
     }
 
-    /// Compte des documents ; le groupe est un nombre a plusieurs bases.
+    /// Count of documents; the group is a number in several bases.
     fn compter(&self, docs: std::ops::Range<DocId>, cases: u64) -> HashMap<u64, Cumul> {
         let mut denses = vec![
             VIDE;
@@ -116,7 +116,7 @@ impl Colonnes<'_> {
         epars
     }
 
-    /// Metadonnees et tranche d'un groupe.
+    /// Metadata and slice of a group.
     fn lire(&self, mut cle: u64) -> Result<([String; 3], u64)> {
         let mut noms: [String; 3] = Default::default();
         for i in (0..3).rev() {
@@ -132,8 +132,8 @@ impl Colonnes<'_> {
 }
 
 impl IndexStore {
-    /// Comptes par index, metadonnees et tranche de temps demandees. `None` si
-    /// un bucket n'a pas ses metadonnees en colonnes, ou vient de bouger.
+    /// Counts per index, metadata and time slice asked for. `None` if a bucket does
+    /// not have its metadata as columns, or has just moved.
     pub(super) fn comptes(&self, d: &DemandeDeComptes) -> Result<Option<Vec<Compte>>> {
         let earliest = d.recherche.earliest.unwrap_or(i64::MIN);
         let latest = d.recherche.latest.unwrap_or(i64::MAX);
@@ -153,7 +153,7 @@ impl IndexStore {
         let mut morceaux = Vec::new();
         for (index, chercheur) in &ouverts {
             for s in chercheur.segment_readers() {
-                // Un bucket ne perd jamais un evenement seul.
+                // A bucket never loses a single event.
                 if s.max_doc() == 0 || s.has_deletes() {
                     if s.has_deletes() {
                         return Ok(None);
@@ -179,7 +179,7 @@ impl IndexStore {
                     }
                 }
                 if !lire_dates && textes.iter().all(Option::is_none) {
-                    // Tout le segment compte : son en-tete suffit.
+                    // The whole segment counts: its header is enough.
                     let cle = (index.to_string(), Default::default(), 0);
                     total.entry(cle).or_insert(VIDE).n += u64::from(s.num_docs());
                     continue;
@@ -240,12 +240,12 @@ mod tests {
     use crate::langage::{executer, Periode, Resultat};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// Le meme magasin, avec ou sans ses comptes.
+    /// The same store, with or without its counts.
     struct Temoin<'a> {
         store: &'a IndexStore,
         comptes: bool,
         filtre: Option<String>,
-        /// Comptes que l'index a su rendre.
+        /// Counts the index was able to return.
         rendus: AtomicUsize,
     }
 
@@ -269,8 +269,8 @@ mod tests {
         }
     }
 
-    /// Joue une recherche avec et sans les comptes de l'index : memes
-    /// resultats. Rend vrai si l'index a repondu.
+    /// Runs a search with and without the index counts: same results. Returns true if
+    /// the index answered.
     fn comparer(store: &IndexStore, filtre: Option<&str>, q: &str) -> bool {
         let jouer = |comptes: bool| {
             let t = Temoin {
@@ -312,8 +312,7 @@ mod tests {
         }
     }
 
-    /// Des buckets fermes, un bucket hot et des evenements pas encore
-    /// commites, dans deux index.
+    /// Closed buckets, a hot bucket and events not yet committed, in two indexes.
     fn magasin(nom: &str) -> IndexStore {
         let mut store = IndexStore::open(dossier(nom), BucketConfig::default()).unwrap();
         store.set_context(Contexte::empty());
@@ -375,7 +374,7 @@ mod tests {
             let f = "host=web* OR sourcetype=acces";
             assert!(comparer(&store, Some(f), q), "avec un filtre : {q}");
         }
-        // Le filtre d'un role ne s'applique pas a eventcount.
+        // A role's filter does not apply to eventcount.
         for (filtre, q) in [
             (None, "| tstats count where index=main n=5"),
             (None, "search index=main | stats min(_time)"),
@@ -400,13 +399,13 @@ mod tests {
         ] {
             assert!(!comparer(&store, filtre, q), "{q} demande une lecture");
         }
-        // Une copie secondaire ne compte pas.
+        // A secondary copy does not count.
         let copie = store.bucket_ids()[0].clone();
         store.set_secondaires(&[], [copie]);
         for q in QUESTIONS {
             assert!(comparer(&store, None, q));
         }
-        // Apres une reouverture, les memes comptes.
+        // After reopening, the same counts.
         store.set_secondaires(&store.bucket_ids(), []);
         let avant = store.compter(&DemandeDeComptes::default()).unwrap();
         store.commit_et_liberer().unwrap();
@@ -442,7 +441,7 @@ mod tests {
                 "| tstats count where index=main host=x",
                 "| tstats count where index=main by source sourcetype",
             ] {
-                // Sinon ses comptes, meme rendus, ne servent pas.
+                // Otherwise its counts, even returned, do not serve.
                 assert!(comparer(&store, None, q) || !index_repond, "{props} {q}");
             }
         }
@@ -453,7 +452,7 @@ mod tests {
         let dir = dossier("comptes-anciens");
         let hot = dir.join("main/db/hot_v1_1");
         std::fs::create_dir_all(&hot).unwrap();
-        // Le schema d'avant : ni valeurs, ni metadonnees en colonnes.
+        // The previous schema: neither values, nor metadata as columns.
         let mut sb = Schema::builder();
         sb.add_i64_field(F_TIME, NumericOptions::default().set_stored().set_fast());
         for nom in [F_HOST, F_SOURCE, F_SOURCETYPE] {

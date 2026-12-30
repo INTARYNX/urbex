@@ -1,7 +1,7 @@
-//! Horodatage : la date d'un evenement, lue dans son texte.
+//! Timestamps: the date of an event, read in its text.
 //!
-//! `TIME_FORMAT` decrit la date ; sans lui, les formes courantes sont
-//! cherchees dans le texte. Les regles ont ete relevees sur Splunk.
+//! `TIME_FORMAT` describes the date; without it, the common forms are searched in
+//! the text. The rules were observed on Splunk.
 
 use chrono::{
     DateTime, Datelike, FixedOffset, NaiveDate, NaiveDateTime, Offset, TimeZone, Timelike, Utc,
@@ -10,31 +10,31 @@ use chrono_tz::OffsetName;
 use regex::Regex;
 use std::sync::OnceLock;
 
-/// Fuseau d'une date qui n'en porte pas (`TZ`), ou valeur de `TZ_ALIAS`.
+/// Time zone of a date that carries none (`TZ`), or value of `TZ_ALIAS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Fuseau {
-    /// Minutes a l'est de Greenwich.
+    /// Minutes east of Greenwich.
     Fixe(i32),
     Nomme(chrono_tz::Tz),
 }
 
-/// Un changement d'heure, dit comme dans une regle POSIX.
+/// A time change, said as in a POSIX rule.
 #[derive(Debug, Clone)]
 struct Bascule {
     instant: DateTime<Utc>,
     mois: u32,
     semaine: u32,
-    /// Dernier jour de ce nom dans le mois.
+    /// Last day of this name in the month.
     derniere: bool,
-    /// 0 pour dimanche.
+    /// 0 for Sunday.
     jour: u32,
-    /// Heure murale d'avant, en secondes.
+    /// Wall clock time before, in seconds.
     heure: i32,
     avant: i32,
     apres: i32,
 }
 
-/// Abreviations reconnues dans un texte, en minutes.
+/// Abbreviations recognized in a text, in minutes.
 const ZONES: &[(&str, i32)] = &[
     ("Z", 0),
     ("UTC", 0),
@@ -67,7 +67,7 @@ fn zone_connue(nom: &str) -> Option<i32> {
     ZONES.iter().find(|(n, _)| *n == nom).map(|(_, m)| *m)
 }
 
-/// `+0200`, `+02:00` : minutes et longueur lue.
+/// `+0200`, `+02:00`: minutes and length read.
 fn decalage(s: &str) -> Option<(i32, usize)> {
     let b = s.as_bytes();
     let signe = match b.first()? {
@@ -91,8 +91,8 @@ fn chiffres(s: &str) -> bool {
 }
 
 impl Fuseau {
-    /// Valeur de `TZ` : nom de la base IANA, abreviation, `GMT+2` (a l'est) ou
-    /// `UTC-3` (a l'est aussi : la forme POSIX compte a l'envers).
+    /// Value of `TZ`: name from the IANA database, abbreviation, `GMT+2` (east) or
+    /// `UTC-3` (east too: the POSIX form counts the other way round).
     pub fn lire(v: &str) -> Option<Fuseau> {
         let v = v.trim();
         for (prefixe, sens) in [("GMT", 1), ("UTC", -1)] {
@@ -117,8 +117,8 @@ impl Fuseau {
             .or_else(|| zone_connue(v).map(Fuseau::Fixe))
     }
 
-    /// Instant d'une heure murale. Une heure sautee au passage a l'heure d'ete
-    /// garde le decalage d'hiver.
+    /// Instant of a wall clock time. A time skipped at the change to daylight saving
+    /// time keeps the winter offset.
     pub fn instant(self, d: NaiveDateTime) -> i64 {
         let decale = |minutes: i64| (d - chrono::Duration::minutes(minutes)).and_utc();
         match self {
@@ -134,8 +134,8 @@ impl Fuseau {
         }
     }
 
-    /// Comme `instant`, mais une heure qui existe deux fois est la seconde,
-    /// comme dans une recherche de Splunk.
+    /// Like `instant`, but a time that exists twice is the second one, as in a Splunk
+    /// search.
     pub fn instant_tardif(self, d: NaiveDateTime) -> i64 {
         let seconde = match self {
             Fuseau::Fixe(_) => None,
@@ -148,7 +148,7 @@ impl Fuseau {
         Some(self.date(DateTime::from_timestamp_millis(t)?).date_naive())
     }
 
-    /// L'instant, a l'heure de ce fuseau.
+    /// The instant, at the time of this time zone.
     pub fn date(self, t: DateTime<Utc>) -> DateTime<FixedOffset> {
         let decalage = match self {
             Fuseau::Fixe(m) => FixedOffset::east_opt(m * 60),
@@ -157,7 +157,7 @@ impl Fuseau {
         t.with_timezone(&decalage.unwrap_or(FixedOffset::east_opt(0).expect("decalage nul")))
     }
 
-    /// Abreviation a cet instant (`CEST`). Splunk ecrit `GMT` pour UTC.
+    /// Abbreviation at this instant (`CEST`). Splunk writes `GMT` for UTC.
     pub fn abreviation(self, t: DateTime<Utc>) -> String {
         let nom = match self {
             Fuseau::Fixe(0) => "GMT".into(),
@@ -174,8 +174,8 @@ impl Fuseau {
         }
     }
 
-    /// Plus grande tranche, en millisecondes depuis 1970, qu'aucun debut de
-    /// journee ne coupe : un jour en UTC, une heure a Paris.
+    /// Largest slice, in milliseconds since 1970, that no start of day cuts: a day in
+    /// UTC, an hour in Paris.
     pub fn grain(self) -> i64 {
         let pgcd = |mut a: i64, mut b: i64| {
             while b != 0 {
@@ -193,7 +193,7 @@ impl Fuseau {
             * 1000
     }
 
-    /// Texte que `relire` rend a l'identique, sur une autre machine aussi.
+    /// Text that `relire` gives back identically, on another machine too.
     pub fn ecrire(self) -> String {
         match self {
             Fuseau::Fixe(m) => m.to_string(),
@@ -208,9 +208,8 @@ impl Fuseau {
         }
     }
 
-    /// Forme POSIX (`CET-1CEST,M3.5.0,M10.5.0/3`), seule que Splunk accepte
-    /// pour une recherche ; `None` si aucune regle ne dit les changements
-    /// d'heure de toutes ces annees.
+    /// POSIX form (`CET-1CEST,M3.5.0,M10.5.0/3`), the only one Splunk accepts for a
+    /// search; `None` if no rule says the time changes of all these years.
     pub fn posix(self, de: i32, a: i32) -> Option<String> {
         let ecart = |secondes: i32| {
             let (signe, s) = (if secondes < 0 { "-" } else { "" }, secondes.abs());
@@ -221,7 +220,7 @@ impl Fuseau {
             }
         };
         let nom = |t: DateTime<Utc>| {
-            // Beaucoup de fuseaux n'ont pas d'abreviation.
+            // Many time zones have no abbreviation.
             let brut = match self.abreviation(t) {
                 b if b.is_empty() => self.date(t).format("%z").to_string(),
                 b => b,
@@ -232,8 +231,8 @@ impl Fuseau {
                 false => format!("<{brut}>"),
             }
         };
-        // Une courte periode ne dit pas si un jour est le quatrieme ou le
-        // dernier du mois.
+        // A short period does not say whether a day is the fourth or the last of the
+        // month.
         let de = de.min(a - 10);
         let mut regles: Vec<Vec<Bascule>> = Vec::new();
         for an in de..=a {
@@ -274,7 +273,7 @@ impl Fuseau {
             };
             format!(",M{}.{}.{}{heure}", b.mois, b.semaine, b.jour)
         };
-        // Une heure d'ete vaut une heure de plus, sauf mention contraire.
+        // A daylight saving time is worth one more hour, unless stated otherwise.
         let avance = match ete.apres - hiver.apres {
             3600 => String::new(),
             _ => ecart(-ete.apres),
@@ -289,7 +288,7 @@ impl Fuseau {
         ))
     }
 
-    /// Changements d'heure d'une annee.
+    /// Time changes of a year.
     fn bascules(self, an: i32) -> Option<Vec<Bascule>> {
         let Fuseau::Nomme(_) = self else {
             return Some(Vec::new());
@@ -328,7 +327,7 @@ impl Fuseau {
         Some(out)
     }
 
-    /// Fuseau demande avec une recherche (`tz`) : un nom, ou la forme POSIX.
+    /// Time zone asked with a search (`tz`): a name, or the POSIX form.
     pub fn d_une_recherche(v: &str) -> Option<Fuseau> {
         static FIXE: OnceLock<Regex> = OnceLock::new();
         static A_REGLES: OnceLock<Vec<(String, chrono_tz::Tz)>> = OnceLock::new();
@@ -340,7 +339,7 @@ impl Fuseau {
         if let Some(c) = fixe.captures(v) {
             let minutes = |i: usize| c.get(i).map_or(Some(0), |m| m.as_str().parse::<i32>().ok());
             let total = minutes(2)? * 60 + minutes(3)?;
-            // La forme POSIX compte vers l'ouest.
+            // The POSIX form counts westwards.
             let signe = if &c[1] == "-" { 1 } else { -1 };
             return (total <= 14 * 60).then_some(Fuseau::Fixe(signe * total));
         }
@@ -359,7 +358,7 @@ impl Fuseau {
         trouve.map(|(_, tz)| Fuseau::Nomme(*tz))
     }
 
-    /// Fuseau de la machine : la variable `TZ`, sinon celui du systeme.
+    /// Time zone of the machine: the `TZ` variable, otherwise that of the system.
     fn du_systeme() -> Fuseau {
         if let Some(v) = std::env::var("TZ").ok().filter(|v| !v.trim().is_empty()) {
             match Fuseau::lire(v.trim().trim_start_matches(':')) {
@@ -378,21 +377,21 @@ impl Fuseau {
 
 static SERVEUR: OnceLock<Fuseau> = OnceLock::new();
 
-/// Chaque programme l'appelle a son demarrage. Une bibliotheque ou un test qui
-/// ne le fait pas calcule en UTC, quelle que soit la machine.
+/// Each program calls it at startup. A library or a test that does not computes in
+/// UTC, whatever the machine.
 pub fn adopter_le_fuseau_du_systeme() {
     let f = SERVEUR.get_or_init(Fuseau::du_systeme);
     tracing::debug!("fuseau du serveur : {f:?}");
 }
 
 thread_local! {
-    /// Fuseau du compte pour qui travaille ce fil.
+    /// Time zone of the account this thread works for.
     static DU_COMPTE: std::cell::Cell<Option<Fuseau>> = const { std::cell::Cell::new(None) };
 }
 
-/// Fait un travail a l'heure d'un compte ; `None` : a celle du serveur.
+/// Does a job at the time of an account; `None`: at that of the server.
 pub fn au_fuseau<T>(f: Option<Fuseau>, faire: impl FnOnce() -> T) -> T {
-    /// Remet l'ancien fuseau, meme apres une panique.
+    /// Puts the old time zone back, even after a panic.
     struct Retour(Option<Fuseau>);
     impl Drop for Retour {
         fn drop(&mut self) {
@@ -403,27 +402,28 @@ pub fn au_fuseau<T>(f: Option<Fuseau>, faire: impl FnOnce() -> T) -> T {
     faire()
 }
 
-/// Fuseau du compte en cours, a transmettre aux fils qui l'aident.
+/// Time zone of the current account, to pass to the threads that help it.
 pub fn fuseau_du_compte() -> Option<Fuseau> {
     DU_COMPTE.get()
 }
 
-/// Fuseau des calculs d'une recherche : celui du compte, sinon du serveur.
+/// Time zone of the computations of a search: that of the account, otherwise of the
+/// server.
 pub fn fuseau_courant() -> Fuseau {
     fuseau_du_compte().unwrap_or_else(fuseau_du_serveur)
 }
 
-/// Fuseau des dates qui n'en portent pas, a l'indexation.
+/// Time zone of the dates that carry none, at indexing.
 pub fn fuseau_du_serveur() -> Fuseau {
     SERVEUR.get().copied().unwrap_or(Fuseau::Fixe(0))
 }
 
-/// Une date en millisecondes, a l'heure du serveur.
+/// A date in milliseconds, at the time of the server.
 pub fn locale(ms: i64) -> DateTime<FixedOffset> {
     fuseau_du_serveur().date(DateTime::from_timestamp_millis(ms).unwrap_or_default())
 }
 
-/// Reglages de `props.conf` qui interpretent une date.
+/// Settings of `props.conf` that interpret a date.
 #[derive(Debug, Clone)]
 pub struct Reglages {
     pub fuseau: Fuseau,
@@ -446,17 +446,17 @@ impl Default for Reglages {
     }
 }
 
-/// Ce qu'un texte dit de sa date.
+/// What a text says about its date.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Lu {
-    /// Annee, absente d'une date syslog.
+    /// Year, absent from a syslog date.
     an: Option<i32>,
-    /// Mois et jour ; absents d'une heure seule.
+    /// Month and day; absent from a time alone.
     jour: Option<(u32, u32)>,
     heure: (u32, u32, u32),
     micros: u32,
     zone: Option<Zone>,
-    /// Secondes et microsecondes depuis 1970, a la place du reste.
+    /// Seconds and microseconds since 1970, instead of the rest.
     epoque: Option<(i64, u32)>,
 }
 
@@ -466,20 +466,20 @@ enum Zone {
     Nom(String),
 }
 
-/// Resultat de la recherche d'une date.
+/// Result of the search for a date.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Trouve {
     Rien,
-    /// Une heure sans jour : elle ne commence pas un evenement.
+    /// A time without a day: it does not start an event.
     Heure(i64),
     Date(i64),
-    /// Date trop ancienne ou trop future, avec l'heure seule qu'elle porte.
+    /// Date too old or too far in the future, with the time alone it carries.
     HorsLimites(Option<i64>),
 }
 
 impl Lu {
-    /// `reference` est la date du fichier, ou l'heure de reception ;
-    /// `precedent` celle du dernier evenement date de la meme source.
+    /// `reference` is the date of the file, or the time of reception; `precedent` that
+    /// of the last dated event of the same source.
     fn resoudre(&self, r: &Reglages, reference: i64, precedent: Option<i64>) -> Trouve {
         const JOUR: i64 = 86_400_000;
         let limites = |t: i64| {
@@ -519,7 +519,7 @@ impl Lu {
         let le = |an: i32| NaiveDate::from_ymd_opt(an, mois, j).and_then(instant);
         let t = match self.an {
             Some(an) => le(an),
-            // Sans annee : celle qui n'est pas dans le futur.
+            // Without a year: the one that is not in the future.
             None => fuseau.jour(reference).and_then(|d| {
                 le(d.year())
                     .filter(|t| *t <= reference + r.jours_apres * JOUR)
@@ -541,7 +541,7 @@ const MOIS: [&str; 12] = [
 ];
 const JOURS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
-/// Rang d'un nom anglais, entier ou abrege, et octets lus.
+/// Rank of an English name, full or abbreviated, and bytes read.
 fn nom(s: &str, liste: &[&str]) -> Option<(u32, usize)> {
     let mot = s.find(|c: char| !c.is_alphabetic()).unwrap_or(s.len());
     let debut = s.get(..3)?.to_ascii_lowercase();
@@ -549,13 +549,13 @@ fn nom(s: &str, liste: &[&str]) -> Option<(u32, usize)> {
     Some((i as u32 + 1, mot))
 }
 
-/// Microsecondes d'une fraction de seconde ; au-dela, elle est tronquee.
+/// Microseconds of a fraction of a second; beyond, it is truncated.
 fn micros(fraction: &str) -> u32 {
     let six: String = fraction.chars().chain("000000".chars()).take(6).collect();
     six.parse().unwrap_or(0)
 }
 
-/// Epoque en secondes, millisecondes ou microsecondes.
+/// Epoch in seconds, milliseconds or microseconds.
 fn epoque(entier: &str, fraction: &str) -> Option<(i64, u32)> {
     if !matches!(entier.len(), 9 | 10 | 13 | 16) {
         return None;
@@ -565,7 +565,7 @@ fn epoque(entier: &str, fraction: &str) -> Option<(i64, u32)> {
     Some((s.parse().ok()?, micros(reste)))
 }
 
-/// Lit une date au debut d'un texte selon un format `strptime`.
+/// Reads a date at the start of a text according to a `strptime` format.
 fn selon_format(texte: &str, format: &str) -> Option<Lu> {
     let mut r = texte.trim_start();
     let mut lu = Lu::default();
@@ -659,7 +659,7 @@ fn selon_format(texte: &str, format: &str) -> Option<Lu> {
     Some(lu)
 }
 
-/// Developpe les raccourcis d'un `TIME_FORMAT`.
+/// Expands the shortcuts of a `TIME_FORMAT`.
 pub fn format(f: &str) -> String {
     [
         ("%F", "%Y-%m-%d"),
@@ -673,7 +673,7 @@ pub fn format(f: &str) -> String {
     .fold(f.to_string(), |f, (court, long)| f.replace(court, long))
 }
 
-/// Une date qui finit la ou l'heure commence, ou qui la suit.
+/// A date that ends where the time starts, or that follows it.
 struct Motifs {
     avant: Regex,
     apres: Regex,
@@ -705,7 +705,7 @@ fn motifs() -> &'static Motifs {
     })
 }
 
-/// Date d'une capture de `Motifs` : annee, mois et jour plausibles.
+/// Date of a capture of `Motifs`: plausible year, month and day.
 fn date_lue(c: &regex::Captures) -> Option<(Option<i32>, (u32, u32))> {
     let t = |n: &str| c.name(n).map(|m| m.as_str());
     let n = |n: &str| t(n).and_then(|v| v.parse::<u32>().ok());
@@ -719,7 +719,7 @@ fn date_lue(c: &regex::Captures) -> Option<(Option<i32>, (u32, u32))> {
         let mois = n("m1").or_else(|| n("m5")).or_else(|| du_nom("n1"))?;
         (Some(a), mois, n("j1").or_else(|| n("j5"))?)
     } else if let Some(x) = n("x") {
-        // `05/06` est le 6 mai ; `26/12` ne peut etre que le 26 decembre.
+        // `05/06` is 6 May; `26/12` can only be 26 December.
         let y = n("y")?;
         let (m, j) = if x > 12 { (y, x) } else { (x, y) };
         (n("a2"), m, j)
@@ -731,7 +731,7 @@ fn date_lue(c: &regex::Captures) -> Option<(Option<i32>, (u32, u32))> {
     ((1..=12).contains(&mois) && (1..=31).contains(&jour)).then_some((an.map(annee), (mois, jour)))
 }
 
-/// Heure au debut d'un texte, avec son fuseau, et octets lus.
+/// Time at the start of a text, with its time zone, and bytes read.
 fn heure_lue(s: &str) -> Option<(Lu, usize)> {
     let c = motifs().heure.captures(s)?;
     let n = |n: &str| {
@@ -754,7 +754,7 @@ fn heure_lue(s: &str) -> Option<(Lu, usize)> {
         micros: c.name("f").map_or(0, |f| micros(f.as_str())),
         ..Default::default()
     };
-    // Le fuseau ne suit qu'une heure complete.
+    // The time zone only follows a complete time.
     if c.name("se").is_some() {
         let reste = &s[fin..];
         let r = reste.strip_prefix(' ').unwrap_or(reste);
@@ -781,7 +781,7 @@ fn heure_lue(s: &str) -> Option<(Lu, usize)> {
     Some((lu, fin))
 }
 
-/// Suites de chiffres d'un texte : bornes.
+/// Sequences of digits of a text: bounds.
 fn nombres(s: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     let b = s.as_bytes();
     let mut i = 0;
@@ -797,7 +797,7 @@ fn nombres(s: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     })
 }
 
-/// Cherche une date sous une forme courante.
+/// Searches for a date in a common form.
 fn chercher(s: &str) -> Option<Lu> {
     let m = motifs();
     let mut seule: Option<Lu> = None;
@@ -811,13 +811,13 @@ fn chercher(s: &str) -> Option<Lu> {
         }
         if n <= 2 && s[fin..].starts_with(':') {
             let Some((mut lu, lus)) = heure_lue(&s[debut..]) else {
-                // `24:00:00` se lit `00:00`, le meme jour.
+                // `24:00:00` reads `00:00`, the same day.
                 rejetee = rejetee.or(Some(debut));
                 continue;
             };
             let depart = rejetee.take().unwrap_or(debut);
             fin_heure = debut + lus;
-            // La date peut etre separee de l'heure par quelques mots.
+            // The date may be separated from the time by a few words.
             let mut de = depart.saturating_sub(48);
             while !s.is_char_boundary(de) {
                 de += 1;
@@ -877,7 +877,7 @@ fn chercher(s: &str) -> Option<Lu> {
     instant.or(seule)
 }
 
-/// Une epoque ne compte que si rien ne la prolonge.
+/// An epoch only counts if nothing extends it.
 fn epoque_isolee(s: &str, debut: usize, fin: usize) -> Option<Lu> {
     let avant = s[..debut].chars().next_back();
     if avant.is_some_and(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ':')) {
@@ -900,7 +900,7 @@ fn epoque_isolee(s: &str, debut: usize, fin: usize) -> Option<Lu> {
     })
 }
 
-/// Cherche la date d'un texte, selon `format` puis sous une forme courante.
+/// Searches for the date of a text, according to `format` then in a common form.
 pub fn extraire(
     texte: &str,
     format: Option<&str>,
@@ -911,7 +911,7 @@ pub fn extraire(
     if let Some(lu) = format.and_then(|f| selon_format(texte, f)) {
         return match lu.resoudre(r, reference, precedent) {
             Trouve::Heure(t) => Trouve::Date(t),
-            // Une date decrite mais impossible n'est pas cherchee ailleurs.
+            // A date described but impossible is not searched elsewhere.
             Trouve::HorsLimites(_) => Trouve::HorsLimites(None),
             t => t,
         };
@@ -919,12 +919,12 @@ pub fn extraire(
     chercher(texte).map_or(Trouve::Rien, |lu| lu.resoudre(r, reference, precedent))
 }
 
-/// Une date ecrite seule : epoque, ISO 8601 ou Apache.
+/// A date written alone: epoch, ISO 8601 or Apache.
 pub fn parse_timestamp(texte: &str) -> Option<i64> {
     let t = texte.trim();
     let nombre = t.bytes().all(|b| b.is_ascii_digit() || b == b'.');
     if let Some(v) = t.parse::<f64>().ok().filter(|_| nombre) {
-        // 13 chiffres sont des millisecondes.
+        // 13 digits are milliseconds.
         let ms = if v > 100_000_000_000.0 { v } else { v * 1000.0 };
         return Some(ms.round() as i64);
     }
@@ -944,17 +944,17 @@ pub fn parse_timestamp(texte: &str) -> Option<i64> {
     .map(|d| fuseau_courant().instant(d))
 }
 
-/// Heure de reception, en millisecondes.
+/// Time of reception, in milliseconds.
 pub fn now_millis() -> i64 {
     Utc::now().timestamp_millis()
 }
 
-/// Date d'un message syslog : `Dec 26 10:00:01`.
+/// Date of a syslog message: `Dec 26 10:00:01`.
 pub fn syslog(t: i64) -> String {
     locale(t).format("%b %e %H:%M:%S").to_string()
 }
 
-/// Le texte commence-t-il par une date complete ?
+/// Does the text start with a complete date?
 pub fn commence_par_une_date(debut: &str) -> bool {
     static M: OnceLock<Regex> = OnceLock::new();
     M.get_or_init(|| {
@@ -1001,7 +1001,7 @@ mod tests {
             Fuseau::Fixe(210).posix(2026, 2026).as_deref(),
             Some("<+0330>-3:30")
         );
-        // Le Maroc change d'heure autour du ramadan : aucune regle ne le dit.
+        // Morocco changes time around Ramadan: no rule says it.
         assert_eq!(
             Fuseau::Nomme("Africa/Casablanca".parse().unwrap()).posix(2020, 2026),
             None
@@ -1013,7 +1013,7 @@ mod tests {
         assert_eq!(Fuseau::d_une_recherche("n'importe quoi"), None);
     }
 
-    /// 2026-12-27T21:00:00Z, date des releves.
+    /// 2026-12-27T21:00:00Z, date of the observations.
     const REF: i64 = 1_798_405_200_000;
 
     fn lire(texte: &str, r: &Reglages) -> String {
@@ -1029,7 +1029,7 @@ mod tests {
         }
     }
 
-    // Releve sur Splunk 10.9 (`/services/indexing/preview`).
+    // Observed on Splunk 10.9 (`/services/indexing/preview`).
     #[test]
     fn les_formes_courantes_sont_celles_de_splunk() {
         let dix = "2026-12-26T10:00:01.000";
@@ -1102,13 +1102,13 @@ mod tests {
             ("2026-12-26 10:00:60 x", "2026-12-26T10:00:59.000"),
             ("2026-12-26 24:00:00 x", "2026-12-26T00:00:00.000"),
             ("2026-12-26 25:00:01 x", "2026-12-26T00:01:00.000"),
-            // Une heure seule prend le jour du dernier evenement, ou le jour meme.
+            // A time alone takes the day of the last event, or today.
             ("10:00:01 x", "heure 2026-12-27T10:00:01.000"),
             ("port 10:20 x", "heure 2026-12-27T10:20:00.000"),
             ("2026-13-26 10:00:01 x", "heure 2026-12-27T10:00:01.000"),
             ("2026-12-26_10:00:01 x", "heure 2026-12-27T10:00:01.000"),
             ("2026-360 10:00:01 x", "heure 2026-12-27T10:00:01.000"),
-            // Un jour seul ne suffit pas.
+            // A day alone is not enough.
             ("2026-12-26 x", "-"),
             ("x 192.168.10.12 no date", "-"),
             ("version 10.2.3 build 2026", "-"),
@@ -1123,7 +1123,7 @@ mod tests {
             ("x,1798279201,y", dix),
             ("a:1798279201 x", "-"),
             ("user 5551234567 a", "-"),
-            // MAX_DAYS_AGO et MAX_DAYS_HENCE.
+            // MAX_DAYS_AGO and MAX_DAYS_HENCE.
             ("2001-01-01 00:00:00 x", "hors limites"),
             ("2026-12-30 00:00:00 x", "hors limites"),
             ("2026-12-28 00:00:00 x", "2026-12-28T00:00:00.000"),
@@ -1158,8 +1158,8 @@ mod tests {
                 "2026-07-26 10:00:01 AST x",
                 "2026-07-26T07:00:01.000",
             ),
-            // Noms IANA : le Splunk de reference n'a pas leur base, ces cas
-            // suivent la documentation.
+            // IANA names: the reference Splunk does not have their database, these cases
+            // follow the documentation.
             (
                 "Europe/Paris",
                 "2026-07-26 10:00:01 x",
@@ -1224,12 +1224,12 @@ mod tests {
             ("%Y-%m-%d", "2026-12-26 x", -36_001_000),
             ("%b %d %H:%M:%S", "Dec 26 10:00:01 x", 0),
             ("%F %T.%f", "  2026-12-26 10:00:01.123 x", 123),
-            // Un format qui ne convient pas laisse chercher les formes courantes.
+            // A format that does not fit lets the common forms be searched.
             ("%d/%m/%Y", "avant 2026-12-26 10:00:01 x", 0),
         ] {
             assert_eq!(lire(f, texte), ecart, "{f} : {texte}");
         }
-        // Sauf si la date qu'il lit est impossible.
+        // Unless the date it reads is impossible.
         let r = Reglages::default();
         let t = extraire(
             "2001-12-26 10:00:01",

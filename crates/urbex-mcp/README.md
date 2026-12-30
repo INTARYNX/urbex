@@ -1,46 +1,45 @@
 # urbex-mcp
 
-Serveur [MCP](https://modelcontextprotocol.io) (Model Context Protocol) pour le
-moteur Urbex : il expose les index locaux a un client MCP sous forme d'outils.
+[MCP](https://modelcontextprotocol.io) (Model Context Protocol) server for the Urbex
+engine: it exposes the local indexes to an MCP client as tools.
 
-Le transport est JSON-RPC 2.0 sur stdio, une requete par ligne. **stdout est
-reserve au protocole** : les messages de diagnostic (demarrage, avertissements)
-sortent sur stderr.
+The transport is JSON-RPC 2.0 over stdio, one request per line. **stdout is reserved for
+the protocol**: diagnostic messages (startup, warnings) go to stderr.
 
-## Lancement
+## Running it
 
 ```sh
 cargo run -p urbex-mcp -- --data ./data --etc ./etc --transport stdio
 ```
 
-| Option | Defaut | Role |
+| Option | Default | Role |
 | --- | --- | --- |
-| `--data <chemin>` | `./data` | Racine des index (`$SPLUNK_DB`). |
-| `--etc <chemin>` | `./etc` | Configuration (`$SPLUNK_HOME/etc`), lue dans les fichiers de Splunk. |
-| `--transport <nom>` | `stdio` | Seul `stdio` est implemente ; la valeur est acceptee et ignoree. |
+| `--data <path>` | `./data` | Root of the indexes (`$SPLUNK_DB`). |
+| `--etc <path>` | `./etc` | Configuration (`$SPLUNK_HOME/etc`), read from Splunk's files. |
+| `--transport <name>` | `stdio` | Only `stdio` is implemented; the value is accepted and ignored. |
 
-Le serveur ouvre les index au demarrage, puis sert les requetes jusqu'a la
-fermeture de stdin. Il ne modifie jamais les donnees : il ne fait que lire.
+The server opens the indexes at startup, then serves requests until stdin closes. It
+never changes the data: it only reads.
 
-## Outils
+## Tools
 
-| Outil | Parametres | Resultat |
+| Tool | Parameters | Result |
 | --- | --- | --- |
-| `urbex_search` | `query` (chaine, obligatoire), `max_count` (entier, 100 par defaut) | Evenements trouves, au format JSON (`_time`, `_raw`, `index`, `host`, `fields`...). |
-| `urbex_list_indexes` | aucun | Index ouverts, nombre de buckets et nombre d'evenements. |
-| `urbex_server_info` | aucun | Version du moteur, nombre d'index, instant de demarrage. |
-| `urbex_fields` | aucun | Champs disponibles : metadonnees indexees et champs extraits. |
-| `urbex_datamodels` | aucun | Data models (`data/models/*.json`), leurs objets et leurs champs. |
-| `urbex_tags` | aucun | Tags de `tags.conf`, avec leur champ et leur valeur. |
-| `urbex_saved_searches` | aucun | Recherches de `savedsearches.conf`, applications et comptes confondus. |
+| `urbex_search` | `query` (string, required), `max_count` (integer, 100 by default) | Events found, as JSON (`_time`, `_raw`, `index`, `host`, `fields`...). |
+| `urbex_list_indexes` | none | Open indexes, number of buckets and of events. |
+| `urbex_server_info` | none | Engine version, number of indexes, start time. |
+| `urbex_fields` | none | Available fields: indexed metadata and extracted fields. |
+| `urbex_datamodels` | none | Data models (`data/models/*.json`), their objects and fields. |
+| `urbex_tags` | none | Tags of `tags.conf`, with their field and value. |
+| `urbex_saved_searches` | none | Searches of `savedsearches.conf`, all apps and accounts together. |
 
-`urbex_search` attend une requete UPL, le langage d'Urbex, compatible avec le SPL de Splunk ;
-`search` est ajoute s'il manque. Les macros sont developpees ; `rest`, `loadjob` et
-`savedsearch` demandent le serveur.
+`urbex_search` expects a UPL query, the Urbex language, compatible with Splunk's SPL;
+`search` is added when missing. Macros are expanded; `rest`, `loadjob` and `savedsearch`
+need the server.
 
-Le serveur n'applique pas les roles : qui peut le lancer peut tout lire.
+The server does not apply roles: whoever can start it can read everything.
 
-## Exemple de configuration d'un client MCP
+## Example of MCP client configuration
 
 ```json
 {
@@ -56,7 +55,7 @@ Le serveur n'applique pas les roles : qui peut le lancer peut tout lire.
 
 ## Notes
 
-- Une ligne JSON invalide est signalee par une erreur `-32700` ; le serveur
-  continue de repondre aux requetes suivantes.
-- Un outil inconnu renvoie une erreur `-32602`, une methode inconnue `-32601`.
-- Les notifications (requetes sans `id`) ne produisent aucune reponse.
+- An invalid JSON line is reported with error `-32700`; the server keeps answering the
+  following requests.
+- An unknown tool returns error `-32602`, an unknown method `-32601`.
+- Notifications (requests without `id`) produce no answer.

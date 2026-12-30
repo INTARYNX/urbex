@@ -1,5 +1,5 @@
-//! Loge dans le programme la configuration livree et, si `URBEX_FRONT` designe
-//! un urbex-front construit (`web/dist`), ses pages.
+//! Puts into the program the shipped configuration and, if `URBEX_FRONT` designates
+//! a built urbex-front (`web/dist`), its pages.
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ fn liste(nom: &str, dir: Option<&Path>) -> String {
     out + "];\n"
 }
 
-/// Ce que Windows montre du programme : icone, nom, version.
+/// What Windows shows of the program: icon, name, version.
 fn fiche_windows() {
     println!("cargo:rerun-if-changed=urbex.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|s| s == "windows") {

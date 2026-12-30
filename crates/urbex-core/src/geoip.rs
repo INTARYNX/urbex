@@ -1,5 +1,4 @@
-//! Base de geolocalisation d'adresses IP, au format MMDB. Urbex n'en livre
-//! aucune.
+//! IP address geolocation database, in MMDB format. Urbex ships none.
 
 use anyhow::{anyhow, Result};
 use maxminddb::{PathElement, Reader};
@@ -7,7 +6,7 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-/// Base designee par `limits.conf`, lue a la premiere demande.
+/// Database designated by `limits.conf`, read at the first request.
 #[derive(Debug, Default)]
 pub struct Geoip {
     chemin: PathBuf,
@@ -17,7 +16,7 @@ pub struct Geoip {
 #[derive(Debug)]
 pub struct Lieux(Reader<Vec<u8>>);
 
-/// Ce que la base sait d'une adresse ; un champ inconnu est vide.
+/// What the database knows of an address; an unknown field is empty.
 #[derive(Debug)]
 pub struct Lieu {
     pub ville: String,
@@ -39,7 +38,7 @@ impl Geoip {
     }
 
     pub fn lieux(&self) -> Result<Arc<Lieux>> {
-        // Le verrou evite que chaque lot d'evenements lise la base.
+        // The lock avoids each batch of events reading the database.
         let mut lue = self.lue.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(l) = &*lue {
             return Ok(l.clone());
@@ -54,9 +53,8 @@ impl Geoip {
     }
 }
 
-/// Lit une adresse ; les zeros en tete d'un groupe ne comptent pas. Comme
-/// Splunk, ignore les adresses Teredo (2001::/32), que les bases renvoient
-/// pourtant vers IPv4.
+/// Reads an address; leading zeros of a group do not count. Like Splunk, ignores
+/// Teredo addresses (2001::/32), which databases nevertheless map to IPv4.
 fn adresse(s: &str) -> Option<IpAddr> {
     let mut net = String::new();
     for groupe in s.split_inclusive(['.', ':']) {
@@ -73,8 +71,8 @@ fn adresse(s: &str) -> Option<IpAddr> {
 }
 
 impl Lieux {
-    /// `langue` vaut un code de langue, ou `code` pour les abreviations.
-    /// Rien si l'adresse est invalide ou absente de la base.
+    /// `langue` is a language code, or `code` for abbreviations. Nothing if the
+    /// address is invalid or missing from the database.
     pub fn chercher(&self, ip: &str, langue: &str) -> Result<Option<Lieu>> {
         use PathElement::{Index, Key};
         let Some(ip) = adresse(ip) else {
@@ -93,7 +91,7 @@ impl Lieux {
         let nom = |objet: &str, abrege: &str| -> Result<String> {
             let dans = |cles: &[&str]| {
                 let mut chemin = vec![Key(objet)];
-                // La premiere subdivision est la plus grande.
+                // The first subdivision is the largest.
                 if objet == "subdivisions" {
                     chemin.push(Index(0));
                 }
@@ -128,10 +126,10 @@ impl Lieux {
 pub(crate) mod tests {
     use super::*;
 
-    /// Valeur a ecrire dans une base d'essai.
+    /// Value to write in a trial database.
     pub enum V<'a> {
         S(&'a str),
-        /// Entier de 2, 4 ou 8 octets.
+        /// Integer of 2, 4 or 8 bytes.
         N(u8, u64),
         D(f64),
         L(Vec<V<'a>>),
@@ -179,7 +177,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Base IPv6 d'un seul reseau, 203.0.113.0/24, dont les noms sont inventes.
+    /// IPv6 database with a single network, 203.0.113.0/24, whose names are made up.
     pub fn base_d_essai(dossier: &str) -> PathBuf {
         let noms = |en, fr| ("names", M(vec![("en", S(en)), ("fr", S(fr))]));
         let lieu = M(vec![
@@ -212,7 +210,7 @@ pub(crate) mod tests {
                 ]),
             ),
         ]);
-        // Un noeud par bit : l'autre branche est vide.
+        // One node per bit: the other branch is empty.
         let bits: Vec<u8> = [0; 12]
             .into_iter()
             .chain([203, 0, 113])

@@ -1,7 +1,7 @@
-//! Fichiers qu'une app publie : `appserver/static`, aux adresses de Splunk Web.
+//! Files an app publishes: `appserver/static`, at Splunk Web's addresses.
 //!
-//! Le navigateur les demande sans session, comme sur Splunk : ils ne doivent
-//! rien contenir de secret.
+//! The browser asks for them without a session, as on Splunk: they must contain
+//! nothing secret.
 
 use crate::api::AppState;
 use axum::extract::{Path as AxPath, State};
@@ -59,10 +59,10 @@ async fn servir(
     let deja = h.get(IF_NONE_MATCH).is_some_and(|v| v == etag.as_str());
     let entetes = [
         (CONTENT_TYPE, genre(&fichier)),
-        // Un fichier corrige se voit au chargement suivant.
+        // A corrected file shows at the next load.
         (CACHE_CONTROL, "no-cache"),
         (X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        // Ouverte seule, une page d'app n'atteint pas la session du front.
+        // Opened on its own, an app page does not reach the session of the front.
         (CONTENT_SECURITY_POLICY, "sandbox"),
         (ETAG, &etag),
     ];
@@ -72,8 +72,8 @@ async fn servir(
     (entetes, octets).into_response()
 }
 
-/// Fichier publie par une app ; rien si le chemin sort de son dossier
-/// ou si l'app est coupee.
+/// File published by an app; nothing if the path leaves its folder or if the app is
+/// disabled.
 fn chemin(etc: &Path, app: &str, fichier: &str) -> Option<PathBuf> {
     let simple = |p: &str| {
         !p.is_empty()

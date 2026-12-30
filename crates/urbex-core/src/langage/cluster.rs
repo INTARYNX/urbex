@@ -1,4 +1,4 @@
-//! `cluster` : regroupe les evenements dont un champ se ressemble.
+//! `cluster`: groups the events of which a field is similar.
 
 use super::commandes::poser;
 use super::geo::{booleen, option};
@@ -7,18 +7,18 @@ use super::{nu, Options, Tab};
 use anyhow::{bail, Result};
 use std::collections::HashMap;
 
-/// Ce que l'on compare d'un texte a l'autre.
+/// What is compared from one text to another.
 #[derive(Clone, Copy, PartialEq)]
 enum Mesure {
-    /// Mots, chacun a sa place.
+    /// Words, each in its place.
     Liste,
-    /// Mots, quel que soit leur ordre.
+    /// Words, whatever their order.
     Ensemble,
-    /// Suites de trois octets.
+    /// Sequences of three bytes.
     Trigrammes,
 }
 
-/// Un groupe est represente par son premier evenement.
+/// A group is represented by its first event.
 struct Groupe {
     ligne: usize,
     termes: Vec<usize>,
@@ -26,7 +26,7 @@ struct Groupe {
 }
 
 impl Mesure {
-    /// Termes d'un texte. Un mot qui commence par un chiffre ne compte pas.
+    /// Terms of a text. A word that starts with a digit does not count.
     fn termes<'a>(self, s: &'a [u8], separateurs: Option<&[u8]>) -> Vec<&'a [u8]> {
         if self == Mesure::Trigrammes {
             return s.windows(3).collect();
@@ -40,7 +40,7 @@ impl Mesure {
             .collect()
     }
 
-    /// Termes communs. Hors `Liste`, les termes sont tries.
+    /// Common terms. Apart from `Liste`, the terms are sorted.
     fn communs(self, a: &[usize], b: &[usize]) -> usize {
         if self == Mesure::Liste {
             return a.iter().zip(b).filter(|(x, y)| x == y).count();
@@ -100,7 +100,7 @@ pub(super) fn commande(args: &str, mut tab: Tab) -> Result<Tab> {
             let suivant = numeros.len();
             termes.push(*numeros.entry(t.to_vec()).or_insert(suivant));
         }
-        // Un evenement sans terme n'entre dans aucun groupe.
+        // An event without a term enters no group.
         if termes.is_empty() {
             place.push(None);
             continue;
@@ -108,7 +108,7 @@ pub(super) fn commande(args: &str, mut tab: Tab) -> Result<Tab> {
         if mesure != Mesure::Liste {
             termes.sort_unstable();
         }
-        // Le groupe le plus proche ; a egalite, le dernier cree.
+        // The closest group; on a tie, the last one created.
         let mut meilleur = (seuil, None);
         for (i, g) in groupes.iter().enumerate() {
             let (n, m) = (g.termes.len(), termes.len());
@@ -143,7 +143,7 @@ pub(super) fn commande(args: &str, mut tab: Tab) -> Result<Tab> {
         if !tous || !cols.contains(&champ) {
             return Ok(Tab::default());
         }
-        // Splunk montre quand meme la colonne, vide.
+        // Splunk shows the column anyway, empty.
         if !cols.contains(&label) {
             cols.push(label);
         }

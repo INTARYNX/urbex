@@ -1,5 +1,5 @@
-//! Menus des applications, `data/ui/nav/*.xml`, en lecture : leurs pages, dans
-//! leur ordre, et celle d'accueil. Un fichier prive ou `local` passe devant.
+//! Menus of the applications, `data/ui/nav/*.xml`, read only: their pages, in their
+//! order, and the home one. A private or `local` file comes first.
 
 use crate::api::AppState;
 use crate::objets::PERSONNE;

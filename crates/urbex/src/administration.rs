@@ -1,5 +1,5 @@
-//! Administration par l'API : roles de `authorize.conf`, limites des index et
-//! place sur les disques. Un changement vaut tout de suite, sans redemarrage.
+//! Administration through the API: roles of `authorize.conf`, limits of the indexes
+//! and disk space. A change applies at once, without restarting.
 
 use crate::api::{entree_index, un, AppState, INDEX};
 use crate::objets::{nom_de_fichier, panne};
@@ -54,8 +54,8 @@ const CAPACITES: &[&str] = &[
     "upload_lookup_files",
 ];
 
-/// Parametres d'un role, et cles de `authorize.conf`. Les trois derniers sont
-/// des motifs d'index.
+/// Parameters of a role, and keys of `authorize.conf`. The last three are index
+/// patterns.
 const LISTES: [(&str, &str); 4] = [
     ("imported_roles", "importRoles"),
     ("srchIndexesAllowed", "srchIndexesAllowed"),
@@ -63,13 +63,13 @@ const LISTES: [(&str, &str); 4] = [
     ("srchIndexesDefault", "srchIndexesDefault"),
 ];
 
-/// Limites d'un index que l'API change.
+/// Limits of an index that the API changes.
 pub const LIMITES: [&str; 2] = ["frozenTimePeriodInSecs", "maxTotalDataSizeMB"];
 
-/// Tailles de `homePath` et de `coldPath` ; 0 : sans limite.
+/// Sizes of `homePath` and `coldPath`; 0: no limit.
 const TAILLES: [&str; 2] = ["homePath.maxDataSizeMB", "coldPath.maxDataSizeMB"];
 
-/// Dossier ou vont les buckets geles ; vide, ils sont supprimes.
+/// Folder where the frozen buckets go; empty, they are deleted.
 const ARCHIVE: &str = "coldToFrozenDir";
 
 pub fn router() -> Router<Arc<AppState>> {
@@ -127,7 +127,7 @@ async fn role(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse
     un(&a, ROLES, entrees_roles(&app), &nom)
 }
 
-/// Les capacites connues, et celles que des roles portent deja.
+/// The known capabilities, and those roles already carry.
 fn capacites_connues(c: &Comptes) -> BTreeSet<String> {
     let portees = c.roles.values().flat_map(|r| r.propres.capacites.iter());
     let connues = CAPACITES.iter().map(|c| c.to_string());
@@ -140,9 +140,8 @@ async fn capacites(State(app): App, a: Appel) -> Reponse {
     Ok(a.objet(StatusCode::OK, "/services/authorization/capabilities", e))
 }
 
-/// Vrai si un compte peut encore gerer les autres : sans lui, personne ne
-/// pourrait revenir en arriere par l'API. Un compte d'annuaire ne suffit pas :
-/// l'annuaire peut disparaitre.
+/// True if an account can still manage the others: without it, nobody could go back
+/// through the API. A directory account is not enough: the directory may disappear.
 pub fn reste_gouvernable(c: &Comptes) -> bool {
     c.comptes.values().any(|x| c.identite(x).can("edit_user"))
 }
@@ -154,7 +153,7 @@ fn fichier_des_roles(app: &AppState) -> PathBuf {
     app.objets.etc().join("system/local/authorize.conf")
 }
 
-/// Stanza d'un fichier, vide s'il manque.
+/// Stanza of a file, empty if it is missing.
 fn stanza(fichier: &Path, nom: &str) -> anyhow::Result<Cles> {
     if !fichier.is_file() {
         return Ok(Cles::new());
@@ -167,7 +166,7 @@ fn liste(v: &str) -> BTreeSet<String> {
     l.filter(|x| !x.is_empty()).collect()
 }
 
-/// Cles que demandent les parametres recus.
+/// Keys the received parameters ask for.
 fn cles_du_role(a: &Appel, c: &Comptes, nom: &str) -> Result<Cles, String> {
     let mut cles = Cles::new();
     for (k, v) in &a.params {
@@ -199,7 +198,7 @@ fn cles_du_role(a: &Appel, c: &Comptes, nom: &str) -> Result<Cles, String> {
                 }
                 let vide = BTreeSet::new();
                 let avant = c.roles.get(nom).map_or(&vide, |r| &r.propres.capacites);
-                // Une capacite retiree peut venir d'un autre fichier : la dire.
+                // A removed capability may come from another file: say so.
                 for x in avant.difference(&voulues) {
                     cles.insert(x.clone(), "disabled".into());
                 }
@@ -224,8 +223,8 @@ fn cles_du_role(a: &Appel, c: &Comptes, nom: &str) -> Result<Cles, String> {
     Ok(cles)
 }
 
-/// Note un role et l'applique aux sessions ouvertes. `cles` absentes : le
-/// role est supprime.
+/// Records a role and applies it to the open sessions. `cles` absent: the role is
+/// removed.
 fn appliquer(app: &AppState, a: &Appel, nom: &str, cles: Option<Cles>) -> Result<(), Response> {
     let f = fichier_des_roles(app);
     let s = format!("role_{nom}");
@@ -320,7 +319,7 @@ async fn supprimer_role(State(app): App, AxPath(nom): AxPath<String>, a: Appel) 
             )));
         }
     }
-    // Un role que declare un autre fichier reviendrait au demarrage.
+    // A role another file declares would come back at startup.
     let mut arbre =
         ConfTree::load_etc(app.objets.etc()).map_err(|e| panne(&a, format!("{e:#}")))?;
     arbre.oublier(Path::new("system/local/authorize.conf"));
@@ -337,7 +336,7 @@ async fn supprimer_role(State(app): App, AxPath(nom): AxPath<String>, a: Appel) 
 
 // ---------------------------------------------------------------- index
 
-/// Limites et archive recues, verifiees. Le dossier d'archive est cree.
+/// Limits and archive received, checked. The archive folder is created.
 pub fn limites(app: &AppState, a: &Appel, nom: &str) -> Result<Cles, Response> {
     let mut cles = Cles::new();
     for (k, min) in LIMITES
@@ -349,7 +348,7 @@ pub fn limites(app: &AppState, a: &Appel, nom: &str) -> Result<Cles, Response> {
         if v.is_empty() {
             continue;
         }
-        // Au-dela, un calcul en octets ou en millisecondes deborderait.
+        // Beyond, a computation in bytes or milliseconds would overflow.
         if !v
             .parse::<u64>()
             .is_ok_and(|n| (min..=u32::MAX.into()).contains(&n))
@@ -360,7 +359,7 @@ pub fn limites(app: &AppState, a: &Appel, nom: &str) -> Result<Cles, Response> {
         cles.insert(k.into(), v.into());
     }
     if a.params.contains_key(ARCHIVE) {
-        // Vide, la cle s'ecrit quand meme : elle couvre celle d'un autre fichier.
+        // Empty, the key is written anyway: it overrides that of another file.
         let v = a.param(ARCHIVE);
         if !v.is_empty() {
             preparer_archive(app, nom, v).map_err(|e| {
@@ -379,10 +378,10 @@ fn archive(app: &AppState, nom: &str, v: &str) -> Result<PathBuf, String> {
     dossier_d_archive(v, nom, home, app.store.racine())
 }
 
-/// Cree le dossier d'archive : une faute se voit maintenant, pas au premier gel.
+/// Creates the archive folder: a mistake shows now, not at the first freeze.
 fn preparer_archive(app: &AppState, nom: &str, v: &str) -> Result<(), String> {
     let dir = archive(app, nom, v)?;
-    // Windows ne distingue pas les majuscules.
+    // Windows does not distinguish upper case.
     let bas = |p: &Path| {
         let p = std::path::absolute(p).unwrap_or_else(|_| p.into());
         PathBuf::from(p.to_string_lossy().to_lowercase())
@@ -403,7 +402,7 @@ fn preparer_archive(app: &AppState, nom: &str, v: &str) -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))
 }
 
-/// Applique des limites deja verifiees a l'index en marche.
+/// Applies already checked limits to the running index.
 pub fn regler(app: &AppState, nom: &str, cles: &Cles) {
     let n = |k: &str| cles.get(k).and_then(|v| v.parse::<u64>().ok());
     app.store.regler(nom, |c| {
@@ -459,9 +458,9 @@ pub async fn modifier_index(State(app): App, AxPath(nom): AxPath<String>, a: App
 
 // --------------------------------------------------------------- scripts
 
-/// Applications dont les tableaux executent leur JavaScript : une stanza
-/// `[urbex:<application>]` du `app.conf` de `system/local`. Une application ne
-/// peut pas s'autoriser elle-meme dans le sien.
+/// Applications whose dashboards run their JavaScript: a stanza
+/// `[urbex:<application>]` of the `app.conf` of `system/local`. An application
+/// cannot authorize itself in its own.
 const SCRIPTS: &str = "/services/configs/conf-app";
 const AUTORISE: &str = "dashboard_scripts";
 
@@ -531,7 +530,7 @@ async fn retirer(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Repo
 
 // --------------------------------------------------------------- disques
 
-/// Place des disques qui portent les index, en Mo.
+/// Space of the disks that hold the indexes, in MB.
 async fn disques(State(app): App, a: Appel) -> Reponse {
     a.exiger(&app, "list_introspection")?;
     let mo = |o: u64| format!("{:.3}", o as f64 / 1048576.0);
@@ -541,7 +540,7 @@ async fn disques(State(app): App, a: Appel) -> Reponse {
         let Ok(s) = fs4::statvfs(&dir) else {
             continue;
         };
-        // Deux dossiers d'un meme disque ont la meme taille et la meme place.
+        // Two folders of the same disk have the same size and the same free space.
         if !vus.insert((s.total_space(), s.free_space())) {
             continue;
         }

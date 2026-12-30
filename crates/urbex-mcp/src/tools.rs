@@ -1,29 +1,28 @@
-//! Catalogue des outils exposes par le serveur et execution des appels.
+//! Catalogue of the tools the server exposes and execution of the calls.
 //!
-//! Un outil est decrit par son nom, sa description et le schema JSON Schema
-//! de ses parametres ; son resultat est rendu sous forme de contenu texte,
-//! comme l'attend le protocole MCP.
+//! A tool is described by its name, its description and the JSON Schema of its
+//! parameters; its result is returned as text content, as the MCP protocol expects.
 
 use crate::engine::{Engine, MAX_ABSOLU, MAX_PAR_DEFAUT};
 use crate::protocol::{ErreurRpc, ERREUR_PARAMETRES};
 use serde_json::{json, Value};
 
-/// Recherche UPL sur les index locaux.
+/// UPL search on the local indexes.
 pub const OUTIL_RECHERCHE: &str = "urbex_search";
-/// Inventaire des index.
+/// Inventory of the indexes.
 pub const OUTIL_INDEX: &str = "urbex_list_indexes";
-/// Informations sur le serveur.
+/// Information about the server.
 pub const OUTIL_INFOS: &str = "urbex_server_info";
-/// Inventaire des champs disponibles.
+/// Inventory of the available fields.
 pub const OUTIL_CHAMPS: &str = "urbex_fields";
-/// Inventaire des data models.
+/// Inventory of the data models.
 pub const OUTIL_DATAMODELS: &str = "urbex_datamodels";
-/// Inventaire des tags.
+/// Inventory of the tags.
 pub const OUTIL_TAGS: &str = "urbex_tags";
-/// Inventaire des recherches sauvegardees.
+/// Inventory of the saved searches.
 pub const OUTIL_RECHERCHES: &str = "urbex_saved_searches";
 
-/// Description des outils : nom, description et schema des parametres.
+/// Description of the tools: name, description and parameter schema.
 pub fn catalogue() -> Vec<Value> {
     vec![
         json!({
@@ -104,12 +103,12 @@ pub fn catalogue() -> Vec<Value> {
     ]
 }
 
-/// Execute un outil et renvoie le resultat au format MCP.
+/// Runs a tool and returns the result in MCP format.
 ///
-/// Une erreur d'execution (requete UPL invalide, index absent...) est
-/// signalee dans le contenu, avec « isError » a true : l'appel a bien eu
-/// lieu, c'est son resultat qui est en erreur. Un outil inconnu, en
-/// revanche, est une erreur de protocole (-32602).
+/// An execution error (invalid UPL query, absent index...) is reported in the
+/// content, with "isError" set to true: the call did take place, it is its result
+/// that is in error. An unknown tool, on the other hand, is a protocol error
+/// (-32602).
 pub fn executer(engine: &Engine, nom: &str, arguments: &Value) -> Result<Value, ErreurRpc> {
     match nom {
         OUTIL_RECHERCHE => {
@@ -140,7 +139,7 @@ pub fn executer(engine: &Engine, nom: &str, arguments: &Value) -> Result<Value, 
     }
 }
 
-/// Construit le contenu de la reponse d'un appel d'outil.
+/// Builds the content of the response to a tool call.
 fn contenu(texte: &str, erreur: bool) -> Value {
     json!({
         "content": [{ "type": "text", "text": texte }],
@@ -148,12 +147,12 @@ fn contenu(texte: &str, erreur: bool) -> Value {
     })
 }
 
-/// Rend une valeur JSON en texte indenté.
+/// Renders a JSON value as indented text.
 fn json_texte(valeur: &Value) -> String {
     serde_json::to_string_pretty(valeur).unwrap_or_default()
 }
 
-/// Extrait un parametre texte obligatoire.
+/// Extracts a mandatory text parameter.
 fn argument_texte(arguments: &Value, nom: &str) -> Result<String, ErreurRpc> {
     match arguments.get(nom) {
         Some(Value::String(s)) => Ok(s.clone()),
@@ -168,7 +167,7 @@ fn argument_texte(arguments: &Value, nom: &str) -> Result<String, ErreurRpc> {
     }
 }
 
-/// Extrait un parametre entier optionnel.
+/// Extracts an optional integer parameter.
 fn argument_entier(arguments: &Value, nom: &str) -> Result<Option<usize>, ErreurRpc> {
     match arguments.get(nom) {
         None | Some(Value::Null) => Ok(None),

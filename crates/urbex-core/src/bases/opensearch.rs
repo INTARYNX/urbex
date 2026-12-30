@@ -1,4 +1,4 @@
-//! OpenSearch et Elasticsearch, par leur API HTTP. urbex n'y fait que lire.
+//! OpenSearch and Elasticsearch, through their HTTP API. urbex only reads there.
 
 use crate::http::{HttpClient, HttpResponse};
 use crate::tls::Confiance;
@@ -13,44 +13,44 @@ use std::time::Duration;
 /// Documents rendus par appel.
 const PAGE: usize = 5_000;
 
-/// Un index federe lu dans un moteur de texte.
+/// A federated index read in a text engine.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Documents {
-    /// Vrai pour tout lire et juger dans urbex, sans filtre de la source.
+    /// True to read everything and judge in urbex, without a filter from the source.
     pub tout_lire: bool,
     pub fournisseur: String,
-    /// `opensearch` ou `elasticsearch`.
+    /// `opensearch` or `elasticsearch`.
     pub genre: String,
     pub hote: String,
     pub port: u16,
     pub ssl: bool,
-    /// Autorite du certificat de la source, en plus des autorites publiques.
+    /// Authority of the source's certificate, on top of the public authorities.
     pub autorite: Option<PathBuf>,
-    /// Stanza d'`identities.conf`, vide pour une source sans compte.
+    /// Stanza of `identities.conf`, empty for a source without account.
     pub identite: String,
     pub utilisateur: String,
-    /// Chiffre tant que la source n'est pas ouverte.
+    /// Encrypted as long as the source is not opened.
     pub mot_de_passe: String,
-    /// Index lus, jokers et virgules compris.
+    /// Indexes read, wildcards and commas included.
     pub motif: String,
-    /// Champs designes ; vides s'ils ne le sont pas.
+    /// Designated fields; empty if they are not.
     pub date: String,
     pub texte: String,
     pub hote_champ: String,
     pub sourcetype: String,
 }
 
-/// Ce que la traduction doit savoir d'un champ.
+/// What the translation must know about a field.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Champ {
-    /// Type de la correspondance : `keyword`, `text`, `long`, `date`...
+    /// Type of the mapping: `keyword`, `text`, `long`, `date`...
     pub genre: String,
-    /// Au-dela, une valeur n'est pas indexee.
+    /// Beyond it, a value is not indexed.
     pub limite: Option<usize>,
-    /// Sous-champ `keyword` d'un texte, et sa limite.
+    /// `keyword` sub-field of a text, and its limit.
     pub exact: Option<(String, Option<usize>)>,
-    /// L'index ne porte pas la valeur du document telle quelle : elle est
-    /// normalisee, remplacee si nulle, ou recoit celles d'un autre champ.
+    /// The index does not carry the document's value as is: it is normalised,
+    /// replaced if null, or receives those of another field.
     pub transforme: bool,
 }
 
@@ -58,7 +58,7 @@ pub struct Client {
     http: HttpClient,
 }
 
-/// Une partie d'adresse : tout ce qui n'est pas simple est code.
+/// A part of an address: everything that is not simple is encoded.
 pub(super) fn adresse(texte: &str) -> String {
     let mut out = String::new();
     for b in texte.bytes() {
@@ -110,15 +110,15 @@ impl Client {
         self.lire_reponse(r)
     }
 
-    /// Les champs des index lus. Un champ n'y figure que si la recherche peut
-    /// compter sur lui dans chacun.
+    /// The fields of the indexes read. A field is only there if the search can rely
+    /// on it in each of them.
     pub fn champs(&self, motif: &str) -> Result<BTreeMap<String, Champ>> {
         let chemin = format!("/{}/_mapping?ignore_unavailable=true", adresse(motif));
         let v = self.lire_reponse(self.http.get(&chemin)?)?;
         Ok(champs_communs(&v))
     }
 
-    /// Le resultat des agregations d'une recherche, sans ses documents.
+    /// The result of the aggregations of a search, without its documents.
     pub fn agreger(&self, motif: &str, corps: &Value) -> Result<Value> {
         let chemin = format!("/{}/_search?ignore_unavailable=true", adresse(motif));
         let v = self.envoyer(&chemin, corps)?;
@@ -128,7 +128,7 @@ impl Client {
         Ok(v)
     }
 
-    /// Les `max` premiers documents d'une recherche.
+    /// The first `max` documents of a search.
     pub fn chercher(&self, motif: &str, corps: &Value, max: usize) -> Result<Vec<Value>> {
         let mut corps = corps.clone();
         corps["size"] = json!(max.min(PAGE));
@@ -140,7 +140,7 @@ impl Client {
         let mut out = Vec::new();
         let suite = loop {
             let id = page["_scroll_id"].as_str().map(str::to_string);
-            // Une partie des donnees muette donnerait un resultat faux.
+            // A silent part of the data would give a wrong result.
             if page["_shards"]["failed"].as_u64().unwrap_or(0) > 0 {
                 let raison = &page["_shards"]["failures"][0]["reason"]["reason"];
                 break Err(anyhow!(
@@ -164,7 +164,7 @@ impl Client {
                 _ => break Ok(id),
             }
         };
-        // La source libere d'elle-meme un curseur que l'on n'a pas pu rendre.
+        // The source frees by itself a cursor that could not be given back.
         if let Ok(Some(i)) = &suite {
             let corps = json!({ "scroll_id": i }).to_string();
             let _ = self.http.delete_json("/_search/scroll", &corps);
@@ -175,7 +175,7 @@ impl Client {
     }
 }
 
-/// Vrai si un objet de la correspondance n'indexe pas ses champs nouveaux.
+/// True if an object of the mapping does not index its new fields.
 fn fermee(v: &Value) -> bool {
     match v {
         Value::Object(o) => {
@@ -187,7 +187,7 @@ fn fermee(v: &Value) -> bool {
     }
 }
 
-/// Les champs d'une correspondance, par leur chemin.
+/// The fields of a mapping, by their path.
 fn aplatir(proprietes: &Value, prefixe: &str, out: &mut BTreeMap<String, Option<Champ>>) {
     let Some(o) = proprietes.as_object() else {
         return;
@@ -197,7 +197,7 @@ fn aplatir(proprietes: &Value, prefixe: &str, out: &mut BTreeMap<String, Option<
         let chemin = format!("{prefixe}{nom}");
         let genre = v["type"].as_str().unwrap_or("object");
         match genre {
-            // Un objet imbrique ne se cherche pas comme les autres.
+            // A nested object is not searched like the others.
             "nested" => {
                 out.insert(chemin, None);
             }
@@ -228,7 +228,7 @@ fn aplatir(proprietes: &Value, prefixe: &str, out: &mut BTreeMap<String, Option<
     }
 }
 
-/// Les champs qu'un autre recopie dans son index.
+/// The fields another one copies into its index.
 fn recopies(v: &Value, out: &mut HashSet<String>) {
     let Some(o) = v.as_object() else { return };
     for (k, v) in o {
@@ -244,7 +244,7 @@ fn recopies(v: &Value, out: &mut HashSet<String>) {
     }
 }
 
-/// Les champs sur lesquels tous les index de la reponse s'accordent.
+/// The fields on which all the indexes of the answer agree.
 fn champs_communs(mappings: &Value) -> BTreeMap<String, Champ> {
     let Some(index) = mappings.as_object() else {
         return BTreeMap::new();
@@ -274,8 +274,8 @@ fn champs_communs(mappings: &Value) -> BTreeMap<String, Champ> {
             }
         }
     }
-    // Un index qui n'indexe pas ses champs nouveaux peut porter une valeur que
-    // sa recherche ne verrait pas.
+    // An index that does not index its new fields may carry a value its search would
+    // not see.
     out.into_iter()
         .filter(|(nom, _)| !ferme || lus.iter().all(|c| c.contains_key(nom)))
         .filter_map(|(nom, c)| {
@@ -309,7 +309,7 @@ mod tests {
         let c = champs_communs(&m);
         assert_eq!(c.keys().collect::<Vec<_>>(), ["http.verbe", "msg", "seul"]);
         assert_eq!(c["msg"].exact, Some(("msg.keyword".into(), Some(256))));
-        // Un index ferme : seuls les champs presents partout restent surs.
+        // A closed index: only the fields present everywhere stay certain.
         let mut ferme = m.clone();
         ferme["b"]["mappings"]["dynamic"] = json!("false");
         assert_eq!(champs_communs(&ferme).keys().collect::<Vec<_>>(), ["msg"]);

@@ -1,5 +1,5 @@
-//! PostgreSQL. Une requete de l'utilisateur se lit dans une transaction en lecture seule, par
-//! un curseur : seule une instruction `SELECT` ou `VALUES` y passe.
+//! PostgreSQL. A user's query is read in a read-only transaction, through a
+//! cursor: only a `SELECT` or `VALUES` statement goes through.
 
 use super::dialecte::{self, Dialecte};
 use super::{Base, Classe, Colonne, Connexion, Rangee};
@@ -11,12 +11,12 @@ use postgres::{Client, Config, NoTls, SimpleQueryMessage};
 use std::path::Path;
 use std::time::Duration;
 
-/// Lignes demandees a chaque lecture du curseur.
+/// Rows asked for at each read of the cursor.
 const LOT: usize = 10_000;
 
 pub struct Postgres(Client);
 
-/// Texte de l'erreur, avec l'indication du serveur.
+/// Text of the error, with the server's hint.
 fn dire(e: postgres::Error) -> anyhow::Error {
     match e.as_db_error() {
         Some(d) => match d.hint() {
@@ -79,7 +79,7 @@ impl Postgres {
             config.ssl_mode(SslMode::Disable).connect(NoTls)
         };
         let mut client = client.map_err(dire)?;
-        // Les dates s'ecrivent en ISO et en UTC, les flottants au plus court.
+        // Dates are written in ISO and UTC, floats as short as possible.
         client
             .batch_execute(&format!(
                 "SET statement_timeout = {}; SET TIME ZONE 'UTC'; SET DateStyle = 'ISO'; \
@@ -97,8 +97,8 @@ impl Base for Postgres {
     }
 
     fn decrire(&mut self, sql: &str) -> Result<Vec<Colonne>> {
-        // La preparation refuse plusieurs instructions : aucun `COMMIT` ne peut
-        // donc sortir de la transaction en lecture seule.
+        // Preparation refuses several statements: no `COMMIT` can therefore leave the
+        // read-only transaction.
         let s = self.0.prepare(sql).map_err(dire)?;
         Ok(s.columns()
             .iter()
@@ -145,12 +145,12 @@ impl Base for Postgres {
                 break;
             }
         }
-        // Rien n'a ete ecrit : la transaction s'annule en sortant.
+        // Nothing was written: the transaction is rolled back on leaving.
         Ok(out)
     }
 
     fn ecrire(&mut self, textes: &[String]) -> Result<()> {
-        // Annulee en sortant si elle n'aboutit pas.
+        // Rolled back on leaving if it does not succeed.
         let mut t = self.0.transaction().map_err(dire)?;
         for s in textes {
             t.batch_execute(s).map_err(dire)?;

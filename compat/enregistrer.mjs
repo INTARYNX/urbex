@@ -1,7 +1,7 @@
-// Enregistre les reponses d'un vrai Splunk au corpus, comme reference.
-//   SPLUNK_PASSWORD=... node compat/enregistrer.mjs [--charger] [--seulement=motif]
-// --charger cree l'index splcompat et y envoie compat/donnees.jsonl (jeton
-// HEC dans SPLUNK_HEC_TOKEN). A ne faire qu'une fois.
+// Records the answers of a real Splunk to the corpus, as reference.
+//   SPLUNK_PASSWORD=... node compat/enregistrer.mjs [--charger] [--seulement=pattern]
+// --charger creates the splcompat index and sends compat/donnees.jsonl to it
+// (HEC token in SPLUNK_HEC_TOKEN). To be done only once.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { request } from 'node:https';
 
@@ -22,7 +22,7 @@ function appel(port, methode, chemin, corps, autorisation = auth) {
   });
 }
 
-/** Une requete par ligne ; un guillemet ouvert se poursuit sur la suivante. */
+/** One query per line; an open quote goes on over the next one. */
 export function corpus(texte) {
   const requetes = [];
   let cours = '';

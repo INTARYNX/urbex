@@ -1,7 +1,7 @@
 use super::signature::{canoniser, Signataire};
 use super::*;
 
-/// Certificat et cle qui ne servent qu'ici.
+/// Certificate and key that are only used here.
 const PEM: &str = include_str!("essai.pem");
 const ICI: &str = "https://urbex.example.org";
 const MAINTENANT: i64 = 1_800_000_000_000;
@@ -17,7 +17,7 @@ fn la_forme_canonique_est_celle_de_libxml2() {
         let racine = doc.root_element();
         let n = match rang {
             -1 => racine,
-            // lxml compte aussi les instructions et les commentaires.
+            // lxml also counts instructions and comments.
             r => racine
                 .children()
                 .filter(|n| !n.is_text())
@@ -51,7 +51,7 @@ fn installation(nom: &str, conf: &str) -> Result<Fournisseur> {
     f
 }
 
-/// Une reponse bien formee, dont chaque morceau se change.
+/// A well-formed response, of which each piece can be changed.
 #[derive(Clone)]
 struct Reponse {
     emetteur: &'static str,
@@ -139,7 +139,7 @@ fn une_reponse_signee_donne_une_personne_et_ses_roles() {
         assert_eq!(p.demande, "_demande");
         let connus = |r: &str| ["user", "power", "admin"].contains(&r);
         assert_eq!(f.roles(&p.groupes, connus), ["power", "user"]);
-        // `admin` et `power` ne se donnent que par la table.
+        // `admin` and `power` are only given by the table.
         assert!(f.roles(&["admin".to_string()], connus).is_empty());
         assert!(f.roles(&["inconnu".to_string()], connus).is_empty());
     }
@@ -234,7 +234,7 @@ fn une_reponse_douteuse_est_refusee() {
         &xml.replace(">user<", ">admin<"),
         "changed after",
     );
-    // Un commentaire ne coupe pas le nom : la forme signee l'ignore.
+    // A comment does not cut the name: the signed form ignores it.
     let coupe = xml.replace("Alice@Example.org", "Alice@<!-- x -->Example.org");
     assert_eq!(recevoir(&f, &coupe).unwrap().nom, "alice@example.org");
     refuse(
@@ -255,7 +255,7 @@ fn une_reponse_douteuse_est_refusee() {
     refuse("DTD", &entites, "SAMLResponse");
     refuse("autre message", "<a/>", "not a SAML response");
 
-    // L'assertion signee est gardee, une fausse prend sa place.
+    // The signed assertion is kept, a fake one takes its place.
     let i = xml.find("<saml:Assertion").unwrap();
     let j = xml.find("</saml:Assertion>").unwrap() + "</saml:Assertion>".len();
     let vraie = &xml[i..j];
@@ -317,7 +317,7 @@ fn les_reglages_dangereux_sont_refuses() {
     assert!(adresse_web("idpSSOUrl", "javascript:alert(1)".into()).is_err());
 }
 
-/// Sa propre demande signee passe la verification qu'il applique aux autres.
+/// Its own signed request passes the check it applies to others.
 #[test]
 fn une_demande_est_signee() {
     let f = installation("demande", "").unwrap();
@@ -333,7 +333,7 @@ fn une_demande_est_signee() {
         d.champs.is_empty() && d.adresse.contains("&SigAlg=") && d.adresse.contains("&Signature=")
     );
 
-    // Les metadonnees de ce serveur portent son certificat.
+    // The metadata of this server carry its certificate.
     let m = f.metadonnees();
     let doc = Document::parse(&m).unwrap();
     let n = doc
@@ -342,7 +342,8 @@ fn une_demande_est_signee() {
     assert!(n.is_some());
 }
 
-/// Le certificat qu'urbex se cree est en ECDSA : un autre, en RSA, signe.
+/// The certificate urbex creates for itself is in ECDSA: another one, in RSA,
+/// signs.
 #[test]
 fn un_certificat_est_cree_pour_signer() {
     let auth = std::env::temp_dir().join(format!("urbex-saml-cree-{}", std::process::id()));

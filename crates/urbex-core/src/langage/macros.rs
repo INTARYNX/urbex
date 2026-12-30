@@ -1,5 +1,5 @@
-//! Macros de `macros.conf` et recherches sauvegardees, developpees dans le
-//! texte de la recherche avant son decoupage en commandes.
+//! Macros of `macros.conf` and saved searches, expanded in the text of the search
+//! before it is split into commands.
 
 use super::expr::{self, T};
 use super::{completer, decouper, mots, nu, sans_commentaires, Ligne, Options, Periode, Val};
@@ -8,12 +8,12 @@ use crate::config::booleen;
 use anyhow::{anyhow, bail, Result};
 use std::collections::BTreeSet;
 
-/// Profondeur maximale de macros imbriquees, celle de Splunk.
+/// Maximum depth of nested macros, Splunk's.
 const PROFONDEUR: usize = 100;
-/// Taille maximale du texte produit par une recherche.
+/// Maximum size of the text a search produces.
 const TAILLE: usize = 1 << 20;
 
-/// Remplace chaque macro entre accents graves, hors des guillemets.
+/// Replaces each macro between backticks, outside quotes.
 pub(super) fn developper(b: &dyn Backend, texte: &str) -> Result<String> {
     etendre(b, texte, 0, &mut TAILLE.clone())
 }
@@ -41,7 +41,7 @@ fn etendre(b: &dyn Backend, texte: &str, niveau: usize, reste: &mut usize) -> Re
     Ok(out + suite)
 }
 
-/// Premier accent grave hors des guillemets.
+/// First backtick outside quotes.
 fn accent(s: &str) -> Option<usize> {
     let mut position = None;
     super::balayer(s, |i, c| {
@@ -60,7 +60,7 @@ fn nom_valide(nom: &str) -> Result<()> {
     Ok(())
 }
 
-/// Texte d'un appel `nom` ou `nom(arguments)`.
+/// Text of a call `name` or `name(arguments)`.
 fn remplacer(b: &dyn Backend, appel: &str) -> Result<String> {
     if appel.is_empty() {
         bail!("Error in 'SearchParser': You must provide a macro expression.");
@@ -87,7 +87,7 @@ fn remplacer(b: &dyn Backend, appel: &str) -> Result<String> {
         .macro_de(&stanza)
         .filter(|m| !m.get("disabled").is_some_and(|v| booleen(v)));
     let Some(conf) = conf else {
-        // Splunk livre celle-ci pour commenter une recherche.
+        // Splunk ships this one to comment a search.
         if stanza == "comment(1)" {
             return Ok(String::new());
         }
@@ -136,11 +136,11 @@ fn remplacer(b: &dyn Backend, appel: &str) -> Result<String> {
     }
 }
 
-/// Un argument recu : son nom eventuel et sa valeur.
+/// An argument received: its name if any and its value.
 type Argument = (Option<String>, String);
 
-/// Arguments separes par des virgules, hors guillemets et parentheses. Les
-/// guillemets disparaissent, comme les parentheses qui entourent tout.
+/// Arguments separated by commas, outside quotes and parentheses. The quotes
+/// disappear, as do the parentheses that surround everything.
 fn arguments(s: &str) -> Result<Vec<Argument>> {
     if s.trim().is_empty() {
         return Ok(Vec::new());
@@ -148,7 +148,7 @@ fn arguments(s: &str) -> Result<Vec<Argument>> {
     let mut out = Vec::new();
     let mut nom = None;
     let mut mot = String::new();
-    // Longueur a garder : un blanc final hors guillemets est retire.
+    // Length to keep: a trailing blank outside quotes is removed.
     let mut utile = 0;
     let (mut cite, mut echap, mut n) = (false, false, 0i32);
     let finir = |nom: &mut Option<String>, mot: &mut String, utile: &mut usize| {
@@ -205,8 +205,8 @@ fn sans_parentheses(s: String) -> String {
     }
 }
 
-/// Remplace `$nom$` partout, guillemets compris, en une seule passe : une
-/// valeur qui contient `$autre$` reste telle quelle.
+/// Replaces `$name$` everywhere, quotes included, in a single pass: a value that
+/// contains `$other$` stays as it is.
 fn substituer(texte: &str, valeur: impl Fn(&str) -> Option<String>) -> String {
     let mut out = String::new();
     let mut suite = texte;
@@ -227,8 +227,8 @@ fn substituer(texte: &str, valeur: impl Fn(&str) -> Option<String>) -> String {
     out + suite
 }
 
-/// `validation` : un booleen vrai, ou NULL, accepte les arguments ; un texte
-/// est le message du refus. `$x$` y designe la valeur de l'argument.
+/// `validation`: a true boolean, or NULL, accepts the arguments; a text is the
+/// message of the refusal. `$x$` there designates the value of the argument.
 fn valider(validation: &str, message: &str, valeurs: &[(&str, &str)]) -> Result<(), String> {
     if validation.is_empty() {
         return Ok(());
@@ -263,9 +263,9 @@ fn valider(validation: &str, message: &str, valeurs: &[(&str, &str)]) -> Result<
     }
 }
 
-/// Commandes d'une recherche, macros et `savedsearch` developpees, et la
-/// periode des recherches sauvegardees. `tete` : la recherche commence un
-/// pipeline, elle ne prolonge pas des resultats.
+/// Commands of a search, macros and `savedsearch` expanded, and the time range of
+/// the saved searches. `tete`: the search starts a pipeline, it does not extend
+/// results.
 pub(super) fn resoudre(
     b: &dyn Backend,
     requete: &str,
@@ -293,7 +293,7 @@ pub(super) fn resoudre(
     Ok((commandes, periode))
 }
 
-/// Texte et periode de `savedsearch <nom> [variable=valeur ...]`.
+/// Text and time range of `savedsearch <name> [variable=value ...]`.
 fn sauvegardee(b: &dyn Backend, args: &str) -> Result<(String, Periode)> {
     let mut l = mots(args).into_iter();
     let nom = nu(&l

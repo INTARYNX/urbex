@@ -1,5 +1,5 @@
-//! Envoi d'un message par SMTP : mise en forme MIME et dialogue avec le
-//! serveur, en clair, en TLS ou en STARTTLS.
+//! Sending a message by SMTP: MIME formatting and dialogue with the server, in
+//! clear, in TLS or in STARTTLS.
 
 use crate::tls::{self, Confiance};
 use anyhow::{anyhow, bail, Context, Result};
@@ -12,9 +12,9 @@ use std::time::Duration;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Liaison {
     Claire,
-    /// `use_tls` : la liaison passe en TLS par STARTTLS.
+    /// `use_tls`: the link goes to TLS through STARTTLS.
     StartTls,
-    /// `use_ssl` : TLS des la connexion.
+    /// `use_ssl`: TLS from the connection.
     Tls,
 }
 
@@ -23,11 +23,11 @@ pub struct Serveur {
     pub hote: String,
     pub port: u16,
     pub liaison: Liaison,
-    /// Compte et mot de passe.
+    /// Account and password.
     pub compte: Option<(String, String)>,
     pub confiance: Confiance,
     pub delai: Duration,
-    /// Nom de ce noeud, annonce au serveur.
+    /// Name of this node, announced to the server.
     pub nom: String,
 }
 
@@ -43,18 +43,18 @@ pub struct Message {
     pub de: String,
     pub a: Vec<String>,
     pub cc: Vec<String>,
-    /// Destinataires caches : absents des en-tetes.
+    /// Blind recipients: absent from the headers.
     pub cci: Vec<String>,
     pub sujet: String,
-    /// De 1, la plus haute, a 5.
+    /// From 1, the highest, to 5.
     pub priorite: u8,
     pub texte: String,
     pub html: Option<String>,
     pub pieces: Vec<Piece>,
 }
 
-/// Adresse seule de `a@b` ou `Nom <a@b>`. Refuse ce qui sortirait de la
-/// commande SMTP ou de l'en-tete.
+/// Address alone from `a@b` or `Name <a@b>`. Refuses what would escape the SMTP
+/// command or the header.
 pub fn adresse(texte: &str) -> Result<&str> {
     let t = texte.trim();
     let nue = match (t.rfind('<'), t.strip_suffix('>')) {
@@ -73,7 +73,7 @@ pub fn adresse(texte: &str) -> Result<&str> {
     Ok(nue)
 }
 
-/// Une ligne d'en-tete ne porte ni retour ni controle.
+/// A header line carries neither line break nor control.
 fn sur_une_ligne(t: &str) -> String {
     t.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -82,7 +82,7 @@ fn sur_une_ligne(t: &str) -> String {
         .to_string()
 }
 
-/// Texte d'en-tete, code selon la RFC 2047 s'il n'est pas court et ASCII.
+/// Header text, encoded per RFC 2047 if it is not short and ASCII.
 fn en_tete(t: &str) -> String {
     let t = sur_une_ligne(t);
     if t.is_ascii() && t.len() <= 200 && !t.contains("=?") {
@@ -102,7 +102,7 @@ fn en_tete(t: &str) -> String {
         .join("\r\n ")
 }
 
-/// `Nom <a@b>`, le nom code au besoin.
+/// `Name <a@b>`, the name encoded if needed.
 fn boite(t: &str) -> Result<String> {
     let nue = adresse(t)?;
     let nom = match t.trim().rfind('<') {
@@ -127,7 +127,7 @@ fn boites(l: &[String]) -> Result<String> {
 fn base64_plie(o: &[u8]) -> String {
     let code = STANDARD.encode(o);
     let mut out = String::with_capacity(code.len() + code.len() / 38 + 2);
-    // Le code est ASCII : chaque tranche est un texte.
+    // The encoding is ASCII: each slice is a text.
     for l in code.as_bytes().chunks(76) {
         out.extend(l.iter().map(|c| *c as char));
         out += "\r\n";
@@ -151,7 +151,7 @@ fn reunir(genre: &str, separateur: &str, parties: &[String]) -> String {
     out + &format!("--{separateur}--\r\n")
 }
 
-/// Nom de fichier lisible partout.
+/// File name readable everywhere.
 fn nom_de_piece(t: &str) -> String {
     t.chars()
         .map(|c| match c {
@@ -167,7 +167,7 @@ impl Message {
         self.a.iter().chain(&self.cc).chain(&self.cci)
     }
 
-    /// Le message complet, en-tetes compris.
+    /// The complete message, headers included.
     pub fn mime(&self, noeud: &str) -> Result<String> {
         let mut hasard = [0u8; 16];
         getrandom::fill(&mut hasard).map_err(|e| anyhow!("aleatoire indisponible : {e}"))?;
@@ -213,8 +213,8 @@ impl Message {
 struct Dialogue<S: Read + Write>(S);
 
 impl<S: Read + Write> Dialogue<S> {
-    /// Une reponse, dont les lignes de suite portent un tiret apres le code.
-    /// Lue octet par octet : rien n'est pris d'avance sur la phase TLS.
+    /// An answer, whose continuation lines carry a dash after the code. Read byte by
+    /// byte: nothing is taken in advance from the TLS phase.
     fn reponse(&mut self) -> Result<(u16, Vec<String>)> {
         let mut lignes = Vec::new();
         loop {
@@ -247,7 +247,7 @@ impl<S: Read + Write> Dialogue<S> {
         self.reponse()
     }
 
-    /// `quoi` nomme l'etape sans ce qu'elle a de secret.
+    /// `quoi` names the step without what is secret in it.
     fn exiger(&mut self, commande: &str, quoi: &str, attendu: u16) -> Result<Vec<String>> {
         let (code, l) = self.dire(commande)?;
         if code / 100 != attendu / 100 {
@@ -291,7 +291,7 @@ impl<S: Read + Write> Dialogue<S> {
         Ok(())
     }
 
-    /// Envoie le message ; rend les destinataires refuses.
+    /// Sends the message; returns the refused recipients.
     fn deposer(&mut self, s: &Serveur, offre: &[String], m: &Message) -> Result<Vec<String>> {
         if let Some((nom, secret)) = &s.compte {
             self.identifier(offre, nom, secret)?;
@@ -314,11 +314,11 @@ impl<S: Read + Write> Dialogue<S> {
             bail!("aucun destinataire accepte : {}", refuses.join(", "));
         }
         self.exiger("DATA", "le message", 354)?;
-        // Un point en tete de ligne finirait le message.
+        // A dot at the head of a line would end the message.
         let corps = m.mime(&s.nom)?.replace("\r\n.", "\r\n..");
         self.0.write_all(corps.as_bytes())?;
         self.exiger("\r\n.", "le message", 250)?;
-        // Le message est accepte : la suite n'y change rien.
+        // The message is accepted: what follows changes nothing.
         let _ = self.dire("QUIT");
         Ok(refuses)
     }
@@ -353,9 +353,9 @@ impl Serveur {
         Ok(rustls::StreamOwned::new(conn, flux))
     }
 
-    /// Envoie un message ; rend les destinataires que le serveur a refuses.
+    /// Sends a message; returns the recipients the server refused.
     pub fn envoyer(&self, m: &Message) -> Result<Vec<String>> {
-        // Tout est verifie avant d'ouvrir la connexion.
+        // Everything is checked before opening the connection.
         adresse(&m.de)?;
         for d in m.destinataires() {
             adresse(d)?;
@@ -378,7 +378,7 @@ impl Serveur {
         }
         d.exiger("STARTTLS", "STARTTLS", 220)?;
         let mut d = Dialogue(self.proteger(d.0)?);
-        // Ce que le serveur a dit en clair ne compte plus.
+        // What the server said in clear no longer counts.
         let offre = d.saluer(&self.nom)?;
         d.deposer(self, &offre, m)
     }
@@ -390,7 +390,7 @@ mod tests {
     use std::net::TcpListener;
     use std::thread::JoinHandle;
 
-    /// Lit les commandes d'un client et y repond ; rend ce qu'il a dit.
+    /// Reads the commands of a client and answers them; returns what it said.
     fn repondre(f: &mut (impl Read + Write), dit: &mut Vec<String>, offre: &str) -> bool {
         loop {
             let (mut l, mut o) = (Vec::new(), [0u8; 1]);
@@ -516,7 +516,7 @@ mod tests {
 
     #[test]
     fn un_mot_de_passe_ne_part_pas_sans_la_protection_demandee() {
-        // Un serveur sans STARTTLS, puis un certificat inconnu.
+        // A server without STARTTLS, then an unknown certificate.
         let (mut s, fil) = serveur(Liaison::Claire);
         s.liaison = Liaison::StartTls;
         assert!(format!("{:#}", s.envoyer(&message()).unwrap_err()).contains("STARTTLS"));

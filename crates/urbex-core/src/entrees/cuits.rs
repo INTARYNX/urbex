@@ -1,9 +1,9 @@
-//! Reception des forwarders Splunk, sur les ports `[splunktcp:]`.
+//! Reception of Splunk forwarders, on the `[splunktcp:]` ports.
 //!
-//! Un forwarder leger envoie le texte de ses fichiers par morceaux : ils sont
-//! mis bout a bout, puis coupes en evenements comme un fichier lu ici. Les
-//! evenements deja coupes par l'emetteur ne sont plus analyses. Avec `useACK`,
-//! un numero n'est accuse qu'une fois son contenu sur le disque.
+//! A light forwarder sends the text of its files in pieces: they are put end to
+//! end, then cut into events like a file read here. Events already cut by the
+//! sender are no longer analysed. With `useACK`, a number is only acknowledged
+//! once its content is on disk.
 
 use super::{Arret, Sortie, LIGNE_MAX};
 use crate::event::FieldValue;
@@ -15,45 +15,45 @@ use std::io::{Error, ErrorKind, Read, Write};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-/// Un emetteur muet est abandonne (`s2sHeartbeatTimeout`).
+/// A silent sender is abandoned (`s2sHeartbeatTimeout`).
 const MUET: Duration = Duration::from_secs(600);
-/// Un morceau sans fin de ligne ni annonce de fin part apres ce delai.
+/// A piece without end of line or announced end leaves after this delay.
 const INACHEVE: Duration = Duration::from_secs(60);
-/// Rythme de `group=tcpin_connections`.
+/// Rhythm of `group=tcpin_connections`.
 const PERIODE: Duration = Duration::from_secs(30);
-/// Attente au plus entre une ecriture et son accuse.
+/// Wait at most between a write and its acknowledgement.
 const ACCUSE: Duration = Duration::from_millis(500);
-/// Textes en cours a la fois ; l'ancien format n'annonce pas de limite.
+/// Texts in progress at once; the old format announces no limit.
 const SUITES: usize = 4096;
 
-/// Ce qu'un port sait de lui, et de l'emetteur qui s'y connecte.
+/// What a port knows of itself, and of the sender that connects to it.
 pub(super) struct Port<'a> {
     pub numero: u16,
     pub chiffre: bool,
-    /// Nom de ce serveur, host des mesures.
+    /// Name of this server, host of the measurements.
     pub serveur: &'a str,
-    /// `[splunktcptoken://]` ; vide : aucun n'est demande.
+    /// `[splunktcptoken://]`; empty: none is asked.
     pub jetons: &'a [String],
     pub de: SocketAddr,
 }
 
-/// Texte recu d'un canal, pas encore livre.
+/// Text received from a channel, not yet delivered.
 struct Suite {
     meta: EventMeta,
     champs: BTreeMap<String, FieldValue>,
     regles: Regles,
     modifie: Option<i64>,
     octets: Vec<u8>,
-    /// Octets recus et livres depuis le debut.
+    /// Bytes received and delivered since the start.
     recus: u64,
     livres: u64,
-    /// Numeros a accuser une fois livres tous les octets jusqu'a un rang.
+    /// Numbers to acknowledge once all bytes up to a rank are delivered.
     numeros: VecDeque<(u64, u64)>,
     depuis: Instant,
 }
 
 impl Suite {
-    /// Prend ce qui est complet, ou tout si `fin`.
+    /// Takes what is complete, or everything if `fin`.
     fn prendre(&mut self, fin: bool, fuseau: Option<Fuseau>) -> Option<RawLine> {
         let tout = self.octets.len();
         let (texte, n) = match self.regles.coupe(&self.octets, true) {
@@ -83,7 +83,7 @@ impl Suite {
 struct Connexion<'a> {
     port: &'a Port<'a>,
     analyse: &'a Analyse,
-    /// L'emetteur attend des accuses.
+    /// The sender expects acknowledgements.
     accuses: bool,
     nouveau: bool,
     admis: bool,
@@ -91,7 +91,7 @@ struct Connexion<'a> {
     fuseau: Option<Fuseau>,
     suites: HashMap<String, Suite>,
     lot: Vec<RawLine>,
-    /// Numeros dont le contenu est livre ou dans le lot.
+    /// Numbers whose content is delivered or in the batch.
     acquis: Vec<u64>,
     evenements: u64,
 }
@@ -100,7 +100,7 @@ fn refus(t: impl Into<String>) -> Error {
     Error::other(t.into())
 }
 
-/// Champs d'un evenement ; un nom repete prend plusieurs valeurs.
+/// Fields of an event; a repeated name takes several values.
 fn en_champs(l: Vec<(String, String)>) -> BTreeMap<String, FieldValue> {
     let mut out: BTreeMap<String, FieldValue> = BTreeMap::new();
     for (k, v) in l {
@@ -115,7 +115,7 @@ fn en_champs(l: Vec<(String, String)>) -> BTreeMap<String, FieldValue> {
 }
 
 impl Connexion<'_> {
-    /// Rend ce qu'il faut repondre.
+    /// Returns what must be answered.
     fn recevoir(&mut self, t: Trame) -> std::io::Result<Vec<u8>> {
         match t {
             Trame::Capacites(c) => {
@@ -127,7 +127,7 @@ impl Connexion<'_> {
                 jeton,
                 nouveau,
             } => {
-                // Un forwarder qui change de recepteur se presente aussi a la fin.
+                // A forwarder that changes receiver also introduces itself at the end.
                 if self.infos.is_empty() {
                     let mut permis = self.port.jetons.iter();
                     self.admis =
@@ -172,7 +172,7 @@ impl Connexion<'_> {
             return;
         }
         let champs = en_champs(e.champs);
-        // Le meme canal change de champs ou d'index : ce qui precede part.
+        // The same channel changes fields or index: what precedes leaves.
         let autre = |s: &Suite| s.meta != e.meta || s.champs != champs;
         if !e.brut.is_empty() && self.suites.get(&e.canal).is_some_and(autre) {
             self.finir(&e.canal);
@@ -211,7 +211,7 @@ impl Connexion<'_> {
         s.acquis(&mut self.acquis);
     }
 
-    /// Livre tout ce qu'un canal retient, puis l'oublie.
+    /// Delivers everything a channel holds, then forgets it.
     fn finir(&mut self, canal: &str) {
         if let Some(mut s) = self.suites.remove(canal) {
             self.lot.extend(s.prendre(true, self.fuseau));
@@ -229,7 +229,7 @@ impl Connexion<'_> {
         }
     }
 
-    /// La ligne que Splunk ecrit pour chaque connexion d'un forwarder.
+    /// The line Splunk writes for each connection of a forwarder.
     fn mesure(&self, octets: u64, duree: Duration) -> RawLine {
         let kb = octets as f64 / 1024.0;
         let s = duree.as_secs_f64().max(1.0);
@@ -281,7 +281,7 @@ impl Connexion<'_> {
     }
 }
 
-/// Livre le lot, en reessayant ; faux si l'arret est demande avant.
+/// Delivers the batch, retrying; false if the stop is asked before.
 fn livrer(sortie: &dyn Sortie, lot: &mut Vec<RawLine>, arret: &Arret) -> bool {
     let mut attente = Duration::from_secs(1);
     while !lot.is_empty() {
@@ -299,7 +299,7 @@ fn livrer(sortie: &dyn Sortie, lot: &mut Vec<RawLine>, arret: &Arret) -> bool {
     true
 }
 
-/// Ecrit tout, malgre les attentes courtes de la socket.
+/// Writes everything, despite the short waits of the socket.
 fn repondre(flux: &mut impl Write, mut octets: &[u8]) -> std::io::Result<()> {
     let debut = Instant::now();
     while !octets.is_empty() {
@@ -353,7 +353,7 @@ pub(super) fn servir<F: Read + Write>(
         if n > 0 {
             dernier = Instant::now();
             recus += n as u64;
-            // Une trame fautive ferme la connexion, sans perdre ce qui la precede.
+            // A faulty frame closes the connection, without losing what precedes it.
             if let Err(e) = lecteur.ajouter(&octets[..n]) {
                 break Err(Error::other(e));
             }
@@ -382,7 +382,7 @@ pub(super) fn servir<F: Read + Write>(
         if !c.accuses {
             c.acquis.clear();
         }
-        // Chaque accuse attend le disque : ils se groupent tant que ca arrive.
+        // Each acknowledgement waits for the disk: they group while things arrive.
         if !c.acquis.is_empty() && (n < octets.len() || accuse.elapsed() >= ACCUSE) {
             match sortie.enregistrer() {
                 Ok(()) => repondre(flux, &accuser(&mut c.acquis, c.nouveau))?,
@@ -391,7 +391,8 @@ pub(super) fn servir<F: Read + Write>(
             accuse = Instant::now();
         }
     };
-    // Un texte inacheve sera renvoye par un emetteur qui attend son accuse.
+    // An unfinished text will be sent again by a sender waiting for its
+    // acknowledgement.
     if !c.accuses {
         for k in c.suites.keys().cloned().collect::<Vec<_>>() {
             c.finir(&k);
@@ -413,7 +414,7 @@ mod tests {
     use crate::s2s::{se_presenter, Ecrivain, Identite};
     use std::sync::Mutex;
 
-    /// Un emetteur qui a tout envoye, puis se tait ou raccroche.
+    /// A sender that has sent everything, then stays silent or hangs up.
     struct Fil {
         aller: VecDeque<Vec<u8>>,
         retour: Vec<u8>,
@@ -486,7 +487,8 @@ mod tests {
         }
     }
 
-    /// Rend les lignes recues hors mesures, les accuses et l'issue.
+    /// Returns the lines received outside measurements, the acknowledgements and the
+    /// outcome.
     fn jouer(
         morceaux: Vec<Vec<u8>>,
         jetons: &[String],
@@ -539,7 +541,7 @@ mod tests {
         assert!(!l[0].cuit && l[1].cuit && l[1].entier);
         assert_eq!((&*l[1].text, l[1].time), ("entier", Some(7_045)));
         assert_eq!(l[1].fields["k"], FieldValue::Str("v".into()));
-        // La derniere ligne est la mesure de la connexion.
+        // The last line is the measurement of the connection.
         assert_eq!(l[2].meta.index, "_internal");
         assert!(l[2].text.contains("group=tcpin_connections"));
         assert!(l[2]

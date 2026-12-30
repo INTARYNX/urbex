@@ -1,8 +1,8 @@
-//! TLS : fournisseur cryptographique, racines, certificat du premier demarrage.
+//! TLS: cryptographic provider, roots, certificate of the first start.
 //!
-//! Le fournisseur `ring` est installe une seule fois par processus ; les
-//! clients ajoutent leurs racines webpki et, en option, une autorite
-//! personnalisee (CA interne ou certificat de test) fournie en PEM.
+//! The `ring` provider is installed only once per process; clients add their webpki
+//! roots and, optionally, a custom authority (internal CA or test certificate)
+//! supplied as PEM.
 
 use anyhow::{anyhow, bail, Context, Result};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -17,12 +17,12 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Ce qu'un client accepte d'un serveur.
+/// What a client accepts from a server.
 #[derive(Debug, Clone)]
 pub struct Confiance {
-    /// Autorite ajoutee aux racines publiques, en PEM.
+    /// Authority added to the public roots, as PEM.
     pub autorite: Option<Vec<u8>>,
-    /// Faux : le certificat n'est pas verifie (`sslVerifyServerCert = false`).
+    /// False: the certificate is not verified (`sslVerifyServerCert = false`).
     pub verifier: bool,
 }
 
@@ -35,23 +35,23 @@ impl Default for Confiance {
     }
 }
 
-/// Fournisseur cryptographique ring.
+/// ring cryptographic provider.
 ///
-/// rustls 0.23.49 marque `ring::default_provider` comme obsolete (pas de
-/// support post-quantique) mais c'est le seul fournisseur disponible sans
-/// changer de crate cryptographique.
+/// rustls 0.23.49 marks `ring::default_provider` as deprecated (no post-quantum
+/// support) but it is the only provider available without changing cryptographic
+/// crate.
 #[allow(deprecated)]
 fn fournisseur() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-/// Installe le fournisseur cryptographique ring. Idempotent.
+/// Installs the ring cryptographic provider. Idempotent.
 #[allow(deprecated)]
 pub fn installer_fournisseur() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-/// Construit les racines de confiance : webpki, plus une CA PEM eventuelle.
+/// Builds the trusted roots: webpki, plus a PEM CA if any.
 pub fn racines(ca_pem: Option<&[u8]>) -> Result<RootCertStore> {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -72,7 +72,7 @@ pub fn config_client(confiance: &Confiance) -> Result<Arc<ClientConfig>> {
     config_client_nomme(confiance, None)
 }
 
-/// La meme, qui presente un certificat (`clientCert`) : PEM avec sa cle.
+/// The same, which presents a certificate (`clientCert`): PEM with its key.
 pub fn config_client_nomme(confiance: &Confiance, moi: Option<&str>) -> Result<Arc<ClientConfig>> {
     installer_fournisseur();
     let builder = ClientConfig::builder_with_provider(fournisseur())
@@ -95,7 +95,7 @@ pub fn config_client_nomme(confiance: &Confiance, moi: Option<&str>) -> Result<A
     Ok(Arc::new(builder.with_client_auth_cert(certs, cle)?))
 }
 
-/// Accepte tout certificat ; la signature de l'echange reste controlee.
+/// Accepts any certificate; the signature of the exchange is still checked.
 #[derive(Debug)]
 struct SansVerification(Arc<rustls::crypto::CryptoProvider>);
 
@@ -136,7 +136,7 @@ impl ServerCertVerifier for SansVerification {
     }
 }
 
-/// Configuration TLS serveur a partir d'un certificat et d'une cle DER.
+/// Server TLS configuration from a certificate and a DER key.
 pub fn config_serveur(
     cert: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
@@ -151,19 +151,19 @@ pub fn config_serveur(
         .map_err(|e| anyhow!("certificat TLS refuse : {e}"))
 }
 
-/// Ce qu'un port chiffre exige de ses clients.
+/// What an encrypted port requires of its clients.
 #[derive(Debug, Clone, Default)]
 pub struct Exigences {
-    /// `sslVersions` ; vide : TLS 1.2 et 1.3.
+    /// `sslVersions`; empty: TLS 1.2 and 1.3.
     pub versions: String,
-    /// Autorite des clients, en PEM : leur certificat devient obligatoire.
+    /// Authority of the clients, as PEM: their certificate becomes mandatory.
     pub clients: Option<Vec<u8>>,
-    /// `sslCommonNameToCheck` et `sslAltNameToCheck` : un des noms suffit.
+    /// `sslCommonNameToCheck` and `sslAltNameToCheck`: one of the names is enough.
     pub noms: Vec<String>,
     pub alternatifs: Vec<String>,
 }
 
-/// `sslVersions` : `tls1.2, tls1.3`, `*`, et `-tls1.2` pour retirer.
+/// `sslVersions`: `tls1.2, tls1.3`, `*`, and `-tls1.2` to remove.
 fn versions(v: &str) -> Result<Vec<&'static rustls::SupportedProtocolVersion>> {
     let (mut v2, mut v3) = (false, false);
     for mot in v.split(',').map(|m| m.trim().to_ascii_lowercase()) {
@@ -175,7 +175,7 @@ fn versions(v: &str) -> Result<Vec<&'static rustls::SupportedProtocolVersion>> {
             "*" | "tls" => (v2, v3) = (oui, oui),
             "tls1.2" => v2 = oui,
             "tls1.3" => v3 = oui,
-            // Trop anciennes : rustls ne les parle pas.
+            // Too old: rustls does not speak them.
             "" | "ssl2" | "ssl3" | "tls1.0" | "tls1.1" => {}
             _ => bail!("version inconnue '{nom}'"),
         }
@@ -193,8 +193,8 @@ fn versions(v: &str) -> Result<Vec<&'static rustls::SupportedProtocolVersion>> {
     Ok(out)
 }
 
-/// Configuration d'un port chiffre ; `pem` reunit le certificat, sa cle et
-/// ses intermediaires.
+/// Configuration of an encrypted port; `pem` joins the certificate, its key and its
+/// intermediates.
 pub fn config_port(pem: &str, e: &Exigences) -> Result<Arc<ServerConfig>> {
     installer_fournisseur();
     refuser_cle_chiffree(pem)?;
@@ -231,7 +231,7 @@ pub fn config_port(pem: &str, e: &Exigences) -> Result<Arc<ServerConfig>> {
     ))
 }
 
-/// Verifie le certificat d'un client, puis son nom s'il est impose.
+/// Checks the certificate of a client, then its name if it is imposed.
 #[derive(Debug)]
 struct ClientNomme {
     base: Arc<dyn ClientCertVerifier>,
@@ -307,13 +307,13 @@ impl ClientCertVerifier for ClientNomme {
     }
 }
 
-/// Nom de serveur attendu par rustls.
+/// Server name expected by rustls.
 pub fn nom_serveur(hote: &str) -> Result<ServerName<'static>> {
     ServerName::try_from(hote.to_string())
         .map_err(|_| anyhow!("nom d'hote invalide pour TLS : {hote}"))
 }
 
-/// Ecrit un fichier que seul son proprietaire peut lire.
+/// Writes a file only its owner can read.
 pub(crate) fn ecrire_prive(fichier: &Path, texte: &str) -> Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
@@ -326,7 +326,7 @@ pub(crate) fn ecrire_prive(fichier: &Path, texte: &str) -> Result<()> {
         .with_context(|| format!("ecriture de {}", fichier.display()))
 }
 
-/// Bloc `CERTIFICATE` d'un fichier PEM.
+/// `CERTIFICATE` block of a PEM file.
 fn bloc_certificat(pem: &str) -> Option<&str> {
     const FIN: &str = "-----END CERTIFICATE-----";
     let debut = pem.find("-----BEGIN CERTIFICATE-----")?;
@@ -350,17 +350,17 @@ fn parametres(nom: &str, jours: i64) -> rcgen::CertificateParams {
     p
 }
 
-/// Cree le certificat du serveur a cote d'une autorite propre a
-/// l'installation, comme Splunk au premier demarrage : `ca.pem` (autorite et
-/// sa cle), `cacert.pem` (autorite seule) et `server.pem`.
+/// Creates the server certificate next to an authority specific to the
+/// installation, as Splunk does at the first start: `ca.pem` (authority and its
+/// key), `cacert.pem` (authority alone) and `server.pem`.
 ///
-/// Un `ca.pem` deja present signe le certificat : des noeuds qui partagent
-/// le meme se font confiance.
+/// A `ca.pem` already present signs the certificate: nodes that share the same one
+/// trust each other.
 pub fn creer_certificat(auth: &Path, noms: &[String]) -> Result<()> {
     std::fs::create_dir_all(auth)?;
     let ca = auth.join("ca.pem");
     if !ca.exists() {
-        // Le nom porte un tirage : deux autorites ne se confondent pas.
+        // The name carries a random draw: two authorities cannot be confused.
         let mut tirage = [0u8; 4];
         getrandom::fill(&mut tirage).map_err(|e| anyhow!("aleatoire indisponible : {e}"))?;
         let nom = format!("UrbexCA-{:08x}", u32::from_be_bytes(tirage));
@@ -391,7 +391,7 @@ pub fn creer_certificat(auth: &Path, noms: &[String]) -> Result<()> {
     for nom in noms {
         p.subject_alt_names.push(match nom.parse::<IpAddr>() {
             Ok(ip) => rcgen::SanType::IpAddress(ip),
-            // Un nom qui ne s'ecrit pas en DNS n'identifie aucun hote.
+            // A name that cannot be written in DNS identifies no host.
             Err(_) => match nom.as_str().try_into() {
                 Ok(n) => rcgen::SanType::DnsName(n),
                 Err(_) => continue,
@@ -408,7 +408,7 @@ pub fn creer_certificat(auth: &Path, noms: &[String]) -> Result<()> {
     )
 }
 
-/// Cree un certificat RSA qui se signe lui-meme, suivi de sa cle.
+/// Creates a self-signed RSA certificate, followed by its key.
 pub fn creer_certificat_rsa(chemin: &Path, nom: &str) -> Result<()> {
     use aws_lc_rs::encoding::AsDer;
     let c = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
@@ -420,7 +420,7 @@ pub fn creer_certificat_rsa(chemin: &Path, nom: &str) -> Result<()> {
     ecrire_prive(chemin, &format!("{}{}", cert.pem(), cle.serialize_pem()))
 }
 
-/// Cle privee d'un PEM ; une cle chiffree est refusee.
+/// Private key of a PEM; an encrypted key is refused.
 fn cle_du_pem(pem: &str) -> Result<rcgen::KeyPair> {
     refuser_cle_chiffree(pem)?;
     let der = rustls_pemfile::private_key(&mut pem.as_bytes())?
@@ -428,7 +428,7 @@ fn cle_du_pem(pem: &str) -> Result<rcgen::KeyPair> {
     rcgen::KeyPair::try_from(&der).map_err(|e| anyhow!("cle privee inutilisable : {e}"))
 }
 
-/// Splunk chiffre ses cles avec `sslPassword`, qu'urbex ne sait pas lire.
+/// Splunk encrypts its keys with `sslPassword`, which urbex cannot read.
 pub fn refuser_cle_chiffree(pem: &str) -> Result<()> {
     if pem.contains("ENCRYPTED") {
         bail!(

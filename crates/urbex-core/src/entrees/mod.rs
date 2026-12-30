@@ -1,9 +1,8 @@
-//! Entrees de `inputs.conf` : fichiers, ports TCP (en clair ou chiffres) et
-//! UDP, scripts,
-//! journaux de Windows ; et celles de `db_inputs.conf`, lues dans des bases.
+//! Inputs of `inputs.conf`: files, TCP ports (clear or encrypted) and UDP,
+//! scripts, Windows logs; and those of `db_inputs.conf`, read from databases.
 //!
-//! Le serveur et le forwarder lisent les memes : seule leur `Sortie`
-//! differe, le pipeline local pour l'un, les indexeurs pour l'autre.
+//! The server and the forwarder read the same ones: only their `Sortie` differs,
+//! the local pipeline for one, the indexers for the other.
 
 mod bases;
 mod cuits;
@@ -31,24 +30,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-/// Du texte lu par une entree, en UTF-8 et en evenements entiers.
+/// Text read by an input, in UTF-8 and in whole events.
 #[derive(Debug, Clone, Default)]
 pub struct Donnees {
     pub meta: EventMeta,
     pub texte: String,
-    /// Date de modification du fichier, en millisecondes.
+    /// Modification date of the file, in milliseconds.
     pub modifie: Option<i64>,
-    /// A la place de `texte` : des evenements deja coupes, et leur instant en
-    /// millisecondes.
+    /// In place of `texte`: events already cut, and their instant in milliseconds.
     pub evenements: Vec<(i64, String)>,
 }
 
-/// La suite du chemin : pipeline local ou indexeurs.
+/// The rest of the way: local pipeline or indexers.
 pub trait Sortie: Send + Sync + 'static {
-    /// Livre des donnees, ou echoue sans les avoir prises.
+    /// Delivers data, or fails without having taken it.
     fn envoyer(&self, d: &Donnees) -> Result<()>;
-    /// Livre ce qu'un forwarder envoie, avec ses champs et ses reglages. Par
-    /// defaut, les champs indexes sont perdus.
+    /// Delivers what a forwarder sends, with its fields and settings. By default, the
+    /// indexed fields are lost.
     fn soumettre(&self, lignes: &mut Vec<RawLine>) -> Result<()> {
         while let Some(l) = lignes.first() {
             let mut d = Donnees {
@@ -65,31 +63,31 @@ pub trait Sortie: Send + Sync + 'static {
         }
         Ok(())
     }
-    /// Attend que les donnees deja livrees survivent a un arret brutal, avant
-    /// de noter leur position ou de supprimer leur fichier.
+    /// Waits for the data already delivered to survive a brutal stop, before noting
+    /// their position or deleting their file.
     fn enregistrer(&self) -> Result<()> {
         Ok(())
     }
-    /// Repere de ce qui est deja livre, a presenter a `acquis`.
+    /// Mark of what is already delivered, to present to `acquis`.
     fn jalon(&self) -> Vec<u64> {
         Vec::new()
     }
-    /// Vrai si tout ce qui precede ce jalon survivrait a un arret brutal. Une
-    /// sortie dont l'accuse tarde repond non, sans faire attendre.
+    /// True if everything before this mark would survive a brutal stop. An output
+    /// whose acknowledgement is late answers no, without making anyone wait.
     fn acquis(&self, _jalon: &[u64]) -> Result<bool> {
         self.enregistrer().map(|()| true)
     }
-    /// Octets d'un envoi.
+    /// Bytes of a send.
     fn taille_lot(&self) -> usize {
         65_536
     }
-    /// Attente maximale d'un lot incomplet.
+    /// Longest wait of an incomplete batch.
     fn attente(&self) -> Duration {
         Duration::from_secs(1)
     }
 }
 
-/// Demande d'arret, vue par toutes les entrees.
+/// Stop request, seen by all inputs.
 #[derive(Clone, Default)]
 pub struct Arret(Arc<AtomicBool>);
 
@@ -102,7 +100,7 @@ impl Arret {
         self.0.load(Ordering::SeqCst)
     }
 
-    /// Dort, sauf arret demande. Rend faux dans ce cas.
+    /// Sleeps, unless a stop is asked. Returns false in that case.
     pub fn dormir(&self, d: Duration) -> bool {
         let fin = std::time::Instant::now() + d;
         while !self.demande() {
@@ -116,8 +114,8 @@ impl Arret {
     }
 }
 
-/// Livre des donnees en reessayant : rend faux si l'arret est demande avant.
-/// L'appelant attend, donc cesse de lire : rien ne s'accumule.
+/// Delivers data, retrying: returns false if the stop is asked before. The caller
+/// waits, hence stops reading: nothing piles up.
 fn livrer(sortie: &dyn Sortie, d: &Donnees, arret: &Arret) -> bool {
     if d.texte.trim().is_empty() && d.evenements.is_empty() {
         return true;
@@ -135,7 +133,7 @@ fn livrer(sortie: &dyn Sortie, d: &Donnees, arret: &Arret) -> bool {
     }
 }
 
-/// Reglages communs a toutes les entrees.
+/// Settings common to all inputs.
 #[derive(Debug, Clone, Default)]
 pub struct Commun {
     pub index: Option<String>,
@@ -160,7 +158,7 @@ impl Commun {
     }
 }
 
-/// Un nom de fichier permis partout : `/` devient `%2F`.
+/// A file name allowed everywhere: `/` becomes `%2F`.
 fn nom_de_fichier(nom: &str) -> String {
     let nom = nom.chars().map(|c| match c {
         '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '%' => format!("%{:02X}", c as u32),
@@ -169,14 +167,14 @@ fn nom_de_fichier(nom: &str) -> String {
     nom.collect()
 }
 
-/// Sourcetype tire d'un nom de fichier, quand rien ne le declare.
+/// Sourcetype drawn from a file name, when nothing declares it.
 fn sourcetype_du_nom(fichier: &Path) -> String {
     let nom = fichier.file_stem().unwrap_or_default().to_string_lossy();
     nom.trim_end_matches(|c: char| !c.is_alphabetic())
         .to_string()
 }
 
-/// Une stanza de `inputs.conf` ou `db_inputs.conf`, valeurs vides ecartees.
+/// A stanza of `inputs.conf` or `db_inputs.conf`, empty values left out.
 struct Stanza<'a> {
     fichier: &'a str,
     conf: &'a ConfFile,
@@ -221,7 +219,7 @@ impl Stanza<'_> {
         }
     }
 
-    /// `persistentQueueSize` : la file de cette entree, `genre/pq__nom`.
+    /// `persistentQueueSize`: the queue of this input, `kind/pq__name`.
     fn file(&self, genre: &str, nom: &str) -> Result<Option<file_disque::Reglage>> {
         let octets = self.lire("persistentQueueSize", taille)?.unwrap_or(0);
         if octets == 0 {
@@ -242,10 +240,10 @@ impl Stanza<'_> {
         }))
     }
 
-    /// Signale les cles que l'entree n'applique pas.
+    /// Reports the keys the input does not apply.
     fn verifier(&self, connues: &[&str]) {
         let communes = ["disabled", "index", "sourcetype", "source", "host"];
-        // Seules celles de la stanza : [default] vaut pour toutes les entrees.
+        // Only those of the stanza: [default] applies to all inputs.
         for cle in self.conf.stanzas[self.nom].keys() {
             if !communes.contains(&cle.as_str()) && !connues.contains(&cle.as_str()) {
                 tracing::warn!(
@@ -258,7 +256,7 @@ impl Stanza<'_> {
     }
 }
 
-/// Tout ce que `inputs.conf` demande de lire, hors collecte HTTP.
+/// Everything `inputs.conf` asks to read, apart from the HTTP collection.
 #[derive(Debug, Clone, Default)]
 pub struct Entrees {
     pub moniteurs: Vec<Moniteur>,
@@ -266,14 +264,14 @@ pub struct Entrees {
     pub scripts: Vec<Script>,
     pub journaux: Vec<Journal>,
     pub releves: Vec<Releve>,
-    /// Ou noter les fichiers que designe chaque moniteur.
+    /// Where to note the files each monitor designates.
     comptes: fichiers::Comptes,
 }
 
-/// Jetons demandes aux forwarders, et la cle qui les donne aux ports.
+/// Tokens asked from forwarders, and the key that gives them to the ports.
 const JETON: &str = "splunktcptoken://";
 const JETONS: &str = "_tokens";
-/// Ports ou parlent des forwarders Splunk, en clair puis chiffres.
+/// Ports where Splunk forwarders talk, clear then encrypted.
 const CUITS: [&str; 4] = [
     "splunktcp://",
     "splunktcp:",
@@ -281,14 +279,14 @@ const CUITS: [&str; 4] = [
     "splunktcp-ssl:",
 ];
 
-/// `inputs.conf` complete : [WinEventLog] vaut pour tous les journaux, [SSL]
-/// pour les ports chiffres, [splunktcp] pour ceux des forwarders.
+/// `inputs.conf` completed: [WinEventLog] applies to all logs, [SSL] to encrypted
+/// ports, [splunktcp] to those of forwarders.
 fn conf_effective(arbre: &ConfTree) -> ConfFile {
     let mut conf = arbre.merged("inputs.conf");
     let jetons: Vec<String> = conf
         .noms()
         .filter(|n| n.starts_with(JETON) && !conf.valeur(n, "disabled").is_some_and(booleen))
-        // Un jeton sans valeur ferme les ports plutot que de les ouvrir a tous.
+        // A token without value closes the ports rather than opening them to all.
         .map(|n| {
             conf.valeur(n, "token")
                 .unwrap_or_default()
@@ -323,13 +321,13 @@ fn conf_effective(arbre: &ConfTree) -> ConfFile {
 }
 
 impl Entrees {
-    /// Lit les entrees actives. Une entree invalide est ecartee avec un
-    /// message : elle n'empeche pas les autres.
+    /// Reads the active inputs. An invalid input is set aside with a message: it does
+    /// not prevent the others.
     pub fn lire(arbre: &ConfTree, etc: &Path, serveur: &str) -> Entrees {
         Entrees::lire_si(arbre, etc, serveur, |_| true)
     }
 
-    /// Les entrees actives dont le nom convient.
+    /// The active inputs whose name matches.
     fn lire_si(
         arbre: &ConfTree,
         etc: &Path,
@@ -352,13 +350,13 @@ impl Entrees {
                 tracing::error!("entree ecartee : {x:#}");
             }
         }
-        // La stanza la plus precise d'un fichier l'emporte.
+        // The most precise stanza of a file wins.
         e.moniteurs
             .sort_by_key(|m| std::cmp::Reverse(m.base().len()));
         e
     }
 
-    /// Ajoute les entrees actives de `db_inputs.conf`.
+    /// Adds the active inputs of `db_inputs.conf`.
     pub fn ajouter_bases(&mut self, arbre: &ConfTree, serveur: &str, bases: &Bases) {
         let conf = arbre.merged("db_inputs.conf");
         let bases: Partagees = Arc::new(RwLock::new(bases.clone()));
@@ -388,7 +386,7 @@ impl Entrees {
     ) -> Result<()> {
         let nom = s.nom;
         let commun = s.commun(serveur);
-        // Une adresse illisible n'ouvre pas les ports sur toutes les interfaces.
+        // An unreadable address does not open the ports on all interfaces.
         let liaison = || match liaison {
             Ok(a) => Ok(*a),
             Err(e) => Err(anyhow!("inputs.conf [{nom}] : {e:#}")),
@@ -432,7 +430,7 @@ impl Entrees {
         Ok(())
     }
 
-    /// Un port TCP n'a qu'un protocole.
+    /// A TCP port has only one protocol.
     fn ajouter_tcp(&mut self, r: Reseau, nom: &str) -> Result<()> {
         let autre = |x: &Reseau| x.genre != Genre::Udp && x.genre != r.genre && x.port == r.port;
         if self.reseaux.iter().any(autre) {
@@ -450,8 +448,8 @@ impl Entrees {
             && self.releves.is_empty()
     }
 
-    /// Demarre toutes les entrees. Un port deja pris est signale sans
-    /// arreter les autres entrees.
+    /// Starts all the inputs. A port already taken is reported without stopping the
+    /// other inputs.
     pub fn demarrer(
         self,
         sortie: Arc<dyn Sortie>,
@@ -506,8 +504,8 @@ impl Entrees {
     }
 }
 
-/// `SPLUNK_BINDIP` : l'adresse ou ecouter, sinon toutes. Il est dans
-/// `etc/splunk-launch.conf`, un fichier sans stanza, ou dans l'environnement.
+/// `SPLUNK_BINDIP`: the address to listen on, otherwise all. It is in
+/// `etc/splunk-launch.conf`, a file without stanzas, or in the environment.
 fn adresse_d_ecoute(etc: &Path) -> Result<Option<IpAddr>> {
     let f = etc.join("splunk-launch.conf");
     let conf = match std::fs::read_to_string(&f) {
@@ -526,7 +524,7 @@ fn adresse_d_ecoute(etc: &Path) -> Result<Option<IpAddr>> {
         .with_context(|| format!("SPLUNK_BINDIP = {v}"))
 }
 
-/// Taille d'un .conf : `500KB`, `2MB`, ou des octets.
+/// Size of a .conf: `500KB`, `2MB`, or bytes.
 fn taille(v: &str) -> Option<usize> {
     let fin = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
     let unite = match v[fin..].trim().to_ascii_uppercase().as_str() {
@@ -546,7 +544,7 @@ fn secondes(v: &str) -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
-/// Un flux recu par morceaux : port TCP ou sortie d'un script.
+/// A stream received in pieces: TCP port or output of a script.
 struct Flux {
     meta: EventMeta,
     regles: Regles,
@@ -554,7 +552,7 @@ struct Flux {
     depuis: std::time::Instant,
 }
 
-/// Un evenement plus long part sans attendre sa fin.
+/// A longer event leaves without waiting for its end.
 const LIGNE_MAX: usize = 1024 * 1024;
 
 impl Flux {
@@ -574,8 +572,8 @@ impl Flux {
         self.octets.extend_from_slice(octets);
     }
 
-    /// Livre les evenements entiers si le lot est plein ou attend depuis trop
-    /// longtemps ; tout ce qui reste si `fin`.
+    /// Delivers the whole events if the batch is full or has waited too long;
+    /// everything left if `fin`.
     fn vider(&mut self, fin: bool, sortie: &dyn Sortie, arret: &Arret) -> bool {
         let pret =
             self.octets.len() >= sortie.taille_lot() || self.depuis.elapsed() >= sortie.attente();
@@ -599,7 +597,7 @@ impl Flux {
     }
 }
 
-/// Chemin d'un .conf : `$SPLUNK_HOME` et les autres variables sont remplacees.
+/// Path of a .conf: `$SPLUNK_HOME` and the other variables are replaced.
 fn developper(chemin: &str, home: &Path) -> PathBuf {
     let mut out = chemin.replace("$SPLUNK_HOME", &home.to_string_lossy());
     if let Some(db) = std::env::var_os("SPLUNK_DB") {
@@ -613,7 +611,7 @@ pub(crate) mod essais {
     use super::*;
     use std::sync::Mutex;
 
-    /// Sortie de test, qui peut refuser les premiers envois.
+    /// Test output, which may refuse the first sends.
     #[derive(Default)]
     pub struct Recus {
         pub recus: Mutex<Vec<Donnees>>,
@@ -681,8 +679,8 @@ pub(crate) mod essais {
         d
     }
 
-    /// Lit les entrees d'un `inputs.conf` place dans l'application `essai`.
-    /// Les ports n'ecoutent que sur cette machine.
+    /// Reads the inputs of an `inputs.conf` placed in the `essai` application. Ports
+    /// only listen on this machine.
     pub fn lire(etc: &Path, inputs: &str) -> Entrees {
         let f = etc.join("apps/essai/local/inputs.conf");
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
@@ -705,7 +703,7 @@ pub(crate) mod essais {
              [udp:514]\n[tcp://sansport]\n[script://./bin/a.sh]\n[http://j]\ntoken = t\n",
         );
         let bases: Vec<_> = e.moniteurs.iter().map(|m| m.chemin.as_str()).collect();
-        // `whitelist` illisible et `batch` sans `move_policy` sont ecartes.
+        // Unreadable `whitelist` and `batch` without `move_policy` are set aside.
         assert_eq!(bases, ["/var/log/app/*.log", "/var/log"]);
         assert_eq!(e.moniteurs[0].commun.host, "h");
         assert_eq!(e.moniteurs[1].commun.host, "srv");

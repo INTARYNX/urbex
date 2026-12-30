@@ -1,4 +1,4 @@
-//! `kmeans` : partage les lignes en `k` groupes par l'algorithme de Lloyd.
+//! `kmeans`: splits the rows into `k` groups with Lloyd's algorithm.
 
 use super::commandes::poser;
 use super::geo::{booleen, option};
@@ -31,8 +31,8 @@ impl Distance {
     }
 }
 
-/// Un partage : le groupe de chaque point, les centres et la somme des
-/// distances de chaque point a son centre.
+/// A partition: the group of each point, the centres and the sum of the distances
+/// of each point to its centre.
 struct Partage {
     groupes: Vec<usize>,
     centres: Vec<Vec<f64>>,
@@ -40,7 +40,7 @@ struct Partage {
 }
 
 impl Partage {
-    /// Nombre de points de chaque groupe.
+    /// Number of points of each group.
     fn tailles(&self) -> Vec<usize> {
         let mut t = vec![0; self.centres.len()];
         self.groupes.iter().for_each(|g| t[*g] += 1);
@@ -55,8 +55,8 @@ struct Reglages {
     seuil: f64,
 }
 
-/// Suite pseudo-aleatoire (xorshift64*), toujours la meme : Splunk en change a
-/// chaque recherche.
+/// Pseudo-random sequence (xorshift64*), always the same: Splunk changes it at each
+/// search.
 struct Alea(u64);
 
 impl Alea {
@@ -64,13 +64,13 @@ impl Alea {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
-        // Les bits de poids fort sont les mieux repartis.
+        // The high-order bits are the best distributed.
         (((self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) * n as u64) >> 32) as usize
     }
 }
 
 impl Reglages {
-    /// Met chaque point dans le groupe du centre le plus proche.
+    /// Puts each point in the group of the closest centre.
     fn placer(&self, points: &[Vec<f64>], p: &mut Partage) {
         p.ecart = 0.0;
         p.groupes.clear();
@@ -87,7 +87,7 @@ impl Reglages {
         }
     }
 
-    /// Place chaque centre a la moyenne de ses points.
+    /// Places each centre at the mean of its points.
     fn centrer(points: &[Vec<f64>], p: &mut Partage) {
         let tailles = p.tailles();
         for (c, n) in p.centres.iter_mut().zip(&tailles) {
@@ -103,7 +103,7 @@ impl Reglages {
     }
 
     fn essayer(&self, points: &[Vec<f64>], k: usize, alea: &mut Alea) -> Partage {
-        // Les centres de depart sont `k` points distincts, tires au hasard.
+        // The starting centres are `k` distinct points, drawn at random.
         let mut rangs: Vec<usize> = (0..points.len()).collect();
         for i in 0..k {
             let j = i + alea.sous(points.len() - i);
@@ -132,7 +132,7 @@ impl Reglages {
         p
     }
 
-    /// Le meilleur de plusieurs essais.
+    /// The best of several trials.
     fn partager(&self, points: &[Vec<f64>], k: usize, alea: &mut Alea) -> Partage {
         let mut meilleur = self.essayer(points, k, alea);
         for _ in 1..self.essais {
@@ -145,7 +145,7 @@ impl Reglages {
     }
 }
 
-/// `k=3` ou `k=2-5`.
+/// `k=3` or `k=2-5`.
 fn bornes(s: &str) -> Result<(usize, usize)> {
     let lus = match s.split_once('-') {
         Some((a, b)) => (a.parse().ok(), b.parse().ok()),
@@ -187,8 +187,8 @@ pub(super) fn commande(args: &str, mut tab: Tab) -> Result<Tab> {
     let r = Reglages {
         distance: match o.ou("dt", "sq").to_lowercase().as_str() {
             "l1" | "l1norm" | "cityblock" | "cb" => Distance::L1,
-            // La distance au carre donne les memes groupes, et Splunk compte
-            // alors l'ecart comme pour `l2`.
+            // The squared distance gives the same groups, and Splunk then counts the deviation
+            // as for `l2`.
             "l2" | "l2norm" | "sq" | "sqeuclidean" => Distance::L2,
             "cos" | "cosine" => Distance::Cosinus,
             _ => bail!("The distance type '{}' is invalid.", o.ou("dt", "")),
@@ -212,7 +212,7 @@ pub(super) fn commande(args: &str, mut tab: Tab) -> Result<Tab> {
         champs.push(c);
     }
     if champs.is_empty() {
-        // Tous les champs dont chaque ligne porte un nombre.
+        // All the fields of which every row holds a number.
         champs = tab.colonnes();
         champs.retain(|c| !c.starts_with('_') && tab.lignes.iter().all(|l| nombre(l, c).is_some()));
     }
@@ -249,7 +249,7 @@ pub(super) fn commande(args: &str, mut tab: Tab) -> Result<Tab> {
         return Ok(Tab::de(cols, lignes));
     }
 
-    // Le numero du groupe est la premiere colonne.
+    // The group number is the first column.
     let groupe = o.ou("cfield", "CLUSTERNUM");
     let fixe = !tab.cols.is_empty();
     if !fixe {

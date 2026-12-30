@@ -1,10 +1,10 @@
-//! urbex-mcp : serveur MCP (Model Context Protocol) pour le moteur Urbex.
+//! urbex-mcp: MCP (Model Context Protocol) server for the Urbex engine.
 //!
-//! Le serveur parle JSON-RPC 2.0 sur stdio, une requete par ligne. stdout est
-//! reserve au protocole : tout message de diagnostic part sur stderr.
+//! The server speaks JSON-RPC 2.0 on stdio, one request per line. stdout is
+//! reserved for the protocol: every diagnostic message goes to stderr.
 //!
-//! Il expose les index locaux d'Urbex a un client MCP sous forme d'outils :
-//! recherche UPL, inventaire des index, informations sur le serveur.
+//! It exposes Urbex's local indexes to an MCP client as tools: UPL search,
+//! inventory of the indexes, information about the server.
 
 mod engine;
 mod protocol;
@@ -18,14 +18,14 @@ use anyhow::{bail, Context, Result};
 use engine::Engine;
 use std::path::PathBuf;
 
-/// Options de la ligne de commande.
+/// Command line options.
 #[derive(Debug, Clone)]
 struct Options {
-    /// Repertoire des index (racine $SPLUNK_DB).
+    /// Directory of the indexes (root $SPLUNK_DB).
     data: PathBuf,
-    /// Repertoire de configuration ($SPLUNK_HOME/etc).
+    /// Configuration directory ($SPLUNK_HOME/etc).
     etc: PathBuf,
-    /// Transport demande : seul « stdio » est reellement supporte.
+    /// Transport asked: only "stdio" is really supported.
     transport: String,
 }
 
@@ -39,7 +39,7 @@ impl Default for Options {
     }
 }
 
-/// Usage du programme.
+/// Usage of the program.
 fn usage() -> String {
     "Usage : urbex-mcp [OPTIONS]\n\n\
      Serveur MCP pour le moteur Urbex (JSON-RPC 2.0 sur stdio).\n\n\
@@ -52,16 +52,16 @@ fn usage() -> String {
         .to_string()
 }
 
-/// Analyse la ligne de commande.
+/// Parses the command line.
 ///
-/// Les options sont lues directement dans les arguments : le serveur n'ajoute
-/// ainsi aucune dependance a l'interface de ligne de commande.
+/// Options are read directly from the arguments: the server thus adds no dependency
+/// on a command line interface.
 fn analyser_options(args: &[String]) -> Result<Options> {
     let mut options = Options::default();
     let mut i = 0;
     while i < args.len() {
         let argument = args[i].as_str();
-        // Les deux formes sont acceptees : « --data chemin » et « --data=chemin ».
+        // Both forms are accepted: "--data path" and "--data=path".
         let (nom, valeur) = match argument.split_once('=') {
             Some((nom, valeur)) => (nom, Some(valeur.to_string())),
             None => (argument, None),
@@ -104,8 +104,8 @@ fn main() -> Result<()> {
     let options = analyser_options(&args)?;
     let engine = Engine::open(&options.data, &options.etc)?;
     if options.transport != "stdio" {
-        // La valeur est acceptee mais seul stdio est implemente : on le dit
-        // sur stderr, sans interrompre le serveur.
+        // The value is accepted but only stdio is implemented: say so on stderr, without
+        // interrupting the server.
         eprintln!(
             "avertissement : transport « {} » non supporte, le serveur utilise stdio",
             options.transport

@@ -1,6 +1,6 @@
-//! Les entrees de `inputs.conf` en marche dans le serveur. Elles vont par
-//! groupes : tous les fichiers surveilles, chaque port, chaque script, chaque
-//! journal. Une configuration changee ne relance que les groupes touches.
+//! The inputs of `inputs.conf` running in the server. They go by groups: all the
+//! monitored files, each port, each script, each log. A changed configuration only
+//! restarts the groups touched.
 
 use super::fichiers::Comptes;
 use super::{conf_effective, reseau, Arret, Entrees, Sortie, Stanza, CUITS, JETON};
@@ -13,11 +13,11 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// Stanzas actives d'un groupe, avec leurs cles.
+/// Active stanzas of a group, with their keys.
 type Reglages = BTreeMap<String, BTreeMap<String, String>>;
 
 struct Groupe {
-    /// `None` : arrete, ou en train de finir.
+    /// `None`: stopped, or finishing.
     reglages: Option<Reglages>,
     arret: Arret,
     fil: Option<JoinHandle<()>>,
@@ -28,13 +28,13 @@ pub struct Vives {
     data: PathBuf,
     serveur: String,
     analyse: Analyse,
-    /// `None` une fois le serveur arrete.
+    /// `None` once the server is stopped.
     sortie: Option<Arc<dyn Sortie>>,
     groupes: BTreeMap<String, Groupe>,
     fichiers: Comptes,
 }
 
-/// Groupe d'une stanza ; `None` si elle ne lit rien.
+/// Group of a stanza; `None` if it reads nothing.
 fn groupe(nom: &str) -> Option<String> {
     let port = |a: &str| a.rsplit(':').next().unwrap_or(a).to_string();
     let reste = |l: &[&str]| l.iter().find_map(|t| nom.strip_prefix(t));
@@ -75,8 +75,8 @@ impl Vives {
         }
     }
 
-    /// Refuse une entree qui ne pourrait pas tourner, seule ou avec les autres
-    /// du meme port. Un port pas encore ouvert par urbex doit etre libre.
+    /// Refuses an input that could not run, alone or with the others of the same port.
+    /// A port not yet opened by urbex must be free.
     pub fn verifier(&self, arbre: &ConfTree, nom: &str) -> Result<()> {
         let conf = conf_effective(arbre);
         let Some(g) = groupe(nom) else {
@@ -94,7 +94,7 @@ impl Vives {
         e.ajouter(&s, arbre, &self.etc, &self.serveur, &liaison)?;
         let ouvert = self.groupes.get(&g).is_some_and(|g| g.reglages.is_some());
         if active(&conf, nom) && !ouvert {
-            // Le groupe precedent peut finir de liberer le port.
+            // The previous group may finish freeing the port.
             let mut essais = 20;
             for r in &e.reseaux {
                 while let Err(x) = reseau::libre(r) {
@@ -109,7 +109,7 @@ impl Vives {
         Ok(())
     }
 
-    /// Demarre, relance ou arrete les groupes dont la configuration a change.
+    /// Starts, restarts or stops the groups whose configuration changed.
     pub fn appliquer(&mut self, arbre: &ConfTree) {
         let Some(sortie) = self.sortie.clone() else {
             return;
@@ -137,7 +137,7 @@ impl Vives {
             if self.groupes.get(&nom).is_some_and(|g| g.reglages.is_some()) {
                 continue;
             }
-            // Le fil precedent finit d'abord : port et positions sont a lui.
+            // The previous thread finishes first: the port and positions are its own.
             let ancien = self.groupes.remove(&nom).and_then(|g| g.fil);
             let garde = |n: &str| reglages.contains_key(n);
             let mut entrees = Entrees::lire_si(arbre, &self.etc, &self.serveur, garde);
@@ -172,12 +172,12 @@ impl Vives {
         }
     }
 
-    /// Fichiers que designe un `[monitor://<chemin>]`, au dernier tour.
+    /// Files a `[monitor://<path>]` designates, at the last turn.
     pub fn fichiers(&self, chemin: &str) -> Option<usize> {
         self.fichiers.lock().unwrap().get(chemin).copied()
     }
 
-    /// Arrete toutes les entrees et les attend.
+    /// Stops all the inputs and waits for them.
     pub fn arreter(&mut self) {
         self.groupes.values().for_each(|g| g.arret.demander());
         for (_, g) in std::mem::take(&mut self.groupes) {
@@ -232,7 +232,7 @@ mod tests {
         garde.write_all(b"un\n").unwrap();
         recus.attendre("un\n");
 
-        // Un fichier et un port de plus : la connexion ouverte reste.
+        // One more file and port: the open connection stays.
         let log = format!("[monitor://{}]\n", d.join("a.log").display());
         v.appliquer(&arbre(&(tcp(p, "") + &tcp(q, "") + &log)));
         recus.attendre("un\nfichier\n");
@@ -240,7 +240,7 @@ mod tests {
         garde.write_all(b"deux\n").unwrap();
         recus.attendre("un\nfichier\ndeux\n");
 
-        // Le port regle autrement se rouvre, l'autre se ferme.
+        // The port set differently reopens, the other closes.
         v.appliquer(&arbre(&tcp(p, "sourcetype = s\n")));
         let debut = std::time::Instant::now();
         while TcpStream::connect(("127.0.0.1", q)).is_ok() {
@@ -248,7 +248,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         let mut f = loop {
-            // La connexion peut tomber sur l'ecoute qui se ferme.
+            // The connection may fall on the listener that is closing.
             assert!(debut.elapsed().as_secs() < 20);
             std::thread::sleep(Duration::from_millis(500));
             if let Ok(f) = TcpStream::connect(("127.0.0.1", p)) {
@@ -262,7 +262,7 @@ mod tests {
         drop(l);
         assert_eq!(v.fichiers(&d.join("a.log").to_string_lossy()), None);
 
-        // Deux genres sur un port, un port pris, une valeur fausse.
+        // Two kinds on one port, a taken port, a wrong value.
         let pris = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let pris = pris.local_addr().map(|a| (a.port(), pris)).unwrap();
         for (texte, nom) in [

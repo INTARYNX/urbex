@@ -1,7 +1,7 @@
-//! Acces au moteur d'index : ouverture des index, execution UPL, inventaire.
+//! Access to the index engine: opening the indexes, running UPL, inventory.
 //!
-//! Ce module isole le moteur : le serveur MCP ne connait que l'API publique
-//! d'urbex-core (configuration, magasin d'index, moteur UPL).
+//! This module isolates the engine: the MCP server only knows the public API of
+//! urbex-core (configuration, index store, UPL engine).
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -16,31 +16,31 @@ use urbex_core::langage::{self, Periode, MAX_EVENEMENTS};
 
 /// Nombre d'evenements renvoyes par defaut.
 pub const MAX_PAR_DEFAUT: usize = 100;
-/// Borne haute du nombre d'evenements renvoyes par une recherche.
+/// Upper bound of the number of events returned by a search.
 pub const MAX_ABSOLU: usize = 10_000;
-/// Nombre d'evenements echantillonnes pour l'inventaire des champs.
+/// Number of events sampled for the inventory of fields.
 pub const ECHANTILLON_CHAMPS: usize = 200;
 
-/// Champs toujours presents dans un evenement.
+/// Fields always present in an event.
 const CHAMPS_FIXES: &[&str] = &["_time", "_raw", "index", "host", "source", "sourcetype"];
 
-/// Le moteur d'index, ouvert une fois pour toute la duree du serveur.
+/// The index engine, opened once for the whole life of the server.
 pub struct Engine {
-    /// Magasin d'index : les index locaux, par buckets.
+    /// Index store: the local indexes, by buckets.
     store: IndexStore,
-    /// Instant de demarrage du serveur.
+    /// Instant the server started.
     demarre_a: DateTime<Utc>,
-    /// Data models, tags et eventtypes.
+    /// Data models, tags and eventtypes.
     connaissances: Connaissances,
-    /// Recherches de `savedsearches.conf`.
+    /// Searches of `savedsearches.conf`.
     recherches: Vec<Value>,
 }
 
 impl Engine {
-    /// Ouvre les index locaux d'apres la configuration $SPLUNK_HOME/etc.
+    /// Opens the local indexes according to the $SPLUNK_HOME/etc configuration.
     ///
-    /// Un repertoire de configuration absent n'est pas une erreur : le moteur
-    /// retombe alors sur l'index « main » implicite.
+    /// An absent configuration directory is not an error: the engine then falls back on
+    /// the implicit "main" index.
     pub fn open(data: &Path, etc: &Path) -> Result<Engine> {
         let settings = ServerSettings::load(etc, data)
             .with_context(|| format!("lecture de la configuration {}", etc.display()))?;
@@ -51,16 +51,16 @@ impl Engine {
             .collect();
         let mut store = IndexStore::open_with(data, BucketConfig::default(), par_index)
             .with_context(|| format!("ouverture des index {}", data.display()))?;
-        // Les commandes lookup, datamodel et tags lisent ces ressources.
+        // The lookup, datamodel and tags commands read these resources.
         let tables = urbex_core::kvstore::KvStore::des_applications(etc)?;
         store.set_context(urbex_core::context::Contexte::new(
             settings.connaissances.clone(),
             tables,
-            // Sans compte, aucun droit a controler : pas de base externe.
+            // Without an account, no right to check: no external database.
             Default::default(),
             urbex_core::geoip::Geoip::new(settings.geoip.clone()),
         ));
-        // Les index declares doivent exister, meme vides.
+        // The declared indexes must exist, even empty.
         for cfg in &settings.indexes {
             store
                 .ensure_index(&cfg.name)
@@ -124,8 +124,8 @@ impl Engine {
         self.store.index_names().len()
     }
 
-    /// Execute une requete UPL. `max_count` borne les lignes rendues, pas les
-    /// evenements lus : un `stats count` reste exact.
+    /// Runs a UPL query. `max_count` bounds the rows returned, not the events read: a
+    /// `stats count` remains exact.
     pub fn rechercher(&self, requete: &str, max_count: usize) -> Result<Vec<Value>> {
         if requete.trim().is_empty() {
             bail!("requete UPL vide");
@@ -141,7 +141,7 @@ impl Engine {
         Ok(r.lignes.iter().take(limite).map(|l| r.objet(l)).collect())
     }
 
-    /// Inventaire des index : nombre de buckets et nombre d'evenements.
+    /// Inventory of the indexes: number of buckets and number of events.
     pub fn lister_index(&self) -> Value {
         let mut index = Vec::new();
         for nom in self.store.index_names() {
@@ -170,7 +170,7 @@ impl Engine {
         json!({ "nombre": nombre, "index": index })
     }
 
-    /// Informations sur le serveur : version, index, demarrage.
+    /// Information about the server: version, indexes, start.
     pub fn infos_serveur(&self) -> Value {
         let maintenant = Utc::now();
         let index = self.store.index_names();
@@ -185,8 +185,8 @@ impl Engine {
         })
     }
 
-    /// Champs disponibles : metadonnees indexees et champs extraits vus dans
-    /// un echantillon d'evenements de chaque index.
+    /// Available fields: indexed metadata and extracted fields seen in a sample of
+    /// events of each index.
     pub fn lister_champs(&self) -> Value {
         let mut index = Vec::new();
         for nom in self.store.index_names() {
@@ -212,7 +212,7 @@ impl Engine {
     }
 }
 
-/// Recherches sauvegardees des applications, puis celles des comptes.
+/// Saved searches of the applications, then those of the accounts.
 fn recherches(etc: &Path) -> Result<Vec<Value>> {
     const FICHIER: &str = "savedsearches.conf";
     fn ajouter(conf: &ConfFile, proprietaire: &str, out: &mut Vec<Value>) {

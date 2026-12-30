@@ -1,30 +1,30 @@
-//! Encodage et decodage du protocole JSON-RPC 2.0 utilise par MCP.
+//! Encoding and decoding of the JSON-RPC 2.0 protocol used by MCP.
 //!
-//! Le transport est ligne par ligne sur stdio : chaque ligne de stdin contient
-//! une requete JSON complete, chaque reponse occupe une ligne de stdout.
+//! The transport is line by line on stdio: each line of stdin holds a complete JSON
+//! request, each response takes one line of stdout.
 
 use serde_json::{json, Value};
 
-/// JSON invalide : la ligne n'a pas pu etre analysee.
+/// Invalid JSON: the line could not be parsed.
 pub const ERREUR_ANALYSE: i32 = -32700;
-/// La requete est analysee mais n'est pas une requete JSON-RPC valide.
+/// The request is parsed but is not a valid JSON-RPC request.
 pub const ERREUR_REQUETE: i32 = -32600;
-/// La methode demandee n'existe pas.
+/// The method asked for does not exist.
 pub const ERREUR_METHODE: i32 = -32601;
-/// Les parametres de la methode sont absents ou invalides.
+/// The parameters of the method are missing or invalid.
 pub const ERREUR_PARAMETRES: i32 = -32602;
 
-/// Erreur protocole, transportable telle quelle dans la reponse.
+/// Protocol error, transportable as it is in the response.
 #[derive(Debug, Clone)]
 pub struct ErreurRpc {
     /// Code d'erreur JSON-RPC.
     pub code: i32,
-    /// Message lisible, destine au client.
+    /// Readable message, meant for the client.
     pub message: String,
 }
 
 impl ErreurRpc {
-    /// Construit une erreur protocole.
+    /// Builds a protocol error.
     pub fn new(code: i32, message: impl Into<String>) -> ErreurRpc {
         ErreurRpc {
             code,
@@ -41,26 +41,26 @@ impl std::fmt::Display for ErreurRpc {
 
 impl std::error::Error for ErreurRpc {}
 
-/// Requete JSON-RPC recue sur stdin.
+/// JSON-RPC request received on stdin.
 #[derive(Debug, Clone)]
 pub struct Requete {
-    /// Identifiant de la requete : absent pour une notification.
+    /// Identifier of the request: absent for a notification.
     pub id: Option<Value>,
     /// Methode demandee.
     pub methode: String,
-    /// Parametres de la methode (objet vide par defaut).
+    /// Parameters of the method (empty object by default).
     pub params: Value,
 }
 
 impl Requete {
-    /// Analyse une ligne JSON-RPC.
+    /// Parses a JSON-RPC line.
     pub fn analyser(ligne: &str) -> Result<Requete, ErreurRpc> {
         let valeur = serde_json::from_str::<Value>(ligne)
             .map_err(|e| ErreurRpc::new(ERREUR_ANALYSE, format!("JSON invalide : {e}")))?;
         Requete::depuis_valeur(&valeur)
     }
 
-    /// Analyse une valeur JSON deja analysee.
+    /// Parses an already parsed JSON value.
     pub fn depuis_valeur(valeur: &Value) -> Result<Requete, ErreurRpc> {
         let objet = valeur
             .as_object()
@@ -99,18 +99,18 @@ impl Requete {
         })
     }
 
-    /// Vrai si la requete est une notification : aucune reponse n'est due.
+    /// True if the request is a notification: no response is due.
     pub fn est_notification(&self) -> bool {
         self.id.is_none()
     }
 }
 
-/// Construit une reponse de succes.
+/// Builds a success response.
 pub fn reponse_succes(id: Value, resultat: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": resultat })
 }
 
-/// Construit une reponse d'erreur.
+/// Builds an error response.
 pub fn reponse_erreur(id: Value, code: i32, message: &str) -> Value {
     json!({
         "jsonrpc": "2.0",

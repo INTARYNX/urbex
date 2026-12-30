@@ -1,5 +1,5 @@
-//! Requete SQL en construction. Le texte de l'utilisateur en est la source ;
-//! les conditions et les calculs s'y ajoutent autour, sans le modifier.
+//! SQL query under construction. The user's text is its source; conditions and
+//! computations are added around it, without changing it.
 
 use super::dialecte::Dialecte;
 use super::{Base, Colonne};
@@ -11,13 +11,13 @@ pub struct Source {
     pub dialecte: &'static dyn Dialecte,
     pub colonnes: Vec<Colonne>,
     conditions: Vec<String>,
-    /// La requete trie ses lignes, et la base oublierait cet ordre.
+    /// The query sorts its rows, and the database would forget that order.
     pub triee: bool,
-    /// Deja bornee : elle ne peut plus l'etre en la completant.
+    /// Already bounded: it can no longer be by completing it.
     bornee: bool,
 }
 
-/// Remplace chaque `?` hors des textes, des noms et des commentaires.
+/// Replaces each `?` outside texts, names and comments.
 pub fn parametres(sql: &str, valeurs: &[String], d: &dyn Dialecte) -> Option<String> {
     let mut valeurs = valeurs.iter();
     let mut out = String::new();
@@ -44,7 +44,7 @@ pub fn parametres(sql: &str, valeurs: &[String], d: &dyn Dialecte) -> Option<Str
 }
 
 impl Source {
-    /// Decrit la requete de l'utilisateur.
+    /// Describes the user's query.
     pub fn new(texte: &str, base: &mut dyn Base) -> Result<Source> {
         let texte = texte.trim().trim_end_matches(';').trim_end().to_string();
         let dialecte = base.dialecte();
@@ -61,15 +61,15 @@ impl Source {
         })
     }
 
-    /// Vrai si chaque colonne se designe sans ambiguite.
+    /// True if each column is designated without ambiguity.
     pub fn colonnes_distinctes(&self) -> bool {
         let mut noms: Vec<&str> = self.colonnes.iter().map(|c| c.nom.as_str()).collect();
         noms.sort_unstable();
         noms.windows(2).all(|p| p[0] != p[1]) && noms.iter().all(|n| !n.is_empty())
     }
 
-    /// Met la requete sous une forme que d'autres peuvent entourer. Faux si
-    /// la base n'en accepte aucune.
+    /// Puts the query in a form others can surround. False if the database accepts
+    /// none.
     pub fn entourer(&mut self, base: &mut dyn Base) -> bool {
         if !self.colonnes_distinctes() {
             return false;
@@ -90,8 +90,8 @@ impl Source {
         false
     }
 
-    /// La meme source, avec une colonne calculee de plus, ou a la place de celle
-    /// du meme nom.
+    /// The same source, with one more computed column, or in place of the one of the
+    /// same name.
     pub fn avec_colonne(&self, expression: &str, colonne: Colonne) -> Source {
         let nom = self.dialecte.nom(&colonne.nom);
         let mut s = self.clone();
@@ -103,7 +103,7 @@ impl Source {
         } else {
             "q.*".to_string()
         };
-        // Le saut de ligne ferme un commentaire final.
+        // The line break closes a final comment.
         s.texte = format!(
             "SELECT {gardees}, {expression} AS {nom} FROM ({}\n){}",
             s.texte,
@@ -113,7 +113,7 @@ impl Source {
         s
     }
 
-    /// Une colonne ; `None` si la requete ne la rend pas.
+    /// A column; `None` if the query does not return it.
     pub fn colonne(&self, champ: &str) -> Option<&Colonne> {
         self.colonnes.iter().find(|c| c.nom == champ)
     }
@@ -122,8 +122,8 @@ impl Source {
         self.conditions.push(condition);
     }
 
-    /// Ne garde que les `n` premieres lignes ; les conditions suivantes ne
-    /// portent que sur elles. Faux si la base ne saurait plus lesquelles.
+    /// Keeps only the first `n` rows; the following conditions only bear on them.
+    /// False if the database would no longer know which.
     pub fn limiter(&mut self, n: usize) -> bool {
         if self.triee {
             if self.bornee || !self.conditions.is_empty() || n == 0 {
@@ -139,7 +139,7 @@ impl Source {
     }
 
     fn de(&self) -> String {
-        // Le saut de ligne ferme un commentaire final.
+        // The line break closes a final comment.
         let mut s = format!("({}\n){}", self.texte, self.dialecte.alias());
         if !self.conditions.is_empty() {
             s += &format!(" WHERE {}", self.conditions.join(" AND "));
@@ -147,12 +147,12 @@ impl Source {
         s
     }
 
-    /// `SELECT <choix>` sur les lignes retenues ; `suite` : `GROUP BY`.
+    /// `SELECT <choix>` over the rows kept; `suite`: `GROUP BY`.
     pub fn choisir(&self, choix: &str, suite: &str) -> String {
         format!("SELECT {choix} FROM {}{suite}", self.de())
     }
 
-    /// Requete qui rend les lignes retenues.
+    /// Query that returns the rows kept.
     pub fn lignes(&self) -> String {
         if self.conditions.is_empty() {
             self.texte.clone()

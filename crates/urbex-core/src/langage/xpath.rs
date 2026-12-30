@@ -1,4 +1,4 @@
-//! `xpath` : XPath 1.0 sur un champ XML, ecrit d'apres la recommandation du W3C.
+//! `xpath`: XPath 1.0 on an XML field, written from the W3C recommendation.
 
 use super::commandes::poser;
 use super::valeur::{Ligne, Val};
@@ -8,12 +8,12 @@ use regex::Regex;
 use roxmltree::{Document, Node};
 use std::collections::BTreeMap;
 
-/// Profondeur maximale d'un document, racine ajoutee comprise.
+/// Maximum depth of a document, added root included.
 const PROFONDEUR: usize = 256;
 
 pub(super) fn commande(args: &str, mut tab: Tab) -> Result<Tab> {
-    // Splunk prend pour une option tout argument qui contient un mot suivi de
-    // `=` ou de `::`, meme entre guillemets.
+    // Splunk takes as an option any argument that contains a word followed by `=` or
+    // `::`, even between quotes.
     let option = Regex::new(r"(?s)(?:^|\s)(\w+)\s*(?:=|::)\s*(.*)$")?;
     let (mut o, mut chemins) = (BTreeMap::new(), Vec::new());
     for m in decouper(args) {
@@ -27,7 +27,7 @@ pub(super) fn commande(args: &str, mut tab: Tab) -> Result<Tab> {
     let [chemin] = &chemins[..] else {
         bail!("Requires exactly one path argument.");
     };
-    // Le texte est place dans un element `data` : un chemin absolu en part.
+    // The text is placed in a `data` element: an absolute path starts from it.
     let chemin = match chemin.strip_prefix('/') {
         Some(r) if !r.is_empty() && !r.starts_with('/') => format!("/data{chemin}"),
         _ => chemin.to_string(),
@@ -63,7 +63,7 @@ pub(super) fn commande(args: &str, mut tab: Tab) -> Result<Tab> {
     Ok(tab)
 }
 
-/// Arguments separes par des blancs ou des virgules, guillemets compris.
+/// Arguments separated by blanks or commas, quotes included.
 fn decouper(args: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     let (mut cite, mut echap) = (false, false);
@@ -80,8 +80,8 @@ fn decouper(args: &str) -> Vec<String> {
     out
 }
 
-/// Ce que designe l'expression ; `None` si le texte n'est pas du XML ou si
-/// l'expression ne rend ni noeuds ni texte.
+/// What the expression designates; `None` if the text is not XML or if the
+/// expression returns neither nodes nor text.
 fn valeurs(e: &E, xml: &str) -> Option<Vec<String>> {
     let xml = format!("<data>{xml}</data>");
     if trop_profond(&xml) {
@@ -95,13 +95,13 @@ fn valeurs(e: &E, xml: &str) -> Option<Vec<String>> {
     };
     match e.calc(&ctx)? {
         V::Noeuds(l) => Some(l.iter().filter_map(rendu).collect()),
-        // Splunk parcourt un texte comme une liste de caracteres.
+        // Splunk walks a text as a list of characters.
         V::Texte(s) => Some(s.chars().map(String::from).collect()),
         _ => None,
     }
 }
 
-/// Compte les balises ouvertes avant l'analyse, qui est recursive.
+/// Counts the open tags before parsing, which is recursive.
 fn trop_profond(xml: &str) -> bool {
     let (mut n, mut r) = (0usize, xml);
     while let Some(i) = r.find('<') {
@@ -116,7 +116,7 @@ fn trop_profond(xml: &str) -> bool {
         } else if r.starts_with('/') {
             n = n.saturating_sub(1);
         } else {
-            // Un `>` peut figurer dans la valeur d'un attribut.
+            // A `>` may appear in the value of an attribute.
             let (mut cite, mut fin) = (None, r.len());
             for (i, c) in r.char_indices() {
                 match (cite, c) {
@@ -141,8 +141,8 @@ fn trop_profond(xml: &str) -> bool {
     false
 }
 
-/// Texte d'un noeud trouve : un element sans enfant autre que du texte donne
-/// ce texte, un autre son XML et le texte qui le suit.
+/// Text of a found node: an element without any child other than text gives that
+/// text, another one its XML and the text that follows it.
 fn rendu(n: &N) -> Option<String> {
     if n.attr.is_some() || !n.e.is_element() {
         return (!n.e.is_root()).then(|| n.valeur());
@@ -174,7 +174,7 @@ fn proteger(s: &str, attribut: bool, out: &mut String) {
     }
 }
 
-/// Espaces de noms declares par l'element lui-meme : (prefixe, adresse).
+/// Namespaces declared by the element itself: (prefix, address).
 fn declares<'a>(n: Node<'a, 'a>) -> Vec<(&'a str, &'a str)> {
     let herites: Vec<_> = n.parent().map_or(Vec::new(), |p| p.namespaces().collect());
     n.namespaces()
@@ -183,7 +183,7 @@ fn declares<'a>(n: Node<'a, 'a>) -> Vec<(&'a str, &'a str)> {
         .collect()
 }
 
-/// Nom avec son prefixe, tel que le document l'ecrit.
+/// Name with its prefix, as the document writes it.
 fn nom_complet(n: Node, debut: usize) -> String {
     let s = &n.document().input_text()[debut..];
     let fin = s.find(|c: char| c.is_whitespace() || "=/>".contains(c));
@@ -213,8 +213,8 @@ fn ecrire<'a>(n: Node<'a, 'a>, tete: bool, out: &mut String) {
     let noms: Vec<String> = std::iter::once(nom.clone()).chain(attributs).collect();
     let mut espaces = declares(n);
     if tete {
-        // L'extrait porte les espaces de noms herites : ceux de l'element et
-        // de ses attributs, puis ceux de chaque ancetre.
+        // The extract carries the inherited namespaces: those of the element and of its
+        // attributes, then those of each ancestor.
         for nom in &noms {
             let p = prefixe(nom);
             let uri = n.lookup_namespace_uri((!p.is_empty()).then_some(p));
@@ -252,7 +252,7 @@ fn declarer(prefixe: &str, uri: &str, out: &mut String) {
     out.push('"');
 }
 
-/// Un noeud, ou l'un des attributs d'un element.
+/// A node, or one of the attributes of an element.
 #[derive(Clone, Copy, PartialEq)]
 struct N<'a> {
     e: Node<'a, 'a>,
@@ -264,7 +264,7 @@ impl<'a> N<'a> {
         N { e, attr: None }
     }
 
-    /// Rang dans le document.
+    /// Rank in the document.
     fn rang(&self) -> (usize, usize) {
         (self.e.id().get_usize(), self.attr.map_or(0, |i| i + 1))
     }
@@ -300,7 +300,7 @@ impl<'a> N<'a> {
         String::new()
     }
 
-    /// Nom sans prefixe et adresse de l'espace de noms.
+    /// Name without prefix and address of the namespace.
     fn nom_etendu(&self) -> (&'a str, &'a str) {
         if let Some(a) = self.attribut() {
             return (a.name(), a.namespace().unwrap_or(""));
@@ -337,8 +337,8 @@ fn nombre(s: &str) -> f64 {
     t.parse().unwrap_or(f64::NAN)
 }
 
-/// Un entier s'ecrit sans virgule, un autre nombre avec 15 chiffres au plus,
-/// et avec un exposant hors de 1e-5..1e9.
+/// An integer is written without a decimal point, another number with 15 digits at
+/// most, and with an exponent outside 1e-5..1e9.
 fn ecrire_nombre(v: f64) -> String {
     let elague = |s: &str| match s.contains('.') {
         true => s.trim_end_matches('0').trim_end_matches('.').to_string(),
@@ -414,7 +414,7 @@ fn comparer(op: &str, a: &V, b: &V) -> bool {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Test {
-    /// Prefixe et nom ; `*` vaut pour tous.
+    /// Prefix and name; `*` matches all.
     Nom(Option<String>, String),
     Noeud,
     Texte,
@@ -438,7 +438,7 @@ enum E {
     Oppose(Box<E>),
     Op(String, Box<E>, Box<E>),
     Filtre(Box<E>, Vec<E>),
-    /// Depart (`None` : le noeud courant), puis les pas.
+    /// Start (`None`: the current node), then the steps.
     Chemin(Option<Box<E>>, Vec<Pas>),
     Racine,
 }
@@ -455,7 +455,7 @@ fn unir<'a>(mut l: Vec<N<'a>>) -> Vec<N<'a>> {
     l
 }
 
-/// Garde les noeuds que le filtre accepte, comptes dans l'ordre de l'axe.
+/// Keeps the nodes the filter accepts, counted in the order of the axis.
 fn filtrer<'a>(mut l: Vec<N<'a>>, filtres: &[E]) -> Option<Vec<N<'a>>> {
     for f in filtres {
         let taille = l.len();
@@ -492,7 +492,7 @@ const AXES: &[&str] = &[
 ];
 
 impl Pas {
-    /// Noeuds de l'axe, du plus proche au plus lointain.
+    /// Nodes of the axis, from the closest to the farthest.
     fn axe<'a>(&self, n: N<'a>) -> Vec<N<'a>> {
         let ancetres = || std::iter::successors(n.parent(), N::parent);
         let e = n.e;
@@ -564,7 +564,7 @@ impl Pas {
 }
 
 impl E {
-    /// Vrai si l'expression parcourt l'axe des espaces de noms.
+    /// True if the expression walks the namespace axis.
     fn espaces(&self) -> bool {
         let tous = |l: &[E]| l.iter().any(E::espaces);
         match self {
@@ -622,7 +622,7 @@ impl E {
                     None => vec![c.n],
                 };
                 for p in pas {
-                    // Un prefixe inconnu est une erreur, meme sans noeud a tester.
+                    // An unknown prefix is an error, even without a node to test.
                     if matches!(&p.test, Test::Nom(Some(x), _) if x != "xml") {
                         return None;
                     }
@@ -659,7 +659,7 @@ fn appeler<'a>(nom: &str, args: &[E], c: &Ctx<'a>) -> Option<V<'a>> {
     if !(bornes.0..=bornes.1).contains(&v.len()) {
         return None;
     }
-    // Sans argument, la fonction porte sur le noeud courant.
+    // Without an argument, the function bears on the current node.
     let t = |i: usize| v.get(i).map_or_else(|| c.n.valeur(), V::texte);
     let x = |i: usize| v.get(i).map_or_else(|| nombre(&c.n.valeur()), V::nombre);
     let noeud = || match v.first() {
@@ -763,9 +763,9 @@ fn appeler<'a>(nom: &str, args: &[E], c: &Ctx<'a>) -> Option<V<'a>> {
 enum Jeton {
     Nombre(f64),
     Texte(String),
-    /// Nom, avec son prefixe eventuel ; `*` compris.
+    /// Name, with its prefix if any; `*` included.
     Nom(String),
-    /// Operateur ou ponctuation.
+    /// Operator or punctuation.
     Signe(String),
 }
 
@@ -779,7 +779,7 @@ fn jetons(s: &str) -> Option<Vec<Jeton>> {
         let Some(c) = r.chars().next() else {
             return Some(out);
         };
-        // Apres un operande, `*` et `and`, `or`, `div`, `mod` sont des operateurs.
+        // After an operand, `*` and `and`, `or`, `div`, `mod` are operators.
         let apres_operande = match out.last() {
             None => false,
             Some(Jeton::Signe(s)) => matches!(s.as_str(), ")" | "]" | "." | ".."),
@@ -797,7 +797,7 @@ fn jetons(s: &str) -> Option<Vec<Jeton>> {
                 let d = &r[fin + 1..];
                 fin += 1 + d.find(|c: char| !c.is_ascii_digit()).unwrap_or(d.len());
             }
-            // libxml2 accepte un exposant, que la recommandation ignore.
+            // libxml2 accepts an exponent, which the recommendation ignores.
             let expo = r[fin..].strip_prefix(['e', 'E']).map(|e| {
                 let e2 = e.strip_prefix(['+', '-']).unwrap_or(e);
                 let n = e2.find(|c: char| !c.is_ascii_digit()).unwrap_or(e2.len());
@@ -846,7 +846,7 @@ struct Lecteur {
     niveau: usize,
 }
 
-/// `None` si l'expression n'est pas valide.
+/// `None` if the expression is not valid.
 fn analyser(s: &str) -> Option<E> {
     let mut l = Lecteur {
         j: jetons(s)?,
@@ -857,7 +857,7 @@ fn analyser(s: &str) -> Option<E> {
     (l.i == l.j.len()).then_some(e)
 }
 
-/// Operateurs, du moins au plus prioritaire.
+/// Operators, from the lowest to the highest priority.
 const NIVEAUX: &[&[&str]] = &[
     &["or"],
     &["and"],
@@ -925,7 +925,7 @@ impl Lecteur {
         Some(out)
     }
 
-    /// Expression entre parentheses ou crochets.
+    /// Expression between parentheses or brackets.
     fn dedans(&mut self) -> Option<E> {
         self.niveau += 1;
         if self.niveau > 100 {
@@ -936,7 +936,7 @@ impl Lecteur {
         Some(e)
     }
 
-    /// Vrai si un nom suivi d'une parenthese est un type de noeud.
+    /// True if a name followed by a parenthesis is a node type.
     fn type_de_noeud(nom: &str) -> bool {
         matches!(nom, "node" | "text" | "comment" | "processing-instruction")
     }

@@ -1,5 +1,5 @@
-//! Commandes qui lisent le serveur plutot que les evenements : `rest`,
-//! `loadjob` et `dbinspect`.
+//! Commands that read the server rather than the events: `rest`, `loadjob` and
+//! `dbinspect`.
 
 use super::temps::{strftime, Pas};
 use super::valeur::fixe;
@@ -8,8 +8,8 @@ use crate::backend::{InfoBucket, RefJob, SearchRequest};
 use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
 
-/// Une valeur JSON en champs : `a.b` pour un objet, plusieurs valeurs pour
-/// une liste, 1 ou 0 pour un booleen.
+/// A JSON value as fields: `a.b` for an object, several values for a list, 1 or 0
+/// for a boolean.
 fn aplatir(nom: &str, v: &Value, l: &mut Ligne) {
     let texte = |v: &Value| match v {
         Value::String(s) => s.clone(),
@@ -37,8 +37,8 @@ fn encoder(s: &str) -> String {
 }
 
 impl Moteur<'_> {
-    /// `rest <chemin> [count=] [splunk_server=] [timeout=] [strict=]
-    /// [parametre=valeur ...]`.
+    /// `rest <path> [count=] [splunk_server=] [timeout=] [strict=]
+    /// [parameter=value ...]`.
     pub(super) fn rest(&self, args: &str) -> Result<Tab> {
         let mut m = mots(args);
         let chemin = m
@@ -119,7 +119,7 @@ impl Moteur<'_> {
         if index.is_empty() {
             index.push("main".into());
         }
-        // Ici, `*` couvre aussi les index internes.
+        // Here, `*` also covers the internal indexes.
         let internes = index.iter().filter(|m| m.starts_with('*'));
         let internes: Vec<String> = internes.map(|m| format!("_{m}")).collect();
         index.extend(internes);
@@ -144,7 +144,7 @@ impl Moteur<'_> {
         let req = SearchRequest {
             indexes: index,
             earliest: self.periode.earliest.map(ms),
-            // Les dates d'un bucket se comparent a la seconde, bornes comprises.
+            // The dates of a bucket are compared to the second, bounds included.
             latest: self.periode.latest.map(|t| ms(t) + 999),
             ..Default::default()
         };
@@ -182,7 +182,7 @@ impl Moteur<'_> {
                     Val::Txt(b.debut.div_euclid(1000).to_string()),
                 ),
                 ("state".into(), Val::Txt(b.etat)),
-                // Un bucket d'urbex garde toujours tous ses fichiers d'index.
+                // A urbex bucket always keeps all its index files.
                 ("tsidxState".into(), Val::txt("full")),
             ]);
             let date = strftime(b.modifie as f64, &format);
@@ -193,14 +193,14 @@ impl Moteur<'_> {
         Ok(Tab::de(Vec::new(), lignes.collect()))
     }
 
-    /// Une ligne par tranche de temps, une colonne `<etat>-<numero>` par
-    /// bucket ; sa valeur est le rang du bucket. Splunk ne montre qu'un index.
+    /// One row per time slice, one column `<state>-<number>` per bucket; its value is
+    /// the rank of the bucket. Splunk only shows one index.
     fn buckets_par_tranche(&self, mut l: Vec<InfoBucket>, pas: &Pas) -> Result<Tab> {
         let Some(index) = l.first().map(|b| b.index.clone()) else {
             return Ok(Tab::default());
         };
         l.retain(|b| b.index == index && b.evenements > 0);
-        // Un bucket hot peut encore recevoir des evenements : il n'a pas de fin.
+        // A hot bucket can still receive events: it has no end.
         let bornes = |b: &InfoBucket| {
             let fin = if b.etat == "hot" {
                 f64::from(i32::MAX)
@@ -223,8 +223,8 @@ impl Moteur<'_> {
             }
             dates.push(pas.suivant(dates[dates.len() - 1]));
         }
-        // Releve sur Splunk : une borne qui tombe dans une tranche a sa propre
-        // ligne ; celle du debut prend la place de la deuxieme tranche.
+        // Observed on Splunk: a bound that falls inside a slice has its own row; that of
+        // the start takes the place of the second slice.
         let seule = debut != dates[0] && dates.len() == 1;
         if debut != dates[0] && !seule {
             dates[1] = debut;
@@ -235,7 +235,7 @@ impl Moteur<'_> {
             let (a, z) = bornes(b);
             t <= z && t + largeur(t) > a
         };
-        // Le rang ne compte que les buckets qui ont une colonne.
+        // The rank only counts the buckets that have a column.
         l.retain(|b| dates.iter().any(|t| couvre(b, *t)));
         let nue = |t: f64| Ligne::from([("_time".to_string(), Val::nb(t))]);
         let remplir = |t: f64| {
@@ -259,7 +259,7 @@ impl Moteur<'_> {
         Ok(Tab::de(Vec::new(), lignes))
     }
 
-    /// `loadjob <sid>` ou `loadjob savedsearch="compte:application:nom"`.
+    /// `loadjob <sid>` or `loadjob savedsearch="account:application:name"`.
     pub(super) fn charger_job(&self, args: &str) -> Result<Tab> {
         const OPTIONS: &[&str] = &[
             "savedsearch",
@@ -299,7 +299,7 @@ impl Moteur<'_> {
                 "There are no events in the artifacts of job_id '{sid}'."
             )));
         }
-        // Un evenement n'impose pas l'ordre de ses colonnes.
+        // An event does not impose the order of its columns.
         let cols = if r.transformante {
             r.champs.clone()
         } else {

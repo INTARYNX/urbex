@@ -1,14 +1,13 @@
-//! Expressions cron de `savedsearches.conf` (`cron_schedule`).
+//! Cron expressions of `savedsearches.conf` (`cron_schedule`).
 
 use anyhow::{anyhow, bail, Result};
 use chrono::{Datelike, Timelike};
 
-/// Expression cron simple : cinq champs
-/// « minute heure jour mois jour-semaine ».
+/// Simple cron expression: five fields "minute hour day month weekday".
 ///
-/// Valeurs acceptées dans un champ : « * », « */n », « a », « a-b »,
-/// « a-b/n » et « a,n,m ». Chaque valeur doit rester dans le domaine de son
-/// champ (minute 0-59, heure 0-23, jour 1-31, mois 1-12, jour-semaine 0-6).
+/// Values accepted in a field: "*", "*/n", "a", "a-b", "a-b/n" and "a,n,m". Each
+/// value must stay within the domain of its field (minute 0-59, hour 0-23, day
+/// 1-31, month 1-12, weekday 0-6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cron {
     minutes: Vec<u32>,
@@ -19,7 +18,7 @@ pub struct Cron {
 }
 
 impl Cron {
-    /// Prochaine minute prevue apres cet instant, dans l'annee qui vient.
+    /// Next minute planned after this instant, within the coming year.
     pub fn suivante(&self, ts_ms: i64) -> Option<i64> {
         let debut = ts_ms.div_euclid(60_000) + 1;
         (debut..debut + 366 * 1440)
@@ -27,11 +26,10 @@ impl Cron {
             .find(|ms| self.matches(*ms))
     }
 
-    /// L'horodatage correspond-il à l'expression ?
+    /// Does the timestamp match the expression?
     ///
-    /// La conversion se fait à l'heure du serveur. Les cinq
-    /// champs sont combinés en ET : le jour et le jour-semaine doivent
-    /// tous deux correspondre.
+    /// The conversion is made at the server's time. The five fields are combined by
+    /// AND: the day and the weekday must both match.
     pub fn matches(&self, ts_ms: i64) -> bool {
         let dt = crate::time::locale(ts_ms);
         self.minutes.contains(&dt.minute())
@@ -42,7 +40,7 @@ impl Cron {
     }
 }
 
-/// Analyse une expression cron en cinq champs.
+/// Parses a five-field cron expression.
 pub fn parse_cron(expr: &str) -> Result<Cron> {
     let fields: Vec<&str> = expr.split_whitespace().collect();
     if fields.len() != 5 {
@@ -65,7 +63,7 @@ pub fn parse_cron(expr: &str) -> Result<Cron> {
     })
 }
 
-/// Analyse un champ cron (liste de valeurs) et renvoie les valeurs retenues.
+/// Parses a cron field (list of values) and returns the values kept.
 fn parse_field(field: &str, min: u32, max: u32, label: &str) -> Result<Vec<u32>> {
     let mut out: Vec<u32> = Vec::new();
     for part in field.split(',') {
@@ -118,7 +116,7 @@ fn parse_field(field: &str, min: u32, max: u32, label: &str) -> Result<Vec<u32>>
     Ok(out)
 }
 
-/// Analyse une valeur numérique de champ cron et vérifie son domaine.
+/// Parses a numeric value of a cron field and checks its domain.
 fn parse_value(text: &str, label: &str, min: u32, max: u32) -> Result<u32> {
     let value = text.trim().parse::<u32>().map_err(|_| {
         anyhow!(

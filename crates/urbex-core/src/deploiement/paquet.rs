@@ -1,17 +1,17 @@
-//! Le paquet d'une application : un `.tar` de ses fichiers, sans dossier de
-//! tete, tel que Splunk l'envoie a ses forwarders. Sa somme est celle que ces
-//! derniers verifient : le debut du MD5 du `.tar`.
+//! The package of an application: a `.tar` of its files, without a top folder, as
+//! Splunk sends it to its forwarders. Its checksum is the one they verify: the
+//! start of the MD5 of the `.tar`.
 
 use anyhow::{bail, ensure, Context, Result};
 use md5::{Digest, Md5};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-/// Octets et fichiers acceptes d'un serveur.
+/// Bytes and files accepted from a server.
 const OCTETS: u64 = 1 << 30;
 const FICHIERS: usize = 50_000;
 
-/// Fichiers d'un dossier, tries, sans ceux qui sont caches (`.git`…).
+/// Files of a folder, sorted, without the hidden ones (`.git`…).
 fn fichiers(racine: &Path, sous: &str, out: &mut Vec<String>) -> Result<()> {
     let dossier = racine.join(sous);
     for e in std::fs::read_dir(&dossier).with_context(|| dossier.display().to_string())? {
@@ -37,7 +37,7 @@ fn fichiers(racine: &Path, sous: &str, out: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
-/// Droits d'un fichier. Windows n'en a pas : ce qui est dans `bin` s'execute.
+/// Rights of a file. Windows has none: what is in `bin` executes.
 fn droits(rel: &str, m: &std::fs::Metadata) -> u32 {
     #[cfg(unix)]
     let execute = {
@@ -57,10 +57,10 @@ fn droits(rel: &str, m: &std::fs::Metadata) -> u32 {
     }
 }
 
-/// Date de tous les fichiers d'un paquet : sa somme ne suit que leur contenu.
+/// Date of all the files of a package: its checksum only follows their content.
 const DATE: u64 = 946_684_800;
 
-/// Somme d'un paquet decompresse.
+/// Checksum of an unpacked package.
 pub fn somme(tar: &[u8]) -> u64 {
     debut(Md5::digest(tar).as_slice())
 }
@@ -69,7 +69,7 @@ fn debut(h: &[u8]) -> u64 {
     h[..8].iter().fold(0, |n, o| n << 8 | u64::from(*o))
 }
 
-/// Ecrit et resume a la fois.
+/// Writes and digests at once.
 struct Resume<W> {
     sortie: W,
     h: Md5,
@@ -87,13 +87,13 @@ impl<W: Write> Write for Resume<W> {
     }
 }
 
-/// Un paquet pret a partir.
+/// A package ready to leave.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Paquet {
-    /// La meme sur tous les serveurs, meme apres une copie.
+    /// The same on all servers, even after a copy.
     pub somme: u64,
     pub taille: u64,
-    /// Le `.bundle` ; sa forme compressee est a cote, en `.bundle.gz`.
+    /// The `.bundle`; its compressed form is next to it, as `.bundle.gz`.
     pub fichier: PathBuf,
 }
 
@@ -103,7 +103,7 @@ impl Paquet {
     }
 }
 
-/// Fait le paquet d'un dossier dans `vers`, ou retrouve celui qui y est deja.
+/// Makes the package of a folder in `vers`, or finds the one already there.
 pub fn faire(nom: &str, dossier: &Path, vers: &Path) -> Result<Paquet> {
     let mut l = Vec::new();
     fichiers(dossier, "", &mut l)?;
@@ -146,7 +146,7 @@ pub fn faire(nom: &str, dossier: &Path, vers: &Path) -> Result<Paquet> {
     Ok(p)
 }
 
-/// Un nom que Windows et Linux acceptent tous deux tel quel.
+/// A name Windows and Linux both accept as is.
 pub fn nom_permis(nom: &str) -> bool {
     let base = nom.split('.').next().unwrap_or(nom).to_ascii_uppercase();
     let numero = |p: &str| {
@@ -161,8 +161,8 @@ pub fn nom_permis(nom: &str) -> bool {
         && !nom.contains(|c: char| c.is_control() || "<>:\"|?*\\".contains(c))
 }
 
-/// Deballe un paquet recu, compresse ou non, dans un dossier neuf, si sa somme
-/// est celle qui etait annoncee. Rien ne sort de ce dossier.
+/// Unpacks a received package, compressed or not, into a new folder, if its
+/// checksum is the one announced. Nothing leaves that folder.
 pub fn ouvrir(octets: &[u8], attendue: &str, vers: &Path) -> Result<()> {
     let mut clair = Vec::new();
     let tar = if octets.starts_with(&[0x1f, 0x8b]) {
@@ -275,7 +275,7 @@ mod tests {
             );
             assert!(!vers.join(".git").exists());
         }
-        // Le contenu fait la somme, pas la date.
+        // The content makes the checksum, not the date.
         std::fs::write(app.join("default/app.conf"), "[ui]\n").unwrap();
         assert_eq!(faire("a", &app, &d.join("p")).unwrap().somme, p.somme);
         std::fs::write(app.join("default/app.conf"), "[ui]\nx = 1\n").unwrap();

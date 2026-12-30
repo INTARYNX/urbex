@@ -1,5 +1,5 @@
-//! `INDEXED_EXTRACTIONS` : CSV, TSV, PSV, W3C et JSON. Leurs champs sont
-//! extraits a l'indexation, et chaque enregistrement est un evenement.
+//! `INDEXED_EXTRACTIONS`: CSV, TSV, PSV, W3C and JSON. Their fields are extracted
+//! at indexing, and each record is an event.
 
 use super::regles::{expression, trouve};
 use fancy_regex::Regex;
@@ -19,16 +19,16 @@ enum Genre {
 
 #[derive(Debug, Clone)]
 struct Colonnes {
-    /// Separateur des valeurs, et celui des noms.
+    /// Separator of values, and that of names.
     separateur: Separateur,
     separateur_noms: Separateur,
     guillemet: char,
-    /// `FIELD_NAMES` : pas de ligne d'en-tete.
+    /// `FIELD_NAMES`: no header line.
     noms: Option<Vec<String>>,
     /// `HEADER_FIELD_LINE_NUMBER`
     ligne_noms: usize,
     preambule: Option<Regex>,
-    /// `FIELD_HEADER_REGEX` : ce qui precede les noms.
+    /// `FIELD_HEADER_REGEX`: what precedes the names.
     avant_noms: Option<Regex>,
     manquante: Option<Regex>,
     w3c: bool,
@@ -37,7 +37,7 @@ struct Colonnes {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Separateur {
     Un(char),
-    /// Une suite de blancs.
+    /// A run of blanks.
     Blancs,
 }
 
@@ -59,7 +59,7 @@ impl Separateur {
     }
 }
 
-/// Un enregistrement et ses champs.
+/// A record and its fields.
 pub(super) struct Enregistrement<'a> {
     pub texte: &'a str,
     pub champs: Vec<(String, String)>,
@@ -117,7 +117,7 @@ impl Structure {
         })
     }
 
-    /// Enregistrements d'un texte.
+    /// Records of a text.
     pub(super) fn enregistrements<'a>(&self, texte: &'a str) -> Vec<Enregistrement<'a>> {
         match &self.genre {
             Genre::Json => objets(texte)
@@ -136,8 +136,8 @@ impl Structure {
         }
     }
 
-    /// Texte de la date, s'il est dans des champs designes. Le booleen est
-    /// vrai si elle est en temps universel.
+    /// Text of the date, if it is in designated fields. The boolean is true if it is in
+    /// universal time.
     pub(super) fn date(&self, champs: &[(String, String)]) -> Option<(String, bool)> {
         let valeurs: Vec<&str> = self
             .date
@@ -149,7 +149,7 @@ impl Structure {
         (!valeurs.is_empty()).then(|| (valeurs.join(" "), w3c))
     }
 
-    /// Longueur du texte jusqu'a la fin du dernier enregistrement complet.
+    /// Length of the text up to the end of the last complete record.
     pub(super) fn coupe(&self, texte: &str) -> Option<usize> {
         match &self.genre {
             Genre::Json => match objets(texte) {
@@ -163,7 +163,7 @@ impl Structure {
         }
     }
 
-    /// Longueur de l'en-tete d'un fichier, noms des colonnes compris.
+    /// Length of the header of a file, column names included.
     pub(super) fn entete(&self, texte: &str) -> Option<usize> {
         let Genre::Colonnes(c) = &self.genre else {
             return None;
@@ -190,8 +190,8 @@ fn liste(v: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// Nom de champ d'une colonne : hors lettres et chiffres, `_`. Vide si la
-/// colonne n'est pas gardee.
+/// Field name of a column: apart from letters and digits, `_`. Empty if the column
+/// is not kept.
 fn nom(n: &str) -> String {
     let n = n.trim();
     if !n.is_ascii() {
@@ -218,17 +218,17 @@ struct Etat {
     noms: Option<Vec<String>>,
 }
 
-/// Debut, fin, debut de la suivante, et vrai si la ligne est finie.
+/// Start, end, start of the next, and true if the line is finished.
 type Bornes = (usize, usize, usize, bool);
 
 impl Colonnes {
-    /// Un guillemet ne compte qu'au debut d'une valeur ; double, il reste
-    /// dans la valeur deja ouverte.
+    /// A quote only counts at the start of a value; doubled, it stays in the value
+    /// already open.
     fn ouvre(&self, precedent: Option<char>) -> bool {
         precedent.is_none_or(|c| c == self.guillemet || self.separateur.est(c))
     }
 
-    /// Lignes d'un texte ; une fin de ligne entre guillemets n'en est pas une.
+    /// Lines of a text; an end of line between quotes is not one.
     fn lignes<'a>(&'a self, texte: &'a str) -> impl Iterator<Item = Bornes> + 'a {
         let mut i = 0;
         std::iter::from_fn(move || {
@@ -279,7 +279,7 @@ impl Colonnes {
         out
     }
 
-    /// Les champs d'une ligne, ou rien si elle fait partie de l'en-tete.
+    /// The fields of a line, or nothing if it is part of the header.
     fn ligne(&self, ligne: &str, etat: &mut Etat) -> Option<Vec<(String, String)>> {
         etat.rang += 1;
         if self.w3c && ligne.starts_with('#') {
@@ -343,8 +343,8 @@ impl Colonnes {
     }
 }
 
-/// Objets JSON d'un texte, l'un derriere l'autre ou dans un tableau, et debut
-/// de celui qui n'est pas ferme. Une ligne qui n'en est pas un est gardee.
+/// JSON objects of a text, one after the other or in an array, and start of the one
+/// that is not closed. A line that is not one is kept.
 fn objets(texte: &str) -> (Vec<(usize, usize)>, Option<usize>) {
     let mut out = Vec::new();
     let b = texte.as_bytes();
@@ -376,7 +376,7 @@ fn objets(texte: &str) -> (Vec<(usize, usize)>, Option<usize>) {
             ouverts == 0
         });
         let Some(fin) = fin else {
-            // Rien ne le ferme : le texte est garde tel quel.
+            // Nothing closes it: the text is kept as is.
             out.push((i, i + texte[i..].trim_end().len()));
             return (out, Some(i));
         };

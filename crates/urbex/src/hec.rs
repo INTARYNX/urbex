@@ -1,5 +1,5 @@
-//! HTTP Event Collector : la collecte de Splunk, sur son propre port, avec
-//! les jetons de `inputs.conf`.
+//! HTTP Event Collector: Splunk's collector, on its own port, with the tokens of
+//! `inputs.conf`.
 
 use crate::accuses::{Accuses, Cle};
 use anyhow::{Context, Result as Resultat};
@@ -24,7 +24,7 @@ use urbex_core::index::IndexStore;
 use urbex_core::ingest::{EventMeta, IngestPipeline, RawLine};
 use urbex_core::time::now_millis;
 
-/// Taille maximale d'un envoi, celle de Splunk (`max_content_length`).
+/// Maximum size of a sending, Splunk's (`max_content_length`).
 const TAILLE_MAX: usize = 838_860_800;
 
 pub struct Collecte {
@@ -34,11 +34,11 @@ pub struct Collecte {
     pub accuses: Arc<Accuses>,
 }
 
-/// La collecte et son port, qui suivent `inputs.conf` sans redemarrage.
+/// The collector and its port, which follow `inputs.conf` without restarting.
 pub struct Service {
     hote: String,
     etc: PathBuf,
-    /// Pour le certificat : la collecte prend celui du serveur.
+    /// For the certificate: the collector takes that of the server.
     settings: ServerSettings,
     collecte: Arc<Collecte>,
     ecoute: tokio::sync::Mutex<Option<Ecoute>>,
@@ -77,7 +77,7 @@ impl Service {
         TcpListener::bind(a).with_context(|| format!("ecoute sur {adresse}"))
     }
 
-    /// Refuse un port qu'un autre programme occupe.
+    /// Refuses a port another program occupies.
     pub fn libre(&self, port: u16) -> Resultat<()> {
         let sien = self.ecoute.try_lock();
         let sien = sien.is_ok_and(|e| e.as_ref().is_some_and(|e| e.port == port));
@@ -87,7 +87,7 @@ impl Service {
         }
     }
 
-    /// Relit les jetons, et ouvre, ferme ou deplace le port s'il a change.
+    /// Rereads the tokens, and opens, closes or moves the port if it changed.
     pub async fn appliquer(&self) -> Resultat<()> {
         let mut ecoute = self.ecoute.lock().await;
         let conf = ConfTree::load_etc(&self.etc)?.merged("inputs.conf");
@@ -105,7 +105,7 @@ impl Service {
         let Some((port, tls)) = voulue else {
             return Ok(());
         };
-        // L'ecoute precedente finit de liberer le port.
+        // The previous listener finishes freeing the port.
         let mut essais = 20;
         let prise = loop {
             match self.prendre(port) {
@@ -121,7 +121,7 @@ impl Service {
         if tls {
             self.settings.preparer_certificat(&self.etc)?;
             let pem = &self.settings.certificat;
-            // `serverCert` reunit le certificat, sa cle et ses intermediaires.
+            // `serverCert` joins the certificate, its key and its intermediates.
             let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(pem, pem)
                 .await
                 .with_context(|| format!("serverCert illisible ({})", pem.display()))?;
@@ -138,7 +138,7 @@ impl Service {
         Ok(())
     }
 
-    /// Ferme le port, puis attend que tout ce qui est recu soit ecrit.
+    /// Closes the port, then waits for everything received to be written.
     pub async fn arreter(&self) {
         if let Some(e) = self.ecoute.lock().await.take() {
             e.poignee.shutdown();
@@ -186,7 +186,7 @@ fn succes() -> Response {
 }
 
 impl Collecte {
-    /// Jeton de l'en-tete `Splunk <jeton>`, ou mot de passe d'un `Basic`.
+    /// Token of the `Splunk <token>` header, or password of a `Basic`.
     fn jeton(&self, h: &HeaderMap) -> Result<JetonHec, Response> {
         let Some(v) = h.get("authorization").and_then(|v| v.to_str().ok()) else {
             return Err(reponse(StatusCode::UNAUTHORIZED, 2, "Token is required"));
@@ -212,14 +212,14 @@ impl Collecte {
             .ok_or_else(|| reponse(StatusCode::FORBIDDEN, 4, "Invalid token"))
     }
 
-    /// Index ou ce jeton peut ecrire, releves une fois par envoi.
+    /// Indexes where this token may write, noted once per sending.
     fn permis(&self, j: &JetonHec) -> HashSet<String> {
         let mut l: HashSet<String> = self.store.index_names().into_iter().collect();
         l.retain(|i| j.indexes.is_empty() || j.indexes.contains(i));
         l
     }
 
-    /// Complete les metadonnees par celles du jeton. `None` : index refuse.
+    /// Completes the metadata with that of the token. `None`: index refused.
     fn meta(
         &self,
         permis: &HashSet<String>,
@@ -243,8 +243,8 @@ impl Collecte {
         })
     }
 
-    /// Canal d'un jeton a accuses : l'en-tete `X-Splunk-Request-Channel`, ou le
-    /// parametre `channel`. `None` si le jeton n'en veut pas.
+    /// Channel of a token with acknowledgements: the `X-Splunk-Request-Channel` header,
+    /// or the `channel` parameter. `None` if the token does not want any.
     fn canal(
         &self,
         j: &JetonHec,
@@ -305,27 +305,27 @@ struct Evenement {
     source: Option<String>,
     sourcetype: Option<String>,
     index: Option<String>,
-    /// Texte ou objet : le JSON d'un objet est conserve tel quel.
+    /// Text or object: the JSON of an object is kept as it is.
     event: Option<Box<RawValue>>,
     fields: Option<BTreeMap<String, Value>>,
 }
 
-/// Un canal est un GUID : 8-4-4-4-12 chiffres hexadecimaux.
+/// A channel is a GUID: 8-4-4-4-12 hexadecimal digits.
 fn est_un_guid(v: &str) -> bool {
     let groupes: Vec<&str> = v.split('-').collect();
     groupes.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12])
         && groupes.concat().chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Instant en secondes, nombre ou texte ; en millisecondes s'il est trop
-/// grand pour des secondes.
+/// Instant in seconds, number or text; in milliseconds if it is too large for
+/// seconds.
 fn instant(v: &Value) -> Option<i64> {
     let t = v.as_f64().or_else(|| v.as_str()?.trim().parse().ok())?;
     Some(if t.abs() > 1e12 { t } else { t * 1000.0 }.round() as i64)
 }
 
-/// `/services/collector/event` : des objets JSON a la suite. Tout est lu
-/// avant d'indexer : un envoi refuse n'est pas a moitie pris.
+/// `/services/collector/event`: JSON objects one after the other. Everything is read
+/// before indexing: a refused sending is not half taken.
 async fn evenements(
     State(c): State<Arc<Collecte>>,
     Query(params): Query<HashMap<String, String>>,
@@ -385,7 +385,7 @@ async fn evenements(
     c.soumettre(lignes, canal).await
 }
 
-/// `/services/collector/raw` : le texte suit les regles de `props.conf`.
+/// `/services/collector/raw`: the text follows the `props.conf` rules.
 async fn brut(
     State(c): State<Arc<Collecte>>,
     Query(params): Query<HashMap<String, String>>,
@@ -421,7 +421,7 @@ struct Demande {
     acks: Vec<u64>,
 }
 
-/// `/services/collector/ack` : quels envois du canal sont sur le disque.
+/// `/services/collector/ack`: which sendings of the channel are on disk.
 async fn accuse(
     State(c): State<Arc<Collecte>>,
     Query(params): Query<HashMap<String, String>>,
@@ -445,7 +445,7 @@ async fn accuse(
         _ => return reponse(StatusCode::BAD_REQUEST, 6, "Invalid data format"),
     };
     let accuses = c.accuses.clone();
-    // La reponse attend le disque.
+    // The response waits for the disk.
     let etats = tokio::task::spawn_blocking(move || accuses.interroger(&cle, &demande.acks)).await;
     match etats {
         Ok(acks) => Json(json!({ "acks": acks })).into_response(),

@@ -1,17 +1,17 @@
-//! Commandes `datamodel` et `from`, et lecture d'un modele par `tstats`.
+//! `datamodel` and `from` commands, and reading of a model by `tstats`.
 
 use super::valeur::{Ligne, Val};
 use super::{nu, Moteur, Options, Tab};
 use crate::datamodel::{Modele, Modeles, Objet, CHAMPS_DE_BASE};
 use anyhow::{anyhow, bail, Result};
 
-/// Un evenement du modele : ses champs simples, qui servent aux contraintes
-/// et aux calculs, et ses champs de sortie `Racine.Fils.champ`.
+/// An event of the model: its simple fields, which serve the constraints and the
+/// computations, and its output fields `Root.Child.field`.
 #[derive(Clone)]
 struct Rang {
     plat: Ligne,
     sortie: Ligne,
-    /// Lignees des objets auxquels il appartient.
+    /// Lineages of the objects it belongs to.
     noeuds: Vec<String>,
 }
 
@@ -39,8 +39,8 @@ impl Moteur<'_> {
             .unwrap_or_default()
     }
 
-    /// Rangs de l'objet racine, sans ses calculs. `filtre` : une restriction
-    /// de plus, peut-etre vide.
+    /// Ranks of the root object, without its calculations. `filtre`: one more
+    /// restriction, possibly empty.
     fn racine(&self, o: &Objet, filtre: &str) -> Result<Vec<Rang>> {
         let requete = match o.parent.as_str() {
             "BaseEvent" => format!("search {} {filtre}", o.filtre()),
@@ -51,9 +51,9 @@ impl Moteur<'_> {
         Ok(rangs(self.sous(&requete)?.lignes))
     }
 
-    /// Applique les calculs de l'objet, puis ajoute ses champs a la sortie.
-    /// `caches` : garde aussi les champs caches. Un rang hors de l'objet en
-    /// recoit aussi les champs, comme dans les resumes de Splunk.
+    /// Applies the calculations of the object, then adds its fields to the output.
+    /// `caches`: also keeps the hidden fields. A rank outside the object receives its
+    /// fields too, as in Splunk's summaries.
     fn entrer(
         &mut self,
         o: &Objet,
@@ -88,14 +88,14 @@ impl Moteur<'_> {
         Ok(())
     }
 
-    /// Dit, pour chaque rang, s'il appartient au fils.
+    /// Says, for each rank, whether it belongs to the child.
     fn appartenance(&self, fils: &Objet, rangs: &[Rang]) -> Result<Vec<bool>> {
         let filtre = super::recherche::analyser(&self.substituer(&fils.filtre())?)?;
         Ok(rangs.iter().map(|r| filtre.accepte(&r.plat)).collect())
     }
 
-    /// Ajoute `is_<fils>` et `is_not_<fils>`, et rend l'appartenance.
-    /// `membres` : les rangs qui appartiennent a `o`.
+    /// Adds `is_<child>` and `is_not_<child>`, and returns the membership. `membres`:
+    /// the ranks that belong to `o`.
     fn marquer(
         &self,
         o: &Objet,
@@ -116,7 +116,7 @@ impl Moteur<'_> {
         Ok(dedans)
     }
 
-    /// Parcourt tous les descendants d'un objet.
+    /// Walks all the descendants of an object.
     fn descendre(
         &mut self,
         m: &Modele,
@@ -127,7 +127,7 @@ impl Moteur<'_> {
         self.entrer(o, rangs, true, membres)?;
         for fils in m.enfants(o) {
             let dedans = self.marquer(o, fils, rangs, membres)?;
-            // Les calculs d'un fils ne sont pas visibles de ses freres.
+            // The calculations of a child are not visible to its siblings.
             let plats: Vec<Ligne> = rangs.iter().map(|r| r.plat.clone()).collect();
             self.descendre(m, fils, rangs, &dedans)?;
             for (r, plat) in rangs.iter_mut().zip(plats) {
@@ -137,8 +137,7 @@ impl Moteur<'_> {
         Ok(())
     }
 
-    /// Evenements d'une racine, avec les champs et l'appartenance de tous ses
-    /// descendants.
+    /// Events of a root, with the fields and the membership of all its descendants.
     pub(super) fn deployer(
         &mut self,
         m: &Modele,
@@ -158,7 +157,7 @@ impl Moteur<'_> {
             .collect())
     }
 
-    /// Le modele et l'objet racine que nomme `tstats from datamodel=`.
+    /// The model and the root object `tstats from datamodel=` names.
     pub(super) fn racine_de_tstats(&self, source: &str) -> Result<(Modele, Objet)> {
         let (nom, objet) = source.split_once('.').unwrap_or((source, ""));
         let modeles = self.modeles();
@@ -174,7 +173,7 @@ impl Moteur<'_> {
         Ok((m.clone(), racine.clone()))
     }
 
-    /// Evenements d'un objet : `Lignee.champ`, ou `champ` si `plat`.
+    /// Events of an object: `Lineage.field`, or `field` if `plat`.
     pub(super) fn evenements_de_l_objet(
         &mut self,
         m: &Modele,
@@ -198,7 +197,7 @@ impl Moteur<'_> {
         for fils in m.enfants(o) {
             self.marquer(o, fils, &mut rangs, &tous)?;
         }
-        // Les colonnes suivent l'ordre du modele.
+        // Columns follow the order of the model.
         let mut cols: Vec<String> = Vec::new();
         if strict {
             cols.extend(["_time", "host", "source", "sourcetype"].map(String::from));
@@ -224,8 +223,8 @@ impl Moteur<'_> {
                 .sortie
                 .into_iter()
                 .map(|(k, v)| match k.rfind('.') {
-                    // Un nom de champ peut contenir un point : on retire la
-                    // lignee, pas tout ce qui precede le dernier point.
+                    // A field name may contain a dot: the lineage is removed, not everything that
+                    // precedes the last dot.
                     Some(_) if plat => (sans_lignee(&chaine, &k), v),
                     _ => (k, v),
                 })
@@ -278,7 +277,7 @@ impl Moteur<'_> {
         self.evenements_de_l_objet(modele, objet, plat, o.bool("strict_fields", true), "")
     }
 
-    /// `from datamodel:"Modele.Objet"` ou `from lookup:"table"`.
+    /// `from datamodel:"Model.Object"` or `from lookup:"table"`.
     pub(super) fn depuis(&mut self, args: &str) -> Result<Tab> {
         let (genre, nom) = args
             .trim()

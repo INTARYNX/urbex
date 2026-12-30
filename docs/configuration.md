@@ -1,104 +1,104 @@
-# Guide de configuration
+# Configuration guide
 
-Urbex lit les fichiers `.conf` de Splunk : mêmes noms, mêmes stanzas, mêmes clés.
-Ce guide liste ce qu'urbex applique ; une clé absente d'ici est ignorée.
+Urbex reads Splunk's `.conf` files: same names, same stanzas, same keys. This guide lists
+what urbex applies; a key that is not here is ignored.
 
-## 1. Répertoires
+## 1. Directories
 
-| Chemin | Contenu |
+| Path | Content |
 |---|---|
-| `$SPLUNK_HOME/etc` | configuration ; `--etc` le remplace, `./etc` sans `SPLUNK_HOME` |
-| `$SPLUNK_DB` | index ; `--data` le remplace ; à défaut `$SPLUNK_HOME/var/lib/splunk`, sinon `./data` |
-| `etc/system/default` | valeurs livrées, à ne pas modifier |
-| `etc/system/local` | réglages du nœud |
-| `etc/apps/<app>/{default,local}` | réglages d'une application |
-| `etc/apps/<app>/lookups/*.csv` | tables de correspondance |
+| `$SPLUNK_HOME/etc` | configuration; `--etc` replaces it, `./etc` without `SPLUNK_HOME` |
+| `$SPLUNK_DB` | indexes; `--data` replaces it; otherwise `$SPLUNK_HOME/var/lib/splunk`, or `./data` |
+| `etc/system/default` | shipped values, not to be changed |
+| `etc/system/local` | settings of the node |
+| `etc/apps/<app>/{default,local}` | settings of an application |
+| `etc/apps/<app>/lookups/*.csv` | lookup tables |
 | `etc/apps/<app>/{default,local}/data/models/*.json` | data models |
-| `etc/users/<compte>/<app>/local` | recherches et tableaux de bord privés |
-| `etc/splunk-launch.conf` | `SPLUNK_BINDIP`, adresse d'écoute des ports TCP et UDP |
-| `etc/passwd` | comptes |
-| `etc/apps/<app>/bin`, `etc/system/bin`, `bin/scripts` | scripts que `[script://]` peut lancer |
-| `etc/instance.cfg` | identifiant du nœud, créé au premier démarrage |
+| `etc/users/<account>/<app>/local` | private searches and dashboards |
+| `etc/splunk-launch.conf` | `SPLUNK_BINDIP`, listening address of TCP and UDP ports |
+| `etc/passwd` | accounts |
+| `etc/apps/<app>/bin`, `etc/system/bin`, `bin/scripts` | scripts `[script://]` may run |
+| `etc/instance.cfg` | identifier of the node, created at the first start |
 
-Précédence, clé par clé : `system/local`, puis `apps/*/local`, puis
-`apps/*/default`, puis `system/default`. Entre deux applications, la première
-par ordre alphabétique gagne. `[default]` complète les autres stanzas, et `\` en
-fin de ligne continue la valeur.
+Precedence, key by key: `system/local`, then `apps/*/local`, then `apps/*/default`, then
+`system/default`. Between two applications, the first in alphabetical order wins.
+`[default]` completes the other stanzas, and `\` at the end of a line continues the value.
 
-La configuration est lue au démarrage. `urbex btool <fichier> list [stanza]`
-affiche le résultat de la fusion.
+The configuration is read at startup. `urbex btool <file> list [stanza]` shows the result of
+the merge.
 
-## 2. Qui lit quoi
+## 2. Who reads what
 
-Chaque réglage appartient à un rôle. Un nœud seul les cumule.
+Each setting belongs to a role. A single node holds them all.
 
-| Rôle | Fichiers |
+| Role | Files |
 |---|---|
-| Forwarder | `inputs.conf` (sauf `[http]`), `outputs.conf`, `deploymentclient.conf` ; `props.conf` pour `CHARSET`, `NO_BINARY_CHECK`, le `sourcetype` d'une source et les limites d'événement |
-| Indexeur | `indexes.conf`, `inputs.conf`, `props.conf` et `transforms.conf` (découpage, horodatage, routage) |
-| Search head | `props.conf` et `transforms.conf` (extractions), `eventtypes.conf`, `tags.conf`, `macros.conf`, data models, `savedsearches.conf`, `limits.conf`, `distsearch.conf`, `authorize.conf` |
-| Serveur de déploiement | `serverclass.conf` |
-| Tous | `server.conf`, `web.conf` |
+| Forwarder | `inputs.conf` (except `[http]`), `outputs.conf`, `deploymentclient.conf`; `props.conf` for `CHARSET`, `NO_BINARY_CHECK`, the `sourcetype` of a source and event limits |
+| Indexer | `indexes.conf`, `inputs.conf`, `props.conf` and `transforms.conf` (line breaking, timestamping, routing) |
+| Search head | `props.conf` and `transforms.conf` (extractions), `eventtypes.conf`, `tags.conf`, `macros.conf`, data models, `savedsearches.conf`, `limits.conf`, `distsearch.conf`, `authorize.conf` |
+| Deployment server | `serverclass.conf` |
+| All | `server.conf`, `web.conf` |
 
-Les extractions se font à la recherche : les corriger ne demande pas de réindexer.
-Le découpage et l'horodatage, eux, ne valent que pour les données à venir.
+Extractions happen at search time: fixing them needs no reindexing. Line breaking and
+timestamping only apply to the data to come.
 
-## 3. Comptes et rôles
+## 3. Accounts and roles
 
-Aucun compte n'est livré. Avant le premier démarrage, créer
-`etc/system/local/user-seed.conf` :
+No account is shipped. Before the first start, create
+`etc/system/local/user-seed.conf`:
 
 ```
 [user_info]
 USERNAME = admin
-PASSWORD = <8 caractères au moins>
+PASSWORD = <at least 8 characters>
 ```
 
-`HASHED_PASSWORD`, produit par `urbex hash-passwd`, peut remplacer `PASSWORD`.
-Urbex écrit `etc/passwd` (empreintes SHA512-crypt), puis `user-seed.conf` peut
-être supprimé. Les comptes suivants se créent par l'API, ou viennent d'un
-[annuaire LDAP](#annuaire-ldap) ou d'un [fournisseur d'identité SAML](#fournisseur-didentité-saml).
+`HASHED_PASSWORD`, produced by `urbex hash-passwd`, can replace `PASSWORD`. Urbex writes
+`etc/passwd` (SHA512-crypt hashes), then `user-seed.conf` can be deleted. Further accounts
+are created through the API, or come from an [LDAP directory](#ldap-directory) or a
+[SAML identity provider](#saml-identity-provider).
 
-`authorize.conf` déclare les rôles :
+`authorize.conf` declares the roles:
 
 ```
-[role_auditeur]
+[role_auditor]
 importRoles = user
 srchIndexesAllowed = web;_audit
 srchIndexesDefault = web
 list_indexer_cluster = enabled
 ```
 
-- `*` ne couvre pas les index internes, qui se désignent par `_*`.
-- `output_file` permet d'écrire une table avec `outputlookup`. `user` l'a, comme dans Splunk ;
-  un rôle qui n'importe pas `user` doit la recevoir. De même `run_collect` pour `collect`,
-  qui n'écrit que dans un index existant.
-- `srchIndexesDefault` s'applique aux recherches sans `index=`.
-- `srchIndexesDisallowed` interdit des index, même si un autre rôle les permet. Là non
-  plus, `*` ne couvre pas les index internes.
-- `srchFilter` est une condition ajoutée à chaque lecture : `srchFilter = host=web-*`.
-  Les filtres des rôles du compte et de leurs rôles importés sont réunis par `OR` ; un
-  filtre vide ne compte pas, `*` lève les autres.
-- Avec `srchFilterSelecting = false`, le filtre du rôle est au contraire exigé (`AND`) en
-  plus des autres. Ce cas suit la documentation de Splunk, il n'a pas été relevé.
-- Un filtre illisible fait refuser la recherche. `eventcount` n'est pas filtré.
+- `*` does not cover internal indexes, which are named by `_*`.
+- `output_file` allows writing a table with `outputlookup`. `user` has it, as in Splunk; a
+  role that does not import `user` must be given it. Likewise `run_collect` for `collect`,
+  which only writes into an existing index.
+- `srchIndexesDefault` applies to searches without `index=`.
+- `srchIndexesDisallowed` forbids indexes, even if another role allows them. There too,
+  `*` does not cover internal indexes.
+- `srchFilter` is a condition added to every read: `srchFilter = host=web-*`. The filters
+  of the account's roles and of their imported roles are joined by `OR`; an empty filter
+  does not count, `*` lifts the others.
+- With `srchFilterSelecting = false`, the role's filter is instead required (`AND`) on top
+  of the others. This case follows Splunk's documentation, it was not observed.
+- An unreadable filter gets the search refused. `eventcount` is not filtered.
 
-Capacités vérifiées : `search`, `schedule_search`, `edit_user`, `edit_roles`, `indexes_edit`,
-`upload_lookup_files`, `list_indexer_cluster`, `list_introspection`, `edit_search_server`,
-`output_file`, `run_collect`, `admin_all_objects` ; pour les entrées, `list_inputs`,
-`list_token_http`, `edit_monitor`, `edit_tcp`, `edit_splunktcp`, `edit_splunktcp_ssl`,
-`edit_splunktcp_token`, `edit_udp`, `edit_scripted`, `edit_token_http` ; pour les
-applications, `install_apps` ; pour redémarrer par l'API, `restart_splunkd`. En mettant à
-jour urbex, remplacer aussi `etc/system/default` : `role_admin` y reçoit cette capacité.
+Checked capabilities: `search`, `schedule_search`, `edit_user`, `edit_roles`,
+`indexes_edit`, `upload_lookup_files`, `list_indexer_cluster`, `list_introspection`,
+`edit_search_server`, `output_file`, `run_collect`, `admin_all_objects`; for inputs,
+`list_inputs`, `list_token_http`, `edit_monitor`, `edit_tcp`, `edit_splunktcp`,
+`edit_splunktcp_ssl`, `edit_splunktcp_token`, `edit_udp`, `edit_scripted`,
+`edit_token_http`; for applications, `install_apps`; to restart through the API,
+`restart_splunkd`. When updating urbex, replace `etc/system/default` too: `role_admin`
+receives that capability there.
 
-Tout ce guide se règle aussi dans l'onglet « Administration » d'urbex-front, qui passe par
-[l'API](api.md#fichiers-conf). Un redémarrage demandé par l'API relance urbex sur place. Sous Windows, le
-premier processus reste et surveille le nouveau : pour tout arrêter, arrêter le premier avec ses enfants
-(`taskkill /T`).
+Everything in this guide can also be set in the "Administration" tab of urbex-front, which
+goes through [the API](api.md#conf-files). A restart asked through the API relaunches urbex
+in place. Under Windows, the first process stays and watches the new one: to stop
+everything, stop the first one with its children (`taskkill /T`).
 
-### Annuaire LDAP
+### LDAP directory
 
-`authentication.conf`, avec les clés de Splunk. Les comptes locaux passent toujours en premier.
+`authentication.conf`, with Splunk's keys. Local accounts always come first.
 
 ```
 [authentication]
@@ -106,48 +106,52 @@ authType = LDAP
 authSettings = corp
 
 [corp]
-host = ldap.exemple.org
+host = ldap.example.org
 SSLEnabled = 1
-bindDN = cn=urbex,ou=services,dc=exemple,dc=org
-bindDNpassword = <mot de passe>
-userBaseDN = ou=personnes,dc=exemple,dc=org
+bindDN = cn=urbex,ou=services,dc=example,dc=org
+bindDNpassword = <password>
+userBaseDN = ou=people,dc=example,dc=org
 userNameAttribute = uid
 realNameAttribute = cn
-groupBaseDN = ou=groupes,dc=exemple,dc=org
+groupBaseDN = ou=groups,dc=example,dc=org
 groupNameAttribute = cn
 groupMemberAttribute = member
 
 [roleMap_corp]
-admin = exploitants
-user = equipe-web;equipe-reseau
+admin = operators
+user = web-team;network-team
 ```
 
-- `bindDNpassword` est chiffré au démarrage, ou dès son envoi par l'API. Sans `bindDN`, la recherche est anonyme.
-- Un compte entre si l'un de ses groupes donne un rôle. Il apparaît alors parmi les comptes, avec le type
-  `LDAP` : seul son fuseau se change ici.
-- Un nom porté par un compte local n'est jamais cherché dans l'annuaire, à la casse près.
-- `authSettings` accepte plusieurs stratégies, séparées par des virgules. Elles sont essayées dans l'ordre,
-  jusqu'à la première qui connaît le nom.
-- Les comptes déjà venus sont relus toutes les cinq minutes. Celui qui a quitté l'annuaire, ou n'a plus de
-  rôle, est retiré et ses sessions ferment. Pendant une panne de l'annuaire, rien ne change pour eux.
-- Un mot de passe envoyé par `Basic` est retenu une minute, sous forme d'empreinte.
-- Régler l'annuaire demande la capacité `change_authentication`. Une installation qui a son propre
-  `role_admin` doit l'y ajouter.
-- Aussi lus : `port`, `userBaseFilter`, `groupBaseFilter`, `emailAttribute`, `groupMappingAttribute`,
-  `sizelimit`, `pagelimit`, `timelimit`, `network_timeout`.
+- `bindDNpassword` is encrypted at startup, or as soon as it is sent through the API.
+  Without `bindDN`, the search is anonymous.
+- An account gets in if one of its groups gives a role. It then appears among the accounts,
+  with the type `LDAP`: only its time zone can be changed here.
+- A name held by a local account is never looked up in the directory, whatever its case.
+- `authSettings` accepts several strategies, separated by commas. They are tried in order,
+  up to the first one that knows the name.
+- Accounts that already came are read again every five minutes. One that left the directory,
+  or no longer has a role, is removed and its sessions close. During an outage of the
+  directory, nothing changes for them.
+- A password sent with `Basic` is remembered for a minute, as a hash.
+- Setting the directory needs the `change_authentication` capability. An installation with
+  its own `role_admin` must add it there.
+- Also read: `port`, `userBaseFilter`, `groupBaseFilter`, `emailAttribute`,
+  `groupMappingAttribute`, `sizelimit`, `pagelimit`, `timelimit`, `network_timeout`.
 
-Différences avec Splunk :
+Differences from Splunk:
 
-- Le certificat du serveur est vérifié, sauf avec `sslVerifyServerCert = false`. `sslRootCAPath` désigne
-  l'autorité ; à défaut, celle de `server.conf`. `etc/openldap/ldap.conf` n'est pas lu.
-- `nestedGroups = 1` suit les groupes contenus dans d'autres, sans l'extension `memberOf`.
-- Un compte n'est listé qu'après sa première connexion.
-- Ne sont pas pris en charge : groupes dynamiques, renvois vers un autre annuaire (`anonymous_referrals`),
-  `charset`, `enableRangeRetrieval`. Ce dernier ne touche que la liste des membres affichée, pas les connexions.
+- The server's certificate is verified, unless `sslVerifyServerCert = false`.
+  `sslRootCAPath` names the authority; otherwise, that of `server.conf`.
+  `etc/openldap/ldap.conf` is not read.
+- `nestedGroups = 1` follows groups contained in others, without the `memberOf` extension.
+- An account is only listed after its first sign-in.
+- Not supported: dynamic groups, referrals to another directory (`anonymous_referrals`),
+  `charset`, `enableRangeRetrieval`. The latter only affects the list of members shown, not
+  sign-ins.
 
-### Fournisseur d'identité SAML
+### SAML identity provider
 
-Mêmes clés que Splunk. Les comptes locaux gardent leur connexion par mot de passe.
+Same keys as Splunk. Local accounts keep their password sign-in.
 
 ```
 [authentication]
@@ -156,40 +160,44 @@ authSettings = idp
 
 [idp]
 entityId = urbex
-fqdn = https://urbex.exemple.org
-issuerId = https://idp.exemple.org/realms/corp
-idpSSOUrl = https://idp.exemple.org/realms/corp/protocol/saml
+fqdn = https://urbex.example.org
+issuerId = https://idp.example.org/realms/corp
+idpSSOUrl = https://idp.example.org/realms/corp/protocol/saml
 idpCertPath = idp.pem
 
 [roleMap_SAML]
-power = exploitants
-user = equipe-web;equipe-reseau
+power = operators
+user = web-team;network-team
 ```
 
-- `fqdn` est l'adresse où les personnes ouvrent le front. Le fournisseur doit les renvoyer à
-  `<fqdn>/saml/acs`, que le front transmet à urbex. `redirectPort` ajoute un port à cette adresse.
-- Le front importe les métadonnées du fournisseur et remplit ces réglages. Celles d'urbex, à donner au
-  fournisseur, sont à `<fqdn>/saml/spmetadata` une fois SAML en service.
-- `idpCertPath` est un fichier ou un dossier sous `etc/auth/idpCerts`. Plusieurs certificats permettent
-  d'en changer sans coupure.
-- Les groupes viennent de l'attribut `role`, le nom complet de `realName`, le courriel de `mail`.
-  `[authenticationResponseAttrMap_SAML]` change ces noms.
-- Une personne entre si l'un de ses groupes donne un rôle, ou par `defaultRoleIfMissing`. Un groupe du nom
-  d'un rôle le donne (`enableAutoMappedRoles`), sauf `admin` et `power` (`excludedAutoMappedRoles`).
-- Les demandes sont signées (`signAuthnRequest`) par `clientCert`, à défaut par le certificat du serveur
-  s'il est en RSA, sinon par `etc/auth/saml.pem`, qu'urbex crée. Le remplacer oblige à prévenir le fournisseur.
-- L'horloge du serveur doit être juste : l'écart admis est de `assertionTimeSkew` secondes (120).
-- Le navigateur n'apprend pas pourquoi une connexion est refusée. La raison est au journal et dans `_audit`.
-- Les rôles sont ceux de la dernière connexion. Changer la table des groupes les revoit aussitôt.
+- `fqdn` is the address where people open the front. The provider must send them back to
+  `<fqdn>/saml/acs`, which the front passes to urbex. `redirectPort` adds a port to that
+  address.
+- The front imports the provider's metadata and fills these settings in. Urbex's own, to
+  give to the provider, are at `<fqdn>/saml/spmetadata` once SAML is in service.
+- `idpCertPath` is a file or a folder under `etc/auth/idpCerts`. Several certificates allow
+  changing it without interruption.
+- Groups come from the `role` attribute, the full name from `realName`, the email from
+  `mail`. `[authenticationResponseAttrMap_SAML]` changes these names.
+- A person gets in if one of their groups gives a role, or through `defaultRoleIfMissing`. A
+  group named like a role gives it (`enableAutoMappedRoles`), except `admin` and `power`
+  (`excludedAutoMappedRoles`).
+- Requests are signed (`signAuthnRequest`) by `clientCert`, otherwise by the server's
+  certificate if it is RSA, otherwise by `etc/auth/saml.pem`, which urbex creates. Replacing
+  it means telling the provider.
+- The server's clock must be right: the gap allowed is `assertionTimeSkew` seconds (120).
+- The browser is not told why a sign-in is refused. The reason is in the log and in
+  `_audit`.
+- Roles are those of the last sign-in. Changing the group table reviews them at once.
 
-Différences avec Splunk :
+Differences from Splunk:
 
-- Une réponse que personne n'a demandée est refusée : la connexion part toujours du front.
-- La signature est obligatoire (`signedAssertion = false` est refusé), en RSA et en SHA-256 au moins.
-- Ne sont pas pris en charge : assertions chiffrées, déconnexion commune, requêtes d'attributs,
-  `userToRoleMap`.
+- An answer nobody asked for is refused: the sign-in always starts from the front.
+- The signature is mandatory (`signedAssertion = false` is refused), in RSA and at least
+  SHA-256.
+- Not supported: encrypted assertions, single logout, attribute queries, `userToRoleMap`.
 
-## 4. `web.conf` et `server.conf`
+## 4. `web.conf` and `server.conf`
 
 ```
 # web.conf
@@ -212,109 +220,111 @@ sslRootCAPath = $SPLUNK_HOME/etc/auth/cacert.pem
 sslVerifyServerCert = true
 ```
 
-L'API et la collecte sont en HTTPS. Au premier démarrage, urbex crée dans `etc/auth` :
+The API and the collection are over HTTPS. At the first start, urbex creates in
+`etc/auth`:
 
-| Fichier | Contenu |
+| File | Content |
 |---|---|
-| `ca.pem` | l'autorité de cette installation **et sa clé** : à protéger ; 10 ans |
-| `cacert.pem` | l'autorité seule : à donner aux clients et aux forwarders |
-| `server.pem` | le certificat du serveur et sa clé ; 3 ans |
+| `ca.pem` | the authority of this installation **and its key**: to protect; 10 years |
+| `cacert.pem` | the authority alone: to give to clients and forwarders |
+| `server.pem` | the server's certificate and its key; 3 years |
 
-- Le certificat vaut pour `localhost`, `127.0.0.1`, `::1`, le nom de la machine,
-  `serverName`, et les adresses de `mgmtHostPort` et du cluster.
-- Pour le renouveler ou changer ses noms : supprimer `server.pem`, puis redémarrer.
-- Pour que plusieurs nœuds se reconnaissent, copier `ca.pem` et `cacert.pem` du premier
-  dans `etc/auth` des autres **avant leur premier démarrage**.
-- Pour son propre certificat, `serverCert` réunit le certificat, sa clé non chiffrée et
-  les intermédiaires. Un autre chemin que celui par défaut doit exister.
-- `sslRootCAPath` est l'autorité qui valide les autres nœuds. Sans lui, c'est
-  `cacert.pem` ; sans ce fichier, les racines publiques embarquées.
-- `sslVerifyServerCert` vaut `true` ; Splunk met `false`. Le secret du cluster passe par
-  ces liens : ne le couper que pour un essai.
-- `enableSplunkdSSL = false` met l'API en clair ; pour la collecte, `enableSSL = 0` dans
+- The certificate is valid for `localhost`, `127.0.0.1`, `::1`, the machine's name,
+  `serverName`, and the addresses of `mgmtHostPort` and of the cluster.
+- To renew it or change its names: delete `server.pem`, then restart.
+- For several nodes to recognise each other, copy `ca.pem` and `cacert.pem` of the first
+  into the `etc/auth` of the others **before their first start**.
+- For your own certificate, `serverCert` gathers the certificate, its unencrypted key and
+  the intermediates. A path other than the default one must exist.
+- `sslRootCAPath` is the authority that validates the other nodes. Without it,
+  `cacert.pem`; without that file, the embedded public roots.
+- `sslVerifyServerCert` is `true`; Splunk sets `false`. The cluster secret goes through
+  these links: turn it off only for a trial.
+- `enableSplunkdSSL = false` puts the API in clear; for the collection, `enableSSL = 0` in
   `inputs.conf`.
 
-`startwebserver` sert le front, si le programme a été construit avec lui (`URBEX_FRONT`).
-Il est coupé par défaut, et n'écoute que sur ce poste ; Splunk écoute partout. Ouvert à
-d'autres machines, le mettre en HTTPS par `enableSplunkWebSSL`, avec le même certificat
-que l'API.
+`startwebserver` serves the front, if the program was built with it (`URBEX_FRONT`). It is
+off by default, and only listens on this computer; Splunk listens everywhere. Opened to
+other machines, put it in HTTPS with `enableSplunkWebSSL`, with the same certificate as the
+API.
 
-`[clustering]` est décrit dans [operations.md](operations.md).
+`[clustering]` is described in [operations.md](operations.md).
 
 ## 5. `indexes.conf`
 
-| Clé | Défaut | Effet |
+| Key | Default | Effect |
 |---|---|---|
-| `homePath`, `coldPath`, `thawedPath` | `$SPLUNK_DB/<nom>/{db,colddb,thaweddb}` | emplacements |
-| `maxDataSize` | `auto` (750 Mo) | taille d'un bucket hot ; `auto_high_volume` vaut 10 Go |
-| `maxHotSpanSecs` | 7776000 | étendue de temps d'un bucket hot |
-| `maxHotBuckets` | `auto` (3) | buckets hot ouverts ensemble, sans compter la quarantaine |
-| `maxHotIdleSecs` | 0 | repos après lequel un bucket hot roule ; 0 : jamais |
-| `quarantinePastSecs`, `quarantineFutureSecs` | 77760000, 2592000 | plus loin de l'heure actuelle, un événement va dans le bucket de quarantaine |
-| `maxWarmDBCount` | 300 | au-delà, le plus ancien bucket warm passe en cold |
-| `maxTotalDataSizeMB` | 500000 | au-delà, les plus anciens buckets sont gelés |
-| `frozenTimePeriodInSecs` | 188697600 | âge auquel un bucket est gelé |
-| `coldToFrozenDir` | — | destination des buckets gelés, réglable dans « Administration » ; **sans elle, ils sont supprimés** |
-| `coldToFrozenScript` | — | programme qui archive chaque bucket gelé, sans `coldToFrozenDir` ; voir plus bas |
-| `homePath.maxDataSizeMB` | 0 | taille des buckets hot et warm ; au-delà, les plus anciens warm passent en cold ; 0 : sans limite |
-| `coldPath.maxDataSizeMB` | 0 | taille des buckets cold ; au-delà, les plus anciens sont gelés ; 0 : sans limite |
-| `datatype` | `event` | `metric` : index de métriques, lu par `mstats` et `mcatalog` |
-| `disabled` | 0 | ignore l'index |
+| `homePath`, `coldPath`, `thawedPath` | `$SPLUNK_DB/<name>/{db,colddb,thaweddb}` | locations |
+| `maxDataSize` | `auto` (750 MB) | size of a hot bucket; `auto_high_volume` is 10 GB |
+| `maxHotSpanSecs` | 7776000 | time span of a hot bucket |
+| `maxHotBuckets` | `auto` (3) | hot buckets open together, quarantine not counted |
+| `maxHotIdleSecs` | 0 | idle time after which a hot bucket rolls; 0: never |
+| `quarantinePastSecs`, `quarantineFutureSecs` | 77760000, 2592000 | further than this from the current time, an event goes to the quarantine bucket |
+| `maxWarmDBCount` | 300 | beyond, the oldest warm bucket goes cold |
+| `maxTotalDataSizeMB` | 500000 | beyond, the oldest buckets are frozen |
+| `frozenTimePeriodInSecs` | 188697600 | age at which a bucket is frozen |
+| `coldToFrozenDir` | — | destination of frozen buckets, set in "Administration"; **without it, they are deleted** |
+| `coldToFrozenScript` | — | program that archives each frozen bucket, without `coldToFrozenDir`; see below |
+| `homePath.maxDataSizeMB` | 0 | size of hot and warm buckets; beyond, the oldest warm go cold; 0: no limit |
+| `coldPath.maxDataSizeMB` | 0 | size of cold buckets; beyond, the oldest are frozen; 0: no limit |
+| `datatype` | `event` | `metric`: metrics index, read by `mstats` and `mcatalog` |
+| `disabled` | 0 | ignores the index |
 
-Un événement destiné à un index non déclaré est refusé par la collecte.
+An event sent to an undeclared index is refused by the collection.
 
-Un volume est un emplacement que plusieurs index partagent, avec une taille totale :
+A volume is a location several indexes share, with a total size:
 
 ```
-[volume:rapide]
+[volume:fast]
 path = /ssd/urbex
 maxVolumeDataSizeMB = 200000
 
-[volume:lent]
-path = /disque/urbex
+[volume:slow]
+path = /disk/urbex
 
 [web]
-homePath = volume:rapide/web/db
-coldPath = volume:lent/web/colddb
+homePath = volume:fast/web/db
+coldPath = volume:slow/web/colddb
 thawedPath = $SPLUNK_DB/web/thaweddb
 ```
 
-- Un volume plein écarte ses buckets les plus anciens, tous index confondus, une fois par
-  minute : un bucket warm passe en cold si `coldPath` est sur un autre volume, sinon il
-  est gelé. Les buckets hot comptent dans la taille, mais restent.
-- Sans `maxVolumeDataSizeMB`, pas de limite.
-- `thawedPath` et `coldToFrozenDir` ne peuvent pas citer un volume. Un volume absent ou
-  sans `path` empêche le démarrage.
-- `storageType = remote` (SmartStore) n'est pas pris en charge.
+- A full volume removes its oldest buckets, all indexes together, once a minute: a warm
+  bucket goes cold if `coldPath` is on another volume, otherwise it is frozen. Hot buckets
+  count in the size, but stay.
+- Without `maxVolumeDataSizeMB`, no limit.
+- `thawedPath` and `coldToFrozenDir` cannot name a volume. A missing volume, or one without
+  `path`, prevents startup.
+- `storageType = remote` (SmartStore) is not supported.
 
-### Archiver par un programme : `coldToFrozenScript`
+### Archiving with a program: `coldToFrozenScript`
 
 ```
 [web]
-coldToFrozenScript = "$SPLUNK_HOME/etc/apps/archives/bin/archiver.sh"
+coldToFrozenScript = "$SPLUNK_HOME/etc/apps/archives/bin/archive.sh"
 ```
 
-Le programme reçoit le chemin du bucket en dernier argument. S'il finit avec le code 0, urbex supprime
-le bucket ; **sinon le bucket reste, cherchable**, et l'essai reprend cinq minutes après. Un programme
-absent ou refusé ne fait donc rien perdre, mais l'index grossit : l'erreur est dans le journal du serveur.
+The program receives the path of the bucket as last argument. If it ends with code 0, urbex
+deletes the bucket; **otherwise the bucket stays, searchable**, and the attempt is made
+again five minutes later. A missing or refused program therefore loses nothing, but the
+index grows: the error is in the server log.
 
-- Il doit être dans `bin`, `bin/scripts`, `etc/system/bin` ou `etc/apps/<app>/bin`. Un interprète peut
-  le précéder : `"/usr/bin/python3" "$SPLUNK_HOME/bin/archiver.py"`. Un `.py` seul se lance avec le
-  Python du système.
-- **Copier tout le dossier du bucket** : les scripts écrits pour Splunk qui ne gardent que `rawdata`
-  ne conviennent pas. Une copie entière se restaure dans `thawedPath`, puis au redémarrage.
-- Le même bucket peut être confié deux fois, par exemple après un arrêt : écraser la copie précédente.
-- Trois programmes tournent ensemble au plus ; les buckets suivants attendent.
-- Il se règle dans le fichier, pas par l'API, comme sur Splunk.
+- It must be in `bin`, `bin/scripts`, `etc/system/bin` or `etc/apps/<app>/bin`. An
+  interpreter may come before it: `"/usr/bin/python3" "$SPLUNK_HOME/bin/archive.py"`. A `.py`
+  alone runs with the system's Python.
+- **Copy the whole folder of the bucket**: scripts written for Splunk that only keep
+  `rawdata` do not fit. A full copy is restored into `thawedPath`, then at restart.
+- The same bucket may be handed over twice, for example after a stop: overwrite the previous
+  copy.
+- Three programs run together at most; the following buckets wait.
+- It is set in the file, not through the API, as on Splunk.
 
-## 6. Entrées : `inputs.conf`
+## 6. Inputs: `inputs.conf`
 
-Fichiers, ports et jetons se règlent aussi par l'API `data/inputs`
-([api.md](api.md)) ou l'onglet « Administration », sans redémarrage. Un fichier `.conf`
-modifié à la main demande un redémarrage.
+Files, ports and tokens can also be set through the `data/inputs` API ([api.md](api.md)) or
+the "Administration" tab, without restart. A `.conf` file changed by hand needs a restart.
 
-Le serveur et le forwarder lisent les mêmes entrées. Aucune n'est ouverte par défaut.
-`index`, `sourcetype`, `source`, `host` et `disabled` valent pour toutes.
+The server and the forwarder read the same inputs. None is open by default. `index`,
+`sourcetype`, `source`, `host` and `disabled` apply to all.
 
 ```
 [monitor:///var/log/nginx/*.log]
@@ -328,68 +338,67 @@ sourcetype = app
 [udp://514]
 sourcetype = syslog
 
-[script://./bin/charge.sh]
+[script://./bin/load.sh]
 interval = 60
 ```
 
-Une clé non prise en charge est signalée au démarrage, une entrée invalide est écartée
-sans arrêter les autres.
+A key that is not supported is reported at startup, an invalid input is set aside without
+stopping the others.
 
-### Fichiers : `[monitor://<chemin>]` et `[batch://<chemin>]`
+### Files: `[monitor://<path>]` and `[batch://<path>]`
 
-Le chemin est un fichier, un répertoire, ou un motif avec `*` et `...`.
+The path is a file, a directory, or a pattern with `*` and `...`.
 
-| Clé | Défaut | Effet |
+| Key | Default | Effect |
 |---|---|---|
-| `whitelist`, `blacklist` | — | expressions appliquées au chemin ; `blacklist` l'emporte |
-| `recursive`, `followSymlink` | `true` | parcours des sous-répertoires et des liens |
-| `ignoreOlderThan` | — | écarte un fichier trop ancien, jusqu'au prochain démarrage |
-| `followTail` | `false` | commence à la fin des fichiers encore inconnus |
-| `initCrcLength` | 256 | octets de tête qui reconnaissent un fichier |
-| `crcSalt` | — | ajouté à cette empreinte ; `<SOURCE>` distingue deux copies |
-| `host_segment`, `host_regex` | — | `host` tiré du chemin ; `host_segment` l'emporte |
-| `time_before_close` | 3 | secondes sans écriture avant de prendre une dernière ligne sans fin |
+| `whitelist`, `blacklist` | — | expressions applied to the path; `blacklist` wins |
+| `recursive`, `followSymlink` | `true` | walking of subdirectories and links |
+| `ignoreOlderThan` | — | sets aside a file that is too old, until the next start |
+| `followTail` | `false` | starts at the end of files not yet known |
+| `initCrcLength` | 256 | head bytes that recognise a file |
+| `crcSalt` | — | added to that fingerprint; `<SOURCE>` tells two copies apart |
+| `host_segment`, `host_regex` | — | `host` drawn from the path; `host_segment` wins |
+| `time_before_close` | 3 | seconds without a write before taking a last line without an end |
 
-- La position lue est gardée dans `fishbucket`, sous le répertoire des données. Elle
-  n'avance qu'une fois les événements écrits sur le disque, ou acceptés par l'indexeur :
-  après un arrêt brutal, la fin d'un fichier peut être relue, jamais sautée.
-- Un fichier renommé, ou compressé en `.gz` par une rotation, n'est pas relu. Un fichier
-  tronqué ou réécrit l'est.
-- Un `.gz` est lu une fois écrit. Les autres archives ne sont pas ouvertes.
-- Un fichier qui contient des octets nuls est ignoré, sauf `NO_BINARY_CHECK = 1` ou un
-  `CHARSET` UTF-16 dans `props.conf`.
-- **`[batch://]` supprime les fichiers lus.** Il exige `move_policy = sinkhole`, ne suit
-  pas les liens, et n'efface un fichier qu'une fois livré en entier et inchangé pendant
-  `time_before_close`. Le serveur attend aussi que l'index soit enregistré sur le disque.
+- The read position is kept in `fishbucket`, under the data directory. It only moves once
+  the events are written to disk, or accepted by the indexer: after a brutal stop, the end
+  of a file may be read again, never skipped.
+- A file renamed, or compressed into `.gz` by a rotation, is not read again. A truncated or
+  rewritten file is.
+- A `.gz` is read once written. Other archives are not opened.
+- A file that holds null bytes is ignored, except with `NO_BINARY_CHECK = 1` or a UTF-16
+  `CHARSET` in `props.conf`.
+- **`[batch://]` deletes the files it read.** It requires `move_policy = sinkhole`, does not
+  follow links, and only erases a file once delivered entirely and unchanged during
+  `time_before_close`. The server also waits for the index to be saved to disk.
 
-### Réseau : `[tcp://[<émetteur>]:<port>]` et `[udp://[<émetteur>]:<port>]`
+### Network: `[tcp://[<sender>]:<port>]` and `[udp://[<sender>]:<port>]`
 
-| Clé | Défaut | Effet |
+| Key | Default | Effect |
 |---|---|---|
-| `acceptFrom` | `*` | adresses, réseaux, noms avec `*`, `!` pour exclure ; la première règle qui convient décide |
-| `connection_host` | `dns` en TCP, `ip` en UDP | origine de `host` : `ip`, `dns`, ou `none` pour celui de la stanza |
-| `listenOnIPv6` | `no` | `yes`, ou `only` |
-| `rawTcpDoneTimeout` | 10 | secondes de silence qui terminent un événement |
-| `queueSize` | `500KB` | file d'attente UDP ; au-delà, les messages perdus sont comptés dans les traces |
-| `_rcvbuf` | 1572864 | tampon de réception UDP |
-| `no_priority_stripping` | `false` | garde la priorité `<34>` d'un message UDP |
-| `no_appending_timestamp` | `false` | n'ajoute pas la date et l'émetteur à un message UDP qui n'en porte pas |
+| `acceptFrom` | `*` | addresses, networks, names with `*`, `!` to exclude; the first matching rule decides |
+| `connection_host` | `dns` for TCP, `ip` for UDP | origin of `host`: `ip`, `dns`, or `none` for that of the stanza |
+| `listenOnIPv6` | `no` | `yes`, or `only` |
+| `rawTcpDoneTimeout` | 10 | seconds of silence that end an event |
+| `queueSize` | `500KB` | UDP queue; beyond, lost messages are counted in the traces |
+| `_rcvbuf` | 1572864 | UDP receive buffer |
+| `no_priority_stripping` | `false` | keeps the `<34>` priority of a UDP message |
+| `no_appending_timestamp` | `false` | does not add date and sender to a UDP message without them |
 
-L'écoute se fait sur toutes les adresses de la machine. `SPLUNK_BINDIP` n'en garde
-qu'une, et l'emporte alors sur `listenOnIPv6`. Il s'écrit dans `etc/splunk-launch.conf`, un
-fichier sans stanza, ou à défaut dans l'environnement :
+Listening is on all addresses of the machine. `SPLUNK_BINDIP` keeps only one, and then wins
+over `listenOnIPv6`. It is written in `etc/splunk-launch.conf`, a file without stanzas, or
+otherwise in the environment:
 
 ```
 SPLUNK_BINDIP=127.0.0.1
 ```
 
-Une adresse illisible laisse les ports TCP et UDP fermés. Le port de gestion et la
-collecte HTTP suivent `mgmtHostPort`, pas ce réglage. `acceptFrom` et le pare-feu
-restreignent les émetteurs. Un port accepte 256 connexions TCP à la fois. UDP n'accuse pas réception : ce
-qui arrive pendant un arrêt est perdu. Une file d'attente sur disque
-évite les autres pertes.
+An unreadable address leaves TCP and UDP ports closed. The management port and the HTTP
+collection follow `mgmtHostPort`, not this setting. `acceptFrom` and the firewall restrict
+senders. A port accepts 256 TCP connections at a time. UDP does not acknowledge: what
+arrives during a stop is lost. A queue on disk avoids the other losses.
 
-### File d'attente sur disque : `persistentQueueSize`
+### Queue on disk: `persistentQueueSize`
 
 ```ini
 [udp://514]
@@ -397,22 +406,21 @@ sourcetype = syslog
 persistentQueueSize = 200MB
 ```
 
-Pour `[tcp://]`, `[tcp-ssl:]`, `[udp://]` et `[script://]`. Quand l'indexeur ne répond
-plus, les données attendent sur le disque au lieu d'être perdues (UDP) ou de bloquer
-l'émetteur (TCP). La taille s'écrit en `KB`, `MB`, `GB` ou `TB` et doit dépasser
-`queueSize` (500 Ko par défaut).
+For `[tcp://]`, `[tcp-ssl:]`, `[udp://]` and `[script://]`. When the indexer no longer
+answers, data waits on disk instead of being lost (UDP) or blocking the sender (TCP). The
+size is written in `KB`, `MB`, `GB` or `TB` and must exceed `queueSize` (500 KB by default).
 
-- Chaque entrée a sa file, dans `persistentqueue` sous le répertoire des données.
-- Au contraire de Splunk, qui remplit d'abord sa file en mémoire et la perd lors d'un arrêt
-  brutal, tout passe par le disque. Un redémarrage reprend où la livraison en était ; après
-  un arrêt brutal, la dernière seconde peut être livrée deux fois.
-- Une file pleine fait attendre un émetteur TCP ou un script ; les datagrammes en trop sont
-  perdus et comptés dans les traces.
-- Une coupure de courant peut faire perdre ce que le système n'avait pas encore écrit.
-- Les fichiers surveillés et les événements Windows n'en ont pas besoin : leur position
-  suffit. La collecte HTTP n'en a pas.
+- Each input has its queue, in `persistentqueue` under the data directory.
+- Unlike Splunk, which fills its memory queue first and loses it on a brutal stop,
+  everything goes through the disk. A restart resumes where delivery was; after a brutal
+  stop, the last second may be delivered twice.
+- A full queue makes a TCP sender or a script wait; excess datagrams are lost and counted
+  in the traces.
+- A power cut may lose what the system had not written yet.
+- Monitored files and Windows events do not need it: their position is enough. The HTTP
+  collection has none.
 
-### TCP chiffré : `[tcp-ssl:<port>]`
+### Encrypted TCP: `[tcp-ssl:<port>]`
 
 ```ini
 [SSL]
@@ -422,67 +430,67 @@ serverCert = $SPLUNK_HOME/etc/auth/syslog.pem
 sourcetype = syslog
 ```
 
-Les clés de `[tcp://]` s'appliquent, et celles-ci. `[SSL]` les donne pour tous les ports ;
-la stanza l'emporte.
+The keys of `[tcp://]` apply, and these. `[SSL]` gives them for all ports; the stanza wins.
 
-| Clé | Défaut | Effet |
+| Key | Default | Effect |
 |---|---|---|
-| `serverCert` | celui de `server.conf` | certificat, clé privée et intermédiaires, en PEM |
-| `sslVersions` | TLS 1.2 et 1.3 | `tls1.2`, `tls1.3`, `*`, `-tls1.2` pour retirer |
-| `requireClientCert` | `false` | refuse un client sans certificat signé par `sslRootCAPath` |
-| `sslRootCAPath` | celui de `server.conf` | autorité des clients |
-| `sslCommonNameToCheck`, `sslAltNameToCheck` | — | noms de clients acceptés ; demandent `requireClientCert` |
+| `serverCert` | that of `server.conf` | certificate, private key and intermediates, in PEM |
+| `sslVersions` | TLS 1.2 and 1.3 | `tls1.2`, `tls1.3`, `*`, `-tls1.2` to remove |
+| `requireClientCert` | `false` | refuses a client without a certificate signed by `sslRootCAPath` |
+| `sslRootCAPath` | that of `server.conf` | authority of the clients |
+| `sslCommonNameToCheck`, `sslAltNameToCheck` | — | accepted client names; need `requireClientCert` |
 
-- Sans aucun `serverCert`, le certificat créé au premier démarrage sert : les émetteurs
-  doivent alors connaître `etc/auth/cacert.pem`.
-- Un réglage TLS invalide laisse le port fermé, avec une erreur dans les traces.
-- La clé privée doit être en clair (`sslPassword` n'est pas pris en charge).
-  `cipherSuite`, `ecdhCurves` et `dhFile` sont ignorés avec un avertissement : seules les
-  suites de TLS 1.2 et 1.3 jugées sûres par rustls sont proposées.
+- Without any `serverCert`, the certificate created at the first start is used: senders
+  must then know `etc/auth/cacert.pem`.
+- An invalid TLS setting leaves the port closed, with an error in the traces.
+- The private key must be in clear (`sslPassword` is not supported). `cipherSuite`,
+  `ecdhCurves` and `dhFile` are ignored with a warning: only the TLS 1.2 and 1.3 suites
+  rustls deems safe are offered.
 
-### Forwarders de Splunk : `[splunktcp://<port>]`
+### Splunk forwarders: `[splunktcp://<port>]`
 
 ```ini
 [splunktcp://9997]
 
 [splunktcp-ssl:9998]
 
-[splunktcptoken://parc]
+[splunktcptoken://fleet]
 token = 11111111-2222-3333-4444-555555555555
 ```
 
-Un forwarder universel ou un Splunk complet envoie ici comme à un indexeur Splunk ;
-`urbex-forwarder` aussi, par `[tcpout]`.
+A universal forwarder or a full Splunk sends here as to a Splunk indexer; `urbex-forwarder`
+too, through `[tcpout]`.
 
-- Le texte des fichiers est découpé et daté ici, avec `props.conf`. Une date sans fuseau est
-  à l'heure du forwarder, sauf `TZ`. Un événement déjà traité par le forwarder (heavy
-  forwarder, `INDEXED_EXTRACTIONS`) garde ses champs et sa date : `TRANSFORMS` et `SEDCMD`
-  ne s'y appliquent plus.
-- Avec `useACK = true` côté forwarder, un envoi n'est accusé qu'une fois sur le disque.
-- Dès qu'une stanza `[splunktcptoken://]` est active, tous ces ports exigent un de ses jetons.
-- `[splunktcp-ssl:]` prend les clés de `[tcp-ssl:]` et de `[SSL]`, `[splunktcp]` donne celles de
-  tous les ports. `connection_host` et `persistentQueueSize` n'ont pas d'effet : le nom vient du
-  forwarder, qui garde lui-même ce qui attend.
-- Un événement pour un index inconnu est perdu, avec un avertissement par index. Les
-  journaux propres au forwarder vont dans `_internal`.
-- 2048 connexions par port. Un forwarder muet depuis 10 minutes est déconnecté.
+- The text of files is split and dated here, with `props.conf`. A date without a time zone
+  is at the forwarder's time, unless `TZ`. An event already processed by the forwarder
+  (heavy forwarder, `INDEXED_EXTRACTIONS`) keeps its fields and date: `TRANSFORMS` and
+  `SEDCMD` no longer apply to it.
+- With `useACK = true` on the forwarder side, a send is only acknowledged once on disk.
+- As soon as a `[splunktcptoken://]` stanza is active, all these ports require one of its
+  tokens.
+- `[splunktcp-ssl:]` takes the keys of `[tcp-ssl:]` and of `[SSL]`, `[splunktcp]` gives
+  those of all ports. `connection_host` and `persistentQueueSize` have no effect: the name
+  comes from the forwarder, which keeps what waits itself.
+- An event for an unknown index is lost, with one warning per index. The forwarder's own
+  logs go to `_internal`.
+- 2048 connections per port. A forwarder silent for 10 minutes is disconnected.
 
-Toutes les 30 s, chaque connexion écrit dans `_internal` la ligne
-`group=tcpin_connections` de Splunk. Relevé avec un forwarder universel 10.9 : le protocole
-actuel et l'ancien (`enableOldS2SProtocol`), en clair, compressé ou chiffré. Un forwarder réglé sur
-`s2sAuthMode = strict` refuse d'envoyer : cette authentification n'est pas prise en charge.
+Every 30 s, each connection writes into `_internal` Splunk's `group=tcpin_connections`
+line. Observed with a 10.9 universal forwarder: the current protocol and the old one
+(`enableOldS2SProtocol`), in clear, compressed or encrypted. A forwarder set to
+`s2sAuthMode = strict` refuses to send: that authentication is not supported.
 
-### Scripts : `[script://<commande>]`
+### Scripts: `[script://<command>]`
 
-- Le programme est dans `$SPLUNK_HOME/bin/scripts`, `etc/system/bin` ou
-  `etc/apps/<app>/bin`, liens résolus. Ailleurs, l'entrée est refusée.
-- Il est lancé sans shell : ni tube, ni redirection, ni variable. Un `.py` est confié à
-  `python3` (`python` sous Windows). Les fichiers `.path` ne sont pas pris en charge.
-- `interval` : des secondes (60 par défaut), une expression cron, `0` pour relancer dès
-  la fin, `-1` pour une seule fois.
-- Le script s'arrête avec urbex. Ses erreurs vont dans les traces.
+- The program is in `$SPLUNK_HOME/bin/scripts`, `etc/system/bin` or `etc/apps/<app>/bin`,
+  links resolved. Elsewhere, the input is refused.
+- It is run without a shell: no pipe, no redirection, no variable. A `.py` is handed to
+  `python3` (`python` under Windows). `.path` files are not supported.
+- `interval`: seconds (60 by default), a cron expression, `0` to run again as soon as it
+  ends, `-1` for only once.
+- The script stops with urbex. Its errors go to the traces.
 
-### Événements Windows : `[WinEventLog://<journal>]`
+### Windows events: `[WinEventLog://<log>]`
 
 ```ini
 [WinEventLog]
@@ -498,161 +506,159 @@ blacklist = EventCode=%^4624$% Message=%Logon Type:\s+3%
 renderXml = true
 ```
 
-Sous Windows seulement ; ailleurs, la stanza est ignorée avec un avertissement.
-`[WinEventLog]` donne les réglages communs à tous les journaux. Le journal `Security`
-demande un compte administrateur ou membre du groupe « Lecteurs des journaux
-d'événements ».
+Under Windows only; elsewhere, the stanza is ignored with a warning. `[WinEventLog]` gives
+the settings common to all logs. The `Security` log needs an administrator account or a
+member of the "Event Log Readers" group.
 
-| Clé | Défaut | Effet |
+| Key | Default | Effect |
 |---|---|---|
-| `renderXml` | `false` | garde le XML de Windows au lieu de la forme `Clé=valeur` |
-| `current_only` | `false` | seulement ce qui arrive après le démarrage |
-| `whitelist`, `blacklist`, et `1` à `9` | — | numéros d'événements (`4,100-200`), ou `clé=%regex%` ; sur une ligne, tout doit convenir ; entre lignes, une suffit ; `blacklist` l'emporte |
-| `evt_resolve_ad_obj` | `false` | donne le nom du compte à la place de `NOT_TRANSLATED` |
-| `evt_exclude_fields` | — | lignes à omettre, séparées par des virgules ; sans effet avec `renderXml` |
-| `suppress_text`, `suppress_type`, `suppress_task`, `suppress_opcode`, `suppress_keywords`, `suppress_sourcename` | `false` | omet la ligne correspondante |
-| `host = WinEventLogForwardHost` | — | `host` est la machine d'origine, pour `ForwardedEvents` |
+| `renderXml` | `false` | keeps Windows' XML instead of the `Key=value` form |
+| `current_only` | `false` | only what arrives after startup |
+| `whitelist`, `blacklist`, and `1` to `9` | — | event numbers (`4,100-200`), or `key=%regex%`; on one line, all must match; between lines, one is enough; `blacklist` wins |
+| `evt_resolve_ad_obj` | `false` | gives the account name instead of `NOT_TRANSLATED` |
+| `evt_exclude_fields` | — | lines to leave out, separated by commas; no effect with `renderXml` |
+| `suppress_text`, `suppress_type`, `suppress_task`, `suppress_opcode`, `suppress_keywords`, `suppress_sourcename` | `false` | leaves out the matching line |
+| `host = WinEventLogForwardHost` | — | `host` is the machine of origin, for `ForwardedEvents` |
 
-- Le sourcetype est `WinEventLog` ou `XmlWinEventLog`, la source
-  `WinEventLog:<journal>` ou `XmlWinEventLog:<journal>`.
-- La position est gardée dans `modinputs/WinEventLog`, sous le répertoire des données.
-  Elle n'avance qu'une fois les événements à l'abri : après un arrêt brutal, quelques-uns
-  peuvent être relus, aucun n'est sauté.
-- Les événements partent déjà découpés, avec leur instant exact : le fuseau de l'indexeur
-  n'y change rien.
-- Les textes sont dans la langue de Windows. Comme dans Splunk, un nom de champ accentué
-  garde ses espaces : `'ID de sécurité'`.
-- `start_from = newest` est lu du plus ancien au plus récent. `suppress_checkpoint`,
-  `wec_event_format`, `evt_dc_name` et `evt_dns_name` ne sont pas pris en charge.
+- The sourcetype is `WinEventLog` or `XmlWinEventLog`, the source `WinEventLog:<log>` or
+  `XmlWinEventLog:<log>`.
+- The position is kept in `modinputs/WinEventLog`, under the data directory. It only moves
+  once the events are safe: after a brutal stop, a few may be read again, none is skipped.
+- Events leave already split, with their exact instant: the indexer's time zone changes
+  nothing.
+- Texts are in the language of Windows. As in Splunk, a field name with accents keeps its
+  spaces: `'ID de sécurité'`.
+- `start_from = newest` is read from oldest to newest. `suppress_checkpoint`,
+  `wec_event_format`, `evt_dc_name` and `evt_dns_name` are not supported.
 
-### Collecte HTTP
+### HTTP collection
 
-La collecte a son propre port. Elle est fermée tant que `disabled = 0` n'est pas
-écrit, et exige toujours un jeton.
+The collection has its own port. It is closed as long as `disabled = 0` is not written, and
+always requires a token.
 
 ```
 [http]
 disabled = 0
 port = 8088
 
-[http://mon-appli]
+[http://my-app]
 token = 11111111-2222-3333-4444-555555555555
 index = web
 indexes = web,main
 sourcetype = app
 ```
 
-`indexes` limite les index permis. `source` et `host` sont aussi acceptés, ainsi
-que `disabled` par jeton.
+`indexes` limits the allowed indexes. `source` and `host` are accepted too, as is
+`disabled` per token.
 
-`useACK = true` sur un jeton active les accusés de réception, décrits dans
-[api.md](api.md). Dans `[http]`, `ackIdleCleanup = true` oublie les canaux muets depuis
-`maxIdleTime` secondes (600) ; par défaut ils restent.
+`useACK = true` on a token turns acknowledgements on, described in [api.md](api.md). In
+`[http]`, `ackIdleCleanup = true` forgets channels silent for `maxIdleTime` seconds (600);
+by default they stay.
 
-## 7. `props.conf` et `transforms.conf`
+## 7. `props.conf` and `transforms.conf`
 
-Les stanzas sont `[<sourcetype>]`, `[host::<motif>]` et `[source::<motif>]` ; en
-cas de conflit, `source::` l'emporte sur `host::`, qui l'emporte sur le sourcetype.
+Stanzas are `[<sourcetype>]`, `[host::<pattern>]` and `[source::<pattern>]`; in case of
+conflict, `source::` wins over `host::`, which wins over the sourcetype.
 
-Entre deux motifs, `priority` décide, puis l'ordre ASCII.
+Between two patterns, `priority` decides, then ASCII order.
 
-**À l'indexation**, dans cet ordre :
+**At index time**, in this order:
 
-| `props.conf` | Effet |
+| `props.conf` | Effect |
 |---|---|
-| `CHARSET`, `NO_BINARY_CHECK` | lecture des fichiers, par l'entrée ou le forwarder ; `AUTO` vaut UTF-8 |
-| `INDEXED_EXTRACTIONS` | `csv`, `tsv`, `psv`, `w3c` ou `json` : un événement par enregistrement, champs indexés |
-| `FIELD_DELIMITER`, `HEADER_FIELD_DELIMITER`, `FIELD_QUOTE`, `FIELD_NAMES`, `HEADER_FIELD_LINE_NUMBER`, `FIELD_HEADER_REGEX`, `PREAMBLE_REGEX`, `MISSING_VALUE_REGEX`, `TIMESTAMP_FIELDS` | lecture de ces colonnes |
-| `LINE_BREAKER`, `TRUNCATE` | découpage en lignes |
-| `SHOULD_LINEMERGE`, `BREAK_ONLY_BEFORE`, `BREAK_ONLY_BEFORE_DATE`, `MUST_BREAK_AFTER`, `MUST_NOT_BREAK_AFTER`, `MAX_EVENTS` | fusion des lignes en événements |
-| `TIME_PREFIX`, `TIME_FORMAT`, `MAX_TIMESTAMP_LOOKAHEAD`, `MAX_DAYS_AGO`, `MAX_DAYS_HENCE`, `TZ`, `TZ_ALIAS`, `DATETIME_CONFIG` (`CURRENT`, `NONE`) | horodatage |
-| `SEDCMD-<n>` | réécriture du texte : `s/…/…/g`, `s/…/…/2`, `y/…/…/` |
-| `TRANSFORMS-<n>`, puis `RULESET-<n>` | stanzas de `transforms.conf`, classes par ordre alphabétique |
+| `CHARSET`, `NO_BINARY_CHECK` | reading of files, by the input or the forwarder; `AUTO` means UTF-8 |
+| `INDEXED_EXTRACTIONS` | `csv`, `tsv`, `psv`, `w3c` or `json`: one event per record, indexed fields |
+| `FIELD_DELIMITER`, `HEADER_FIELD_DELIMITER`, `FIELD_QUOTE`, `FIELD_NAMES`, `HEADER_FIELD_LINE_NUMBER`, `FIELD_HEADER_REGEX`, `PREAMBLE_REGEX`, `MISSING_VALUE_REGEX`, `TIMESTAMP_FIELDS` | reading of those columns |
+| `LINE_BREAKER`, `TRUNCATE` | splitting into lines |
+| `SHOULD_LINEMERGE`, `BREAK_ONLY_BEFORE`, `BREAK_ONLY_BEFORE_DATE`, `MUST_BREAK_AFTER`, `MUST_NOT_BREAK_AFTER`, `MAX_EVENTS` | merging of lines into events |
+| `TIME_PREFIX`, `TIME_FORMAT`, `MAX_TIMESTAMP_LOOKAHEAD`, `MAX_DAYS_AGO`, `MAX_DAYS_HENCE`, `TZ`, `TZ_ALIAS`, `DATETIME_CONFIG` (`CURRENT`, `NONE`) | timestamping |
+| `SEDCMD-<n>` | rewriting of the text: `s/…/…/g`, `s/…/…/2`, `y/…/…/` |
+| `TRANSFORMS-<n>`, then `RULESET-<n>` | stanzas of `transforms.conf`, classes in alphabetical order |
 
-- Un événement sans date prend celle du précédent dans le même fichier, sinon la date du
-  fichier, sinon l'heure de réception.
-- Une date sans fuseau est lue dans `TZ` de `props.conf`, sinon dans le **fuseau de la machine**
-  qui découpe les événements, comme dans Splunk. La variable d'environnement `TZ`
-  (`TZ=Europe/Paris`) remplace celui du système ; un conteneur est en général en UTC.
-  Les événements déjà indexés gardent leur date.
-- Un compte peut avoir son fuseau : `[general] tz = Europe/Paris` dans
-  `users/<compte>/user-prefs/local/user-prefs.conf`, ou le paramètre `tz` de
-  `/services/authentication/users/<compte>`. Dans `apps/user-prefs/local`, il vaut pour tous. Il
-  règle les recherches du compte et les messages de ses alertes, jamais l'indexation ni l'heure
-  des planifications.
-- Le forwarder ne transmet pas son fuseau, au contraire de celui de Splunk : si l'indexeur est dans
-  un autre fuseau, donner `TZ` à la source dans le `props.conf` de l'indexeur.
-- Un envoi (requête HTTP, lot du forwarder) est complet : un événement ne continue pas
-  dans le suivant.
-- `DATETIME_CONFIG` ne lit pas de fichier `datetime.xml`.
+- An event without a date takes that of the previous one in the same file, otherwise the
+  file's date, otherwise the time of reception.
+- A date without a time zone is read in `TZ` of `props.conf`, otherwise in the **time zone
+  of the machine** that splits the events, as in Splunk. The `TZ` environment variable
+  (`TZ=Europe/Paris`) replaces the system's; a container is usually in UTC. Events already
+  indexed keep their date.
+- An account may have its time zone: `[general] tz = Europe/Paris` in
+  `users/<account>/user-prefs/local/user-prefs.conf`, or the `tz` parameter of
+  `/services/authentication/users/<account>`. In `apps/user-prefs/local`, it applies to all.
+  It governs the account's searches and the messages of its alerts, never indexing nor the
+  time of schedules.
+- The forwarder does not send its time zone, unlike Splunk's: if the indexer is in another
+  time zone, give `TZ` to the source in the indexer's `props.conf`.
+- A send (HTTP request, forwarder batch) is complete: an event does not continue into the
+  next one.
+- `DATETIME_CONFIG` does not read a `datetime.xml` file.
 
-| `transforms.conf` | Effet |
+| `transforms.conf` | Effect |
 |---|---|
-| `REGEX`, `FORMAT`, `SOURCE_KEY`, `DEST_KEY`, `WRITE_META`, `REPEAT_MATCH`, `LOOKAHEAD`, `DEFAULT_VALUE` | routage, masquage, champs indexés |
-| `INGEST_EVAL` | calculs, avec les fonctions d'`eval` ; `=` ajoute une valeur, `:=` la remplace |
-| `CLONE_SOURCETYPE` | copie l'événement sous un autre sourcetype |
-| `STOP_PROCESSING_IF` | saute la suite de la classe |
+| `REGEX`, `FORMAT`, `SOURCE_KEY`, `DEST_KEY`, `WRITE_META`, `REPEAT_MATCH`, `LOOKAHEAD`, `DEFAULT_VALUE` | routing, masking, indexed fields |
+| `INGEST_EVAL` | computations, with the functions of `eval`; `=` adds a value, `:=` replaces it |
+| `CLONE_SOURCETYPE` | copies the event under another sourcetype |
+| `STOP_PROCESSING_IF` | skips the rest of the class |
 
-`DEST_KEY` vaut `_raw`, `_meta`, `_time`, `queue`, `_MetaData:Index`, `MetaData:Host`,
-`MetaData:Source` ou `MetaData:Sourcetype`. `queue` avec `nullQueue` écarte l'événement,
-et `indexQueue` le rappelle plus loin.
+`DEST_KEY` is `_raw`, `_meta`, `_time`, `queue`, `_MetaData:Index`, `MetaData:Host`,
+`MetaData:Source` or `MetaData:Sourcetype`. `queue` with `nullQueue` discards the event,
+and `indexQueue` calls it back further on.
 
-**À la recherche**, dans cet ordre :
+**At search time**, in this order:
 
-| `props.conf` | Effet |
+| `props.conf` | Effect |
 |---|---|
-| `EXTRACT-<n>` | expression à groupes nommés, `… in <champ>` accepté |
-| `REPORT-<n>` | renvoi à `transforms.conf` : `REGEX`, `FORMAT`, `DELIMS`, `FIELDS`, `MV_ADD`, `SOURCE_KEY` |
-| `KV_MODE` | `none` coupe l'extraction automatique (JSON ou `clé=valeur`) |
+| `EXTRACT-<n>` | expression with named groups, `… in <field>` accepted |
+| `REPORT-<n>` | reference to `transforms.conf`: `REGEX`, `FORMAT`, `DELIMS`, `FIELDS`, `MV_ADD`, `SOURCE_KEY` |
+| `KV_MODE` | `none` turns off automatic extraction (JSON or `key=value`) |
 | `FIELDALIAS-<n>` | `a AS b`, `a ASNEW b` |
-| `EVAL-<champ>` | champ calculé ; ces calculs ne se voient pas entre eux |
-| `LOOKUP-<n>` | correspondance automatique |
+| `EVAL-<field>` | computed field; these computations do not see each other |
+| `LOOKUP-<n>` | automatic lookup |
 
-`transforms.conf` nomme une table par `[<nom>] filename = <fichier>.csv`.
+`transforms.conf` names a table with `[<name>] filename = <file>.csv`.
 
-## 8. `eventtypes.conf` et `tags.conf`
+## 8. `eventtypes.conf` and `tags.conf`
 
 ```
 # eventtypes.conf
-[erreur_web]
+[web_error]
 search = sourcetype=access_combined status>=500
 priority = 1
 
 # tags.conf
-[eventtype=erreur_web]
-grave = enabled
+[eventtype=web_error]
+serious = enabled
 [host=web-01]
 prod = enabled
 [sourcetype=compat%3Akv]
 kv = enabled
 ```
 
-La recherche ajoute `eventtype`, `tag` et `tag::<champ>`. En tête de recherche,
-`tag=x` vaut pour les valeurs étiquetées, `*` et casse compris (`[host=db-*]`
-trouve `db-01`) ; plus loin dans le pipeline, seul compte le champ `tag`.
+The search adds `eventtype`, `tag` and `tag::<field>`. At the head of a search, `tag=x`
+stands for the tagged values, `*` and case included (`[host=db-*]` finds `db-01`); further
+down the pipeline, only the `tag` field counts.
 
-Les fichiers de ce type placés dans `etc/users` ne sont pas lus.
+Files of this kind placed in `etc/users` are not read.
 
 ### `macros.conf`
 
 ```
-[erreurs(1)]
-args = seuil
-definition = sourcetype=access_combined status>=$seuil$
-validation = isnum(seuil)
-errormsg = seuil doit être un nombre
+[errors(1)]
+args = threshold
+definition = sourcetype=access_combined status>=$threshold$
+validation = isnum(threshold)
+errormsg = threshold must be a number
 ```
 
-La recherche l'appelle par `` `erreurs(500)` ``. `iseval = 1` calcule la définition au lieu
-de la recopier. Les macros privées d'un compte, dans `etc/users`, sont lues.
+A search calls it with `` `errors(500)` ``. `iseval = 1` computes the definition instead of
+copying it. Private macros of an account, in `etc/users`, are read.
 
 ## 9. Data models
 
-Un modèle est un fichier JSON de Splunk, `data/models/<Nom>.json` : objets
-`BaseEvent` et `BaseSearch`, héritage, contraintes, champs, calculs `Eval`, `Rex`
-et `Lookup`. Les objets `BaseTransaction` sont refusés.
+A model is a Splunk JSON file, `data/models/<Name>.json`: `BaseEvent` and `BaseSearch`
+objects, inheritance, constraints, fields, `Eval`, `Rex` and `Lookup` computations.
+`BaseTransaction` objects are refused.
 
-### Accélération
+### Acceleration
 
 ```ini
 # datamodels.conf
@@ -661,376 +667,381 @@ acceleration = true
 acceleration.earliest_time = -1mon
 ```
 
-urbex tient alors, dans chaque bucket, un résumé des objets `BaseEvent` du modèle :
-leurs champs en colonnes, sans `_raw`. `tstats … from datamodel=` lit ces résumés, et les
-événements eux-mêmes là où il n'y en a pas encore. **Le résultat est toujours complet** ;
-le résumé ne change que la vitesse.
+urbex then keeps, in each bucket, a summary of the model's `BaseEvent` objects: their
+fields as columns, without `_raw`. `tstats … from datamodel=` reads these summaries, and the
+events themselves where there are none yet. **The result is always complete**; the summary
+only changes the speed.
 
-- Un bucket fermé est résumé en entier. Un bucket ouvert l'est par tranches de 20 000
-  nouveaux événements. Le passage a lieu toutes les 30 secondes et occupe au plus un
-  quart des cœurs. Les réglages `cron_schedule`, `max_time`, `max_concurrent` et
-  `backfill_time` sont sans effet.
-- Changer le modèle, `props.conf`, `transforms.conf`, les tags ou les types d'événements
-  périme les résumés : ils ne sont plus lus, puis ils sont refaits.
-- Une table de lookup est lue à la construction du résumé, comme dans Splunk : la changer
-  ensuite ne change pas les événements déjà résumés.
-- `summariesonly=t` ne compte que ce qui est résumé, donc rien sans accélération. Si les
-  résumés ne savent pas répondre à la recherche, les événements sont lus.
-- Ne sont pas résumés : les objets `BaseSearch`, et un objet dont la contrainte contient une
-  sous-recherche, une période, un index fédéré ou des commandes, ou dont un calcul
-  dépend de `now()`, `time()` ou `random()`, `EVAL-` de `props.conf` compris. `summary.last_error` en donne la raison.
-- Lisent toujours les événements : `first`, `last`, `list`, et un rôle dont `srchFilter`
-  porte sur autre chose que `host`, `source`, `sourcetype` ou `index`.
-- Un champ calculé avec `strftime`, `strptime` ou `relative_time` est résumé à l'heure du
-  serveur : un compte réglé sur un autre fuseau lit les événements.
+- A closed bucket is summarised entirely. An open one is summarised by slices of 20,000 new
+  events. The pass runs every 30 seconds and uses at most a quarter of the cores. The
+  settings `cron_schedule`, `max_time`, `max_concurrent` and `backfill_time` have no effect.
+- Changing the model, `props.conf`, `transforms.conf`, tags or eventtypes makes summaries
+  obsolete: they are no longer read, then made again.
+- A lookup table is read when the summary is built, as in Splunk: changing it afterwards
+  does not change the events already summarised.
+- `summariesonly=t` only counts what is summarised, hence nothing without acceleration. If
+  the summaries cannot answer the search, the events are read.
+- Not summarised: `BaseSearch` objects, and an object whose constraint holds a subsearch, a
+  time range, a federated index or commands, or one of whose computations depends on
+  `now()`, `time()` or `random()`, `EVAL-` of `props.conf` included. `summary.last_error`
+  gives the reason.
+- Always read events: `first`, `last`, `list`, and a role whose `srchFilter` bears on
+  something other than `host`, `source`, `sourcetype` or `index`.
+- A field computed with `strftime`, `strptime` or `relative_time` is summarised at the
+  server's time: an account set to another time zone reads the events.
 
-Avec des indexeurs distants (cluster ou `distsearch.conf`), **seul le search head a besoin
-du modèle**. Il confie à chaque indexeur ses modèles accélérés, ses extractions, tags, types
-d'événements et macros, et les tables de lookup dont ils dépendent, jusqu'à 32 Mio chacune.
-Aucun mot de passe n'en fait partie. Chaque indexeur tient alors ses résumés, et rend au
-search head des groupes déjà filtrés et comptés.
+With remote indexers (cluster or `distsearch.conf`), **only the search head needs the
+model**. It entrusts each indexer with its accelerated models, its extractions, tags,
+eventtypes and macros, and the lookup tables they depend on, up to 32 MiB each. No password
+is part of it. Each indexer then keeps its summaries, and returns to the search head groups
+already filtered and counted.
 
-- Un indexeur garde ces consignes après un redémarrage. Il les oublie si le search head
-  cesse d'accélérer, ou reste muet sept jours.
-- Les résumés ne sont pas copiés d'un pair à l'autre : si un pair tombe, les événements de
-  ses copies sont lus, puis résumés par le pair qui prend le relais.
-- `summary.complete` réunit tous les indexeurs ; `summary.last_error` nomme ceux qui ne
-  répondent pas.
+- An indexer keeps these instructions after a restart. It forgets them if the search head
+  stops accelerating, or stays silent for seven days.
+- Summaries are not copied from peer to peer: if a peer goes down, the events of its copies
+  are read, then summarised by the peer that takes over.
+- `summary.complete` gathers all indexers; `summary.last_error` names those that do not
+  answer.
 
-L'état se lit sur `/services/admin/summarization/tstats:DM_<application>_<modèle>`.
+The state is read at `/services/admin/summarization/tstats:DM_<application>_<model>`.
 
-### Bases de données externes
+### External databases
 
-Les fichiers sont ceux de DB Connect. urbex ouvre aujourd'hui PostgreSQL, SQL
-Server, Oracle et ClickHouse.
+The files are those of DB Connect. urbex currently opens PostgreSQL, SQL Server, Oracle and
+ClickHouse.
 
 ```
 # db_connections.conf
-[boutique]
-connection_type = postgres    # ou generic_mssql, mssql, oracle, oracle_service, clickhouse
-identity = lecteur
-host = db.exemple.fr
-port = 5432                   # facultatif
-database = boutique
+[shop]
+connection_type = postgres    # or generic_mssql, mssql, oracle, oracle_service, clickhouse
+identity = reader
+host = db.example.org
+port = 5432                   # optional
+database = shop
 jdbcUseSSL = true
-timezone = Europe/Paris       # fuseau des dates de la base ; celui du serveur par défaut
+timezone = Europe/Paris       # time zone of the database's dates; the server's by default
 localTimezoneConversionEnabled = false
 
 # identities.conf
-[lecteur]
-username = lecteur
+[reader]
+username = reader
 password = secret
 ```
 
-- Tout se règle aussi dans l'onglet « Bases » d'urbex-front, ou par l'API (plus bas). Un fichier
-  modifié à la main n'est relu qu'au démarrage, ou au prochain changement fait par l'API.
-- Au démarrage suivant, urbex remplace le mot de passe par sa forme chiffrée `$7$…`. La
-  clé est `etc/auth/splunk.secret`, créé s'il manque. Un mot de passe chiffré par un autre
-  serveur est à ressaisir, sauf si ce fichier est copié avec lui.
-- `jdbcUseSSL = true` contrôle le certificat de la base, avec les autorités publiques et
-  `sslRootCAPath`. Sans lui, la liaison est en clair ; SQL Server chiffre quand même le mot
-  de passe, sans contrôler le certificat.
-- SQL Server : compte SQL seulement, pas de compte Windows ni d'instance nommée ; donner le
-  port de l'instance.
-- Oracle, de 12.1 à 26ai, sans client à installer. `database` est le nom de service avec
-  `oracle_service`, le SID avec `oracle` ; si aucun SID ne porte ce nom, urbex essaie le service. Port 1521, ou
-  2484 avec `jdbcUseSSL`. Sans TLS, le mot de passe est protégé, les données passent en clair ; le chiffrement
-  propre à Oracle (`SQLNET.ENCRYPTION_SERVER = REQUIRED`) n'est pas pris en charge.
-  - Les noms de colonnes sont ceux qu'Oracle garde, en majuscules le plus souvent :
-    `search VILLE=paris`. Dans `federated.conf`, une table s'écrit sans guillemets.
-  - Un texte vide y est nul. Un `DATE` porte toujours une heure : urbex l'écrit `2026-01-05 00:00:00`, et
-    `localTimezoneConversionEnabled` le décale aussi.
-  - Un `CLOB` se lit et s'écrit, un `JSON` et un `BLOB` se lisent. `XMLTYPE`, `VECTOR` et les types objet sont refusés : les
-    convertir en texte dans la requête.
-  - Une requête qui porte son propre PL/SQL (`WITH FUNCTION`) est refusée. La transaction est en lecture seule, ce
-    qu'Oracle n'applique ni au compte `SYS`, ni à une fonction de la base écrite en transaction autonome :
-    prendre un compte sans droit d'écriture.
-  - Le pilote est celui d'Oracle, encore en bêta : sa version est figée.
-- ClickHouse : par son interface HTTP, port 8123, ou 8443 avec `jdbcUseSSL`. Lecture seule :
-  `dbxoutput` est refusé. urbex demande `readonly=2`, mais donnez-lui un compte sans droit
-  d'écriture ni fonctions de table (`url`, `file`). Ses dates et heures sont des instants :
-  `timezone` ne sert qu'aux colonnes `Date`.
-- `disabled = 1` ferme une connexion.
-- `timezone` donne le fuseau des dates qui n'en portent pas (`timestamp`, `datetime`…). Il sert à dater
-  les événements d'une entrée. Une colonne qui porte son fuseau (`timestamptz`, `datetimeoffset`) l'ignore.
-- `localTimezoneConversionEnabled = true` rend en plus ces dates à l'heure du serveur dans `dbxquery`,
-  `dbxlookup` et le texte des événements. Les conditions et les calculs sur ces colonnes se font alors
-  dans urbex, sur les lignes lues : filtrer une grande table dans le texte de la requête, à l'heure de la base.
-  Une telle colonne ne peut pas servir de clé à `dbxlookup`.
-- `dbxoutput` écrit `_time` et `_indextime` à l'heure de la base. DB Connect ne documente pas ce point ; il
-  dit aussi convertir les dates et les heures seules, ce qu'urbex ne fait pas : une date de naissance
-  changerait de jour.
-- `dbxquery` et `dbxlookup` ne peuvent rien écrire. Seul `dbxoutput` écrit, dans la table
-  que désigne une sortie ; `readonly = true` l'interdit sur une connexion.
-- Donner au compte de la base les seuls droits utiles : c'est lui qui limite ce que les
-  recherches peuvent voir et changer.
-- Sous Windows, écrire `127.0.0.1` plutôt que `localhost`, qui coûte 2 s par connexion.
+- Everything can also be set in the "Databases" tab of urbex-front, or through the API
+  (below). A file changed by hand is only read again at startup, or at the next change made
+  through the API.
+- At the next start, urbex replaces the password with its encrypted form `$7$…`. The key is
+  `etc/auth/splunk.secret`, created if missing. A password encrypted by another server must
+  be typed again, unless this file is copied with it.
+- `jdbcUseSSL = true` checks the database's certificate, with the public authorities and
+  `sslRootCAPath`. Without it, the link is in clear; SQL Server still encrypts the password,
+  without checking the certificate.
+- SQL Server: SQL account only, no Windows account nor named instance; give the port of the
+  instance.
+- Oracle, from 12.1 to 26ai, without a client to install. `database` is the service name
+  with `oracle_service`, the SID with `oracle`; if no SID has that name, urbex tries the
+  service. Port 1521, or 2484 with `jdbcUseSSL`. Without TLS, the password is protected, the
+  data goes in clear; Oracle's own encryption (`SQLNET.ENCRYPTION_SERVER = REQUIRED`) is not
+  supported.
+  - Column names are those Oracle keeps, usually in upper case: `search CITY=paris`. In
+    `federated.conf`, a table is written without quotes.
+  - An empty text is null there. A `DATE` always carries a time: urbex writes it
+    `2026-01-05 00:00:00`, and `localTimezoneConversionEnabled` shifts it too.
+  - A `CLOB` is read and written, a `JSON` and a `BLOB` are read. `XMLTYPE`, `VECTOR` and
+    object types are refused: convert them to text in the query.
+  - A query that carries its own PL/SQL (`WITH FUNCTION`) is refused. The transaction is
+    read only, which Oracle applies neither to the `SYS` account nor to a database function
+    written with an autonomous transaction: take an account without write rights.
+  - The driver is Oracle's, still in beta: its version is pinned.
+- ClickHouse: through its HTTP interface, port 8123, or 8443 with `jdbcUseSSL`. Read only:
+  `dbxoutput` is refused. urbex asks for `readonly=2`, but give it an account with neither
+  write rights nor table functions (`url`, `file`). Its dates and times are instants:
+  `timezone` only serves `Date` columns.
+- `disabled = 1` closes a connection.
+- `timezone` gives the time zone of dates that carry none (`timestamp`, `datetime`…). It
+  serves to date the events of an input. A column that carries its time zone (`timestamptz`,
+  `datetimeoffset`) ignores it.
+- `localTimezoneConversionEnabled = true` also returns these dates at the server's time in
+  `dbxquery`, `dbxlookup` and the text of events. Conditions and computations on these
+  columns are then made in urbex, on the rows read: filter a large table in the text of the
+  query, at the database's time. Such a column cannot serve as a `dbxlookup` key.
+- `dbxoutput` writes `_time` and `_indextime` at the database's time. DB Connect does not
+  document this point; it also says it converts dates and times alone, which urbex does not:
+  a birth date would change day.
+- `dbxquery` and `dbxlookup` can write nothing. Only `dbxoutput` writes, into the table an
+  output names; `readonly = true` forbids it on a connection.
+- Give the database account only the useful rights: it is what limits what searches can see
+  and change.
+- Under Windows, write `127.0.0.1` rather than `localhost`, which costs 2 s per connection.
 
-Les rôles `admin`, `db_connect_admin` et `db_connect_user` se servent de toutes les
-connexions. `metadata/local.meta` d'une application en décide autrement ; il faut pouvoir
-lire la connexion **et** son identité :
+The roles `admin`, `db_connect_admin` and `db_connect_user` use every connection.
+`metadata/local.meta` of an application decides otherwise; one must be able to read the
+connection **and** its identity:
 
 ```
-[db_connections/boutique]
-access = read : [ compta ], write : [ admin ]
-[identities/lecteur]
-access = read : [ compta ], write : [ admin ]
+[db_connections/shop]
+access = read : [ accounting ], write : [ admin ]
+[identities/reader]
+access = read : [ accounting ], write : [ admin ]
 ```
 
-Une sortie sert à `dbxoutput`, une correspondance à `dbxlookup lookup=` :
+An output serves `dbxoutput`, a lookup serves `dbxlookup lookup=`:
 
 ```
 # db_outputs.conf
-[commandes]
-connection = boutique
-table_name = "public"."commandes"
-customized_mappings = client:client_id:4,total:montant:3    # champ:colonne:type
-using_upsert = true           # remplace la ligne de même clé
-unique_key = client_id        # une colonne
-batch_size = 1000             # lignes par transaction ; 0 par défaut : toutes
-query_timeout = 30            # secondes ; 0 : sans limite
+[orders]
+connection = shop
+table_name = "public"."orders"
+customized_mappings = client:client_id:4,total:amount:3    # field:column:type
+using_upsert = true           # replaces the row with the same key
+unique_key = client_id        # one column
+batch_size = 1000             # rows per transaction; 0 by default: all
+query_timeout = 30            # seconds; 0: no limit
 
 # db_lookups.conf
 [clients]
-connection = boutique
+connection = shop
 lookupSQL = SELECT * FROM clients
-input_column_map = [{"name":"client","alias":"id"}]         # champ, colonne
-output_column_map = [{"name":"nom","alias":"nom_client"}]   # colonne, champ
+input_column_map = [{"name":"client","alias":"id"}]         # field, column
+output_column_map = [{"name":"name","alias":"client_name"}]   # column, field
 ```
 
-- `table_name` s'écrit comme dans la base, guillemets compris. Le type est sans effet : urbex
-  le demande à la base.
-- **Qui peut lire une sortie peut écrire dans sa table.** Par défaut, ce sont les trois rôles
-  ci-dessus, comme dans DB Connect. `[db_outputs/commandes]` et `[db_lookups/clients]` de
-  `local.meta` le restreignent.
-- `scheduled`, `interval` et `search` sont sans effet : une sortie planifiée est une recherche
-  planifiée qui finit par `dbxoutput`.
+- `table_name` is written as in the database, quotes included. The type has no effect: urbex
+  asks the database for it.
+- **Whoever can read an output can write into its table.** By default, these are the three
+  roles above, as in DB Connect. `[db_outputs/orders]` and `[db_lookups/clients]` of
+  `local.meta` restrict it.
+- `scheduled`, `interval` and `search` have no effect: a scheduled output is a scheduled
+  search ending with `dbxoutput`.
 
-#### Lire une base à heures fixes
+#### Reading a database on a schedule
 
-Une entrée de `db_inputs.conf` joue une requête et range chaque ligne dans un index :
+An input of `db_inputs.conf` runs a query and puts each row into an index:
 
 ```
 # db_inputs.conf
-[commandes]
-connection = boutique
-mode = rising                 # ou batch : toute la requête à chaque fois
-query = SELECT * FROM commandes WHERE id > ? ORDER BY id
+[orders]
+connection = shop
+mode = rising                 # or batch: the whole query every time
+query = SELECT * FROM orders WHERE id > ? ORDER BY id
 tail_rising_column_name = id
 tail_rising_column_init_ckpt_value = {"value": "0"}
-interval = 60                 # secondes, ou une expression cron
-index = ventes
-sourcetype = boutique:commandes
-index_time_mode = dbColumn    # current par défaut : l'heure de lecture
-input_timestamp_column_name = cree_le
+interval = 60                 # seconds, or a cron expression
+index = sales
+sourcetype = shop:orders
+index_time_mode = dbColumn    # current by default: the time of reading
+input_timestamp_column_name = created_at
 ```
 
-- En mode `rising`, `?` reçoit la dernière valeur lue. La requête doit la comparer avec `>` et
-  trier la colonne en croissant. **Choisir une colonne qui ne fait que croître, comme un
-  identifiant** : une ligne validée après coup avec une valeur plus petite, ou une date égale à
-  la dernière lue, ne serait jamais prise.
-- La position est notée au plus tous les 10 000 lignes, une fois les événements à l'abri. Un
-  arrêt brutal peut faire relire ces lignes, jamais en sauter. Elle est dans
-  `modinputs/server/splunk_app_db_connect/<entrée>`, sous le dossier des données ; supprimer ce
-  fichier, urbex arrêté, relit tout.
-- Un événement s'écrit `2026-12-28 10:00:00.000, id="1", client="Léa"`. Une valeur nulle est omise.
-- Une date sans fuseau est lue dans celui de la connexion, `timezone`, sinon du serveur. Une colonne de texte demande `input_timestamp_format`, écrit
-  comme en Java (`yyyy-MM-dd HH:mm:ss`). Une date illisible vaut l'heure de lecture.
-- `max_rows` borne chaque exécution, `query_timeout` vaut 30 s. En mode `batch`, tout le résultat
-  passe en mémoire. Au redémarrage, une entrée attend la fin de son intervalle.
-- Une requête ne peut rien écrire dans la base. Une erreur est écrite dans le journal du serveur, et
-  l'entrée réessaie au tour suivant.
-- `input_type = metric` et `mode = advanced` sont refusés.
-- Le forwarder lit aussi ce fichier. Dans un cluster de recherche, ne le placer que sur un nœud :
-  chacun lirait les mêmes lignes.
-- Les clés suivent la documentation de DB Connect 4.4. Nous n'y avons trouvé ni la forme des événements,
-  ni celle du fichier de position : urbex suit ses propres règles, non comparées à DB Connect.
-- Les entrées ont été essayées sur PostgreSQL 16 et SQL Server 2022.
+- In `rising` mode, `?` receives the last value read. The query must compare it with `>` and
+  sort the column ascending. **Choose a column that only grows, such as an identifier**: a
+  row committed afterwards with a smaller value, or a date equal to the last one read, would
+  never be taken.
+- The position is noted at most every 10,000 rows, once the events are safe. A brutal stop
+  may get these rows read again, never skipped. It is in
+  `modinputs/server/splunk_app_db_connect/<input>`, under the data folder; deleting this
+  file, with urbex stopped, reads everything again.
+- An event is written `2026-12-28 10:00:00.000, id="1", client="Léa"`. A null value is left
+  out.
+- A date without a time zone is read in the connection's, `timezone`, otherwise the
+  server's. A text column requires `input_timestamp_format`, written as in Java
+  (`yyyy-MM-dd HH:mm:ss`). An unreadable date means the time of reading.
+- `max_rows` bounds each run, `query_timeout` is 30 s. In `batch` mode, the whole result
+  goes through memory. At restart, an input waits for the end of its interval.
+- A query can write nothing into the database. An error is written in the server log, and
+  the input tries again at the next turn.
+- `input_type = metric` and `mode = advanced` are refused.
+- The forwarder reads this file too. In a search cluster, put it on one node only: each
+  would read the same rows.
+- Keys follow the documentation of DB Connect 4.4. We found there neither the form of events
+  nor that of the position file: urbex follows its own rules, not compared with DB Connect.
+- Inputs were tried on PostgreSQL 16 and SQL Server 2022.
 
-##### Compteurs cumulés : `delta_columns`
+##### Cumulative counters: `delta_columns`
 
-Une vue de gestion compte depuis le démarrage du serveur. urbex peut n'indexer que ce qu'elle a
-gagné depuis la lecture d'avant. Ces deux clés sont propres à urbex ; DB Connect ne les a pas.
+A management view counts since the server started. urbex can index only what it gained since
+the previous reading. These two keys are urbex's own; DB Connect does not have them.
 
 ```
-[attentes]
+[waits]
 connection = production
 mode = batch
 query = SELECT (SELECT sqlserver_start_time FROM sys.dm_os_sys_info) AS started, \
     wait_type, wait_time_ms FROM sys.dm_os_wait_stats
-delta_key = started, wait_type      # ce qui désigne un compteur
-delta_columns = wait_time_ms        # ce qui compte
+delta_key = started, wait_type      # what names a counter
+delta_columns = wait_time_ms        # what counts
 interval = 5
 index = mssql
 sourcetype = mssql:wait
 ```
 
-- `delta_seconds` est ajouté : la durée exacte entre les deux lectures. Un débit est
-  `wait_time_ms / delta_seconds`. Une ligne qui n'a pas bougé n'est pas indexée.
-- Si un compteur recule, il a été remis à zéro : l'écart est alors ce qu'il a compté depuis. Un
-  compteur nouveau vaut sa valeur entière.
-- **La requête doit rendre tous ses compteurs à chaque fois** : un compteur absent puis revenu
-  passerait pour nouveau. `max_rows` et `mode = rising` sont refusés pour cette raison.
-- La première lecture après le démarrage d'urbex sert de repère et n'indexe rien, sauf avec
-  `delta_first_read = index` : ses lignes gardent alors leur valeur entière, sans `delta_seconds`.
-- Pour n'indexer chaque objet qu'une fois, un plan d'exécution par exemple, compter une constante :
-  `SELECT …, 1 AS seen`, `delta_columns = seen` et `delta_first_read = index`.
-- Une lecture ou une
-  livraison manquée est rattrapée par l'écart suivant.
-- Toutes les lignes d'une lecture en mode `batch` ont la même heure.
+- `delta_seconds` is added: the exact duration between the two readings. A rate is
+  `wait_time_ms / delta_seconds`. A row that did not move is not indexed.
+- If a counter goes back, it was reset: the gap is then what it counted since. A new counter
+  is worth its whole value.
+- **The query must return all its counters every time**: a counter missing then back would
+  pass for new. `max_rows` and `mode = rising` are refused for that reason.
+- The first reading after urbex starts serves as a mark and indexes nothing, except with
+  `delta_first_read = index`: its rows then keep their whole value, without
+  `delta_seconds`.
+- To index each object only once, an execution plan for example, count a constant:
+  `SELECT …, 1 AS seen`, `delta_columns = seen` and `delta_first_read = index`.
+- A missed reading or delivery is caught up by the next gap.
+- All rows of a reading in `batch` mode have the same time.
 
-En dessous d'une minute d'intervalle, une entrée garde sa connexion ouverte entre deux lectures, et
-SQL Server ne redécrit pas une requête inchangée. L'application `urbex_sqlserver`, dans les exemples
-d'urbex-front, s'en sert pour relever un SQL Server chaque seconde.
+Below a minute of interval, an input keeps its connection open between two readings, and SQL
+Server does not describe an unchanged query again. The `urbex_sqlserver` application, in the
+examples of urbex-front, uses this to record a SQL Server every second.
 
-#### Configurer les bases par l'API
+#### Configuring databases through the API
 
-Les routes `configs/conf-*` de Splunk servent pour trois fichiers : `conf-db_connections`,
-`conf-identities` et `conf-db_inputs`. Un changement vaut aussitôt, sans redémarrage.
+Splunk's `configs/conf-*` routes serve three files: `conf-db_connections`,
+`conf-identities` and `conf-db_inputs`. A change applies at once, without restart.
 
 ```
 A=https://localhost:8089/servicesNS/nobody/splunk_app_db_connect
-curl -k -u admin $A/configs/conf-identities -d name=lecteur -d username=bob -d password=secret
-curl -k -u admin $A/configs/conf-db_connections/boutique -d disabled=1
-curl -k -u admin -X DELETE $A/configs/conf-db_inputs/commandes
-curl -k -u admin $A/db_connect/dbxproxy/connections/boutique/status    # ouvre la connexion
-curl -k -u admin $A/db_connect/dbxproxy/inputs/commandes/status        # dernière exécution
+curl -k -u admin $A/configs/conf-identities -d name=reader -d username=bob -d password=secret
+curl -k -u admin $A/configs/conf-db_connections/shop -d disabled=1
+curl -k -u admin -X DELETE $A/configs/conf-db_inputs/orders
+curl -k -u admin $A/db_connect/dbxproxy/connections/shop/status    # opens the connection
+curl -k -u admin $A/db_connect/dbxproxy/inputs/orders/status        # last run
 ```
 
-- Un nouvel objet va dans `etc/apps/splunk_app_db_connect/local`, un objet existant reste dans son
-  application.
-- Créer et modifier demande `admin` ou `db_connect_admin`, sinon le droit `write` de
-  `metadata/*.meta`. Il faut aussi pouvoir lire l'identité ou la connexion que l'on nomme.
-- Le mot de passe est chiffré avant d'être écrit, et l'API ne rend que `********`.
-- Une identité ou une connexion qui sert encore ne se supprime pas.
-- Changer la connexion, le mode, la colonne croissante ou sa valeur de départ efface la position :
-  la lecture repart de la valeur de départ. Supprimer l'entrée l'efface aussi.
-- Ce n'est pas l'API de DB Connect, qui a ses propres routes et du JSON. Seul le chemin
-  `…/connections/<nom>/status` lui ressemble ; la réponse est celle d'urbex.
+- A new object goes to `etc/apps/splunk_app_db_connect/local`, an existing object stays in
+  its application.
+- Creating and changing requires `admin` or `db_connect_admin`, otherwise the `write` right
+  of `metadata/*.meta`. One must also be able to read the identity or connection one names.
+- The password is encrypted before being written, and the API only returns `********`.
+- An identity or connection still in use cannot be deleted.
+- Changing the connection, the mode, the rising column or its starting value erases the
+  position: reading starts again from the starting value. Deleting the input erases it too.
+- This is not DB Connect's API, which has its own routes and JSON. Only the path
+  `…/connections/<name>/status` resembles it; the answer is urbex's.
 
-### Adresses IP : `limits.conf`
+### IP addresses: `limits.conf`
 
-`iplocation` lit une base de géolocalisation au format MMDB. Urbex n'en livre aucune : en
-télécharger une (DB-IP City Lite, GeoLite2 City…) et respecter sa licence.
+`iplocation` reads a geolocation database in MMDB format. Urbex ships none: download one
+(DB-IP City Lite, GeoLite2 City…) and respect its licence.
 
 ```
 # limits.conf
 [iplocation]
-db_path = /opt/bases/ville.mmdb
+db_path = /opt/databases/city.mmdb
 ```
 
-Comme chez Splunk, `db_path` est un chemin absolu, sans variable. Sans lui, urbex lit
-`$SPLUNK_HOME/share/dbip-city-lite.mmdb`. La base est chargée en mémoire au premier
-`iplocation` et y reste ; la remplacer demande un redémarrage. Si elle manque, la commande
-échoue et le message donne le chemin attendu.
+As in Splunk, `db_path` is an absolute path, without variables. Without it, urbex reads
+`$SPLUNK_HOME/share/dbip-city-lite.mmdb`. The database is loaded into memory at the first
+`iplocation` and stays there; replacing it needs a restart. If it is missing, the command
+fails and the message gives the expected path.
 
-## 10. Recherches et tableaux de bord
+## 10. Searches and dashboards
 
-`savedsearches.conf` porte les recherches et les alertes : `search`,
-`dispatch.earliest_time`, `dispatch.latest_time`, `enableSched`, `cron_schedule`,
-`counttype`, `relation`, `quantity`, `alert_condition`, `alert.track`, `alert.severity`,
-`alert.expires`, `alert.digest_mode`, `alert.suppress*`, `max_concurrent`, `dispatch.ttl`,
-`action.*`, `disabled`. Les tableaux de bord sont les fichiers
-`data/ui/views/*.xml`. L'API écrit dans `etc/users/<compte>/<app>/local`.
+`savedsearches.conf` holds searches and alerts: `search`, `dispatch.earliest_time`,
+`dispatch.latest_time`, `enableSched`, `cron_schedule`, `counttype`, `relation`,
+`quantity`, `alert_condition`, `alert.track`, `alert.severity`, `alert.expires`,
+`alert.digest_mode`, `alert.suppress*`, `max_concurrent`, `dispatch.ttl`, `action.*`,
+`disabled`. Dashboards are the `data/ui/views/*.xml` files. The API writes into
+`etc/users/<account>/<app>/local`.
 
-Partager une vue déplace son fichier dans `etc/apps/<app>/local` et écrit ses droits dans
-`metadata/local.meta` :
+Sharing a view moves its file into `etc/apps/<app>/local` and writes its rights into
+`metadata/local.meta`:
 
 ```
-[views/ventes]
+[views/sales]
 access = read : [ * ], write : [ admin, power ]
-export = system      # visible depuis toutes les applications ; none : la sienne seulement
+export = system      # visible from all applications; none: its own only
 owner = alice
 ```
 
-`local.meta` passe avant `default.meta`, et une vue sans réglage suit `[views]`, puis `[]`.
-Sans rien, tous les rôles lisent et `admin` écrit, avec `power` dans l'application `search`.
-Le propriétaire garde l'écriture. Partager demande d'écrire dans l'application (`[]`).
-Redevenue privée, une vue garde ses droits dans `etc/users/<compte>/<app>/metadata/local.meta`
-pour le partage suivant.
+`local.meta` comes before `default.meta`, and a view without settings follows `[views]`,
+then `[]`. With nothing, all roles read and `admin` writes, with `power` in the `search`
+application. The owner keeps write access. Sharing requires writing in the application
+(`[]`). Private again, a view keeps its rights in
+`etc/users/<account>/<app>/metadata/local.meta` for the next sharing.
 
-### Application coupée
+### Application turned off
 
-`[install] state = disabled`, dans le `app.conf` de l'application, la coupe comme sur Splunk : aucun de
-ses fichiers n'est lu, ni ses vues, ni ses entrées, ni `appserver/static`. L'API et l'onglet
-« Administration » d'urbex-front l'écrivent dans son `local/`.
+`[install] state = disabled`, in the application's `app.conf`, turns it off as on Splunk:
+none of its files is read, neither its views, nor its inputs, nor `appserver/static`. The
+API and the "Administration" tab of urbex-front write it into its `local/`.
 
-### Menu et accueil d'une application
+### Menu and home of an application
 
-`data/ui/nav/default.xml` est le menu d'une application, au format de Splunk. urbex-front en fait un
-onglet, avec ses pages. `metadata` (`[nav/default]`, puis `[]`) dit qui le voit.
+`data/ui/nav/default.xml` is the menu of an application, in Splunk's format. urbex-front
+makes a tab of it, with its pages. `metadata` (`[nav/default]`, then `[]`) says who sees it.
 
-`[general] default_namespace = mon_app`, dans `user-prefs.conf`, ouvre cette application à la connexion :
-dans `apps/user-prefs/local` pour tous, ou pour un compte par `defaultApp` de
-`/services/authentication/users/<compte>`. Absente ou coupée, c'est la recherche.
+`[general] default_namespace = my_app`, in `user-prefs.conf`, opens that application at
+sign-in: in `apps/user-prefs/local` for everyone, or for one account through `defaultApp`
+of `/services/authentication/users/<account>`. Missing or turned off, it is the search.
 
-### Fichiers d'une app : `appserver/static`
+### Files of an app: `appserver/static`
 
-`etc/apps/<app>/appserver/static/` contient le CSS, les images et les pages que citent les
-tableaux de l'app. Ils se lisent à l'adresse de Splunk Web, sur le port de l'API :
-`/static/app/<app>/<fichier>` ou `/en-US/static/app/<app>/<fichier>`. Comme sur Splunk,
-**aucune session n'est demandée** : n'y mettre rien de secret. Un fichier modifié sert au
-chargement suivant, sans redémarrage.
+`etc/apps/<app>/appserver/static/` holds the CSS, images and pages the app's dashboards
+refer to. They are read at Splunk Web's address, on the API port:
+`/static/app/<app>/<file>` or `/en-US/static/app/<app>/<file>`. As on Splunk, **no session
+is asked**: put nothing secret there. A changed file serves at the next load, without
+restart.
 
-### 10.1 Actions des alertes
+### 10.1 Alert actions
 
-`alert_actions.conf` porte les réglages communs ; une recherche les remplace par
-`action.<action>.<réglage>`.
+`alert_actions.conf` holds the common settings; a search replaces them with
+`action.<action>.<setting>`.
 
 ```
 # etc/system/local/alert_actions.conf
 [email]
-mailserver = smtp.exemple.org:587
+mailserver = smtp.example.org:587
 use_tls = 1
 auth_username = urbex
 auth_password = secret
-from = urbex@exemple.org
-allowedDomainList = exemple.org
-hostname = https://urbex.exemple.org
+from = urbex@example.org
+allowedDomainList = example.org
+hostname = https://urbex.example.org
 ```
 
-| Action | Réglages |
+| Action | Settings |
 |---|---|
 | `email` | `to`, `cc`, `bcc`, `subject`, `message.alert`, `message.report`, `sendresults`, `inline`, `format` (`table`, `raw`, `csv`), `sendcsv`, `content_type`, `priority`, `include.*`, `footer.text` |
-| `webhook` | `param.url` ; `enable_allowlist` et `allowlist.<nom>` (expression régulière) limitent les adresses |
-| `script` | `filename`, dans `bin/scripts` ou `etc/apps/<app>/bin/scripts` ; neuf arguments, aussi en `SPLUNK_ARG_0` à `SPLUNK_ARG_8` |
+| `webhook` | `param.url`; `enable_allowlist` and `allowlist.<name>` (regular expression) limit the addresses |
+| `script` | `filename`, in `bin/scripts` or `etc/apps/<app>/bin/scripts`; nine arguments, also as `SPLUNK_ARG_0` to `SPLUNK_ARG_8` |
 | `lookup` | `filename`, `append` |
 | `populate_lookup` | `dest` |
-| `summary_index` | `_name` (`summary` par défaut) ; les autres clés deviennent des champs |
+| `summary_index` | `_name` (`summary` by default); the other keys become fields |
 | `logevent` | `param.event`, `param.index`, `param.host`, `param.source`, `param.sourcetype` |
 
-- `auth_password` est chiffré au démarrage suivant. Ce compte ne sert qu'avec le
-  `mailserver` de `alert_actions.conf`, pas avec celui qu'une recherche choisirait.
-- `use_tls` passe par STARTTLS, `use_ssl` ouvre directement en TLS. urbex contrôle le
-  certificat, contrairement à Splunk ; `sslRootCAPath` ajoute une autorité et
-  `sslVerifyServerCert = false` retire le contrôle.
-- Sans `hostname`, un message ne porte pas de lien.
-- Une liste `allowlist` vide n'admet rien, alors que Splunk admet tout.
-- Les pièces PDF et PNG, l'action `rss` et les résumés de métriques manquent.
+- `auth_password` is encrypted at the next start. This account only serves with the
+  `mailserver` of `alert_actions.conf`, not with one a search would choose.
+- `use_tls` goes through STARTTLS, `use_ssl` opens directly in TLS. urbex checks the
+  certificate, unlike Splunk; `sslRootCAPath` adds an authority and
+  `sslVerifyServerCert = false` removes the check.
+- Without `hostname`, a message carries no link.
+- An empty `allowlist` admits nothing, whereas Splunk admits everything.
+- PDF and PNG attachments, the `rss` action and metric summaries are missing.
 
-Dans un message ou un paramètre, `$name$`, `$app$`, `$owner$`, `$description$`, `$search$`,
+In a message or a parameter, `$name$`, `$app$`, `$owner$`, `$description$`, `$search$`,
 `$trigger_time$`, `$trigger_date$`, `$results_link$`, `$job.resultCount$`, `$job.sid$`,
-`$server.serverName$` ou tout réglage de la recherche sont remplacés, ainsi que
-`$result.<champ>$` pour le premier résultat. Une variable inconnue devient vide.
+`$server.serverName$` or any setting of the search are replaced, as is `$result.<field>$`
+for the first result. An unknown variable becomes empty.
 
-Une application déclare sa propre action :
+An application declares its own action:
 
 ```
 # etc/apps/pager/default/alert_actions.conf
 [pager]
 is_custom = 1
 payload_format = json
-param.ton = bas
+param.tone = low
 ```
 
-Le programme `etc/apps/pager/bin/pager.py` (ou `.sh`, `.bat`, `.exe`, ou celui
-d'`alert.execute.cmd`) reçoit `--execute` et lit la description de l'alerte sur son entrée :
-`search_name`, `sid`, `results_file`, `results_link`, `server_uri`, `session_key`,
-`configuration`, `result`. Un code de sortie non nul est un échec ; au bout de `maxtime`
-(5 min) le programme est arrêté. La forme XML, employée sans `payload_format`, n'a pas été
-comparée à celle de Splunk.
+The program `etc/apps/pager/bin/pager.py` (or `.sh`, `.bat`, `.exe`, or that of
+`alert.execute.cmd`) receives `--execute` and reads the description of the alert on its
+input: `search_name`, `sid`, `results_file`, `results_link`, `server_uri`, `session_key`,
+`configuration`, `result`. A non-zero exit code is a failure; after `maxtime` (5 min) the
+program is stopped. The XML form, used without `payload_format`, was not compared with
+Splunk's.
 
-## 11. Forwarder : `inputs.conf` et `outputs.conf`
+## 11. Forwarder: `inputs.conf` and `outputs.conf`
 
 ```
 # inputs.conf
@@ -1045,70 +1056,70 @@ uri = https://idx1:8088, https://idx2:8088
 sslRootCAPath = $SPLUNK_HOME/etc/auth/cacert.pem
 ```
 
-| Clé | Effet |
+| Key | Effect |
 |---|---|
-| `uri` | indexeurs, servis tour à tour, 30 s chacun ; celui qui ne répond pas est écarté 30 s |
-| `sslRootCAPath`, `sslVerifyServerCert` | autorité de l'indexeur et vérification ; à défaut, ceux de `server.conf` |
-| `batchSize` | octets par envoi, 65536 par défaut |
-| `batchTimeout` | attente d'un lot incomplet, 30 s par défaut |
+| `uri` | indexers, served in turn, 30 s each; one that does not answer is set aside for 30 s |
+| `sslRootCAPath`, `sslVerifyServerCert` | authority of the indexer and verification; otherwise, those of `server.conf` |
+| `batchSize` | bytes per send, 65536 by default |
+| `batchTimeout` | wait for an incomplete batch, 30 s by default |
 
-Les entrées sont celles du § 6. Le forwarder n'avance dans un fichier qu'après l'accord
-d'un indexeur : une panne ne perd rien. Un indexeur qui accepte un lot sans pouvoir
-répondre le reçoit deux fois. Pour les ports et les scripts, seule la mémoire attend.
+The inputs are those of § 6. The forwarder only moves forward in a file after an indexer
+agrees: a failure loses nothing. An indexer that accepts a batch without being able to
+answer receives it twice. For ports and scripts, only memory waits.
 
-### Par le port des forwarders : `[tcpout]`
+### Through the forwarder port: `[tcpout]`
 
 ```
 [tcpout]
-defaultGroup = principal
+defaultGroup = main_group
 
-[tcpout:principal]
+[tcpout:main_group]
 server = idx1:9997, idx2:9997
 useACK = true
 ```
 
-L'indexeur est un Splunk ou un urbex qui ouvre `[splunktcp://9997]`. `[httpout]` l'emporte si
-les deux sont là.
+The indexer is a Splunk or an urbex that opens `[splunktcp://9997]`. `[httpout]` wins if
+both are there.
 
-| Clé | Effet |
+| Key | Effect |
 |---|---|
-| `server` | indexeurs `hote:port`, servis tour à tour |
-| `defaultGroup` | groupes servis ; chacun reçoit tout. Facultatif s'il n'y en a qu'un |
-| `useACK` | `false` par défaut, comme Splunk. Avec `true`, la position d'un fichier attend l'accusé, et ce qui n'est pas accusé est renvoyé |
-| `autoLBFrequency` | secondes passées sur un indexeur, 30 par défaut |
-| `token` | jeton de `[splunktcptoken://]` |
-| `useSSL`, `sslRootCAPath`, `sslVerifyServerCert`, `clientCert` | chiffrement ; la clé de `clientCert` n'est pas chiffrée. À défaut, la vérification est celle de `server.conf`, active : Splunk ne vérifie pas |
+| `server` | indexers `host:port`, served in turn |
+| `defaultGroup` | groups served; each receives everything. Optional if there is only one |
+| `useACK` | `false` by default, like Splunk. With `true`, the position of a file waits for the acknowledgement, and what is not acknowledged is sent again |
+| `autoLBFrequency` | seconds spent on one indexer, 30 by default |
+| `token` | token of `[splunktcptoken://]` |
+| `useSSL`, `sslRootCAPath`, `sslVerifyServerCert`, `clientCert` | encryption; the key of `clientCert` is not encrypted. Otherwise, verification is that of `server.conf`, on: Splunk does not verify |
 
-Sans `useACK`, une coupure peut perdre ce qui était en route. Un groupe en panne arrête tous
-les autres. `compressed` est ignoré, `indexerDiscovery` refusé. Donner un `sourcetype` à chaque
-entrée : Splunk range le reste sous `unknown`. Un événement Windows ou une ligne de base part
-déjà découpé : les `TRANSFORMS` de l'indexeur ne s'y appliquent pas.
+Without `useACK`, a cut may lose what was on its way. A group that is down stops all the
+others. `compressed` is ignored, `indexerDiscovery` refused. Give each input a
+`sourcetype`: Splunk files the rest under `unknown`. A Windows event or a database row
+leaves already split: the indexer's `TRANSFORMS` do not apply to it.
 
-### Recevoir sa configuration : `deploymentclient.conf`
+### Receiving its configuration: `deploymentclient.conf`
 
 ```
 [deployment-client]
 
 [target-broker:deploymentServer]
-targetUri = serveur:8089
+targetUri = server:8089
 ```
 
-`urbex-forwarder` va chercher ses applications sur un serveur de déploiement, urbex ou Splunk, et
-les pose dans `etc/apps`. Ce fichier suffit au premier démarrage : entrées et sorties peuvent
-arriver ensuite. Seules les applications venues du serveur sont mises à jour ou retirées.
+`urbex-forwarder` fetches its applications from a deployment server, urbex or Splunk, and
+puts them in `etc/apps`. This file is enough for the first start: inputs and outputs may
+come afterwards. Only applications that came from the server are updated or removed.
 
-| Clé de `[deployment-client]` | Effet |
+| Key of `[deployment-client]` | Effect |
 |---|---|
-| `clientName` | nom présenté au serveur ; à défaut, le GUID |
-| `phoneHomeIntervalInSecs` | secondes entre deux appels, 60 par défaut |
-| `sslRootCAPath`, `sslVerifyServerCert` | autorité du serveur et vérification ; à défaut, ceux de `server.conf` |
-| `disabled` | `1` : n'appelle pas |
+| `clientName` | name shown to the server; otherwise, the GUID |
+| `phoneHomeIntervalInSecs` | seconds between two calls, 60 by default |
+| `sslRootCAPath`, `sslVerifyServerCert` | authority of the server and verification; otherwise, those of `server.conf` |
+| `disabled` | `1`: does not call |
 
-Un serveur Splunk 10 exige une signature qu'`urbex-forwarder` ne sait pas faire. Il faut y poser, dans
-`restmap.conf`, `requireAuthentication = false` sous `[broker:broker]` et `[streams:deployment]` :
-toute machine qui joint le port peut alors lire les applications.
+A Splunk 10 server requires a signature `urbex-forwarder` cannot make. Set there, in
+`restmap.conf`, `requireAuthentication = false` under `[broker:broker]` and
+`[streams:deployment]`: any machine that reaches the port can then read the applications.
 
-### Distribuer : `serverclass.conf`
+### Distributing: `serverclass.conf`
 
 ```
 [global]
@@ -1123,53 +1134,54 @@ machineTypesFilter = linux-*
 restartSplunkd = true
 ```
 
-Les applications sont des dossiers de `etc/deployment-apps`. Les clients sont des forwarders de Splunk
-ou `urbex-forwarder`. Sans classe, le serveur ne répond à aucun client.
+Applications are folders of `etc/deployment-apps`. Clients are Splunk forwarders or
+`urbex-forwarder`. Without a class, the server answers no client.
 
-| Clé | Effet |
+| Key | Effect |
 |---|---|
-| `whitelist.<n>`, `blacklist.<n>` | nom de client, adresse, nom DNS, nom d'hôte ou GUID ; `*` remplace n'importe quel texte. Aussi `.from_pathname` |
-| `machineTypesFilter` | systèmes, comme `linux-x86_64` ou `windows-*` |
-| `restartSplunkd` | redémarre le forwarder après un changement ; `false` par défaut |
-| `stateOnClient` | `enabled`, `disabled` ou `noop` |
-| `excludeFromUpdate` | chemins laissés tels quels à une mise à jour : `$app_root$/local` |
-| `repositoryLocation` | autre dossier que `etc/deployment-apps` |
+| `whitelist.<n>`, `blacklist.<n>` | client name, address, DNS name, host name or GUID; `*` replaces any text. Also `.from_pathname` |
+| `machineTypesFilter` | systems, such as `linux-x86_64` or `windows-*` |
+| `restartSplunkd` | restarts the forwarder after a change; `false` by default |
+| `stateOnClient` | `enabled`, `disabled` or `noop` |
+| `excludeFromUpdate` | paths left as they are at an update: `$app_root$/local` |
+| `repositoryLocation` | another folder than `etc/deployment-apps` |
 
-Une clé se donne dans `[global]`, dans la classe ou pour l'application ; la plus précise gagne. Le
-fichier et les applications se relisent sans redémarrer : `POST /services/deployment/server/config/_reload`.
-Un fichier refusé laisse l'ancien en place. `appFile` est refusé.
+A key is given in `[global]`, in the class or for the application; the most precise wins.
+The file and the applications are read again without restarting:
+`POST /services/deployment/server/config/_reload`. A refused file leaves the old one in
+place. `appFile` is refused.
 
-## 12. Ligne de commande
+## 12. Command line
 
 ```bash
-urbex                       # sans installation, voir operations.md
+urbex                       # without installing, see operations.md
 urbex start
 urbex search 'index=main | stats count by host' -output csv -maxout 0
 urbex add oneshot access.log -index main -sourcetype access_combined -host web01
 urbex list index
 urbex btool props list access_combined
-urbex hash-passwd 'mot-de-passe'
+urbex hash-passwd 'a-password'
 urbex-forwarder start
 ```
 
-Les options s'écrivent avec un ou deux tirets. `search` accepte aussi
-`-earliest_time` et `-latest_time`. `start` reste au premier plan.
+Options are written with one or two dashes. `search` also accepts `-earliest_time` and
+`-latest_time`. `start` stays in the foreground.
 
-`RUST_LOG` règle les traces : `warn`, `debug`, `urbex_core=debug,info`…
+`RUST_LOG` sets the traces: `warn`, `debug`, `urbex_core=debug,info`…
 
-## 13. Dépannage
+## 13. Troubleshooting
 
-| Problème | À vérifier |
+| Problem | To check |
 |---|---|
-| `Login failed` sur une installation neuve | `user-seed.conf` créé avant le premier démarrage |
-| Une recherche sans `index=` ne rend rien | `srchIndexesDefault` du rôle |
-| `Unknown search command 'index'` par l'API | l'API veut la commande : `search index=…` |
-| `Incorrect index` à la collecte | l'index existe et figure dans `indexes` du jeton |
-| `curl` refuse le certificat | `--cacert $SPLUNK_HOME/etc/auth/cacert.pem` |
-| Un nœud ou un forwarder refuse le certificat | même `cacert.pem` des deux côtés, nom présent dans `server.pem` |
-| La collecte ne répond pas | `[http] disabled = 0`, port 8088 |
-| Un champ manque | `urbex btool props list <sourcetype>`, puis redémarrer |
-| Mauvais découpage ou mauvaise date | `props.conf` **de l'indexeur**, puis recharger les données |
-| Une machine n'apparaît pas dans les clients | une classe existe, `targetUri` vise le port de gestion, et le journal du forwarder |
-| Une application distribuée reste sans effet | `restartSplunkd` ; et une autre application du forwarder qui donne la même clé dans `local` |
-| Le forwarder semble lent | `batchTimeout` : un petit lot attend 30 s |
+| `Login failed` on a new installation | `user-seed.conf` created before the first start |
+| A search without `index=` returns nothing | `srchIndexesDefault` of the role |
+| `Unknown search command 'index'` through the API | the API wants the command: `search index=…` |
+| `Incorrect index` at collection | the index exists and is in the token's `indexes` |
+| `curl` refuses the certificate | `--cacert $SPLUNK_HOME/etc/auth/cacert.pem` |
+| A node or a forwarder refuses the certificate | same `cacert.pem` on both sides, name present in `server.pem` |
+| The collection does not answer | `[http] disabled = 0`, port 8088 |
+| A field is missing | `urbex btool props list <sourcetype>`, then restart |
+| Wrong line breaking or wrong date | `props.conf` **of the indexer**, then load the data again |
+| A machine does not appear among the clients | a class exists, `targetUri` aims at the management port, and the forwarder's log |
+| A distributed application has no effect | `restartSplunkd`; and another application of the forwarder that gives the same key in `local` |
+| The forwarder seems slow | `batchTimeout`: a small batch waits 30 s |

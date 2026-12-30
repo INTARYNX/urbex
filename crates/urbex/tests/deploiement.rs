@@ -1,4 +1,4 @@
-//! Le serveur de deploiement face au client des forwarders.
+//! The deployment server facing the forwarders' client.
 
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -111,7 +111,7 @@ impl Serveur {
         (code, corps)
     }
 
-    /// Appel de l'API par l'administrateur.
+    /// API call by the administrator.
     fn api(&self, methode: &str, chemin: &str, corps: &str) -> (u16, Value) {
         let lien = if chemin.contains('?') { '&' } else { '?' };
         let chemin = format!("/services/deployment/server/{chemin}{lien}output_mode=json");
@@ -134,8 +134,8 @@ impl Serveur {
     }
 }
 
-/// Un client dans un fil ; il s'arrete avec sa variable, ou quand une
-/// application demande un redemarrage.
+/// A client in a thread; it stops with its variable, or when an application asks for
+/// a restart.
 struct Machine {
     etc: PathBuf,
     arret: Arret,
@@ -201,13 +201,13 @@ fn une_application_se_distribue_se_met_a_jour_et_se_retire() {
     s.depot("lit/local/regle.conf", "[a]\nb = 1\n");
     s.depot("autre/default/x.conf", "[x]\n");
 
-    // Sans classe, le protocole est ferme et la machine n'y perd rien.
+    // Without a class, the protocol is closed and the machine loses nothing.
     let connexion = "/services/broker/connect/n/h/b/linux-x86_64/8089/10/G/uf/h";
     assert_eq!(s.brut("POST", connexion, "", b"").0, 404);
     let mut m = Machine::nouvelle(&rep.join("machine"), s.port);
     ecrire(m.etc.join("apps/a_moi/default/app.conf"), "[ui]\n");
 
-    // Une classe, deux applications, dont une qui relance.
+    // One class, two applications, one of which restarts.
     s.ok(
         "POST",
         "serverclasses",
@@ -234,7 +234,7 @@ fn une_application_se_distribue_se_met_a_jour_et_se_retire() {
     assert_eq!(c["applications"]["lit"]["result"], "Ok", "{c}");
     assert_eq!(c["serverClasses"].as_object().unwrap().len(), 1);
 
-    // Relancee, elle ne retelecharge rien, et suit la suite.
+    // Restarted, it downloads nothing again, and follows what comes next.
     ecrire(m.etc.join("apps/lit/local/temoin"), "garde");
     m.lancer();
     s.ok(
@@ -247,7 +247,7 @@ fn une_application_se_distribue_se_met_a_jour_et_se_retire() {
         .contains("disabled")));
     assert_eq!(m.lire("lit/local/temoin"), "garde");
 
-    // Une mise a jour laisse ce que la classe exclut.
+    // An update leaves what the class excludes.
     s.ok(
         "POST",
         "applications/lit",
@@ -260,7 +260,7 @@ fn une_application_se_distribue_se_met_a_jour_et_se_retire() {
         .contains("/tmp/b")));
     assert_eq!(m.lire("lit/local/temoin"), "garde");
 
-    // Une configuration refusee ne change rien.
+    // A refused configuration changes nothing.
     for (chemin, corps) in [
         ("serverclasses/caisses", "whitelist.0=("),
         ("serverclasses/caisses", "zob=1"),
@@ -275,7 +275,7 @@ fn une_application_se_distribue_se_met_a_jour_et_se_retire() {
         "CAISSE*"
     );
 
-    // Retiree de la classe, puis plus de classe du tout.
+    // Removed from the class, then no class at all.
     s.ok("POST", "applications/autre", "serverclass=caisses&unmap=1");
     assert!(attendre(|| !m.etc.join("apps/autre").exists()));
     assert!(m.etc.join("apps/lit").is_dir());
@@ -287,7 +287,7 @@ fn une_application_se_distribue_se_met_a_jour_et_se_retire() {
         "le dossier de travail reste"
     );
 
-    // Oubliee, la machine se reconnecte seule.
+    // Forgotten, the machine reconnects on its own.
     assert_eq!(s.api("DELETE", "clients/GUID-1", "").0, 200);
     let vue = || s.api("GET", "clients", "").1["paging"]["total"] == 1;
     assert!(attendre(vue));
@@ -300,7 +300,7 @@ fn les_droits_et_une_archive_deposee() {
     let chemin = "/services/deployment/server/clients";
     assert_eq!(s.brut("GET", chemin, "", b"").0, 401);
 
-    // Une archive va dans le depot, pas dans les applications d'ici.
+    // An archive goes into the repository, not into the applications here.
     let mut tar = Vec::new();
     for (nom, texte) in [
         ("neuve/default/app.conf", "[ui]\n"),
@@ -343,13 +343,13 @@ fn les_droits_et_une_archive_deposee() {
         serde_json::json!([])
     );
 
-    // Une signature exigee mais non verifiable ferme la distribution.
+    // A required but unverifiable signature closes the distribution.
     s.ok("POST", "serverclasses", "name=c&whitelist.0=*");
     let connexion = "/services/broker/connect/n/h/b/linux-x86_64/8089/10/G/uf/h";
     let (code, t) = s.brut("POST", connexion, "", b"");
     assert_eq!(code, 200);
 
-    // Les machines et leurs echecs survivent a un redemarrage du serveur.
+    // Machines and their failures survive a server restart.
     s.ok("POST", "applications/neuve", "serverclass=c");
     let id = t.split_once("connection_").unwrap().1;
     let id = id.split_once('<').unwrap().0;

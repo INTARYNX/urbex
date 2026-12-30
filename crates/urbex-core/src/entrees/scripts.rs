@@ -1,8 +1,7 @@
-//! Entrees `[script://]` : un programme lance a intervalles, dont la sortie
-//! est indexee.
+//! `[script://]` inputs: a program run at intervals, whose output is indexed.
 //!
-//! Le programme doit se trouver dans un des repertoires que Splunk permet, et
-//! il est lance directement : aucun shell ne lit la ligne de commande.
+//! The program must be in one of the directories Splunk allows, and it is run
+//! directly: no shell reads the command line.
 
 use super::{developper, sourcetype_du_nom, Arret, Commun, Flux, Sortie, Stanza};
 use crate::cron::{parse_cron, Cron};
@@ -16,10 +15,10 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
 enum Cadence {
-    /// Debut a debut ; zero relance sans attendre.
+    /// Start to start; zero restarts without waiting.
     Secondes(Duration),
     Cron(Cron),
-    /// `-1` : une fois au demarrage.
+    /// `-1`: once at startup.
     Unique,
 }
 
@@ -32,8 +31,7 @@ pub struct Script {
     home: PathBuf,
 }
 
-/// Decoupe des arguments ; les guillemets protegent les espaces, rien d'autre
-/// n'est interprete.
+/// Splits the arguments; quotes protect spaces, nothing else is interpreted.
 pub(crate) fn decouper(ligne: &str) -> Vec<String> {
     let (mut out, mut mot, mut dedans, mut guillemet) = (Vec::new(), String::new(), false, None);
     for c in ligne.chars() {
@@ -57,9 +55,9 @@ pub(crate) fn decouper(ligne: &str) -> Vec<String> {
     out
 }
 
-/// Le programme a lancer, ou l'interprete Python devant un `.py`.
+/// The program to run, or the Python interpreter in front of a `.py`.
 pub fn lanceur(programme: &Path) -> Command {
-    // Windows note un chemin reel `\\?\C:\...`, que tous ne lisent pas.
+    // Windows writes a real path `\\?\C:\...`, which not all read.
     let texte = programme.to_string_lossy();
     let programme = PathBuf::from(texte.strip_prefix(r"\\?\").unwrap_or(&texte));
     if programme.extension().is_some_and(|e| e == "py") {
@@ -70,13 +68,13 @@ pub fn lanceur(programme: &Path) -> Command {
     Command::new(programme)
 }
 
-/// Le chemin reel du programme, s'il est dans un repertoire permis.
+/// The real path of the program, if it is in an allowed directory.
 pub fn permis(programme: &Path, etc: &Path, home: &Path) -> Result<PathBuf> {
     let reel = programme
         .canonicalize()
         .with_context(|| format!("{}", programme.display()))?;
     let dans = |dir: PathBuf| dir.canonicalize().is_ok_and(|d| reel.starts_with(d));
-    // etc/apps/<app>/bin : les liens sont deja resolus, `..` compris.
+    // etc/apps/<app>/bin: links are already resolved, `..` included.
     let app = etc.join("apps").canonicalize().is_ok_and(|apps| {
         reel.strip_prefix(apps).is_ok_and(|r| {
             r.components()
@@ -121,13 +119,13 @@ impl Script {
         let home = etc.parent().filter(|p| !p.as_os_str().is_empty());
         let home = home.unwrap_or(Path::new(".")).to_path_buf();
         let chemin = |texte: &str| match texte.strip_prefix(['.']) {
-            // `./bin/x` part de l'application qui declare l'entree.
+            // `./bin/x` starts from the application that declares the input.
             Some(r) if r.starts_with(['/', '\\']) => {
                 etc.join(app.unwrap_or(Path::new("system"))).join(&r[1..])
             }
             _ => developper(texte, &home),
         };
-        // Un chemin peut contenir des espaces sans etre suivi d'arguments.
+        // A path may contain spaces without being followed by arguments.
         let (programme, mut args) = if chemin(commande).is_file() {
             (chemin(commande), Vec::new())
         } else {
@@ -179,7 +177,7 @@ impl Script {
     pub(super) fn suivre(&self, sortie: &dyn Sortie, analyse: &Analyse, arret: &Arret) {
         loop {
             if let Cadence::Cron(c) = &self.cadence {
-                // Au debut de chaque minute.
+                // At the start of each minute.
                 let maintenant = crate::time::now_millis();
                 let reste = 60_000 - maintenant.rem_euclid(60_000);
                 if !arret.dormir(Duration::from_millis(reste as u64)) {
@@ -197,7 +195,7 @@ impl Script {
                 Cadence::Unique => false,
                 Cadence::Cron(_) => !arret.demande(),
                 Cadence::Secondes(d) => {
-                    // Un script qui finit aussitot ne tourne pas en boucle.
+                    // A script that ends at once does not run in a loop.
                     let d = (*d).max(Duration::from_secs(1));
                     arret.dormir(d.saturating_sub(debut.elapsed()))
                 }
@@ -213,7 +211,7 @@ impl Script {
         let nom = self.programme.display().to_string();
         let mut stdout = enfant.0.stdout.take().context("sortie")?;
         let stderr = enfant.0.stderr.take().context("erreurs")?;
-        // Une sortie d'erreur pleine bloquerait le script.
+        // A full error output would block the script.
         std::thread::spawn(move || {
             for l in BufReader::new(stderr.take(1 << 20)).lines() {
                 match l {
@@ -222,7 +220,7 @@ impl Script {
                 }
             }
         });
-        // Peu de morceaux d'avance : le script attend une sortie lente.
+        // Few pieces in advance: the script waits for a slow output.
         let (tx, rx) = sync_channel::<Vec<u8>>(4);
         std::thread::spawn(move || {
             let mut octets = [0u8; 16_384];
@@ -260,7 +258,7 @@ impl Script {
     }
 }
 
-/// Le processus ne survit pas a l'entree qui l'a lance.
+/// The process does not survive the input that started it.
 struct Enfant(Child);
 
 impl Drop for Enfant {
@@ -353,7 +351,7 @@ mod tests {
         );
         let s = Recus::default();
         assert_eq!(e.scripts[0].args, ["x & echo y", "-index", "web"]);
-        // `%~1` ote les guillemets : cmd relirait alors le `&` du script.
+        // `%~1` removes the quotes: cmd would then read the script's `&` again.
         if cfg!(not(windows)) {
             e.scripts[0].suivre(&s, &Analyse::default(), &Arret::default());
             assert_eq!(s.texte(), "x & echo y\n");

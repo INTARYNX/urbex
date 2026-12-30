@@ -1,9 +1,8 @@
-//! urbex-core : modèle de données, indexation Tantivy, moteur UPL,
-//! pipeline d'ingestion.
+//! urbex-core: data model, Tantivy indexing, UPL engine, ingestion pipeline.
 //!
-//! Objectif : réimplémenter les comportements observables de Splunk Enterprise
-//! (indexation orientée tokens, schéma déterminé par la recherche, langage UPL en tubes)
-//! sans copier ni le code ni les formats binaires de l'original.
+//! Goal: reimplement the observable behaviour of Splunk Enterprise (token-oriented
+//! indexing, schema determined by the search, piped UPL language) without copying
+//! either the code or the binary formats of the original.
 
 pub mod annuaire;
 pub mod audit;
@@ -38,5 +37,5 @@ pub mod segment;
 pub mod time;
 pub mod tls;
 
-/// Version du moteur, exposée par /services/server/info.
+/// Version of the engine, exposed by /services/server/info.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -1,20 +1,20 @@
-//! Rendu des resultats de recherche en CSV, XML et JSON, dans les formes
-//! relevees sur Splunk 10.9. L'API et la ligne de commande le partagent.
+//! Rendering of search results as CSV, XML and JSON, in the forms observed on
+//! Splunk 10.9. The API and the command line share it.
 
 use serde_json::{json, Value};
 use urbex_core::langage::{Ligne, Resultat, MAX_EVENEMENTS};
 
-/// Ce que l'on rend : une tranche d'un resultat.
+/// What is rendered: a slice of a result.
 pub struct Rendu<'a> {
     r: &'a Resultat,
     lignes: &'a [Ligne],
     debut: usize,
-    /// Un export date en `2026-12-27 16:00:29.000 GMT` et limite les colonnes
-    /// CSV d'une recherche d'evenements ; les autres rendus suivent l'ISO 8601.
+    /// An export writes dates as `2026-12-27 16:00:29.000 GMT` and limits the CSV
+    /// columns of an event search; the other renderings follow ISO 8601.
     export: bool,
 }
 
-/// Avertissements et informations d'une recherche, dans la forme du job.
+/// Warnings and information of a search, in the form of the job.
 pub fn messages(r: &Resultat) -> Vec<Value> {
     let tronque = r.tronque.then(|| {
         format!(
@@ -72,8 +72,8 @@ impl<'a> Rendu<'a> {
         })
     }
 
-    /// Un objet JSON par ligne, comme l'export de Splunk, qui ne donne les
-    /// messages que d'une recherche sans resultat.
+    /// One JSON object per line, like Splunk's export, which only gives the messages of
+    /// a search without results.
     pub fn json_lignes(&self) -> String {
         if self.lignes.is_empty() {
             let messages = messages(self.r);
@@ -94,7 +94,7 @@ impl<'a> Rendu<'a> {
         out
     }
 
-    /// Texte brut des evenements.
+    /// Raw text of the events.
     pub fn brut(&self) -> String {
         self.lignes
             .iter()
@@ -159,7 +159,7 @@ impl<'a> Rendu<'a> {
             out += "</fieldOrder>\n";
         }
         out += "</meta>\n";
-        // Splunk ne les donne qu'a l'export.
+        // Splunk only gives them in an export.
         let messages = messages(self.r);
         if self.export && !messages.is_empty() {
             out += "<messages>\n";
@@ -194,7 +194,7 @@ impl<'a> Rendu<'a> {
     }
 }
 
-/// Une valeur de resultat est un texte ou une liste de textes.
+/// A result value is a text or a list of texts.
 fn textes(v: &Value) -> Vec<String> {
     match v {
         Value::Array(l) => l.iter().flat_map(textes).collect(),
@@ -203,8 +203,8 @@ fn textes(v: &Value) -> Vec<String> {
     }
 }
 
-/// Splunk met entre guillemets tout ce qui n'est pas purement
-/// alphanumerique, texte vide compris.
+/// Splunk puts between quotes everything that is not purely alphanumeric, empty text
+/// included.
 fn cellule(t: &str) -> String {
     if !t.is_empty() && t.bytes().all(|c| c.is_ascii_alphanumeric()) {
         t.to_string()
@@ -213,7 +213,7 @@ fn cellule(t: &str) -> String {
     }
 }
 
-/// Echappe un texte pour le XML ; les caracteres de controle y sont interdits.
+/// Escapes a text for XML; control characters are forbidden there.
 pub fn xml(t: &str) -> String {
     let mut out = String::with_capacity(t.len());
     for c in t.chars() {
@@ -262,7 +262,7 @@ mod tests {
         .unwrap()
     }
 
-    // Les textes attendus sont ceux de Splunk.
+    // The expected texts are those of Splunk.
     #[test]
     fn csv_comme_splunk() {
         let r = jouer(
@@ -338,7 +338,7 @@ mod tests {
             "</meta>\n<messages>\n  <msg type=\"WARN\">peer &lt;1&gt;</msg>\n  <msg type=\"INFO\">vu</msg>\n</messages>\n"
         ));
         assert!(!Rendu::tranche(&muette, 0, 5).xml().contains("<msg"));
-        // Une tranche hors du resultat est vide.
+        // A slice outside the result is empty.
         assert!(Rendu::tranche(&r, 9, usize::MAX).json()["results"]
             .as_array()
             .unwrap()

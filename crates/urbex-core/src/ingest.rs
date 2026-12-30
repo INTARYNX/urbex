@@ -1,14 +1,13 @@
-//! Indexation : du texte recu a l'evenement ecrit, comme l'indexeur de Splunk.
+//! Indexing: from the received text to the written event, like Splunk's indexer.
 //!
-//! Separation des lignes, fusion en evenements, horodatage, `SEDCMD-`, puis
-//! `TRANSFORMS-`. Les regles viennent de `props.conf` et `transforms.conf`.
-//! Les champs de recherche ne sont pas extraits ici : c'est le role du
-//! search head (voir `connaissances`).
+//! Splitting of lines, merging into events, timestamping, `SEDCMD-`, then
+//! `TRANSFORMS-`. The rules come from `props.conf` and `transforms.conf`. Search
+//! fields are not extracted here: that is the role of the search head (see
+//! `connaissances`).
 //!
-//! Un envoi est complet : aucun evenement ne continue dans le suivant. Les
-//! files sont bornees : une ecriture lente ralentit l'emetteur au lieu de
-//! perdre des evenements. Les lots s'analysent en parallele et s'ecrivent dans
-//! leur ordre d'arrivee.
+//! A send is complete: no event continues into the next one. Queues are bounded: a
+//! slow write slows the sender down instead of losing events. Batches are parsed in
+//! parallel and written in their order of arrival.
 
 mod regles;
 mod structure;
@@ -25,7 +24,7 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use transforms::EnCours;
 
-/// Metadonnees d'un evenement, renseignees a l'entree.
+/// Metadata of an event, filled in at the input.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct EventMeta {
     pub index: String,
@@ -34,30 +33,29 @@ pub struct EventMeta {
     pub sourcetype: String,
 }
 
-/// Texte recu d'une entree, en evenements entiers.
+/// Text received from an input, in whole events.
 #[derive(Debug, Clone)]
 pub struct RawLine {
     pub text: String,
     pub meta: EventMeta,
     /// Champs deja connus, indexes tels quels (collecte HEC).
     pub fields: BTreeMap<String, FieldValue>,
-    /// Vrai si le texte est deja un evenement (`/services/collector/event`) :
-    /// il n'est ni decoupe, ni horodate d'apres son texte.
+    /// True if the text is already an event (`/services/collector/event`): it is
+    /// neither split, nor timestamped from its text.
     pub entier: bool,
-    /// Vrai si l'emetteur a deja applique ses regles d'indexation : celles
-    /// d'ici ne s'appliquent pas une seconde fois.
+    /// True if the sender already applied its indexing rules: those here do not apply a
+    /// second time.
     pub cuit: bool,
-    /// Fuseau de l'emetteur, pour les dates qui n'en portent pas.
+    /// Time zone of the sender, for dates that carry none.
     pub fuseau: Option<time::Fuseau>,
     /// Instant fourni par l'emetteur, en millisecondes.
     pub time: Option<i64>,
-    /// Date de modification du fichier, en millisecondes : celle des
-    /// evenements sans date.
+    /// Modification date of the file, in milliseconds: that of events without a date.
     pub modifie: Option<i64>,
 }
 
 impl RawLine {
-    /// Une ligne sans champ pre-connu.
+    /// A line without a previously known field.
     pub fn new(text: impl Into<String>, meta: EventMeta) -> RawLine {
         RawLine {
             text: text.into(),
@@ -72,7 +70,7 @@ impl RawLine {
     }
 }
 
-/// Regles d'indexation de tous les sourcetypes, hosts et sources.
+/// Indexing rules of all sourcetypes, hosts and sources.
 #[derive(Debug, Clone, Default)]
 pub struct Analyse {
     props: ConfFile,
@@ -84,8 +82,8 @@ impl Analyse {
         Analyse { props, transforms }
     }
 
-    /// Stanzas d'un prefixe, la plus prioritaire en dernier : `priority`,
-    /// puis l'ordre ASCII, ou la premiere l'emporte.
+    /// Stanzas of a prefix, the one of highest priority last: `priority`, then ASCII
+    /// order, where the first wins.
     fn stanzas(&self, prefixe: &str, suit: impl Fn(&str) -> bool) -> Vec<&str> {
         let mut noms: Vec<&str> = self
             .props
@@ -105,7 +103,7 @@ impl Analyse {
         self.stanzas("source::", |x| crate::connaissances::chemin(x, source))
     }
 
-    /// Sourcetype que `props.conf` donne a une source.
+    /// Sourcetype `props.conf` gives a source.
     pub fn sourcetype(&self, source: &str) -> Option<String> {
         self.de_la_source(source)
             .iter()
@@ -115,7 +113,7 @@ impl Analyse {
             .filter(|s| !s.is_empty())
     }
 
-    /// Regles d'un evenement : [default], puis sourcetype, host et source.
+    /// Rules of an event: [default], then sourcetype, host and source.
     pub fn pour(&self, m: &EventMeta) -> Regles {
         let host = m.host.to_lowercase();
         let hosts = self.stanzas("host::", |x| {
@@ -130,39 +128,39 @@ impl Analyse {
     }
 }
 
-/// Une source en cours d'indexation.
+/// A source being indexed.
 struct Canal {
     regles: Arc<Regles>,
     etat: Etat,
 }
 
-/// Ce que les evenements precedents d'une source changent aux suivants.
+/// What the previous events of a source change for the following ones.
 #[derive(Default)]
 struct Etat {
-    /// Date du dernier evenement date.
+    /// Date of the last dated event.
     precedente: Option<i64>,
-    /// Une regle a deja separe deux evenements.
+    /// A rule has already separated two events.
     coupe: bool,
-    /// Rien ne les separe : chaque ligne en est un.
+    /// Nothing separates them: each line is one.
     seule: bool,
 }
 
-/// Des lignes en cours de fusion.
+/// Lines being merged.
 #[derive(Default)]
 struct Fusion {
     texte: String,
     lignes: usize,
-    /// Date de la premiere ligne.
+    /// Date of the first line.
     date: Option<Trouve>,
 }
 
 impl RawLine {
-    /// Seul un fichier se suit d'un envoi a l'autre.
+    /// Only a file follows on from one send to the next.
     fn suivi(&self) -> bool {
         !self.entier && self.modifie.is_some()
     }
 
-    /// Evenements d'un envoi. `etat` : celui de sa source.
+    /// Events of a send. `etat`: that of its source.
     fn evenements(&self, regles: &Regles, etat: &mut Etat, cfg: &IngestConfig) -> Vec<Event> {
         let (raw, analyse) = (self, &cfg.analyse);
         let maintenant = time::now_millis();
@@ -191,7 +189,7 @@ impl RawLine {
             Heure::Courante => maintenant,
             _ => raw.modifie.unwrap_or(maintenant),
         };
-        // Une date hors limites laisse au plus l'heure qu'elle porte.
+        // An out-of-bounds date leaves at most the time it carries.
         let dater = |t: Trouve, etat: &mut Etat| {
             raw.time.unwrap_or_else(|| match t {
                 Trouve::Date(t) | Trouve::Heure(t) => {
@@ -218,7 +216,7 @@ impl RawLine {
             return out;
         }
         let mut fusion = Fusion::default();
-        // `MUST_NOT_BREAK_AFTER` : pas de coupure avant `MUST_BREAK_AFTER`.
+        // `MUST_NOT_BREAK_AFTER`: no break before `MUST_BREAK_AFTER`.
         let mut retenu = false;
         let mut emettre = |f: Fusion, etat: &mut Etat| {
             let t = match f.date {
@@ -262,13 +260,13 @@ impl RawLine {
     }
 }
 
-/// `SEDCMD-` puis `TRANSFORMS-` : l'evenement est ajoute a `out`, avec ses
-/// copies, sauf s'il est ecarte ou vide.
+/// `SEDCMD-` then `TRANSFORMS-`: the event is added to `out`, with its copies,
+/// unless it is discarded or empty.
 fn terminer(e: Event, regles: &Regles, analyse: &Analyse, out: &mut Vec<Event>) {
     let mut a_faire = vec![EnCours { e, ecarte: false }];
     let mut n = 0;
     while let Some(mut x) = a_faire.pop() {
-        // Une copie suit les regles de son nouveau sourcetype.
+        // A copy follows the rules of its new sourcetype.
         let siennes;
         let regles = if n == 0 {
             regles
@@ -293,7 +291,7 @@ fn terminer(e: Event, regles: &Regles, analyse: &Analyse, out: &mut Vec<Event>) 
                 }
             }
         }
-        // Deux sourcetypes qui se copient l'un l'autre ne finiraient pas.
+        // Two sourcetypes copying each other would never end.
         if n + a_faire.len() + copies.len() <= COPIES {
             a_faire.append(&mut copies);
         }
@@ -303,41 +301,41 @@ fn terminer(e: Event, regles: &Regles, analyse: &Analyse, out: &mut Vec<Event>) 
     }
 }
 
-/// Exemplaires d'un meme evenement par `CLONE_SOURCETYPE`.
+/// Copies of a same event by `CLONE_SOURCETYPE`.
 const COPIES: usize = 16;
 
-/// Destination des evenements indexes.
+/// Destination of indexed events.
 pub trait EventSink: Send + Sync + 'static {
-    /// Ecrit des evenements, dans l'ordre, jusqu'au premier refuse. Le pipeline
-    /// reprend a celui-ci apres une erreur de fichiers ; invalide, il l'ecarte.
+    /// Writes events, in order, up to the first refused. The pipeline resumes at that
+    /// one after a file error; if it is invalid, it sets it aside.
     fn write(&self, events: &[Event]) -> std::result::Result<(), Refuse>;
 
-    /// Le pipeline renonce a un evenement refuse.
+    /// The pipeline gives up on a refused event.
     fn abandonner(&self) {}
 
-    /// Vidage final (commit de l'index).
+    /// Final flush (commit of the index).
     fn flush(&self) -> Result<()> {
         Ok(())
     }
 
-    /// Ce qui est ecrit survit ensuite a un arret brutal.
+    /// What is written then survives a brutal stop.
     fn mettre_a_l_abri(&self) -> Result<()> {
         self.flush()
     }
 
-    /// Un temoin est arrive : tout ce qui le precede est passe par `write`.
+    /// A marker arrived: everything before it went through `write`.
     fn temoin(&self, _id: i64) {}
 }
 
 /// Ecriture interrompue.
 #[derive(Debug)]
 pub struct Refuse {
-    /// Evenements ecrits avant celui qui est refuse.
+    /// Events written before the refused one.
     pub ecrits: usize,
     pub cause: anyhow::Error,
 }
 
-/// Destination de test : conserve les evenements en memoire.
+/// Test destination: keeps the events in memory.
 #[derive(Default)]
 pub struct MemorySink {
     pub events: std::sync::Mutex<Vec<Event>>,
@@ -351,7 +349,7 @@ impl EventSink for MemorySink {
     }
 }
 
-/// Configuration du pipeline.
+/// Configuration of the pipeline.
 #[derive(Debug, Clone)]
 pub struct IngestConfig {
     pub queue_capacity: usize,
@@ -373,39 +371,39 @@ impl Default for IngestConfig {
     }
 }
 
-/// Ce qui circule dans les files.
+/// What flows in the queues.
 enum Message<T> {
-    /// La place que le lot occupe est rendue une fois qu'il est ecrit.
+    /// The room the batch takes is given back once it is written.
     Lot(T, OwnedSemaphorePermit),
-    /// Repond une fois tout ce qui precede ecrit sur le disque.
+    /// Answers once everything before is written to disk.
     Repere(oneshot::Sender<()>),
-    /// Suit les donnees dans l'ordre, sans que l'analyse le voie.
+    /// Follows the data in order, without the parsing seeing it.
     Temoin(i64),
 }
 
-/// Evenements d'un lot, prets ou en cours d'analyse dans un autre fil.
+/// Events of a batch, ready or being parsed in another thread.
 enum Analyses {
     Faites(Vec<Event>),
     EnCours(tokio::task::JoinHandle<Vec<Event>>),
 }
 
-/// Lignes d'un lot au plus : au-dela, un envoi est coupe.
+/// Lines of a batch at most: beyond, a send is cut.
 const LIGNES: usize = 5_000;
 
-/// En dessous, en octets, un lot ne vaut pas un changement de fil.
+/// Below this, in bytes, a batch is not worth a thread switch.
 const PETIT: usize = 16 * 1024;
 
-/// Texte en attente au plus dans le pipeline, en Kio.
+/// Text waiting at most in the pipeline, in KiB.
 const EN_ATTENTE: u32 = 64 * 1024;
 
-/// Pipeline d'ingestion : submit applique la contre-pression.
+/// Ingestion pipeline: submit applies back-pressure.
 pub struct IngestPipeline {
     input_tx: mpsc::Sender<Message<Vec<RawLine>>>,
     place: Arc<Semaphore>,
     handles: Vec<tokio::task::JoinHandle<()>>,
 }
 
-/// Analyse des lots, dans l'ordre d'arrivee.
+/// Parsing of the batches, in order of arrival.
 struct Analyseur {
     cfg: Arc<IngestConfig>,
     canaux: HashMap<(EventMeta, Option<time::Fuseau>), Canal>,
@@ -414,7 +412,7 @@ struct Analyseur {
 impl Analyseur {
     fn canal(&mut self, l: &RawLine) -> &mut Canal {
         let cle = (l.meta.clone(), l.fuseau);
-        // Une source peut varier sans fin : leur nombre reste borne.
+        // A source can vary endlessly: their number stays bounded.
         if self.canaux.len() > 1000 && !self.canaux.contains_key(&cle) {
             self.canaux.clear();
         }
@@ -455,9 +453,9 @@ impl Analyseur {
     }
 }
 
-/// Ecrit un lot. Une panne du disque suspend l'ingestion : les files se
-/// remplissent et la collecte attend, sans rien perdre. Une erreur propre a un
-/// evenement ne bloque pas les suivants.
+/// Writes a batch. A disk failure suspends ingestion: the queues fill up and
+/// collection waits, losing nothing. An error specific to one event does not block
+/// the following ones.
 async fn ecrire(sink: &dyn EventSink, mut events: &[Event]) {
     const ATTENTE: std::time::Duration = std::time::Duration::from_millis(200);
     let mut panne: Option<std::time::Instant> = None;
@@ -488,7 +486,7 @@ async fn ecrire(sink: &dyn EventSink, mut events: &[Event]) {
 }
 
 impl IngestPipeline {
-    /// Demarre les deux etapes : analyse et ecriture.
+    /// Starts the two stages: parsing and writing.
     pub fn start(sink: Arc<dyn EventSink>, cfg: IngestConfig) -> Self {
         let (tx_input, mut rx_input) = mpsc::channel::<Message<Vec<RawLine>>>(cfg.queue_capacity);
         let (tx_event, mut rx_event) = mpsc::channel::<Message<Analyses>>(cfg.queue_capacity);
@@ -522,7 +520,7 @@ impl IngestPipeline {
                         }
                     },
                     Message::Temoin(id) => sink.temoin(id),
-                    // Sans reponse, l'appelant sait que rien n'est sur.
+                    // Without an answer, the caller knows nothing is safe.
                     Message::Repere(r) => match sink.mettre_a_l_abri() {
                         Ok(()) => drop(r.send(())),
                         Err(e) => tracing::warn!("evenements non enregistres : {e:#}"),
@@ -541,17 +539,17 @@ impl IngestPipeline {
         }
     }
 
-    /// Soumet une ligne ; la future attend que la file ait de la place.
+    /// Submits a line; the future waits for the queue to have room.
     pub async fn submit(&self, raw: RawLine) -> Result<()> {
         self.soumettre(vec![raw]).await
     }
 
-    /// Soumet des lignes, dans l'ordre.
+    /// Submits lines, in order.
     pub async fn soumettre(&self, mut lignes: Vec<RawLine>) -> Result<()> {
         while !lignes.is_empty() {
             let suite = lignes.split_off(lignes.len().min(LIGNES));
             let octets: usize = lignes.iter().map(|l| l.text.len() + 256).sum();
-            // Un lot plus gros que toute la place l'occupe seul.
+            // A batch bigger than all the room takes it alone.
             let kio = u32::try_from(octets / 1024 + 1).unwrap_or(EN_ATTENTE);
             let place = self.place.clone();
             let place = place.acquire_many_owned(kio.min(EN_ATTENTE)).await?;
@@ -564,7 +562,7 @@ impl IngestPipeline {
         Ok(())
     }
 
-    /// Soumet un temoin apres ce qui l'a deja ete ; voir `EventSink::temoin`.
+    /// Submits a marker after what has already been; see `EventSink::temoin`.
     pub async fn temoin(&self, id: i64) -> Result<()> {
         self.input_tx
             .send(Message::Temoin(id))
@@ -572,7 +570,7 @@ impl IngestPipeline {
             .map_err(|_| anyhow::anyhow!("pipeline d'ingestion arrete"))
     }
 
-    /// Attend que tout ce qui a ete soumis soit ecrit sur le disque.
+    /// Waits for everything submitted to be written to disk.
     pub async fn enregistrer(&self) -> Result<()> {
         let (tx, rx) = oneshot::channel();
         self.input_tx
@@ -583,7 +581,7 @@ impl IngestPipeline {
             .map_err(|_| anyhow::anyhow!("l'index n'a pas pu etre enregistre"))
     }
 
-    /// Attend la fin du pipeline (fin des entrees).
+    /// Waits for the end of the pipeline (end of the inputs).
     pub async fn drain(self) {
         drop(self.input_tx);
         for h in self.handles {
@@ -592,11 +590,11 @@ impl IngestPipeline {
     }
 }
 
-/// Duree au bout de laquelle un evenement impossible a ecrire est abandonne.
+/// Time after which an event impossible to write is given up.
 const ABANDON: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// Une erreur du systeme de fichiers ou du moteur d'index peut se resorber ;
-/// un evenement ou un nom d'index invalide, non.
+/// An error of the file system or of the index engine may clear up; an invalid
+/// event or index name will not.
 fn est_passagere(e: &anyhow::Error) -> bool {
     e.chain()
         .any(|c| c.is::<std::io::Error>() || c.is::<tantivy::TantivyError>())
@@ -606,7 +604,7 @@ fn est_passagere(e: &anyhow::Error) -> bool {
 mod tests {
     use super::*;
 
-    /// Destination dont les premieres ecritures echouent.
+    /// Destination whose first writes fail.
     #[derive(Default)]
     struct Capricieux {
         essais: std::sync::atomic::AtomicUsize,
@@ -665,7 +663,7 @@ mod tests {
         let pipe = IngestPipeline::start(sink.clone(), IngestConfig::default());
         let mut attendu = Vec::new();
         for lot in 0..30 {
-            // Des lots de tailles tres differentes, dont un a couper.
+            // Batches of very different sizes, one of them to be cut.
             let n = [1, 700, 40, 2 * LIGNES + 1][lot % 4];
             let lignes = (0..n).map(|i| RawLine {
                 entier: true,
@@ -709,7 +707,7 @@ mod tests {
         e.iter().map(|e| e.raw.as_str()).collect()
     }
 
-    // Cas releves sur Splunk avec un sourcetype sans configuration.
+    // Cases observed on Splunk with a sourcetype without configuration.
     #[tokio::test]
     async fn le_decoupage_par_defaut_est_celui_de_splunk() {
         let e = indexer("", "", &["un a=1\ndeux a=2\n", "trois a=3\n"]).await;
@@ -773,7 +771,7 @@ mod tests {
         assert_eq!(e[0].field_text("qui").as_deref(), Some("bob"));
     }
 
-    /// Evenements d'un fichier date du 2026-12-27T21:00:00Z.
+    /// Events of a file dated 2026-12-27T21:00:00Z.
     fn fichier(props: &str, transforms: &str, octets: &[u8]) -> Vec<Event> {
         let conf = crate::config::parse_conf;
         let analyse = Analyse::new(conf(&format!("[st]\n{props}")), conf(transforms));
@@ -791,7 +789,7 @@ mod tests {
 
     const FICHIER: i64 = 1_798_405_200_000;
 
-    // Releve sur Splunk 10.9 (`/services/indexing/preview`).
+    // Observed on Splunk 10.9 (`/services/indexing/preview`).
     #[test]
     fn la_fusion_des_lignes_est_celle_de_splunk() {
         let cas: &[(&str, &str, &[&str])] = &[
@@ -800,7 +798,7 @@ mod tests {
                 "a\r\nb\r\n\r\n2026-12-26 10:00:05 c\r\n",
                 &["a\nb", "2026-12-26 10:00:05 c"],
             ),
-            // Une epoque est une date, une heure seule non.
+            // An epoch is a date, a time alone is not.
             (
                 "",
                 "2026-12-26 10:00:00 a\n10:00:03 b\ncode 1798279203 c\n",
@@ -841,7 +839,7 @@ mod tests {
                 "x a\nx b\nc;\nx c\nd;\ne\n",
                 &["x a", "x b\nc;", "x c\nd;", "e"],
             ),
-            // MAX_EVENTS sans aucune coupure : chaque ligne devient un evenement.
+            // MAX_EVENTS without any break: each line becomes an event.
             (
                 "MAX_EVENTS = 3",
                 "0\n1\n2\n3\n4\n5\n",
@@ -869,7 +867,7 @@ mod tests {
     #[test]
     fn line_breaker_separe_comme_splunk() {
         let cas: &[(&str, &str, &[&str])] = &[
-            // Sans groupe, le separateur par defaut.
+            // Without a group, the default separator.
             ("\\n", "a\nb\n", &["a", "b"]),
             ("END(\\d )", "a END1 b END2 c\n", &["a END", "b END", "c\n"]),
             ("(;)|(,)", "a;b,c", &["a", "b", "c"]),
@@ -904,7 +902,7 @@ mod tests {
             dates("TIME_PREFIX = t=", "2026-12-26 10:00:01 x"),
             [modifie]
         );
-        // MAX_TIMESTAMP_LOOKAHEAD part de la fin de TIME_PREFIX.
+        // MAX_TIMESTAMP_LOOKAHEAD starts from the end of TIME_PREFIX.
         let props = "TIME_PREFIX = t=\nMAX_TIMESTAMP_LOOKAHEAD = ";
         let texte = "2026-12-25 10:00:01 t=2026-12-26 10:00:01 x";
         assert_eq!(dates(&format!("{props}19"), texte), [0]);
@@ -912,7 +910,7 @@ mod tests {
         let loin = format!("{} 2026-12-26 10:00:01", "x".repeat(200));
         assert_eq!(dates("", &loin), [modifie]);
         assert_eq!(dates("MAX_TIMESTAMP_LOOKAHEAD = 0", &loin), [0]);
-        // Hors de MAX_DAYS_AGO, il reste l'heure, le jour du fichier.
+        // Outside MAX_DAYS_AGO, the time remains, the day of the file.
         assert_eq!(dates("MAX_DAYS_AGO = 1", "2026-12-26 10:00:01"), [86_400]);
     }
 
@@ -926,14 +924,14 @@ mod tests {
             ("s/un/x/g s/deux/y/", "un deux", "x y"),
             ("s#a/b#c#", "a/b", "c"),
             ("s/(a)(b)/\\2\\1\\n&$1/", "ab", "ba\nab$1"),
-            // Une option inconnue fait ignorer tout le script.
+            // An unknown option makes the whole script ignored.
             ("s/UN/x/gi s/deux/y/", "un deux", "un deux"),
         ];
         for (script, texte, attendu) in cas {
             let e = fichier(&format!("SEDCMD-x = {script}"), "", texte.as_bytes());
             assert_eq!(bruts(&e), [attendu], "{script}");
         }
-        // Les classes vont dans l'ordre ASCII, apres la lecture de la date.
+        // Classes go in ASCII order, after reading the date.
         let e = fichier("SEDCMD-b = s/1/2/g\nSEDCMD-a = s/2/3/g", "", b"1234");
         assert_eq!(bruts(&e), ["2334"]);
         let e = fichier("SEDCMD-a = s/10:/11:/", "", b"2026-12-26 10:00:01 x");
@@ -971,7 +969,7 @@ mod tests {
     #[test]
     fn les_transformations_s_enchainent() {
         let props = "SHOULD_LINEMERGE = 0\nTRANSFORMS-x = ";
-        // Releves : champs repetes, `_meta` complete, host et en-tete syslog.
+        // Observed: repeated fields, completed `_meta`, host and syslog header.
         let t = "[kv]\nREGEX = (\\w+)=(\\w+)\nFORMAT = $1::$2\nREPEAT_MATCH = 1\nWRITE_META = 1\n\
                  [meta]\nREGEX = ^(\\S+)\nFORMAT = $0 un::$1\nDEST_KEY = _meta\n\
                  [host]\nREGEX = :\\d\\d (\\w+)\nFORMAT = host::$1\nDEST_KEY = MetaData:Host\n\
@@ -985,8 +983,8 @@ mod tests {
         );
         assert_eq!((e[0].host.as_str(), e[0].raw.as_str()), ("srv9", "k=v"));
         assert_eq!(champs(&e[0]), ["k=v"]);
-        // La suite suit la documentation. Tout jeter, puis garder : le dernier
-        // `queue` l'emporte.
+        // The rest follows the documentation. Throw everything away, then keep: the last
+        // `queue` wins.
         let t = "[jeter]\nREGEX = .\nDEST_KEY = queue\nFORMAT = nullQueue\n\
                  [garder]\nREGEX = garde\nDEST_KEY = queue\nFORMAT = indexQueue\n\
                  [nom]\nREGEX = (\\d+)\nWRITE_META = 1\n\
@@ -1023,7 +1021,7 @@ mod tests {
         assert_eq!((e[0].index.as_str(), e[0].time), ("web", FICHIER + 60_000));
     }
 
-    // Releve sur Splunk 10.9 (`/services/indexing/preview`).
+    // Observed on Splunk 10.9 (`/services/indexing/preview`).
     #[test]
     fn les_extractions_indexees_sont_celles_de_splunk() {
         type Attendu<'a> = &'a [(&'a str, &'a [&'a str])];
@@ -1040,7 +1038,7 @@ mod tests {
             ("csv\nPREAMBLE_REGEX = ^#", "# note\na,b\n1,2\n", &[("1,2", &["a=1", "b=2"])]),
             ("csv\nHEADER_FIELD_LINE_NUMBER = 2", "titre\na,b\n1,2\n", &[("1,2", &["a=1", "b=2"])]),
             ("csv\nMISSING_VALUE_REGEX = NA", "a,b\n1,NA\n", &[("1,NA", &["a=1"])]),
-            // Les champs precedent SEDCMD.
+            // Fields come before SEDCMD.
             ("csv\nSEDCMD-x = s/1/X/", "a\n1\n", &[("X", &["a=1"])]),
             (
                 "w3c",
@@ -1087,14 +1085,14 @@ mod tests {
         );
         let a = Analyse::new(conf.clone(), ConfFile::default());
         let long = |a: &Analyse| a.pour(&meta("st")).tronquer("123456789").len();
-        // Premier dans l'ordre ASCII : `a*`.
+        // First in ASCII order: `a*`.
         assert_eq!(long(&a), 4);
         assert_eq!(a.sourcetype("acces").as_deref(), Some("a"));
         let mut conf = conf;
         let s = conf.stanzas.get_mut("source::acc*").unwrap();
         s.insert("priority".into(), "5".into());
         assert_eq!(long(&Analyse::new(conf.clone(), ConfFile::default())), 3);
-        // Un nom exact passe avant un motif.
+        // An exact name comes before a pattern.
         conf.stanzas.insert(
             "source::acces".into(),
             [("TRUNCATE".into(), "5".into())].into(),

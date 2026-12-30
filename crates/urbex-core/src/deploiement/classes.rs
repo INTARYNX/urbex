@@ -1,7 +1,7 @@
-//! `serverclass.conf` : les classes, leurs applications et leurs clients.
+//! `serverclass.conf`: the classes, their applications and their clients.
 //!
-//! Trois niveaux, du plus large au plus precis : `[global]`,
-//! `[serverClass:<classe>]` et `[serverClass:<classe>:app:<application>]`.
+//! Three levels, from the widest to the most precise: `[global]`,
+//! `[serverClass:<class>]` and `[serverClass:<class>:app:<application>]`.
 
 use super::xml;
 use crate::config::{booleen, ConfFile};
@@ -10,7 +10,7 @@ use fancy_regex::Regex;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Ce qu'un client dit de lui, et d'ou il appelle.
+/// What a client says of itself, and where it calls from.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Machine {
     pub nom: String,
@@ -22,8 +22,8 @@ pub struct Machine {
     pub systeme: String,
 }
 
-/// Un motif de Splunk : une expression reguliere ou `.` est un point et `*`
-/// n'importe quoi, sur la valeur entiere et sans casse.
+/// A Splunk pattern: a regular expression where `.` is a dot and `*` anything,
+/// over the whole value and without case.
 fn motif(m: &str) -> Result<Regex> {
     let (mut out, mut echappe) = (String::from("(?i)^(?:"), false);
     for c in m.trim().chars() {
@@ -42,10 +42,10 @@ fn suit(l: &[Regex], v: &str) -> bool {
     !v.is_empty() && l.iter().any(|r| r.is_match(v).unwrap_or(false))
 }
 
-/// Filtre d'un niveau, herite de celui du dessus quand il ne dit rien.
+/// Filter of a level, inherited from the one above when it says nothing.
 #[derive(Debug, Clone, Default)]
 struct Filtre {
-    /// `filterType = blacklist` : tout le monde, sauf.
+    /// `filterType = blacklist`: everyone, except.
     ouvert: bool,
     blanche: Vec<Regex>,
     noire: Vec<Regex>,
@@ -68,13 +68,13 @@ impl Filtre {
     }
 }
 
-/// Une cle a l'un des niveaux donnes, du plus precis au plus large.
+/// A key at one of the given levels, from the most precise to the widest.
 fn valeur<'a>(conf: &'a ConfFile, niveaux: &[&str], cle: &str) -> Option<&'a str> {
     let l = niveaux.iter().filter_map(|s| conf.get(s, cle));
     l.map(str::trim).find(|v| !v.is_empty())
 }
 
-/// Entrees d'une liste d'un niveau ; `None` s'il n'en dit rien.
+/// Entries of a list of a level; `None` if it says nothing about it.
 fn liste(conf: &ConfFile, stanza: &str, nom: &str, home: &Path) -> Result<Option<Vec<Regex>>> {
     let Some(cles) = conf.stanzas.get(stanza) else {
         return Ok(None);
@@ -103,7 +103,7 @@ fn liste(conf: &ConfFile, stanza: &str, nom: &str, home: &Path) -> Result<Option
     Ok(dite.then_some(l))
 }
 
-/// `from_pathname` : une valeur par ligne, ou une colonne d'un CSV.
+/// `from_pathname`: one value per line, or a column of a CSV.
 fn d_un_fichier<'a>(f: &Path, dit: impl Fn(&str) -> Option<&'a str>) -> Result<Vec<String>> {
     let texte = std::fs::read_to_string(f).with_context(|| f.display().to_string())?;
     let texte = texte.trim_start_matches('\u{feff}');
@@ -141,7 +141,7 @@ fn d_un_fichier<'a>(f: &Path, dit: impl Fn(&str) -> Option<&'a str>) -> Result<V
         .collect())
 }
 
-/// Cellules d'une ligne de CSV.
+/// Cells of a CSV line.
 fn cellules(ligne: &str) -> Vec<String> {
     let (mut l, mut c, mut dedans) = (Vec::new(), String::new(), false);
     let mut suite = ligne.chars().peekable();
@@ -160,16 +160,16 @@ fn cellules(ligne: &str) -> Vec<String> {
     l.into_iter().map(|c| c.trim().to_string()).collect()
 }
 
-/// Ce que le client fait d'une application recue.
+/// What the client does with a received application.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reglages {
     pub relancer: bool,
     pub relancer_web: bool,
     pub recharger: bool,
     pub relancer_si_besoin: bool,
-    /// `enabled`, `disabled` ou `noop`.
+    /// `enabled`, `disabled` or `noop`.
     pub etat: String,
-    /// Chemins de l'application laisses tels quels chez le client.
+    /// Paths of the application left as they are at the client.
     pub exclus: Vec<String>,
 }
 
@@ -197,7 +197,7 @@ impl Reglages {
         })
     }
 
-    /// Attributs d'une reponse, avec les noms de Splunk.
+    /// Attributes of an answer, with Splunk's names.
     fn attributs(&self) -> String {
         format!(
             "restartSplunkd=\"{}\" restartSplunkWeb=\"{}\" stateOnClient=\"{}\" \
@@ -215,7 +215,7 @@ impl Reglages {
 #[derive(Debug, Clone)]
 pub struct Application {
     pub nom: String,
-    /// Son dossier sur le serveur.
+    /// Its folder on the server.
     pub dossier: PathBuf,
     pub reglages: Reglages,
     filtre: Filtre,
@@ -228,7 +228,7 @@ pub struct Classe {
     pub reglages: Reglages,
     pub applications: Vec<Application>,
     filtre: Filtre,
-    /// Ou le client installe, et ou il telecharge.
+    /// Where the client installs, and where it downloads.
     vers: String,
     source: String,
 }
@@ -239,10 +239,10 @@ impl Classe {
     }
 }
 
-/// Tout ce que ce serveur distribue.
+/// Everything this server distributes.
 #[derive(Debug, Clone, Default)]
 pub struct Plan {
-    /// Faux sans `serverclass.conf`, ou avec `[global] disabled`.
+    /// False without `serverclass.conf`, or with `[global] disabled`.
     pub actif: bool,
     pub depot: PathBuf,
     pub classes: Vec<Classe>,
@@ -251,7 +251,7 @@ pub struct Plan {
 const VERS: &str = "$SPLUNK_HOME/etc/apps";
 const SOURCE: &str = "$deploymentServerUri$/services/streams/deployment?name=$tenantName$:$serverClassName$:$appName$";
 
-/// `[serverClass:a]` rend `(a, None)`, `[serverClass:a:app:b]` `(a, Some(b))`.
+/// `[serverClass:a]` gives `(a, None)`, `[serverClass:a:app:b]` `(a, Some(b))`.
 pub fn stanza_de(nom: &str) -> Option<(&str, Option<&str>)> {
     let reste = nom.strip_prefix("serverClass:")?;
     Some(match reste.split_once(":app:") {
@@ -260,7 +260,7 @@ pub fn stanza_de(nom: &str) -> Option<(&str, Option<&str>)> {
     })
 }
 
-/// Applications d'un depot.
+/// Applications of a repository.
 pub fn depot(dossier: &Path) -> Vec<String> {
     let l = std::fs::read_dir(dossier).into_iter().flatten().flatten();
     let mut noms: Vec<String> = l
@@ -273,12 +273,12 @@ pub fn depot(dossier: &Path) -> Vec<String> {
 }
 
 impl Plan {
-    /// Lit `serverclass.conf`. Une erreur garde le plan precedent : un client
-    /// retire ce qui n'est plus dans sa liste.
+    /// Reads `serverclass.conf`. An error keeps the previous plan: a client removes
+    /// what is no longer in its list.
     pub fn lire(conf: &ConfFile, etc: &Path) -> Result<Plan> {
         let home = etc.parent().unwrap_or(Path::new("."));
         let chemin = |v: &str| match v.strip_prefix("$SPLUNK_HOME/etc") {
-            // `--etc` peut etre ailleurs que sous SPLUNK_HOME.
+            // `--etc` may be elsewhere than under SPLUNK_HOME.
             Some(r) => etc.join(r.trim_start_matches('/')),
             None => home.join(v.replace("$SPLUNK_HOME", &home.to_string_lossy())),
         };
@@ -300,7 +300,7 @@ impl Plan {
         let commun = filtre(conf, "global", &Filtre::default(), home, false)?;
         for (nom, apps) in stanzas {
             let s = format!("serverClass:{nom}");
-            // Une application peut etre rangee sous une classe non declaree.
+            // An application may be placed under an undeclared class.
             if !super::nom_valide(nom) {
                 bail!("[{s}]: invalid server class name");
             }
@@ -312,7 +312,7 @@ impl Plan {
         Ok(plan)
     }
 
-    /// Ce que cette machine doit avoir, classe par classe.
+    /// What this machine must have, class by class.
     pub fn pour(&self, m: &Machine) -> Vec<(&Classe, Vec<&Application>)> {
         let classes = self.classes.iter().filter(|c| c.laisse(m));
         classes
@@ -323,8 +323,8 @@ impl Plan {
             .collect()
     }
 
-    /// La reponse a l'appel d'une machine. `somme` rend celle du paquet d'une
-    /// application, ou `None` si elle n'est plus la.
+    /// The answer to a machine's call. `somme` returns that of an application's
+    /// package, or `None` if it is no longer there.
     pub fn reponse(&self, m: &Machine, somme: impl Fn(&Application) -> Option<u64>) -> String {
         let mut x = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<deployResponse restartSplunkd=\"false\" \
@@ -360,8 +360,8 @@ impl Plan {
     }
 }
 
-/// Le filtre d'un niveau. Donner l'une des deux listes remplace les deux ; au
-/// niveau d'une application, `machineTypesFilter` les remplace aussi.
+/// The filter of a level. Giving one of the two lists replaces both; at the level
+/// of an application, `machineTypesFilter` replaces them too.
 fn filtre(
     conf: &ConfFile,
     stanza: &str,
@@ -485,7 +485,7 @@ mod tests {
             !vues(&format!("[serverClass:c]\n{regles}\n{app}"), m).is_empty()
         };
         let (web, db) = (machine("web", "10.0.0.1"), machine("db", "10.0.0.2"));
-        // Rien, blanche seule, les deux.
+        // Nothing, whitelist alone, both.
         assert!(!vu("", &web));
         assert!(vu("whitelist.3 = web", &web) && !vu("whitelist.3 = web", &db));
         assert!(!vu("whitelist.0 = *\nblacklist.0 = web", &web));
@@ -493,7 +493,7 @@ mod tests {
         assert!(vu(ouvert, &web));
         assert!(!vu("filterType = blacklist\nblacklist.0 = 10.*", &web));
         assert!(vu("filterType = blacklist", &web));
-        // Le systeme s'ajoute.
+        // The system adds to it.
         assert!(!vu(
             "whitelist.0 = *\nmachineTypesFilter = windows-*, darwin",
             &web
@@ -511,7 +511,7 @@ mod tests {
         assert!(vues(&format!("{c}[serverClass:c:app:a]\n"), &web).is_empty());
         let c = format!("{c}whitelist.0 = w*\n");
         assert_eq!(vues(&format!("{c}[serverClass:c:app:a]\n"), &web), ["c/a"]);
-        // Depuis Splunk 9.4.3, une liste noire seule n'ouvre a personne.
+        // Since Splunk 9.4.3, a blacklist alone opens to nobody.
         for (regle, vu) in [
             ("blacklist.0 = zz", false),
             ("blacklist.0 = zz\nfilterType = blacklist", true),
@@ -573,7 +573,7 @@ mod tests {
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].attribute("checksum"), Some("7"));
         assert_eq!(apps[0].attribute("stateOnClient"), Some("noop"));
-        // Sans fichier, ou coupe : ce serveur ne distribue rien.
+        // Without a file, or turned off: this server distributes nothing.
         assert!(!plan("").unwrap().actif);
         assert!(
             !plan("[global]\ndisabled = 1\n[serverClass:c]\n")

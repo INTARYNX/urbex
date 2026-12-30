@@ -1,5 +1,5 @@
-// Jeu de donnees fixe de la comparaison a Splunk : 240 evenements sur la journee
-// du 2026-12-20 (UTC). Meme sortie a chaque execution.
+// Fixed data set of the comparison with Splunk: 240 events over the day of
+// 2026-12-20 (UTC). Same output at each run.
 //   node compat/donnees.mjs > compat/donnees.jsonl
 let graine = 42;
 const alea = () => ((graine = (graine * 1103515245 + 12345) % 2147483648) / 2147483648);

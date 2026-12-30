@@ -1,5 +1,5 @@
-//! Commande `pivot` : traduite, comme chez Splunk, en `stats`, `chart` ou
-//! `timechart` sur les evenements d'un objet de data model.
+//! `pivot` command: translated, as in Splunk, into `stats`, `chart` or `timechart`
+//! on the events of a data model object.
 
 use super::commandes::{formater, Format};
 use super::{nu, recherche, Moteur, Tab};
@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt::Display;
 
 const MAL_ECRIT: &str = "Could not parse pivot search. Search appears to be malformed.";
-/// Marque de la ligne ou de la colonne de total, remplacee par `ALL`.
+/// Mark of the total row or column, replaced by `ALL`.
 const TOTAL: &str = "~~~";
-/// Separe les valeurs de plusieurs lignes ou colonnes reunies.
+/// Separates the values of several rows or columns joined together.
 const ENTRE: &str = " ::: ";
 
 fn erreur(ou: &str, texte: impl Display) -> anyhow::Error {
@@ -27,7 +27,7 @@ fn cites<S: AsRef<str>>(l: &[S]) -> String {
     l.join(", ")
 }
 
-/// Decoupe sur les separateurs, hors guillemets et parentheses.
+/// Splits on the separators, outside quotes and parentheses.
 fn decouper(s: &str, separe: impl Fn(char) -> bool) -> Vec<String> {
     let (mut out, mut mot) = (Vec::new(), String::new());
     let (mut cite, mut echap, mut n) = (false, false, 0usize);
@@ -61,7 +61,7 @@ struct Cellule {
 struct Coupe {
     champ: String,
     label: Option<String>,
-    /// `start`, `end`, `max` et `size`.
+    /// `start`, `end`, `max` and `size`.
     tranches: BTreeMap<String, String>,
     periode: String,
     vrai: Option<String>,
@@ -81,7 +81,7 @@ struct Limite {
     mesure: Cellule,
 }
 
-/// Le texte de la commande, avant toute verification dans le modele.
+/// The text of the command, before any check in the model.
 #[derive(Default)]
 struct Demande {
     cellules: Vec<Cellule>,
@@ -96,7 +96,7 @@ struct Demande {
     tri: Option<(i64, String)>,
 }
 
-/// `fonction(champ)` ; `champ` seul se compte.
+/// `function(field)`; a lone `field` is counted.
 fn lire_cellule(mot: &str) -> Cellule {
     let mot = nu(mot);
     let (fonction, champ) = match mot.strip_suffix(')').and_then(|m| m.split_once('(')) {
@@ -159,7 +159,7 @@ impl Demande {
                 "FILTER" => {
                     let (champ, op) = (suivant()?, suivant()?);
                     let valeurs = match op.as_str() {
-                        // Une autre casse est refusee plus loin.
+                        // Another case is refused further on.
                         o if ["isnull", "isnotnull"].contains(&o.to_ascii_lowercase().as_str()) => {
                             Vec::new()
                         }
@@ -223,11 +223,11 @@ impl Demande {
     }
 }
 
-/// Un champ de l'objet, tel que le pivot le voit.
+/// A field of the object, as the pivot sees it.
 #[derive(Clone)]
 struct Attribut {
     nom: String,
-    /// Nom dans les evenements : `Racine.Fils.champ`.
+    /// Name in the events: `Root.Child.field`.
     complet: String,
     genre: String,
     label: String,
@@ -301,7 +301,7 @@ impl Attributs {
         self.l.iter().find(|a| a.nom == nom).ok_or_else(absent)
     }
 
-    /// Verifie une fonction, et la traduit pour `stats`.
+    /// Checks a function, and translates it for `stats`.
     fn mesure(&self, ou: &str, c: &Cellule) -> Result<(&Attribut, String)> {
         const TEXTES: &[&str] = &[
             "count", "dc", "list", "values", "first", "last", "earliest", "latest",
@@ -336,7 +336,7 @@ impl Attributs {
         Ok((a, calcul))
     }
 
-    /// Le filtre, en langage de recherche.
+    /// The filter, in search language.
     fn filtre(&self, f: &Filtre) -> Result<String> {
         let a = self.trouver("PivotUtil", &f.champ)?;
         let op = f.op.as_str();
@@ -347,7 +347,7 @@ impl Attributs {
                 format!("Cannot filter using '{op}' on field type '{}'.", a.genre),
             )
         };
-        // Un compte d'objets n'est pas un champ des evenements.
+        // A count of objects is not a field of the events.
         let champ = citer(match a.genre.as_str() {
             "childCount" => &a.nom,
             _ => &a.complet,
@@ -381,7 +381,7 @@ impl Attributs {
     }
 }
 
-/// Une coupe verifiee.
+/// A verified cut.
 struct Axe<'a> {
     a: &'a Attribut,
     label: String,
@@ -406,7 +406,7 @@ impl<'a> Axe<'a> {
         self.a.complet == "_time"
     }
 
-    /// `span=` d'un axe de temps ; vide si Splunk le choisit.
+    /// `span=` of a time axis; empty if Splunk chooses it.
     fn pas(&self) -> &'static str {
         match self.c.periode.as_str() {
             "year" => " span=1year",
@@ -419,7 +419,7 @@ impl<'a> Axe<'a> {
         }
     }
 
-    /// Regroupe ou renomme les valeurs avant de compter.
+    /// Groups or renames the values before counting.
     fn preparer(&self) -> String {
         let champ = citer(&self.a.complet);
         let t = &self.c.tranches;
@@ -449,18 +449,18 @@ impl<'a> Axe<'a> {
     }
 }
 
-/// `'a'." ::: ".'b'` : une seule valeur pour plusieurs axes.
+/// `'a'." ::: ".'b'`: a single value for several axes.
 fn reunir(axes: &[Axe]) -> String {
     let l: Vec<String> = axes.iter().map(|x| format!("'{}'", x.a.complet)).collect();
     l.join(&format!(".\"{ENTRE}\"."))
 }
 
 impl Moteur<'_> {
-    /// `pivot <modele> <objet> <cellules et options>`.
+    /// `pivot <model> <object> <cells and options>`.
     pub(super) fn pivot(&mut self, args: &str) -> Result<Tab> {
         self.pivoter(args).map_err(|e| {
             let s = e.to_string();
-            // Les refus de `stats` et de ses voisines gardent leur texte.
+            // The refusals of `stats` and its neighbours keep their text.
             let propre = s == MAL_ECRIT
                 || s.starts_with("Error in 'Pivot")
                 || s.starts_with("Error in 'DataModelEvaluator'");
@@ -504,7 +504,7 @@ impl Moteur<'_> {
             let filtre = recherche::analyser(&filtres)?;
             tab.lignes.retain(|l| filtre.accepte(l));
         }
-        // Un champ cache peut filtrer, mais ne se compte pas.
+        // A hidden field can filter, but is not counted.
         let visibles = attributs.l.iter().filter(|a| !a.cache);
         let visibles: HashSet<&str> = visibles.map(|a| a.complet.as_str()).collect();
         for l in &mut tab.lignes {
@@ -524,8 +524,8 @@ impl Moteur<'_> {
         self.pipeline(&requetes.presentation, Some(tab))
     }
 
-    /// Les `LIMIT`, en filtre de la recherche racine. Comme chez Splunk, il
-    /// s'applique avant les calculs du modele, et ignore les `FILTER`.
+    /// The `LIMIT`s, as a filter of the root search. As in Splunk, it applies before
+    /// the calculations of the model, and ignores the `FILTER`s.
     fn limites(
         &mut self,
         m: &Modele,
@@ -553,11 +553,11 @@ impl Moteur<'_> {
     }
 }
 
-/// La traduction d'un pivot, en morceaux de pipeline.
+/// The translation of a pivot, in pipeline pieces.
 struct Requetes {
     preparation: String,
     calcul: String,
-    /// Calcul de la ligne de total, sur les memes evenements.
+    /// Computation of the total row, on the same events.
     total: Option<String>,
     presentation: String,
 }
@@ -604,7 +604,7 @@ impl Demande {
             format!(" | eval {}", dates.join(", "))
         };
         let chronologique = lignes.len() == 1 && lignes[0].est_temps();
-        // Un axe de temps seul est regroupe par `timechart`.
+        // A lone time axis is grouped by `timechart`.
         if chronologique {
             preparation = colonnes.iter().map(Axe::preparer).collect();
             preparation += &format!("| eval {noms_cites}='_time' ");
@@ -714,7 +714,7 @@ impl Demande {
             if self.total_lignes {
                 presentation += &totaux;
             }
-            // Splunk oublie ici le titre d'un axe de temps seul.
+            // Splunk forgets here the title of a lone time axis.
             let premieres = if chronologique { "_time" } else { &noms_cites };
             presentation += &format!("| fields + {premieres}, \"*\"");
             if self.total_colonnes {

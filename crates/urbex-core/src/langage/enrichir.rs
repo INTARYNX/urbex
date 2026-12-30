@@ -1,6 +1,5 @@
-//! Ce que le search head ajoute a un evenement lu dans un index :
-//! extractions, alias, champs calcules, correspondances, eventtypes et tags,
-//! dans l'ordre de Splunk.
+//! What the search head adds to an event read from an index: extractions, aliases,
+//! calculated fields, lookups, eventtypes and tags, in Splunk's order.
 
 use super::expr::{self, regex, E};
 use super::recherche::{self, Recherche};
@@ -14,8 +13,8 @@ use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-/// `CLEAN_KEYS` : un nom lu dans les donnees devient un nom de champ. Comme
-/// Splunk, un nom accentue reste tel quel.
+/// `CLEAN_KEYS`: a name read in the data becomes a field name. Like Splunk, an
+/// accented name stays as it is.
 fn nom_de_champ(nom: &str) -> String {
     if !nom.is_ascii() {
         return nom.to_string();
@@ -39,7 +38,7 @@ fn extraire_selon(x: &Extraction, l: &mut Ligne) {
             trouve = noms.zip(valeurs.map(str::to_string)).collect();
         }
     } else if let Ok(re) = regex(&x.regex) {
-        // Une expression sans FORMAT nomme ses champs par ses groupes.
+        // An expression without FORMAT names its fields by its groups.
         let toutes = x.multiple || !x.format.is_empty();
         let max = if toutes { usize::MAX } else { 1 };
         for c in re.captures_iter(&texte).flatten().take(max) {
@@ -78,15 +77,15 @@ fn extraire_selon(x: &Extraction, l: &mut Ligne) {
     }
 }
 
-/// Evenements ou les connaissances peuvent creer ou changer un champ.
+/// Events where knowledge objects may create or change a field.
 #[derive(Default)]
 pub(super) struct Produits {
-    /// La, n'importe quel champ : les noms ne se connaissent qu'a l'execution.
+    /// There, any field: the names are only known at run time.
     pub partout: Vec<Mots>,
     pub par_champ: HashMap<String, Vec<Mots>>,
 }
 
-/// Evenements que vise une stanza de `props.conf`.
+/// Events a `props.conf` stanza targets.
 fn vises(stanza: &str) -> Mots {
     let (champ, motif) = if let Some(m) = stanza.strip_prefix("host::") {
         ("host", m.to_string())
@@ -113,7 +112,7 @@ pub(super) fn produits(c: &Connaissances) -> Produits {
     p
 }
 
-/// Champs que ces regles produisent ensemble, sous la meme reserve.
+/// Fields these rules produce together, with the same caveat.
 pub(super) fn produits_de(regles: &[&Regles]) -> Option<HashSet<String>> {
     let mut out = HashSet::new();
     for r in regles {
@@ -122,8 +121,7 @@ pub(super) fn produits_de(regles: &[&Regles]) -> Option<HashSet<String>> {
     Some(out)
 }
 
-/// Champs que ces regles produisent ; `None` si leurs noms ne se connaissent
-/// qu'a l'execution.
+/// Fields these rules produce; `None` if their names are only known at run time.
 fn champs_produits(r: &Regles) -> Option<HashSet<String>> {
     let mut out = HashSet::new();
     for x in &r.extractions {
@@ -133,7 +131,7 @@ fn champs_produits(r: &Regles) -> Option<HashSet<String>> {
     out.extend(r.calculs.iter().map(|c| c.0.clone()));
     for l in &r.lookups {
         let mots = super::mots(l);
-        // Sans OUTPUT, toutes les colonnes de la table sortent.
+        // Without OUTPUT, all the columns of the table come out.
         if !mots.iter().any(|m| m.to_uppercase().starts_with("OUTPUT")) {
             return None;
         }
@@ -142,7 +140,7 @@ fn champs_produits(r: &Regles) -> Option<HashSet<String>> {
     Some(out)
 }
 
-/// Champs d'une extraction, sous la meme reserve.
+/// Fields of an extraction, with the same caveat.
 pub(super) fn produits_par(x: &Extraction) -> Option<Vec<String>> {
     if x.delims.len() > 1 || x.format.iter().any(|(nom, _)| nom.contains('$')) {
         return None;
@@ -159,14 +157,14 @@ type Origine = (String, String, String);
 
 const ORIGINE: [&str; 4] = ["index", "sourcetype", "source", "host"];
 
-/// Connaissances pretes a servir pour une recherche : expressions et
-/// recherches analysees, reduites a ce qui lui est utile.
+/// Knowledge objects ready to serve a search: expressions and searches parsed,
+/// reduced to what is useful to it.
 pub(super) struct Prets<'a> {
     c: &'a Connaissances,
     utiles: Option<Noms>,
     eventtypes: Vec<(&'a str, &'a str, Recherche)>,
     calculs: HashMap<&'a str, E>,
-    /// Travail par sourcetype, host et source.
+    /// Work per sourcetype, host and source.
     travaux: Mutex<HashMap<Origine, Arc<Travail<'a>>>>,
 }
 
@@ -177,7 +175,7 @@ impl<'a> Prets<'a> {
 
     pub fn new(c: &'a Connaissances, mut utiles: Option<Noms>) -> Prets<'a> {
         let voulu = |champ: &str| utiles.as_ref().is_none_or(|l| l.contains(champ));
-        // Un tag peut porter sur un eventtype.
+        // A tag may bear on an eventtype.
         let par_tag = c.tags.0.contains_key("eventtype")
             && utiles
                 .iter()
@@ -219,7 +217,7 @@ impl<'a> Prets<'a> {
         t
     }
 
-    /// Vrai si l'index suffit pour ces evenements, sans relire leur texte.
+    /// True if the index is enough for these events, without rereading their text.
     pub fn sans_texte(&self, events: &[Event]) -> bool {
         let mut vus = HashSet::new();
         events.iter().all(|e| {
@@ -228,7 +226,7 @@ impl<'a> Prets<'a> {
         })
     }
 
-    /// Vrai si aucune regle ne touche aux champs utiles.
+    /// True if no rule touches the useful fields.
     pub fn origines_intactes(&self) -> bool {
         let regles = self.c.props.0.iter();
         regles
@@ -236,13 +234,13 @@ impl<'a> Prets<'a> {
             .all(|t| t.rien())
     }
 
-    /// Vrai si aucune regle ne touche aux champs utiles, pour cette origine.
+    /// True if no rule touches the useful fields, for this origin.
     pub fn intacte(&self, sourcetype: &str, host: &str, source: &str) -> bool {
         self.travail(sourcetype, host, source).rien()
     }
 
     fn ligne(&self, e: &Event, t: &Travail) -> Ligne {
-        // Les champs internes ne coutent rien et `fields` les garde.
+        // Internal fields cost nothing and `fields` keeps them.
         let interne = |c: &str| c.starts_with('_') && c != "_raw";
         let mut l = ligne_de_base(e, |c| t.garde(c) || interne(c));
         for x in &t.extractions {
@@ -262,7 +260,7 @@ impl<'a> Prets<'a> {
                 _ => {}
             }
         }
-        // Les champs calcules ne se voient pas entre eux.
+        // Calculated fields do not see each other.
         let calcules: Vec<(&String, Val)> = t
             .calculs
             .iter()
@@ -283,8 +281,8 @@ impl<'a> Prets<'a> {
         if !tags && self.eventtypes.is_empty() {
             return;
         }
-        // Presque tous les eventtypes se jugent sur l'origine de l'evenement :
-        // une fois par origine suffit.
+        // Almost all eventtypes are judged on the origin of the event: once per origin is
+        // enough.
         let mut possibles = HashMap::new();
         for l in lignes {
             let types = possibles
@@ -294,7 +292,7 @@ impl<'a> Prets<'a> {
         }
     }
 
-    /// Eventtypes qu'un evenement de meme origine que `l` peut porter.
+    /// Eventtypes an event of the same origin as `l` may carry.
     fn possibles(&self, l: &Ligne) -> Vec<(&'a str, &'a str, Recherche)> {
         let types = self.eventtypes.iter();
         types
@@ -327,13 +325,13 @@ impl<'a> Prets<'a> {
     }
 }
 
-/// Options de la commande `tags`.
+/// Options of the `tags` command.
 #[derive(Default)]
 pub(super) struct OptionsTags {
-    /// Champs examines ; tous si la liste est vide.
+    /// Fields examined; all if the list is empty.
     pub champs: Vec<String>,
     pub permis: Option<Vec<String>>,
-    /// Champ de sortie unique, a la place de `tag` et `tag::<champ>`.
+    /// Single output field, instead of `tag` and `tag::<field>`.
     pub sortie: Option<String>,
     pub avec_nom: bool,
     pub avec_valeur: bool,
@@ -377,7 +375,7 @@ pub(super) fn taguer(tags: &Tags, l: &mut Ligne, o: &OptionsTags) {
 }
 
 impl Moteur<'_> {
-    /// Lignes des evenements lus, avec les connaissances utiles.
+    /// Rows of the events read, with the useful knowledge objects.
     pub(super) fn enrichir(&self, prets: &Prets, events: &[Event]) -> Result<Vec<Ligne>> {
         let mut travaux: HashMap<(&str, &str, &str), Arc<Travail>> = HashMap::new();
         let mut lookups: BTreeMap<&str, Vec<usize>> = BTreeMap::new();

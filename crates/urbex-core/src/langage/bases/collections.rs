@@ -1,6 +1,6 @@
-//! `index=federated:<nom>` sur une collection MongoDB. Un champ peut y changer
-//! de type d'un document a l'autre : un filtre envoye retient donc aussi les
-//! valeurs d'autres types que son texte pourrait egaler, et urbex refiltre.
+//! `index=federated:<name>` on a MongoDB collection. A field may change type there
+//! from one document to another: a filter sent therefore also keeps the values of
+//! other types its text could equal, and urbex filters again.
 
 use super::documents::{aplatir, evenement_de, Calcul, Origines};
 use super::Distante;
@@ -16,24 +16,24 @@ use std::collections::{BTreeMap, HashSet};
 
 mod calculs;
 
-/// Ce que la source fait d'une condition.
+/// What the source does with a condition.
 enum Filtre {
-    /// Rien : urbex juge seul.
+    /// Nothing: urbex judges alone.
     Rien,
-    /// Aucun document ne la remplit.
+    /// No document satisfies it.
     Aucun,
     Requete(Document),
 }
 
-/// Comment une collection date ses documents.
+/// How a collection dates its documents.
 #[derive(Clone, Copy, PartialEq)]
 enum Datation {
     Date,
-    /// Des secondes.
+    /// Seconds.
     Nombre,
 }
 
-/// Types dont le texte ne se compare pas dans la source : urbex les juge.
+/// Types whose text does not compare in the source: urbex judges them.
 const RARES: [&str; 6] = [
     "binData",
     "regex",
@@ -49,18 +49,18 @@ pub(in crate::langage) struct Rangement {
     source: Collection,
     client: Client,
     datation: Option<Datation>,
-    /// Champs qui sont ceux des documents : ce qui s'y applique peut partir.
+    /// Fields that are those of the documents: what applies to them can be sent.
     colonnes: HashSet<String>,
     origines: HashSet<&'static str>,
     filtres: Vec<Document>,
-    /// Champs dont le chemin ne mene pas a la valeur, pour la source.
+    /// Fields whose path does not lead to the value, for the source.
     detournes: HashSet<String>,
-    /// Tout ce que la recherche exige.
+    /// Everything the search requires.
     conditions: Vec<R>,
 }
 
-/// Releve les champs dont un nom contient un point, ou qui sont dans un tableau
-/// de tableaux : la source les chercherait ailleurs.
+/// Records the fields of which a name contains a dot, or that are in an array of
+/// arrays: the source would look for them elsewhere.
 fn relever(v: &Bson, chemin: &str, detourne: bool, out: &mut HashSet<String>) {
     match v {
         Bson::Document(d) => {
@@ -82,7 +82,7 @@ fn relever(v: &Bson, chemin: &str, detourne: bool, out: &mut HashSet<String>) {
     }
 }
 
-/// La valeur au bout d'un chemin, hors des tableaux.
+/// The value at the end of a path, outside arrays.
 fn au_bout<'a>(d: &'a Document, chemin: &str) -> Option<&'a Bson> {
     if let Some(v) = d.get(chemin) {
         return Some(v);
@@ -91,8 +91,8 @@ fn au_bout<'a>(d: &'a Document, chemin: &str) -> Option<&'a Bson> {
     au_bout(d.get(tete)?.as_document()?, suite)
 }
 
-/// Expression reguliere d'un texte ou `*` est un joker. Hors de l'ASCII, la
-/// casse se plie autrement que dans urbex : tout y convient.
+/// Regular expression of a text where `*` is a wildcard. Outside ASCII, case folds
+/// differently from urbex: anything matches there.
 fn motif(texte: &str) -> String {
     let mut out = String::new();
     for c in texte.chars() {
@@ -109,16 +109,16 @@ fn motif(texte: &str) -> String {
     out
 }
 
-/// Les documents dont `champ` peut remplir la comparaison, et d'autres.
+/// The documents whose `champ` can satisfy the comparison, and others.
 fn comparaison(champ: &str, op: &str, val: &str) -> Option<Document> {
     let est = |types: &[&str]| doc! { champ: { "$type": types.to_vec() } };
     let mut l: Vec<Document> = Vec::new();
-    // Au-dela, urbex arrondit les entiers et la source non.
+    // Beyond, urbex rounds integers and the source does not.
     let nombre = match Nb::lire(val).map(|n| n.v) {
         Some(v) if !v.is_finite() || v.abs() >= 9e15 => return None,
         v => v,
     };
-    // Un decimal et un flottant de meme ecriture different de peu.
+    // A decimal and a float with the same writing differ slightly.
     let autour = |v: f64| match v.fract() == 0.0 {
         true => (v, v),
         false => (v - v.abs() * 1e-14, v + v.abs() * 1e-14),
@@ -127,7 +127,7 @@ fn comparaison(champ: &str, op: &str, val: &str) -> Option<Document> {
         ("=", Some(v)) => {
             let (bas, haut) = autour(v);
             l.push(doc! { champ: { "$gte": bas, "$lte": haut } });
-            // `200` egale aussi les textes `200.0` et `2e2`.
+            // `200` also equals the texts `200.0` and `2e2`.
             l.push(doc! { champ: { "$regex": r"^[-+]?[0-9.]" } });
         }
         ("=", None) => {
@@ -158,11 +158,11 @@ fn comparaison(champ: &str, op: &str, val: &str) -> Option<Document> {
                 true => doc! { champ: { "$gte": bas } },
                 false => doc! { champ: { "$lte": haut } },
             });
-            // Un texte se compare comme un texte, meme a un nombre.
+            // A text compares as a text, even with a number.
             l.push(est(&["string", "bool", "objectId", "date"]));
             l.push(doc! { champ: f64::NAN });
         }
-        // Le champ doit exister.
+        // The field must exist.
         _ => return Some(doc! { champ: { "$exists": true } }),
     }
     if let Ok(i) = ObjectId::parse_str(val) {
@@ -219,7 +219,7 @@ impl Rangement {
             .into_iter()
             .filter(|c| !super::federe::RESERVES.contains(&c.as_str()))
             .filter(|c| (c == "_id" || !c.starts_with('_')) && libre(c))
-            // Un tel nom ne s'ecrit pas dans un filtre.
+            // Such a name cannot be written in a filter.
             .filter(|c| !c.split('.').any(|p| p.is_empty() || p.starts_with('$')))
             .collect();
         let origines = super::federe::ORIGINES
@@ -264,7 +264,7 @@ impl Rangement {
             "host" => (&self.source.hote_champ, self.source.fournisseur.as_str()),
             _ => (&self.source.sourcetype, "mongodb"),
         };
-        // Un document sans le champ passe avec la valeur de repli.
+        // A document without the field passes with the fallback value.
         if vraie(sinon) {
             return Filtre::Rien;
         }
@@ -272,8 +272,8 @@ impl Rangement {
         comparaison(porteur, op, val).map_or(Filtre::Rien, Filtre::Requete)
     }
 
-    /// Un mot du texte brut. Sans champ designe, ce texte est le document
-    /// entier, que la source ne sait pas fouiller.
+    /// A word of the raw text. Without a designated field, that text is the whole
+    /// document, which the source cannot search.
     fn mot(&self, mot: &str) -> Filtre {
         let nom = self.source.texte.as_str();
         if nom.is_empty() || !mot.chars().any(char::is_alphanumeric) {
@@ -282,7 +282,7 @@ impl Rangement {
         Filtre::Requete(doc! { "$or": [
             { nom: { "$regex": motif(mot), "$options": "is" } },
             { nom: { "$not": { "$type": "string" } } },
-            // Un texte vide laisse la place au document entier.
+            // An empty text gives way to the whole document.
             { nom: "" },
         ] })
     }
@@ -323,13 +323,13 @@ impl Rangement {
             R::Champ { nom, .. } if nom == "index" => Filtre::Rien,
             R::Champ { nom, op, val } => self.champ(r, nom, op, val),
             R::Exact { nom, motif } => self.champ(r, nom, "=", motif),
-            // La negation d'un filtre trop large en oublierait.
+            // The negation of a too wide filter would forget some.
             _ => Filtre::Rien,
         }
     }
 
-    /// Retient ce que la source sait d'une condition exigee ; faux si aucun
-    /// document ne la remplit.
+    /// Keeps what the source knows of a required condition; false if no document
+    /// satisfies it.
     pub(super) fn filtrer(&mut self, r: &R) -> bool {
         if self.source.tout_lire {
             return true;
@@ -343,7 +343,7 @@ impl Rangement {
         true
     }
 
-    /// La recherche envoyee pour cette periode ; `fin` comprise.
+    /// The search sent for this time range; `fin` included.
     fn requete(&self, debut: Option<i64>, fin: Option<i64>) -> Document {
         let mut tous = self.filtres.clone();
         if let Some(d) = self.datation {
@@ -366,7 +366,7 @@ impl Rangement {
             if let Some(ms) = fin {
                 bornes.insert("$lte", borne(ms, 0.001));
             }
-            // Un evenement a toujours une date.
+            // An event always has a date.
             tous.push(doc! { self.source.date.as_str(): bornes });
         }
         match tous.len() {
@@ -402,7 +402,7 @@ impl Rangement {
     }
 }
 
-/// Le champ qui porte une origine, et sa valeur a defaut.
+/// The field that carries an origin, and its default value.
 fn porteur<'a>(designe: &'a str, nom: &'a str, sinon: &'a str) -> (&'a str, &'a str) {
     (if designe.is_empty() { nom } else { designe }, sinon)
 }

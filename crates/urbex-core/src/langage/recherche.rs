@@ -1,5 +1,5 @@
-//! Langage de `search` : mots, phrases, `champ=valeur`, `IN`, AND, OR, NOT.
-//! Un OR lie plus fort que le ET implicite entre deux termes.
+//! Language of `search`: words, phrases, `field=value`, `IN`, AND, OR, NOT. An OR
+//! binds tighter than the implicit AND between two terms.
 
 use super::expr::{cidr, regex};
 use super::temps;
@@ -12,7 +12,7 @@ use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 
-/// Nomme pour que serde n'y voie pas un texte emprunte.
+/// Named so that serde does not see a borrowed text in it.
 type Operateur = &'static str;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,7 +21,7 @@ pub enum R {
     Et(Vec<R>),
     Ou(Vec<R>),
     Non(Box<R>),
-    /// Mot ou phrase cherches dans le texte brut.
+    /// Word or phrase searched in the raw text.
     Mot {
         motif: String,
         casse: bool,
@@ -32,7 +32,7 @@ pub enum R {
         op: Operateur,
         val: String,
     },
-    /// Valeur de champ dont la casse compte, `*` compris.
+    /// Field value where case counts, `*` included.
     Exact {
         nom: String,
         motif: String,
@@ -56,8 +56,8 @@ impl R {
         }
     }
 
-    /// Remplace `tag=x` par les valeurs ainsi etiquetees, comme Splunk le fait
-    /// d'une recherche dans les index : `*` y joue et la casse n'y compte pas.
+    /// Replaces `tag=x` by the values so tagged, as Splunk does for a search in the
+    /// indexes: `*` works there and case does not count.
     pub fn avec_tags(self, tags: &Tags) -> R {
         let tous = |l: Vec<R>| l.into_iter().map(|r| r.avec_tags(tags)).collect();
         match self {
@@ -92,7 +92,7 @@ impl R {
         }
     }
 
-    /// Restreint aux index par defaut les branches qui n'en nomment aucun.
+    /// Restricts to the default indexes the branches that name none.
     pub fn avec_index(self, defaut: &[String]) -> R {
         if defaut.is_empty() {
             return self;
@@ -112,7 +112,7 @@ impl R {
     }
 }
 
-/// Recherche analysee, avec ses bornes de temps eventuelles.
+/// Parsed search, with its time bounds if any.
 #[derive(Debug, Clone)]
 pub struct Recherche {
     pub r: R,
@@ -122,7 +122,7 @@ pub struct Recherche {
 
 #[derive(Debug, Clone, PartialEq)]
 enum L {
-    /// Texte, et vrai s'il etait entre guillemets.
+    /// Text, and true if it was between quotes.
     Mot(String, bool),
     Op(&'static str),
     Ouvre,
@@ -178,7 +178,7 @@ fn lexer(s: &str) -> Result<Vec<L>> {
                             bail!("Unbalanced quotes.");
                         }
                         i += 1;
-                        // Un mot entre guillemets s'arrete a son guillemet.
+                        // A word between quotes stops at its quote.
                         break;
                     }
                     if c[i].is_whitespace()
@@ -357,7 +357,7 @@ pub fn analyser(s: &str) -> Result<Recherche> {
     })
 }
 
-/// Regex qui trouve un mot ou une phrase, bornes par des separateurs.
+/// Regex that finds a word or a phrase, bounded by separators.
 fn motif_brut(motif: &str, casse: bool) -> String {
     let corps = regex::escape(motif).replace("\\*", r"[^\s]*");
     let borne = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
@@ -416,7 +416,7 @@ impl R {
                 let mut v = v.valeurs().into_iter();
                 v.any(|x| joker_exact(motif, &x))
             }),
-            // Les tags respectent la casse, et `!=` vaut `NOT`.
+            // Tags respect case, and `!=` is worth `NOT`.
             R::Champ { nom, op, val } if nom == "tag" || nom.starts_with("tag::") => {
                 let porte = l.get(nom).is_some_and(|v| {
                     let mut v = v.valeurs().into_iter();
@@ -432,7 +432,7 @@ impl R {
         }
     }
 
-    /// Valeurs qu'un champ doit prendre, si la recherche l'impose.
+    /// Values a field must take, if the search imposes it.
     pub fn valeurs_imposees(&self, champ: &str) -> Option<Vec<String>> {
         match self {
             R::Champ { nom, op: "=", val } if nom == champ => Some(vec![val.clone()]),
@@ -445,22 +445,22 @@ impl R {
         }
     }
 
-    /// Ce que l'index peut verifier de la condition. `indexable` : la valeur
-    /// du champ vient telle quelle de l'evenement.
+    /// What the index can check of the condition. `indexable`: the value of the field
+    /// comes as it is from the event.
     pub fn mots(&self, indexable: &dyn Fn(&str) -> Option<Vec<Mots>>) -> Mots {
         let tous = |l: &[R]| l.iter().map(|r| r.mots(indexable)).collect::<Vec<_>>();
         match self {
             R::Tout | R::Non(_) => Mots::Tout,
             R::Et(l) => Mots::Et(tous(l)),
             R::Ou(l) => Mots::Ou(tous(l)),
-            // Un joker peut couper un mot en deux.
+            // A wildcard may cut a word in two.
             R::Mot { motif, .. } if motif.contains('*') => Mots::Tout,
             R::Mot { motif, .. } => Mots::Texte(jetons(motif).collect()),
             R::Champ { nom, op: "=", val } if !val.contains('*') => {
                 let Some(autres) = indexable(nom) else {
                     return Mots::Tout;
                 };
-                // Un nombre egale toutes ses ecritures, un reseau ses adresses.
+                // A number equals all its writings, a network its addresses.
                 let ecrite = if let Some(n) = Nb::lire(val) {
                     let n = n.court();
                     let mots = jetons(&n).collect();
@@ -479,7 +479,7 @@ impl R {
         }
     }
 
-    /// Ajoute a `lus` les champs lus ; un mot cherche lit `_raw`.
+    /// Adds to `lus` the fields read; a searched word reads `_raw`.
     pub fn lus(&self, lus: &mut HashSet<String>) {
         match self {
             R::Tout => {}
@@ -492,8 +492,8 @@ impl R {
 }
 
 impl R {
-    /// La meme condition pour toutes les lignes qui portent les valeurs de `l`
-    /// dans les champs `connus`, deja verifies. `None` si elle est fausse.
+    /// The same condition for all the rows that carry the values of `l` in the `connus`
+    /// fields, already checked. `None` if it is false.
     pub fn sachant(&self, l: &Ligne, connus: &[&str]) -> Option<R> {
         match self {
             R::Champ { nom, .. } | R::Exact { nom, .. } if connus.contains(&nom.as_str()) => {

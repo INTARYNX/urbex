@@ -1,12 +1,12 @@
-//! Entrees planifiees de DB Connect (`db_inputs.conf`) : le resultat d'une
-//! requete SQL devient des evenements, un par ligne.
+//! Scheduled inputs of DB Connect (`db_inputs.conf`): the result of an SQL query
+//! becomes events, one per row.
 //!
-//! En mode `rising`, le `?` de la requete recoit la derniere valeur lue. Elle
-//! n'est notee qu'une fois les evenements a l'abri : un arret brutal peut en
-//! relire, jamais en sauter.
+//! In `rising` mode, the `?` of the query receives the last value read. It is only
+//! noted once the events are safe: a brutal stop may read some again, never skip
+//! any.
 //!
-//! Avec `delta_columns`, des compteurs cumules deviennent leurs ecarts d'une
-//! lecture a l'autre : voir `ecarts`.
+//! With `delta_columns`, cumulative counters become their gaps from one reading to
+//! the next: see `ecarts`.
 
 use super::ecarts::{Lecture, Reglage};
 use super::{livrer, Arret, Commun, Donnees, Sortie, Stanza};
@@ -20,13 +20,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Lignes lues d'un coup en mode `rising`, sans `max_rows`.
+/// Rows read at once in `rising` mode, without `max_rows`.
 const PASSE: usize = 100_000;
-/// Lignes livrees avant de noter la position.
+/// Rows delivered before noting the position.
 const TRANCHE: usize = 10_000;
-/// Au plus long, l'attente pendant laquelle une entree garde sa connexion.
+/// At most, the wait during which an input keeps its connection.
 const GARDE: i64 = 60_000;
-/// Une meme erreur n'est pas redite avant.
+/// A same error is not said again before.
 const REDITE: Duration = Duration::from_secs(50);
 
 fn a_signaler(derniere: &Option<(String, Instant)>, m: &str, ici: Instant) -> bool {
@@ -35,7 +35,7 @@ fn a_signaler(derniere: &Option<(String, Instant)>, m: &str, ici: Instant) -> bo
         .is_none_or(|(d, quand)| d != m || ici.duration_since(*quand) >= REDITE)
 }
 
-/// Une stanza de `db_inputs.conf`.
+/// A stanza of `db_inputs.conf`.
 #[derive(Debug, Clone)]
 pub struct Releve {
     commun: Commun,
@@ -44,30 +44,30 @@ pub struct Releve {
     requete: String,
     rythme: Rythme,
     croissante: Option<Croissante>,
-    /// `delta_key` et `delta_columns`, propres a urbex.
+    /// `delta_key` and `delta_columns`, urbex's own.
     ecarts: Option<Reglage>,
-    /// La colonne qui date les evenements, et son format chrono.
+    /// The column that dates the events, and its chrono format.
     date: Option<(Reperage, Option<String>)>,
-    /// 0 : toutes.
+    /// 0: all.
     max: usize,
     lot: usize,
     delai: u64,
     bases: Partagees,
 }
 
-/// Ou en est une entree, pour l'API.
+/// Where an input stands, for the API.
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct Bilan {
     pub running: bool,
-    /// Debut de la derniere execution, en ISO 8601.
+    /// Start of the last run, in ISO 8601.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_run: Option<String>,
-    /// Lignes de la derniere execution.
+    /// Rows of the last run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Derniere valeur lue de la colonne croissante.
+    /// Last value read of the rising column.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<String>,
 }
@@ -78,7 +78,7 @@ enum Rythme {
     Cron(Cron),
 }
 
-/// Une colonne donnee par son nom, sinon par son rang a partir de 1.
+/// A column given by its name, otherwise by its rank from 1.
 #[derive(Debug, Clone)]
 struct Reperage {
     nom: Option<String>,
@@ -91,19 +91,19 @@ struct Croissante {
     depart: Option<String>,
 }
 
-/// Ce que garde le fichier d'une entree entre deux executions.
+/// What the file of an input keeps between two runs.
 #[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Etat {
-    /// Derniere valeur de la colonne croissante.
+    /// Last value of the rising column.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     value: Option<String>,
-    /// Debut de la derniere execution, en ISO 8601.
+    /// Start of the last run, in ISO 8601.
     #[serde(default)]
     timestamp: String,
 }
 
 impl Etat {
-    /// La derniere ligne lisible ; un fichier absent est un premier depart.
+    /// The last readable line; a missing file is a first start.
     fn lire(fichier: &Path) -> Result<Etat> {
         let texte = match std::fs::read_to_string(fichier) {
             Ok(t) => t,
@@ -119,7 +119,7 @@ impl Etat {
         if let Some(d) = fichier.parent() {
             std::fs::create_dir_all(d)?;
         }
-        // Ajoute a la fin : le nom d'une entree peut contenir un point.
+        // Appends at the end: the name of an input may contain a dot.
         let mut provisoire = fichier.as_os_str().to_owned();
         provisoire.push(".tmp");
         std::fs::write(&provisoire, serde_json::to_string(self)?)?;
@@ -127,7 +127,7 @@ impl Etat {
     }
 }
 
-/// Une connexion gardee d'une execution a l'autre.
+/// A connection kept from one run to the next.
 struct Ouverte {
     reglage: Connexion,
     base: Box<dyn Base>,
@@ -158,13 +158,13 @@ impl Reperage {
     }
 }
 
-/// Format de date de Java (`yyyy-MM-dd HH:mm:ss.SSS`) en format chrono.
+/// Java date format (`yyyy-MM-dd HH:mm:ss.SSS`) into chrono format.
 fn format_java(f: &str) -> Option<String> {
     let mut out = String::new();
     let mut l = f.chars().peekable();
     while let Some(c) = l.next() {
         if c == '\'' {
-            // Texte entre apostrophes ; deux de suite en font une.
+            // Text between apostrophes; two in a row make one.
             let mut dedans = String::new();
             loop {
                 match l.next()? {
@@ -200,7 +200,7 @@ fn format_java(f: &str) -> Option<String> {
             ('h', _) => "%I",
             ('m', _) => "%M",
             ('s', _) => "%S",
-            // Le point est deja ecrit.
+            // The dot is already written.
             ('S', 3) => "%3f",
             ('S', 6) => "%6f",
             ('S', 9) => "%9f",
@@ -215,8 +215,7 @@ fn format_java(f: &str) -> Option<String> {
     Some(out)
 }
 
-/// Instant d'une valeur, en millisecondes ; `fuseau` : le sien, si elle n'en
-/// porte pas.
+/// Instant of a value, in milliseconds; `fuseau`: its own, if it carries none.
 fn instant(v: &str, format: Option<&str>, fuseau: Fuseau) -> Option<i64> {
     let naive = |d: NaiveDateTime| fuseau.instant(d);
     if let Some(f) = format {
@@ -229,7 +228,7 @@ fn instant(v: &str, format: Option<&str>, fuseau: Fuseau) -> Option<i64> {
         let jour = NaiveDate::parse_from_str(v, f).ok()?;
         return Some(naive(jour.and_time(NaiveTime::MIN)));
     }
-    // La base rend en UTC une date qui porte son fuseau.
+    // The database returns in UTC a date that carries its time zone.
     if let Some(v) = v.strip_suffix("+00") {
         return instant(v, None, Fuseau::Fixe(0));
     }
@@ -241,7 +240,7 @@ fn instant(v: &str, format: Option<&str>, fuseau: Fuseau) -> Option<i64> {
     date.map(naive)
 }
 
-/// `2026-12-28 10:00:00.000, id="1", nom="x"` ; une valeur nulle est omise.
+/// `2026-12-28 10:00:00.000, id="1", nom="x"`; a null value is left out.
 fn evenement(ms: i64, colonnes: &[Colonne], l: &Rangee, heure: Heure) -> String {
     let mut out = crate::time::locale(ms)
         .format("%Y-%m-%d %H:%M:%S%.3f")
@@ -259,7 +258,7 @@ fn evenement(ms: i64, colonnes: &[Colonne], l: &Rangee, heure: Heure) -> String 
     out
 }
 
-/// Faux si la fin d'une lecture vient avant son debut.
+/// False if the end of a reading comes before its start.
 fn croit(c: &Colonne, debut: &str, fin: &str) -> bool {
     match c.classe {
         Classe::Date | Classe::Instant => debut <= fin,
@@ -267,12 +266,12 @@ fn croit(c: &Colonne, debut: &str, fin: &str) -> bool {
             (Ok(a), Ok(b)) => a <= b,
             _ => true,
         },
-        // L'ordre des textes est celui de la base.
+        // The order of texts is that of the database.
         _ => true,
     }
 }
 
-/// Le fichier de position de DB Connect pour cette entree.
+/// DB Connect's position file for this input.
 pub(super) fn fichier(nom: &str, data: &Path) -> PathBuf {
     data.join("modinputs/server/splunk_app_db_connect")
         .join(super::nom_de_fichier(nom))
@@ -300,7 +299,7 @@ impl Releve {
             "delta_key",
             "delta_columns",
             "delta_first_read",
-            // Sans objet ici, ou reserve a l'ecran de DB Connect.
+            // Without object here, or reserved to DB Connect's screen.
             "fetch_size",
             "run_only_one",
             "max_single_checkpoint_file_size",
@@ -335,7 +334,7 @@ impl Releve {
                 if !requete.contains('?') {
                     return Err(faux("the query must contain a ?".into()));
                 }
-                // Sans tri, la derniere ligne n'a pas la plus grande valeur.
+                // Without a sort, the last row does not have the largest value.
                 let trie = regex::Regex::new(r"(?i)\border\s+by\b").unwrap();
                 if !trie.is_match(&requete) {
                     return Err(faux("the query must end with ORDER BY".into()));
@@ -375,7 +374,7 @@ impl Releve {
             (false, false) if croissante.is_some() => {
                 return Err(faux("delta_columns needs mode = batch".into()))
             }
-            // Une lecture coupee ferait passer un compteur ancien pour nouveau.
+            // A cut reading would make an old counter pass for new.
             (false, false) if nombre("max_rows", 0)? > 0 => {
                 return Err(faux("delta_columns cannot be used with max_rows".into()))
             }
@@ -418,18 +417,18 @@ impl Releve {
         })
     }
 
-    /// Moment de la prochaine execution, en millisecondes.
+    /// Time of the next run, in milliseconds.
     fn prochaine(&self, derniere: Option<i64>, maintenant: i64) -> Option<i64> {
         match &self.rythme {
             Rythme::Secondes(n) => Some(derniere.map_or(maintenant, |d| {
-                // Une horloge reculee ne fait pas attendre plus d'un tour.
+                // A clock set back does not make wait more than one turn.
                 (d + n * 1000).clamp(maintenant, maintenant + n * 1000)
             })),
             Rythme::Cron(c) => c.suivante(maintenant),
         }
     }
 
-    /// `bilan` : ce que l'API montre de cette entree.
+    /// `bilan`: what the API shows of this input.
     pub(super) fn suivre(
         &self,
         sortie: &dyn Sortie,
@@ -440,7 +439,7 @@ impl Releve {
         let fichier = fichier(&self.nom, data);
         let mut etat = match Etat::lire(&fichier) {
             Ok(e) => e,
-            // Repartir de zero relirait tout.
+            // Starting again from zero would read everything again.
             Err(e) => {
                 bilan.lock().unwrap().error = Some(format!("{e:#}"));
                 return tracing::error!("db_inputs.conf [{}] : {e:#}", self.nom);
@@ -479,7 +478,7 @@ impl Releve {
                 self.relever(b, h, sortie, &mut etat, &mut repere, &fichier, arret)
             });
             if lu.is_err() {
-                // Peut-etre rompue : le tour suivant en ouvre une autre.
+                // Maybe broken: the next turn opens another one.
                 ouverte = None;
             }
             {
@@ -492,7 +491,7 @@ impl Releve {
                 }
             }
             match lu {
-                // Une ligne de journal par seconde le noierait.
+                // A log line per second would drown it.
                 Ok(n) if matches!(self.rythme, Rythme::Secondes(s) if s < 60) => {
                     signalee = None;
                     tracing::debug!("db_inputs.conf [{}] : {n} lignes", self.nom)
@@ -512,7 +511,7 @@ impl Releve {
         }
     }
 
-    /// La connexion gardee, ou une neuve si ses reglages ont change.
+    /// The kept connection, or a new one if its settings changed.
     fn joindre<'a>(
         &self,
         ouverte: &'a mut Option<Ouverte>,
@@ -521,7 +520,7 @@ impl Releve {
         let bases = self.bases.read().unwrap().clone();
         let reglage = bases.connexion(&self.connexion, None)?;
         if ouverte.as_ref().is_some_and(|o| o.reglage != *reglage) {
-            // Peut-etre un autre serveur : ses compteurs ne se comparent pas.
+            // Maybe another server: its counters are not comparable.
             *ouverte = None;
             *repere = None;
         }
@@ -536,7 +535,7 @@ impl Releve {
         Ok(ouverte.as_mut().unwrap())
     }
 
-    /// Une execution : rend le nombre de lignes livrees.
+    /// A run: returns the number of rows delivered.
     #[allow(clippy::too_many_arguments)]
     fn relever(
         &self,
@@ -591,8 +590,8 @@ impl Releve {
                     bail!("the query must sort {nom} in ascending order");
                 }
                 if coupee {
-                    // D'autres lignes peuvent porter la meme valeur : elles
-                    // partiront ensemble, a la lecture suivante.
+                    // Other rows may carry the same value: they will leave together, at the next
+                    // reading.
                     let garde = lignes.iter().rposition(|l| valeur(l) != derniere);
                     let Some(g) = garde else {
                         limite = limite.saturating_mul(2);
@@ -605,7 +604,7 @@ impl Releve {
             while !reste.is_empty() {
                 let mut n = TRANCHE.min(reste.len());
                 if let Some(r) = rang {
-                    // La position ne separe pas des lignes de meme valeur.
+                    // The position does not separate rows of the same value.
                     while n < reste.len() && reste[n][r] == reste[n - 1][r] {
                         n += 1;
                     }
@@ -617,7 +616,7 @@ impl Releve {
                 sortie.enregistrer()?;
                 total += n;
                 if let Some(r) = rang {
-                    // SQL Server ne lit pas un decalage sans minutes.
+                    // SQL Server does not read an offset without minutes.
                     etat.value = tranche[n - 1][r].clone().map(|v| match colonnes[r].classe {
                         Classe::Instant if v.ends_with("+00") => v + ":00",
                         _ => v,
@@ -626,7 +625,7 @@ impl Releve {
                 }
                 reste = suite;
             }
-            // Une livraison manquee se rattrape : l'ecart suivant la contient.
+            // A missed delivery is caught up: the next gap contains it.
             if lecture.is_some() {
                 *repere = lecture;
             }
@@ -638,8 +637,8 @@ impl Releve {
         }
     }
 
-    /// `ici` : l'heure de la lecture, la meme pour toutes ses lignes. Faux si
-    /// l'arret est demande avant la fin.
+    /// `ici`: the time of the reading, the same for all its rows. False if the stop is
+    /// asked before the end.
     fn livrer(
         &self,
         sortie: &dyn Sortie,
@@ -693,7 +692,7 @@ mod tests {
         toutes: false,
     };
 
-    /// Une table `(id, nom)` ; elle comprend `id > '<n>'`.
+    /// A table `(id, nom)`; it understands `id > '<n>'`.
     struct Table(Vec<(i64, Option<&'static str>)>);
 
     impl Base for Table {
@@ -760,11 +759,11 @@ mod tests {
                 .unwrap();
             (n, e.value.unwrap_or_default())
         };
-        // Coupee au milieu des 3 : ils partent ensemble au tour suivant.
+        // Cut in the middle of the 3s: they leave together at the next turn.
         assert_eq!(jouer(&mut table), (2, "2".into()));
         assert_eq!(jouer(&mut table), (2, "3".into()));
         assert_eq!(jouer(&mut table), (0, "3".into()));
-        // Plus de lignes egales que `max_rows` : elles passent quand meme.
+        // More equal rows than `max_rows`: they pass anyway.
         table.0.extend([(4, None); 5]);
         assert_eq!(jouer(&mut table), (5, "4".into()));
         let vus = textes(&sortie);
@@ -805,7 +804,7 @@ mod tests {
             .is_err());
         assert_eq!(e.value, None);
         assert!(!fichier.exists());
-        // Un tri a l'envers ferait sauter des lignes.
+        // A reverse sort would make rows be skipped.
         table.0 = vec![(9, None), (4, None)];
         let x = r.relever(
             &mut table,
@@ -817,7 +816,7 @@ mod tests {
             &Arret::default(),
         );
         assert!(x.unwrap_err().to_string().contains("ascending"));
-        // La derniere ligne d'un fichier de DB Connect.
+        // The last line of a DB Connect file.
         std::fs::write(
             &fichier,
             "{\"value\":\"1\"}\n{\"value\":\"7\",\"appVersion\":\"4\"}\n",
@@ -843,7 +842,7 @@ mod tests {
             let mut t = Table(vec![(n, Some("a"))]);
             r.relever(&mut t, UTC, s, &mut e, &mut repere, &fichier, &arret)
         };
-        // La premiere lecture ne sert que de repere.
+        // The first reading only serves as a mark.
         assert_eq!(jouer(10, &sortie).unwrap(), 0);
         assert!(jouer(12, &panne).is_err());
         assert_eq!(jouer(15, &sortie).unwrap(), 1);
@@ -902,7 +901,7 @@ mod tests {
         let r = releve("mode = batch\nquery = SELECT 1\ninterval = */5 * * * *\n").unwrap();
         assert_eq!(r.prochaine(Some(0), 60_000), Some(300_000));
         let r = releve("mode = batch\nquery = SELECT 1\n").unwrap();
-        // Un redemarrage ne relit pas avant l'heure.
+        // A restart does not read again before its time.
         assert_eq!(r.prochaine(None, 5_000), Some(5_000));
         assert_eq!(r.prochaine(Some(1_000), 5_000), Some(61_000));
         assert_eq!(r.prochaine(Some(1_000), 900_000), Some(900_000));
@@ -935,7 +934,7 @@ mod tests {
                 "{format} {f}"
             );
         }
-        // Un texte sans fuseau, une date qui porte le sien.
+        // A text without time zone, a date that carries its own.
         let paris = Heure {
             fuseau: Fuseau::lire("Europe/Paris").unwrap(),
             toutes: true,

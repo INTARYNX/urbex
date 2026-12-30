@@ -1,6 +1,6 @@
-//! Entrees de donnees par l'API : fichiers surveilles, ports TCP et UDP,
-//! scripts, jetons de la collecte HTTP, sous les routes `data/inputs` de Splunk. Un
-//! changement va dans `inputs.conf` et vaut tout de suite.
+//! Data inputs through the API: monitored files, TCP and UDP ports, scripts, HTTP
+//! collector tokens, under Splunk's `data/inputs` routes. A change goes into
+//! `inputs.conf` and applies at once.
 
 use crate::api::{guid_neuf, AppState};
 use crate::objets::{panne, PERSONNE};
@@ -22,19 +22,19 @@ type Cles = BTreeMap<String, String>;
 
 const FICHIER: &str = "inputs.conf";
 const BASE: &str = "/services/data/inputs";
-/// Reglages de la collecte HTTP.
+/// Settings of the HTTP collector.
 const COLLECTE: &str = "http";
-/// Application des jetons et de leurs reglages, comme chez Splunk.
+/// Application of the tokens and their settings, as in Splunk.
 const APP_COLLECTE: &str = "apps/splunk_httpinput";
 
-/// Une sorte d'entree : sa route, ses stanzas et ses parametres.
+/// A kind of input: its route, its stanzas and its parameters.
 struct Genre {
     route: &'static str,
-    /// Le premier sert a la creation.
+    /// The first one is used for creation.
     prefixes: &'static [&'static str],
     ecrire: &'static str,
     lister: &'static str,
-    /// Parametre de l'API et cle de `inputs.conf`, quand ils different.
+    /// API parameter and `inputs.conf` key, when they differ.
     params: &'static [(&'static str, &'static str)],
 }
 
@@ -67,7 +67,7 @@ const TCP: Genre = Genre {
         ("source", "source"),
     ],
 };
-/// Les ports ou parlent des forwarders Splunk.
+/// The ports where Splunk forwarders speak.
 const CUITS: Genre = Genre {
     route: "tcp/cooked",
     prefixes: &[
@@ -105,7 +105,7 @@ const JETONS: Genre = Genre {
     ],
 };
 
-/// Le programme lance reste borne aux dossiers permis a `[script://]`.
+/// The launched program remains limited to the folders allowed to `[script://]`.
 const SCRIPTS: Genre = Genre {
     route: "script",
     prefixes: &["script://"],
@@ -123,7 +123,7 @@ impl Genre {
         format!("{BASE}/{}", self.route)
     }
 
-    /// Nom d'une stanza dans l'API : le chemin, le port, ou `http://<jeton>`.
+    /// Name of a stanza in the API: the path, the port, or `http://<token>`.
     fn nom<'a>(&self, stanza: &'a str) -> Option<&'a str> {
         let reste = self.prefixes.iter().find_map(|p| stanza.strip_prefix(p))?;
         Some(match self.route {
@@ -138,8 +138,8 @@ impl Genre {
             let mut l = conf.noms().filter(|s| self.nom(s) == Some(nom));
             l.next().map(str::to_string)
         };
-        // Splunk code deux fois les `/` d'un nom dans ses liens.
-        // Un jeton se designe aussi sans son `http://`.
+        // Splunk encodes twice the `/` of a name in its links. A token is also designated
+        // without its `http://`.
         trouver(nom)
             .or_else(|| trouver(&urbex_core::connaissances::decoder(nom)))
             .or_else(|| trouver(&format!("http://{nom}")))
@@ -217,7 +217,7 @@ fn permettre_de_lire(app: &AppState, a: &Appel, g: &Genre) -> Result<(), Respons
     }
 }
 
-/// Vrai si seul un fichier modifiable declare cette stanza.
+/// True if only a modifiable file declares this stanza.
 fn retirable(arbre: &ConfTree, stanza: &str) -> bool {
     match arbre.declarations(FICHIER, stanza).as_slice() {
         [un] => un.parent().is_some_and(|d| d.ends_with("local")),
@@ -258,7 +258,7 @@ fn entree(app: &AppState, a: &Appel, g: &Genre, arbre: &ConfTree, stanza: &str) 
     habiller(a, g.ecrire, arbre, stanza, nom, c)
 }
 
-/// Ajoute les droits et l'application d'une stanza.
+/// Adds the rights and the application of a stanza.
 fn habiller(
     a: &Appel,
     capacite: &str,
@@ -317,7 +317,7 @@ fn liste(v: &str) -> Vec<String> {
     l.filter(|x| !x.is_empty()).collect()
 }
 
-/// Un index que ce compte peut remplir. `default` : celui du serveur.
+/// An index this account can fill. `default`: that of the server.
 fn index_connu(app: &AppState, nom: &str) -> Result<String, String> {
     match nom {
         "" | "default" => Ok(String::new()),
@@ -333,13 +333,13 @@ fn port_valide(v: &str) -> Result<u16, String> {
     p.ok_or_else(|| format!("Invalid port '{v}': use a number from 1 to 65535."))
 }
 
-/// Port de gestion, que rien d'autre ne peut prendre.
+/// Management port, which nothing else can take.
 fn port_de_gestion(app: &AppState) -> u16 {
     let p = app.adresse.rsplit(':').next();
     p.and_then(|p| p.parse().ok()).unwrap_or(0)
 }
 
-/// Cles que demandent les parametres recus.
+/// Keys the received parameters ask for.
 fn cles(app: &AppState, g: &Genre, params: &Params) -> Result<Cles, String> {
     let mut cles = Cles::new();
     for (k, v) in params {
@@ -379,7 +379,7 @@ fn cles(app: &AppState, g: &Genre, params: &Params) -> Result<Cles, String> {
     Ok(cles)
 }
 
-/// Stanza d'une entree a creer.
+/// Stanza of an input to create.
 fn nouvelle(app: &AppState, a: &Appel, g: &Genre, conf: &ConfFile) -> Result<String, String> {
     let nom = a.param("name");
     if nom.is_empty() {
@@ -400,7 +400,7 @@ fn nouvelle(app: &AppState, a: &Appel, g: &Genre, conf: &ConfFile) -> Result<Str
             nom.to_string()
         }
         "script" => {
-            // `./bin/x` dependrait de l'application ou la stanza s'ecrit.
+            // `./bin/x` would depend on the application where the stanza is written.
             if !(nom.starts_with(['$', '/', '\\']) || matches!(nom.get(1..3), Some(":\\" | ":/"))) {
                 return Err(format!("The path '{nom}' is not absolute."));
             }
@@ -427,7 +427,7 @@ fn nouvelle(app: &AppState, a: &Appel, g: &Genre, conf: &ConfFile) -> Result<Str
             if tcp && (port == port_de_gestion(app) || Some(port) == hec) {
                 return Err(format!("The port {port} is already used by urbex."));
             }
-            // Un port UDP n'a qu'une stanza ; un port TCP, un seul protocole.
+            // A UDP port has only one stanza; a TCP port, only one protocol.
             let pris = conf.noms().find(|s| {
                 let genres = if tcp { [&TCP, &CUITS] } else { [&UDP, &UDP] };
                 let sien = genres.iter().find(|g| g.nom(s).is_some());
@@ -454,7 +454,7 @@ fn nouvelle(app: &AppState, a: &Appel, g: &Genre, conf: &ConfFile) -> Result<Str
     Ok(format!("{}{stanza}", g.prefixes[0]))
 }
 
-/// Vrai si un chemin surveille existe, sans regarder apres un joker.
+/// True if a monitored path exists, without looking past a wildcard.
 fn existe(chemin: &str) -> bool {
     let joker = [chemin.find('*'), chemin.find("...")];
     let base = match joker.into_iter().flatten().min() {
@@ -464,7 +464,7 @@ fn existe(chemin: &str) -> bool {
     chemin.starts_with('$') || Path::new(base).exists()
 }
 
-/// Ecrit une stanza, verifiee, dans l'application qui la declare.
+/// Writes a stanza, checked, in the application that declares it.
 fn ecrire(
     app: &AppState,
     a: &Appel,
@@ -516,7 +516,7 @@ fn ecrire(
     Ok(stanza)
 }
 
-/// Un jeton neuf recoit un GUID ; un jeton ne sert qu'une fois.
+/// A new token receives a GUID; a token is only used once.
 fn completer_jeton(conf: &ConfFile, stanza: &str, cles: &mut Cles) -> Result<(), String> {
     let avant = |c: &str| conf.valeur(stanza, c).unwrap_or_default().to_string();
     let token = match cles.get("token").cloned().unwrap_or_else(|| avant("token")) {
@@ -565,7 +565,7 @@ fn auditer(app: &AppState, a: &Appel, action: &str, nom: &str) {
     app.audit(AuditEvent::new(&a.id.username, action, "granted").avec("object", nom));
 }
 
-/// La collecte suit la configuration ecrite.
+/// The collector follows the written configuration.
 async fn suivre(app: &AppState, a: &Appel) -> Result<(), Response> {
     let r = app.hec.appliquer().await;
     r.map_err(|e| panne(a, format!("{e:#}")))

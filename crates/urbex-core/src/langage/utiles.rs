@@ -1,6 +1,6 @@
-//! Champs dont une recherche a besoin. Une commande qui ne garde que certains
-//! champs dispense de calculer les autres : extractions, champs calcules,
-//! correspondances, eventtypes et tags couteraient sinon a chaque evenement.
+//! Fields a search needs. A command that only keeps some fields makes it
+//! unnecessary to compute the others: extractions, calculated fields, lookups,
+//! eventtypes and tags would otherwise cost on every event.
 
 use super::agregats::Plan;
 use super::commandes::{self, alias};
@@ -12,10 +12,10 @@ use super::{crochets, expr, mots, nu, Moteur, Options};
 use crate::connaissances::{Connaissances, Extraction, Regles};
 use std::collections::{BTreeSet, HashSet};
 
-/// Champs que l'index connait sans lire le texte des evenements.
+/// Fields the index knows without reading the text of events.
 pub(super) const METADONNEES: &[&str] = &["_time", "index", "host", "source", "sourcetype"];
 
-/// Champs que tout evenement porte : une extraction ne les remplace pas.
+/// Fields every event carries: an extraction does not replace them.
 const PRESENTS: &[&str] = &["_raw", "linecount", "splunk_server"];
 
 pub(super) type Noms = HashSet<String>;
@@ -28,8 +28,8 @@ fn present(champ: &str) -> bool {
     de_l_index(champ) || PRESENTS.contains(&champ)
 }
 
-/// Ajoute les champs que lit une commande. Faux si elle peut tous les lire,
-/// ou si elle depend des noms presents.
+/// Adds the fields a command reads. False if it may read them all, or if it depends
+/// on the names present.
 pub(super) fn lus_par(nom: &str, args: &str, lus: &mut Noms) -> bool {
     match nom {
         "search" | "where" | "head" if !crochets(args).is_empty() => false,
@@ -65,7 +65,7 @@ pub(super) fn lus_par(nom: &str, args: &str, lus: &mut Noms) -> bool {
             lus.insert(o.texte("input").unwrap_or("_raw").into());
             true
         }
-        // Sans `in`, la commande vise tous les champs.
+        // Without `in`, the command targets all fields.
         "replace" if !mots(args).iter().any(|m| m.eq_ignore_ascii_case("in")) => false,
         "fillnull" if Options::lire(args, &["value"]).reste.is_empty() => false,
         "fields" if args.trim_start().starts_with('-') => true,
@@ -76,8 +76,8 @@ pub(super) fn lus_par(nom: &str, args: &str, lus: &mut Noms) -> bool {
     }
 }
 
-/// Ajoute les champs qu'un argument peut nommer : `x`, `-x`, `option=x`,
-/// `num(x)`. En ajouter trop est sans effet. Faux si un joker en nomme d'autres.
+/// Adds the fields an argument may name: `x`, `-x`, `option=x`, `num(x)`. Adding too
+/// many has no effect. False if a wildcard names others.
 fn lire_mot(m: &str, lus: &mut Noms) -> bool {
     let mut l = vec![m];
     l.extend(m.split_once('=').map(|(_, v)| v));
@@ -93,16 +93,16 @@ fn lire_mot(m: &str, lus: &mut Noms) -> bool {
     !m.contains('*')
 }
 
-/// Champs que lit une suite de commandes dans les evenements.
+/// Fields a sequence of commands reads in the events.
 #[derive(Default)]
 struct Suite {
     lus: Noms,
-    /// Champs poses par `eval` : les lire ensuite ne demande rien.
+    /// Fields set by `eval`: reading them afterwards asks for nothing.
     poses: Noms,
 }
 
 impl Suite {
-    /// Ajoute ce que `f` lit ; rend faux si elle peut tout lire.
+    /// Adds what `f` reads; returns false if it may read everything.
     fn ajouter(&mut self, f: impl FnOnce(&mut Noms) -> bool) -> bool {
         let mut l = Noms::new();
         let connus = f(&mut l);
@@ -131,8 +131,8 @@ impl Suite {
 }
 
 impl Moteur<'_> {
-    /// Champs utiles a une recherche dont la suite rend des lignes ; `None`
-    /// s'ils peuvent tous servir.
+    /// Useful fields of a search whose rest returns rows; `None` if they may all be
+    /// used.
     pub(super) fn utiles<'c>(
         &self,
         suite: impl IntoIterator<Item = (&'c str, &'c str)>,
@@ -155,19 +155,19 @@ impl Moteur<'_> {
                 _ => {}
             }
         }
-        // `fields` garde le texte de l'evenement.
+        // `fields` keeps the text of the event.
         choisis.then(|| {
             s.lus.insert("_raw".into());
             s.lus
         })
     }
 
-    /// Les memes, quand la suite est appliquee au fil de la lecture.
+    /// The same, when the rest is applied as the search is read.
     pub(super) fn utiles_au_plan(&self, suite: &[(&str, String)], plan: &Plan) -> Option<Noms> {
         let mut s = Suite::default();
         let connus = suite.iter().all(|(nom, args)| s.commande(nom, args));
         let complet = connus && s.ajouter(|l| plan.lus(l));
-        // La tranche se deduit de l'heure, apres la lecture.
+        // The slice is deduced from the time, after reading.
         if s.lus.remove(TRANCHE) {
             s.lus.insert("_time".into());
         }
@@ -175,21 +175,21 @@ impl Moteur<'_> {
     }
 }
 
-/// Ce qu'il faut appliquer aux evenements d'une meme origine.
+/// What has to be applied to the events of one origin.
 pub(super) struct Travail<'a> {
-    /// Champs a garder ; `None` : tous.
+    /// Fields to keep; `None`: all.
     pub champs: Option<Noms>,
     pub extractions: Vec<&'a Extraction>,
     pub automatique: bool,
     pub alias: Vec<&'a (String, String, bool)>,
     pub calculs: Vec<&'a (String, String)>,
-    /// Arguments de `lookup`, dans l'ordre ou ils s'appliquent.
+    /// Arguments of `lookup`, in the order they apply.
     pub lookups: BTreeSet<&'a str>,
 }
 
 impl<'a> Travail<'a> {
-    /// `regles` : de la moins a la plus prioritaire. `utiles` : ce que lit la
-    /// recherche, une fois ajoute ce que lisent tags et eventtypes.
+    /// `regles`: from the lowest to the highest priority. `utiles`: what the search
+    /// reads, once what tags and eventtypes read has been added.
     pub fn new(regles: &[&'a Regles], utiles: Option<&Noms>) -> Travail<'a> {
         let mode = regles.iter().rev().find_map(|r| r.kv_mode.as_deref());
         let mut t = Travail {
@@ -208,8 +208,8 @@ impl<'a> Travail<'a> {
         t
     }
 
-    /// Remonte des champs utiles a ce qui les produit, dans l'ordre inverse
-    /// de l'application.
+    /// Goes back from the useful fields to what produces them, in the reverse order of
+    /// application.
     fn reduire(&mut self) {
         let Some(mut utiles) = self.champs.take() else {
             return;
@@ -223,7 +223,7 @@ impl<'a> Travail<'a> {
                 let l = alias(l).into_iter();
                 l.map(|(c, a)| a.unwrap_or(c)).collect()
             };
-            // Sans liste, toutes les colonnes de la table sortent.
+            // Without a list, all the columns of the table come out.
             let sorties = m.get(i + 1..).map(noms).unwrap_or_default();
             if sorties.is_empty() || sorties.iter().any(|c| utiles.contains(c)) {
                 utiles.extend(noms(m.get(1..i).unwrap_or_default()));
@@ -236,7 +236,7 @@ impl<'a> Travail<'a> {
         self.calculs.retain(|(nom, _)| utiles.contains(nom));
         for (_, e) in &self.calculs {
             if expr::analyser(e).is_ok_and(|e| !e.lus(&mut utiles)) {
-                // L'expression peut lire n'importe quel champ.
+                // The expression may read any field.
                 return;
             }
         }
@@ -276,7 +276,7 @@ impl<'a> Travail<'a> {
         self.champs.as_ref().is_none_or(|l| l.contains(champ))
     }
 
-    /// Vrai si les champs utiles sont tels que l'index les donne.
+    /// True if the useful fields are as the index gives them.
     pub fn rien(&self) -> bool {
         self.sans_texte()
             && self.extractions.is_empty()
@@ -286,7 +286,7 @@ impl<'a> Travail<'a> {
             && self.lookups.is_empty()
     }
 
-    /// Vrai si l'index repond sans relire le texte des evenements.
+    /// True if the index answers without rereading the text of events.
     pub fn sans_texte(&self) -> bool {
         self.champs
             .as_ref()
@@ -294,7 +294,7 @@ impl<'a> Travail<'a> {
     }
 }
 
-/// Ajoute aux champs utiles ceux que lisent les tags et les eventtypes.
+/// Adds to the useful fields those the tags and eventtypes read.
 pub(super) fn avec_etiquettes(c: &Connaissances, eventtypes: &[&R], utiles: &mut Noms) {
     if utiles.iter().any(|c| c == "tag" || c.starts_with("tag::")) {
         utiles.extend(c.tags.0.keys().cloned());

@@ -1,8 +1,8 @@
-//! Commandes `mstats` et `mcatalog`, sur les index de metriques.
+//! `mstats` and `mcatalog` commands, on metric indexes.
 //!
-//! Un evenement d'un tel index porte ses mesures dans ses champs
-//! `metric_name:<metrique>`, ou dans la paire `metric_name` et `_value` ; ses
-//! autres champs sont ses dimensions.
+//! An event of such an index holds its measurements in its
+//! `metric_name:<metric>` fields, or in the pair `metric_name` and `_value`; its
+//! other fields are its dimensions.
 
 use super::agregats::{Agregat, Arg, F};
 use super::commandes::nommes;
@@ -26,11 +26,11 @@ const OPTIONS_CHART: &[&str] = &[
     "chart.otherstr",
 ];
 
-/// Debut de la tranche de `span`, a cote de l'heure exacte dont se servent
-/// les calculs, comme `rate`, `latest` ou `max(_time)`.
+/// Start of the `span` slice, next to the exact time the computations use, like
+/// `rate`, `latest` or `max(_time)`.
 pub(super) const TRANCHE: &str = "_tranche";
 
-/// Rend a la tranche son nom de colonne, `_time`.
+/// Gives the slice back its column name, `_time`.
 pub(super) fn rendre_l_heure(tab: &mut Tab) {
     for c in tab.cols.iter_mut().filter(|c| *c == TRANCHE) {
         *c = "_time".into();
@@ -42,8 +42,8 @@ pub(super) fn rendre_l_heure(tab: &mut Tab) {
     }
 }
 
-/// Une ligne par mesure : `metric_name`, `_value`, la mesure sous son propre
-/// nom, et les dimensions.
+/// One row per measurement: `metric_name`, `_value`, the measurement under its own
+/// name, and the dimensions.
 pub(super) fn points(e: &Event) -> Vec<Ligne> {
     let mut base = Ligne::from([
         ("_time".to_string(), Val::nb(e.time as f64 / 1000.0)),
@@ -75,7 +75,7 @@ pub(super) fn points(e: &Event) -> Vec<Ligne> {
     mesures.into_iter().map(ligne).collect()
 }
 
-/// Premier mot cherche dans le texte brut, qu'une mesure n'a pas.
+/// First word searched in the raw text, which a metric point does not have.
 fn premier_mot(r: &R) -> Option<&str> {
     match r {
         R::Et(l) | R::Ou(l) => l.iter().find_map(premier_mot),
@@ -85,8 +85,8 @@ fn premier_mot(r: &R) -> Option<&str> {
     }
 }
 
-/// Compare comme un index de metriques : la casse compte, et `!=` vaut `NOT`
-/// sauf devant un nombre.
+/// Compares like a metric index: case counts, and `!=` is worth `NOT` except in
+/// front of a number.
 fn exactes(r: R) -> Result<R> {
     let toutes = |l: Vec<R>| l.into_iter().map(exactes).collect::<Result<_>>();
     Ok(match r {
@@ -105,7 +105,7 @@ fn exactes(r: R) -> Result<R> {
     })
 }
 
-/// Remplace chaque `f(x*)` par un calcul par metrique lue.
+/// Replaces each `f(x*)` by one computation per metric read.
 fn sans_joker(mots: &[String], metriques: &[String]) -> Result<String> {
     let mut l = Vec::new();
     let mut i = 0;
@@ -129,7 +129,7 @@ fn sans_joker(mots: &[String], metriques: &[String]) -> Result<String> {
     Ok(l.join(" "))
 }
 
-/// Lit les agregats, et refuse ceux que Splunk n'admet pas ici.
+/// Reads the aggregates, and refuses those Splunk does not allow here.
 fn agregats(mots: &[String]) -> Result<Vec<Agregat>> {
     let mut apres_as = false;
     for m in mots {
@@ -201,7 +201,7 @@ fn agregats(mots: &[String]) -> Result<Vec<Agregat>> {
     Ok(l)
 }
 
-/// Ces calculs s'ecrivent avec six decimales.
+/// These computations are written with six decimals.
 fn a_six_decimales(f: F) -> bool {
     matches!(
         f,
@@ -209,7 +209,7 @@ fn a_six_decimales(f: F) -> bool {
     )
 }
 
-/// Les mots d'une commande : avant `where`, son filtre, et ses `by`.
+/// The words of a command: before `where`, its filter, and its `by`.
 struct Demande {
     tete: Vec<String>,
     filtre: Recherche,
@@ -271,7 +271,7 @@ impl Moteur<'_> {
         let mut m = Moteur { ..*self };
         let Demande { tete, filtre, by } = m.demande_de_mesures(&o.reste)?;
         let aggs = agregats(&tete)?;
-        // Les metriques nommees par les fonctions ; aucune avec `_value`.
+        // The metrics named by the functions; none with `_value`.
         let nommees: Vec<&str> = aggs
             .iter()
             .filter_map(|a| match &a.arg {
@@ -312,7 +312,7 @@ impl Moteur<'_> {
 
         let defaut = o.texte("fillnull_value");
         let visee = |nom: &str| nommees.iter().any(|m| joker_exact(m, nom));
-        // Ne garde que les mesures demandees, et ce qui sert au calcul.
+        // Only keeps the measurements asked for, and what serves the computation.
         let ajuster = |lignes: &mut Vec<Ligne>, i: Option<&Intervalle>| {
             lignes.retain_mut(|l| {
                 let metrique = l["metric_name"].texte();
@@ -337,8 +337,8 @@ impl Moteur<'_> {
         };
 
         if partiel || tableau {
-            // Comme `tstats prestats=t`, rend les mesures elles-memes : la
-            // commande qui suit les recalcule.
+            // Like `tstats prestats=t`, returns the measurements themselves: the command that
+            // follows recomputes them.
             let mut lignes = m.lire(&filtre, lecture)?;
             let lues: BTreeSet<String> = lignes.iter().map(|l| l["metric_name"].texte()).collect();
             ajuster(&mut lignes, None);
@@ -419,8 +419,8 @@ impl Moteur<'_> {
         Ok(tab)
     }
 
-    /// `mcatalog values(<champ>)... [where ...] [by ...]` : les metriques, les
-    /// dimensions (`_dims`) et leurs valeurs.
+    /// `mcatalog values(<field>)... [where ...] [by ...]`: the metrics, the dimensions
+    /// (`_dims`) and their values.
     pub(super) fn mcatalog(&mut self, args: &str) -> Result<Tab> {
         let o = Options::lire(args, &["span", "prestats", "append"]);
         for n in ["span", "prestats", "append"] {
@@ -480,7 +480,7 @@ impl Moteur<'_> {
     }
 }
 
-/// Ecrit avec six decimales les colonnes que designe leur fonction.
+/// Writes with six decimals the columns their function designates.
 fn decimales(tab: &mut Tab, fonction: impl Fn(&str) -> Option<F>) {
     for l in &mut tab.lignes {
         for (c, v) in l.iter_mut() {

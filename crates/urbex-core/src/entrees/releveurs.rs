@@ -1,5 +1,5 @@
-//! Les entrees de `db_inputs.conf` en marche dans le serveur : chacune a son
-//! fil, et une configuration changee par l'API s'applique sans redemarrage.
+//! The inputs of `db_inputs.conf` running in the server: each has its thread, and a
+//! configuration changed through the API applies without restart.
 
 use super::bases::{fichier, Bilan, Releve};
 use super::{Arret, Sortie, Stanza};
@@ -17,12 +17,12 @@ pub struct Releveurs {
     data: PathBuf,
     serveur: String,
     bases: Partagees,
-    /// `None` une fois le serveur arrete.
+    /// `None` once the server is stopped.
     sortie: Option<Arc<dyn Sortie>>,
     suivis: BTreeMap<String, Suivi>,
 }
 
-/// Une entree suivie, ou qui finit de s'arreter.
+/// An input being followed, or finishing to stop.
 struct Suivi {
     /// `None` : arretee.
     cles: Option<Cles>,
@@ -67,12 +67,12 @@ impl Releveurs {
         Releve::lire(&s, s.commun(&self.serveur), &self.bases)
     }
 
-    /// Refuse une entree qui ne pourrait pas tourner.
+    /// Refuses an input that could not run.
     pub fn verifier(&self, conf: &ConfFile, nom: &str) -> Result<()> {
         self.lire(conf, nom).map(drop)
     }
 
-    /// Demarre, relance ou arrete les entrees dont la configuration a change.
+    /// Starts, restarts or stops the inputs whose configuration changed.
     pub fn appliquer(&mut self, conf: &ConfFile) {
         let Some(sortie) = self.sortie.clone() else {
             return;
@@ -95,7 +95,7 @@ impl Releveurs {
             if self.suivis.get(&nom).is_some_and(|s| s.cles.is_some()) {
                 continue;
             }
-            // Le fil precedent finit d'abord : ils partagent un fichier.
+            // The previous thread finishes first: they share a file.
             let ancien = self.suivis.remove(&nom).and_then(|s| s.fil);
             let mut suivi = Suivi {
                 cles: Some(cles),
@@ -122,7 +122,7 @@ impl Releveurs {
         }
     }
 
-    /// Arrete une entree et efface sa position : elle repartira du debut.
+    /// Stops an input and erases its position: it will start from the beginning.
     pub fn oublier(&mut self, nom: &str) {
         let ancien = self.suivis.remove(nom).and_then(|mut s| {
             s.arreter();
@@ -147,14 +147,14 @@ impl Releveurs {
         self.suivis.insert(nom.to_string(), suivi);
     }
 
-    /// Ou en est une entree ; vide si elle ne tourne pas.
+    /// Where an input stands; empty if it is not running.
     pub fn bilan(&self, nom: &str) -> Bilan {
         let s = self.suivis.get(nom).filter(|s| s.cles.is_some());
         s.map(|s| s.bilan.lock().unwrap().clone())
             .unwrap_or_default()
     }
 
-    /// Arrete toutes les entrees et les attend.
+    /// Stops all the inputs and waits for them.
     pub fn arreter(&mut self) {
         self.suivis.values_mut().for_each(Suivi::arreter);
         for (_, s) in std::mem::take(&mut self.suivis) {
@@ -204,7 +204,7 @@ mod tests {
         r.appliquer(&conf("interval = 3600\n"));
         let premier = attendre(&r, &|b| b.error.is_some());
         assert!(premier.error.unwrap().contains("'absente' does not exist"));
-        // Rien de change : le fil et son bilan restent.
+        // Nothing changed: the thread and its report stay.
         r.appliquer(&conf("interval = 3600\n"));
         assert_eq!(r.bilan("t").last_run, premier.last_run);
         r.appliquer(&conf("interval = 3600\nindex = autre\n"));
@@ -213,7 +213,7 @@ mod tests {
         });
         r.appliquer(&conf("interval = jamais\n"));
         assert!(r.bilan("t").error.unwrap().contains("cron"));
-        // Arretee, puis retiree avec sa position.
+        // Stopped, then removed with its position.
         r.appliquer(&conf("interval = 3600\ndisabled = 1\n"));
         assert!(r.bilan("t").error.is_none());
         let position = fichier("t", &data);

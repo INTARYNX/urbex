@@ -1,8 +1,8 @@
-//! Ce qu'un search head envoie a ses indexeurs pour qu'ils tiennent les resumes
-//! de ses data models : les modeles acceleres, et tout ce qui donne leurs champs
-//! aux evenements. Splunk l'appelle « knowledge bundle ».
+//! What a search head sends its indexers so that they keep the summaries of its
+//! data models: the accelerated models, and everything that gives their fields to
+//! events. Splunk calls it "knowledge bundle".
 //!
-//! Rien d'autre n'y entre : ni compte, ni mot de passe, ni recherche.
+//! Nothing else goes into it: no account, no password, no search.
 
 use crate::cluster::hash64;
 use crate::connaissances::{Connaissances, Sources};
@@ -15,19 +15,20 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// Taille au-dela de laquelle une table de correspondance ne voyage pas : ce
-/// qui en depend se lit alors dans les evenements.
+/// Size beyond which a lookup table does not travel: what depends on it is then read
+/// in the events.
 const TABLE_MAX: usize = if cfg!(test) { 1000 } else { 32 << 20 };
 
 #[derive(Serialize, Deserialize)]
 struct Paquet {
     sources: Sources,
-    /// Tables de correspondance, en CSV.
+    /// Lookup tables, as CSV.
     tables: BTreeMap<String, String>,
     fuseau: String,
 }
 
-/// Le paquet d'un search head et son empreinte ; `None` s'il n'accelere rien.
+/// The bundle of a search head and its fingerprint; `None` if it accelerates
+/// nothing.
 pub fn composer(c: &Contexte) -> Result<Option<(String, Vec<u8>)>> {
     let connaissances = c.connaissances();
     let modeles = connaissances.modeles.0.values();
@@ -75,7 +76,7 @@ pub fn empreinte(octets: &[u8]) -> String {
     format!("{:016x}", hash64(octets))
 }
 
-/// Les connaissances d'un paquet recu, et l'heure a laquelle calculer.
+/// The knowledge objects of a received bundle, and the time at which to compute.
 pub fn ouvrir(octets: &[u8]) -> Result<(Arc<Contexte>, Fuseau)> {
     let p: Paquet = serde_json::from_slice(&lz4_flex::decompress_size_prepended(octets)?)?;
     let fuseau = Fuseau::relire(&p.fuseau).context("fuseau inconnu")?;

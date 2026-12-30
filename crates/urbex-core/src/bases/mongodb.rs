@@ -1,4 +1,4 @@
-//! MongoDB, par son pilote officiel. urbex n'y fait que lire.
+//! MongoDB, through its official driver. urbex only reads there.
 
 use anyhow::{anyhow, bail, Result};
 use mongodb::bson::{doc, Bson, Document};
@@ -12,38 +12,38 @@ use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Attente d'un serveur joignable.
+/// Wait for a reachable server.
 const ATTENTE: Duration = Duration::from_secs(10);
-/// Un client sans recherche depuis ce delai est ferme.
+/// A client without a search for this long is closed.
 const OISIF: Duration = Duration::from_secs(300);
 /// `KeyNotFound`.
 const CLE_ABSENTE: i32 = 211;
-/// Documents lus a chaque bout de la collection pour en connaitre les champs.
+/// Documents read at each end of the collection to know its fields.
 const ECHANTILLON: i64 = 500;
 
-/// Un index federe lu dans une collection.
+/// A federated index read in a collection.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Collection {
-    /// Vrai pour tout lire et juger dans urbex, sans filtre de la source.
+    /// True to read everything and judge in urbex, without a filter from the source.
     pub tout_lire: bool,
     pub fournisseur: String,
-    /// `hote[:port]`, plusieurs separes par des virgules.
+    /// `host[:port]`, several separated by commas.
     pub adresses: String,
-    /// Nom du replica set ; vide pour parler au seul serveur designe.
+    /// Name of the replica set; empty to talk to the designated server only.
     pub replicas: String,
-    /// Base ou le compte est declare.
+    /// Database where the account is declared.
     pub base_du_compte: String,
     pub ssl: bool,
-    /// Autorite du certificat de la source.
+    /// Authority of the source's certificate.
     pub autorite: Option<PathBuf>,
-    /// Stanza d'`identities.conf`, vide pour une source sans compte.
+    /// Stanza of `identities.conf`, empty for a source without account.
     pub identite: String,
     pub utilisateur: String,
-    /// Chiffre tant que la source n'est pas ouverte.
+    /// Encrypted as long as the source is not opened.
     pub mot_de_passe: String,
     pub base: String,
     pub collection: String,
-    /// Champs designes ; vides s'ils ne le sont pas.
+    /// Designated fields; empty if they are not.
     pub date: String,
     pub texte: String,
     pub hote_champ: String,
@@ -51,13 +51,13 @@ pub struct Collection {
 }
 
 impl Collection {
-    /// `base.collection`, la valeur de `source`.
+    /// `database.collection`, the value of `source`.
     pub fn nom(&self) -> String {
         format!("{}.{}", self.base, self.collection)
     }
 }
 
-/// La base et la collection que designe `collection:<base>.<collection>`.
+/// The database and the collection `collection:<database>.<collection>` designates.
 pub fn designee(jeu: &str) -> Result<(&str, &str)> {
     jeu.strip_prefix("collection:")
         .and_then(|n| n.split_once('.'))
@@ -65,7 +65,7 @@ pub fn designee(jeu: &str) -> Result<(&str, &str)> {
         .ok_or_else(|| anyhow!("The dataset must be written collection:<database>.<collection>."))
 }
 
-/// Les serveurs d'une valeur de `hostPort`.
+/// The servers of a `hostPort` value.
 pub fn serveurs(adresses: &str) -> Result<Vec<ServerAddress>> {
     let lire = |a: &str| {
         ServerAddress::parse(a.trim()).map_err(|_| anyhow!("Invalid address in hostPort: '{a}'."))
@@ -79,10 +79,10 @@ pub struct Client {
     delai: Duration,
 }
 
-/// Pourquoi aucun serveur ne convient, tire de la description du pilote ; tout
-/// son texte s'il n'a pas la forme attendue.
+/// Why no server fits, drawn from the driver's description; all its text if it
+/// does not have the expected form.
 fn injoignable(message: &str) -> String {
-    // Un serveur d'un autre replica set disparait de la description.
+    // A server of another replica set disappears from the description.
     let jeu = message.split_once("Set Name: ");
     if let (Some((_, jeu)), false) = (jeu, message.contains("Address: ")) {
         let jeu = jeu.trim_end_matches([' ', '}']);
@@ -107,7 +107,7 @@ fn injoignable(message: &str) -> String {
 
 type Curseur = mongodb::sync::Cursor<Document>;
 
-/// Le message du serveur, sans les details du pilote.
+/// The server's message, without the driver's details.
 fn dire(e: mongodb::error::Error) -> anyhow::Error {
     use mongodb::error::ErrorKind;
     match &*e.kind {
@@ -127,7 +127,7 @@ impl Collection {
         o.server_selection_timeout = Some(ATTENTE);
         o.connect_timeout = Some(ATTENTE);
         o.max_idle_time = Some(OISIF);
-        // Partage entre les recherches : dix, le defaut, les ferait attendre.
+        // Shared between searches: ten, the default, would make them wait.
         o.max_pool_size = Some(100);
         match c.replicas.as_str() {
             "" if o.hosts.len() > 1 => {
@@ -136,7 +136,7 @@ impl Collection {
             "" => o.direct_connection = Some(true),
             r => o.repl_set_name = Some(r.to_string()),
         }
-        // Un secondaire suffit pour lire quand le primaire manque.
+        // A secondary is enough to read when the primary is missing.
         o.selection_criteria = Some(SelectionCriteria::ReadPreference(
             ReadPreference::PrimaryPreferred {
                 options: Default::default(),
@@ -162,26 +162,26 @@ impl Collection {
     }
 }
 
-/// Tout ce dont depend une connexion : un reglage change en ouvre une autre.
+/// Everything a connection depends on: a changed setting opens another one.
 #[derive(PartialEq, Eq, Hash)]
 struct Cle {
     adresses: String,
     replicas: String,
     ssl: bool,
-    /// Le certificat lui-meme : il peut changer sous le meme nom.
+    /// The certificate itself: it can change under the same name.
     autorite: Option<(PathBuf, Option<Vec<u8>>)>,
     compte: [String; 3],
 }
 
-/// Les clients ouverts, avec leur dernier usage. Chacun garde ses connexions,
-/// que les recherches se partagent.
+/// The open clients, with their last use. Each keeps its connections, which the
+/// searches share.
 #[derive(Default)]
 struct Ouverts(HashMap<Cle, (mongodb::sync::Client, Instant)>);
 
 static OUVERTS: LazyLock<Mutex<Ouverts>> = LazyLock::new(Default::default);
 
 impl Ouverts {
-    /// Rien n'est joint ici : le pilote se connecte a la premiere requete.
+    /// Nothing is reached here: the driver connects at the first query.
     fn prendre(
         &mut self,
         c: &Collection,
@@ -217,26 +217,26 @@ impl Cle {
     }
 }
 
-/// Ferme les clients qui ne servent plus. Une recherche en cours garde le sien.
+/// Closes the clients no longer used. A search in progress keeps its own.
 pub fn fermer_les_oisifs() {
     let mut l = OUVERTS.lock().unwrap_or_else(PoisonError::into_inner);
     l.fermer(Instant::now());
 }
 
 impl Client {
-    /// `mot_de_passe` : en clair ; `delai` borne chaque requete, en secondes.
+    /// `mot_de_passe`: in clear; `delai` bounds each query, in seconds.
     pub fn ouvrir(c: &Collection, mot_de_passe: &str, delai: u64) -> Result<Client> {
         let client = Client {
             source: c.clone(),
             mot_de_passe: mot_de_passe.to_string(),
             delai: Duration::from_secs(delai),
         };
-        // Un reglage faux se dit ici.
+        // A wrong setting is reported here.
         client.documents(false)?;
         Ok(client)
     }
 
-    /// La collection, par le client partage ; `neuf` le remplace.
+    /// The collection, through the shared client; `neuf` replaces it.
     fn documents(&self, neuf: bool) -> Result<mongodb::sync::Collection<Document>> {
         let mut l = OUVERTS.lock().unwrap_or_else(PoisonError::into_inner);
         if neuf {
@@ -247,9 +247,8 @@ impl Client {
         Ok(base.collection(&self.source.collection))
     }
 
-    /// Lance une requete. Un replica set relance en entier refuse l'heure
-    /// qu'un client a gardee tant qu'il n'a pas elu de primaire : un client
-    /// neuf n'en a pas.
+    /// Runs a query. A replica set restarted entirely refuses the time a client kept
+    /// as long as it has not elected a primary: a new client has none.
     fn lancer(
         &self,
         requete: impl Fn(&mongodb::sync::Collection<Document>) -> mongodb::error::Result<Curseur>,
@@ -263,22 +262,22 @@ impl Client {
         }
     }
 
-    /// Les `max` premiers documents d'une recherche, dans l'ordre de `tri`.
+    /// The first `max` documents of a search, in the order of `tri`.
     pub fn chercher(&self, filtre: Document, tri: Document, max: usize) -> Result<Vec<Document>> {
         let mut o = FindOptions::default();
         o.sort = Some(tri).filter(|t| !t.is_empty());
         o.limit = Some(max.min(i64::MAX as usize) as i64);
         o.batch_size = Some(5_000);
         o.max_time = Some(self.delai);
-        // Sans index sur la date, le tri peut depasser la memoire permise.
+        // Without an index on the date, the sort may exceed the memory allowed.
         o.allow_disk_use = Some(true);
         self.lancer(|d| d.find(filtre.clone()).with_options(o.clone()).run())?
             .map(|d| d.map_err(dire))
             .collect::<Result<Vec<_>>>()
     }
 
-    /// Donne a `voir` chaque resultat d'une agregation, tant qu'il rend vrai ;
-    /// faux s'il l'a arretee.
+    /// Gives `voir` each result of an aggregation, as long as it returns true; false
+    /// if it stopped it.
     pub fn agreger(
         &self,
         etapes: Vec<Document>,
@@ -288,7 +287,7 @@ impl Client {
         o.allow_disk_use = Some(true);
         o.batch_size = Some(5_000);
         o.max_time = Some(self.delai);
-        // Celle de la collection pourrait confondre `a` et `A`.
+        // That of the collection might confuse `a` and `A`.
         o.collation = Some(Collation::builder().locale("simple").build());
         let curseur = self.lancer(|d| d.aggregate(etapes.clone()).with_options(o.clone()).run())?;
         for d in curseur {
@@ -299,7 +298,7 @@ impl Client {
         Ok(true)
     }
 
-    /// Des documents du debut et de la fin de la collection.
+    /// Documents from the start and the end of the collection.
     pub fn echantillon(&self) -> Result<Vec<Document>> {
         let mut out = self.chercher(doc! {}, doc! { "$natural": 1 }, ECHANTILLON as usize)?;
         if out.len() as i64 == ECHANTILLON {
@@ -309,7 +308,7 @@ impl Client {
     }
 }
 
-/// Un nombre a virgule, ecrit sans decimale inutile.
+/// A decimal number, written without a useless decimal.
 fn flottant(f: f64) -> Value {
     if f.fract() == 0.0 && f.abs() < 9e15 {
         return json!(f as i64);
@@ -322,8 +321,8 @@ fn flottant(f: f64) -> Value {
     }
 }
 
-/// La valeur en JSON simple : une date en ISO 8601, un identifiant en
-/// hexadecimal, sans les types que MongoDB ajoute (`$oid`, `$date`).
+/// The value as plain JSON: a date in ISO 8601, an identifier in hexadecimal,
+/// without the types MongoDB adds (`$oid`, `$date`).
 pub fn en_json(v: Bson) -> Value {
     match v {
         Bson::Double(f) => flottant(f),
@@ -406,7 +405,7 @@ mod tests {
         let dossier = std::env::temp_dir().join(format!("urbex-mongo-{}", std::process::id()));
         std::fs::create_dir_all(&dossier).unwrap();
         let ca = dossier.join("ca.pem");
-        // Un certificat illisible empeche d'ouvrir : sans TLS, il ne compte pas.
+        // An unreadable certificate prevents opening: without TLS, it does not count.
         let c = Collection {
             adresses: "127.0.0.1:1".into(),
             utilisateur: "lecture".into(),
@@ -417,7 +416,7 @@ mod tests {
         let debut = Instant::now();
         let mut l = Ouverts::default();
         l.prendre(&c, "x", debut).unwrap();
-        // Une autre collection du meme serveur se lit par le meme client.
+        // Another collection of the same server is read by the same client.
         let autre = Collection {
             base: "b".into(),
             fournisseur: "f".into(),
@@ -443,7 +442,7 @@ mod tests {
         };
         assert!(l.prendre(&chiffre, "x", debut).is_err(), "sans autorite");
         assert_eq!(l.0.len(), 6);
-        // Seul celui qui a servi depuis reste ouvert.
+        // Only the one that served since stays open.
         l.fermer(debut + OISIF);
         assert_eq!(l.0.len(), 1);
         l.fermer(debut + OISIF * 2);

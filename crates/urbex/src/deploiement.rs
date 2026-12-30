@@ -1,7 +1,7 @@
-//! Serveur de deploiement : les forwarders, de Splunk ou d'urbex, viennent y
-//! chercher leurs applications. Le protocole n'a pas de compte : comme chez
-//! Splunk avant la version 10, qui atteint le port de gestion peut le parler.
-//! Il est donc muet tant qu'aucune classe n'est definie.
+//! Deployment server: forwarders, from Splunk or urbex, come there to fetch their
+//! applications. The protocol has no account: as in Splunk before version 10,
+//! whoever reaches the management port can speak it. It is therefore silent as long
+//! as no class is defined.
 
 use crate::administration::auditer;
 use crate::api::{un, AppState};
@@ -32,7 +32,7 @@ const RACINE: &str = "/services/deployment/server";
 const VOIR: &str = "list_deployment_server";
 const REGLER: &str = "edit_deployment_server";
 
-/// Une machine muette depuis plus longtemps sort de la liste.
+/// A machine silent for longer leaves the list.
 const OUBLI_MS: i64 = 7 * 86_400_000;
 const MACHINES_MAX: usize = 100_000;
 const ARCHIVE_MAX: usize = 128 << 20;
@@ -40,7 +40,7 @@ const ARCHIVE_MAX: usize = 128 << 20;
 type App = State<Arc<AppState>>;
 type Cles = BTreeMap<String, String>;
 
-/// Ce qu'un client dit avoir fait d'une application.
+/// What a client says it did with an application.
 #[derive(Clone, Serialize, Deserialize)]
 struct Fait {
     classe: String,
@@ -63,25 +63,25 @@ struct Fiche {
     faits: BTreeMap<String, Fait>,
 }
 
-/// La configuration en service : le plan, et le paquet de chaque application.
+/// The configuration in service: the plan, and the package of each application.
 #[derive(Default)]
 struct Vivant {
     plan: Plan,
     paquets: HashMap<PathBuf, Paquet>,
-    /// Applications illisibles : leurs clients gardent ce qu'ils ont.
+    /// Unreadable applications: their clients keep what they have.
     en_panne: BTreeSet<PathBuf>,
     charge: i64,
 }
 
 pub struct Deploiement {
-    /// Ou sont les paquets.
+    /// Where the packages are.
     dossier: PathBuf,
     vivant: RwLock<Arc<Vivant>>,
     clients: Mutex<BTreeMap<String, Fiche>>,
-    /// La liste des machines, gardee d'un demarrage a l'autre.
+    /// The list of machines, kept from one startup to the next.
     registre: PathBuf,
     a_garder: AtomicBool,
-    /// Un seul rechargement a la fois.
+    /// A single reload at a time.
     charge: Mutex<()>,
 }
 
@@ -109,7 +109,7 @@ impl Deploiement {
         self.vivant.read().unwrap().clone()
     }
 
-    /// Ecrit la liste des machines si elle a change.
+    /// Writes the list of machines if it has changed.
     pub fn garder(&self) {
         if !self.a_garder.swap(false, Ordering::SeqCst) {
             return;
@@ -126,8 +126,8 @@ impl Deploiement {
         }
     }
 
-    /// Relit `serverclass.conf` et refait les paquets. Une erreur garde tout
-    /// ce qui etait en service.
+    /// Rereads `serverclass.conf` and rebuilds the packages. An error keeps everything
+    /// that was in service.
     pub fn recharger(&self, etc: &Path) -> Result<()> {
         let _un = self.charge.lock().unwrap();
         let arbre = ConfTree::load_etc(etc)?;
@@ -175,7 +175,7 @@ impl Deploiement {
             .flat_map(|p| [p.fichier.clone(), p.compresse()])
             .collect();
         *self.vivant.write().unwrap() = Arc::new(neuf);
-        // Un paquet en cours d'envoi se refuse a l'effacement sous Windows.
+        // A package being sent refuses to be erased on Windows.
         for f in std::fs::read_dir(&self.dossier).into_iter().flatten() {
             let f = f?.path();
             if !gardes.contains(&f) {
@@ -191,8 +191,8 @@ impl Vivant {
         self.paquets.get(&a.dossier).map(|p| p.somme)
     }
 
-    /// La liste d'une machine, ou rien si elle ne peut pas etre juste : le
-    /// client retirerait ce qui y manque.
+    /// The list of a machine, or nothing if it cannot be right: the client would remove
+    /// what is missing from it.
     fn reponse(&self, m: &Machine) -> Option<String> {
         let voulues = self.plan.pour(m);
         let mut l = voulues.iter().flat_map(|(_, a)| a);
@@ -252,13 +252,13 @@ fn ferme() -> Response {
     refuser(StatusCode::NOT_FOUND, "This server deploys nothing.")
 }
 
-/// Un texte venu du reseau, borne.
+/// A text come from the network, bounded.
 fn borner(s: &str) -> String {
     let l = s.chars().filter(|c| !c.is_control());
     l.take(256).collect()
 }
 
-/// `/connect/<nom>/<hote>/<build>/<systeme>/<port>/<version>/<guid>/<paquet>/<instance>/…`
+/// `/connect/<name>/<host>/<build>/<system>/<port>/<version>/<guid>/<package>/<instance>/…`
 async fn connecter(
     State(app): App,
     ConnectInfo(de): ConnectInfo<SocketAddr>,
@@ -268,7 +268,7 @@ async fn connecter(
     if !d.vivant().plan.actif {
         return ferme();
     }
-    // Decoupe avant de decoder : un nom peut contenir une barre.
+    // Split before decoding: a name may contain a slash.
     let chemin = requete.uri().path();
     let reste = chemin.split("/connect/").nth(1).unwrap_or_default();
     let mut l = reste
@@ -320,7 +320,7 @@ async fn connecter(
     )
 }
 
-/// Range une machine, a la place de celle qu'elle etait sous une autre adresse.
+/// Stores a machine, instead of the one it was under another address.
 fn noter(clients: &mut BTreeMap<String, Fiche>, id: &str, mut f: Fiche) {
     let limite = f.vu - OUBLI_MS;
     let meme = |x: &Machine| {
@@ -347,7 +347,7 @@ async fn abonner(State(app): App) -> Response {
     if !app.deploiement.vivant().plan.actif {
         return ferme();
     }
-    // Les reponses suivent chaque appel : rien a retenir.
+    // The answers follow each call: nothing to remember.
     reponse_xml(StatusCode::OK, format!("{TETE}<msg status=\"ok\"/>\n"))
 }
 
@@ -364,7 +364,7 @@ async fn appeler(State(app): App, AxPath(id): AxPath<String>, corps: String) -> 
     let machine = {
         let mut clients = d.clients.lock().unwrap();
         let Some(f) = clients.get_mut(&id) else {
-            // Le client se reconnecte de lui-meme a cette reponse.
+            // The client reconnects by itself on this answer.
             return reponse_xml(
                 StatusCode::OK,
                 "<messages status=\"not_connected\"/>\n".into(),
@@ -412,7 +412,7 @@ async fn appeler(State(app): App, AxPath(id): AxPath<String>, corps: String) -> 
     reponse_xml(StatusCode::OK, corps)
 }
 
-/// Messages publies par un client : canal et texte.
+/// Messages published by a client: channel and text.
 fn publies(corps: &str) -> Result<Vec<(String, String)>> {
     let doc = roxmltree::Document::parse(corps).context("Unreadable message")?;
     let l = doc.root_element().children();
@@ -431,7 +431,7 @@ fn bilan(f: &mut Fiche, texte: &str) -> Result<()> {
     let l = doc.descendants().filter(|n| n.has_tag_name("metric"));
     for m in l.take(1000) {
         let m = m.text().unwrap_or_default();
-        // La raison est libre : elle s'arrete a l'apostrophe fermante.
+        // The reason is free: it stops at the closing apostrophe.
         let raison = m.split_once("reason='").map_or("", |(_, r)| r);
         let raison = raison.split_once("', ").map_or(raison, |(r, _)| r);
         let v = |cle: &str| {
@@ -460,7 +460,7 @@ fn bilan(f: &mut Fiche, texte: &str) -> Result<()> {
     Ok(())
 }
 
-/// Envoie un paquet : `name=<locataire>:<classe>:<application>`.
+/// Sends a package: `name=<tenant>:<class>:<application>`.
 async fn livrer(
     State(app): App,
     Query(q): Query<HashMap<String, String>>,
@@ -545,7 +545,7 @@ fn entrees_clients(app: &AppState) -> Vec<Entree> {
                 let e = apps.entry(a.nom.clone()).or_insert_with(|| {
                     let mut e = reglages_json(&a.reglages);
                     let fait = f.faits.get(&a.nom);
-                    // Un echec porte la somme du paquet recu, pas la bonne.
+                    // A failure carries the checksum of the package received, not the right one.
                     let fait = fait.filter(|x| !x.reussi || x.somme == somme);
                     let action = fait.map_or("", |x| x.action.as_str());
                     e["action"] = match action {
@@ -568,7 +568,7 @@ fn entrees_clients(app: &AppState) -> Vec<Entree> {
                 }
             }
         }
-        // Ce qui n'a pas pu etre retire, et n'est plus demande.
+        // What could not be removed, and is no longer asked for.
         for (nom, x) in f.faits.iter().filter(|(_, x)| x.action == "uninstall") {
             apps.entry(nom.clone()).or_insert_with(|| {
                 json!({
@@ -621,7 +621,7 @@ async fn client(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Repon
     )
 }
 
-/// Oublie une machine disparue. Elle revient si elle rappelle.
+/// Forgets a vanished machine. It comes back if it calls again.
 async fn oublier(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
     a.exiger(&app, REGLER)?;
     let connue = {
@@ -697,7 +697,7 @@ fn entrees_applications(app: &AppState, a: &Appel) -> Vec<Entree> {
             "restartSplunkd": false, "restartSplunkWeb": false, "issueReload": false,
             "restartIfNeeded": false, "stateOnClient": "enabled", "excludeFromUpdate": "",
             "serverclasses": [],
-            // Propre a urbex : faux si une classe la demande sans qu'elle existe.
+            // Specific to urbex: false if a class asks for it without its existing.
             "present": vivant.plan.depot.join(nom).is_dir(),
         });
         if droit {
@@ -705,7 +705,7 @@ fn entrees_applications(app: &AppState, a: &Appel) -> Vec<Entree> {
         }
         e
     };
-    // Avant la premiere classe, le depot est celui par defaut.
+    // Before the first class, the repository is the default one.
     let par_defaut = match vivant.plan.depot.as_os_str().is_empty() {
         true => app.objets.etc().join("deployment-apps"),
         false => vivant.plan.depot.clone(),
@@ -718,7 +718,7 @@ fn entrees_applications(app: &AppState, a: &Appel) -> Vec<Entree> {
             let e = l.entry(x.nom.clone()).or_insert_with(|| vide(&x.nom));
             if let (Some(e), Value::Object(r)) = (e.as_object_mut(), reglages_json(&x.reglages)) {
                 for (k, v) in r {
-                    // Dans plusieurs classes, un seul « oui » suffit.
+                    // In several classes, a single "yes" is enough.
                     let deja = e.get(&k) == Some(&Value::Bool(true));
                     if !deja {
                         e.insert(k, v);
@@ -770,7 +770,7 @@ async fn config(State(app): App, a: Appel) -> Reponse {
 
 // --------------------------------------------------------------- reglages
 
-/// Fait un changement hors du fil asynchrone, un a la fois.
+/// Makes a change outside the asynchronous thread, one at a time.
 async fn changer(
     app: Arc<AppState>,
     a: Appel,
@@ -789,7 +789,7 @@ fn refus(a: &Appel, e: impl std::fmt::Display) -> Response {
     a.erreur(StatusCode::BAD_REQUEST, &e.to_string())
 }
 
-/// Relit le depot, apres un changement des applications a distribuer.
+/// Rereads the repository, after a change of the applications to distribute.
 async fn recharger(State(app): App, a: Appel) -> Reponse {
     changer(app, a, |app, a| {
         app.deploiement
@@ -801,8 +801,8 @@ async fn recharger(State(app): App, a: Appel) -> Reponse {
     .await
 }
 
-/// Cles qu'un appel change ; `None` les efface. Donner une entree de l'une des
-/// listes remplace les deux, comme Splunk.
+/// Keys a call changes; `None` erases them. Giving an entry of one of the lists
+/// replaces both, like Splunk.
 fn demandees(a: &Appel, listes: bool) -> Result<BTreeMap<String, Option<String>>> {
     let mut out = BTreeMap::new();
     for (k, v) in &a.params {
@@ -833,16 +833,16 @@ fn de_liste(cle: &str) -> bool {
     cle.starts_with("whitelist.") || cle.starts_with("blacklist.")
 }
 
-/// Fichier `local` ou se regle une stanza : celui de l'application qui la
-/// declare, sinon `system`.
+/// `local` file where a stanza is set: that of the application that declares it,
+/// otherwise `system`.
 fn fichier_de(app: &AppState, arbre: &ConfTree, stanza: &str) -> PathBuf {
     let d = arbre.application(CONF, stanza);
     let d = d.unwrap_or_else(|| "system".into());
     app.objets.etc().join(d).join("local").join(CONF)
 }
 
-/// Change des stanzas, puis recharge. Si la configuration ne se lit plus, tout
-/// revient comme avant.
+/// Changes stanzas, then reloads. If the configuration can no longer be read,
+/// everything comes back as before.
 fn ecrire(
     app: &AppState,
     a: &Appel,
@@ -877,7 +877,7 @@ fn ecrire(
     Err(refus(a, format!("{e:#}")))
 }
 
-/// La stanza d'un fichier apres un changement.
+/// The stanza of a file after a change.
 fn completee(f: &Path, s: &str, neuves: BTreeMap<String, Option<String>>) -> Result<Cles> {
     let mut l = match f.is_file() {
         true => load_conf(f)?.stanzas.remove(s).unwrap_or_default(),
@@ -922,8 +922,8 @@ async fn creer_classe(State(app): App, a: Appel) -> Reponse {
         let cles = completee(&f, &stanza, cles).map_err(|e| refus(a, format!("{e:#}")))?;
         let mut l = Vec::new();
         if !conf.stanzas.contains_key("global") {
-            // Il reste quand la derniere classe part : les clients qui
-            // appellent encore retirent alors ce qu'ils en tenaient.
+            // It stays when the last class leaves: the clients that still call then remove what
+            // they held of it.
             let ouvert = Cles::from([("disabled".into(), "0".into())]);
             l.push((f.clone(), "global".into(), Some(ouvert)));
         }
@@ -962,8 +962,8 @@ async fn regler_classe(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -
     .await
 }
 
-/// Fichiers `local` qui declarent une stanza ; une erreur si elle est livree
-/// avec une application.
+/// `local` files that declare a stanza; an error if it is shipped with an
+/// application.
 fn effacable(
     app: &AppState,
     a: &Appel,
@@ -1008,7 +1008,7 @@ async fn retirer_classe(State(app): App, AxPath(nom): AxPath<String>, a: Appel) 
     .await
 }
 
-/// Range une application dans une classe, l'y regle, ou l'en retire (`unmap`).
+/// Puts an application in a class, sets it there, or removes it (`unmap`).
 async fn regler_application(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
     changer(app, a, move |app, a| {
         let classe = a.param("serverclass").to_string();
@@ -1044,7 +1044,7 @@ async fn regler_application(State(app): App, AxPath(nom): AxPath<String>, a: App
             }
             let f = match conf.stanzas.contains_key(&stanza_app) {
                 true => fichier_de(app, &arbre, &stanza_app),
-                // Elle suit sa classe.
+                // It follows its class.
                 false => fichier_de(app, &arbre, &stanza),
             };
             let cles = demandees(a, false).map_err(|e| refus(a, e))?;
@@ -1059,9 +1059,8 @@ async fn regler_application(State(app): App, AxPath(nom): AxPath<String>, a: App
     .await
 }
 
-/// Depose une application dans `etc/deployment-apps`, sans l'installer ici.
-/// Propre a urbex. Le corps est l'archive ; `update` remplace, en gardant
-/// `local`.
+/// Drops an application into `etc/deployment-apps`, without installing it here.
+/// Specific to urbex. The body is the archive; `update` replaces, keeping `local`.
 async fn deposer(State(app): App, requete: Request) -> Reponse {
     let (tete, corps) = requete.into_parts();
     let a = Appel::from_request(Request::from_parts(tete, Body::empty()), &app).await?;

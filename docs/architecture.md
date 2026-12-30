@@ -1,235 +1,231 @@
-# Architecture technique
+# Technical architecture
 
-Urbex est un moteur d'indexation et de recherche écrit en Rust, avec Tantivy
-comme moteur d'index. Ce document décrit les crates, les buckets, l'indexation, la
-recherche et le cluster.
+Urbex is an indexing and search engine written in Rust, with Tantivy as its index
+engine. This document describes the crates, the buckets, indexing, search and the
+cluster.
 
-## 1. Les quatre crates
+## 1. The four crates
 
-| Crate | Nature | Rôle |
+| Crate | Kind | Role |
 |---|---|---|
-| `urbex-core` | bibliothèque | événements, index Tantivy, indexation, langage UPL, `.conf`, comptes et rôles, audit, cluster |
-| `urbex` | binaire | indexeur, search head ou manager : API REST, collecte HEC, alertes, ligne de commande |
-| `urbex-forwarder` | binaire | lit des fichiers et les envoie bruts aux indexeurs |
-| `urbex-mcp` | binaire | serveur MCP (JSON-RPC 2.0 sur stdio) en lecture |
+| `urbex-core` | library | events, Tantivy index, indexing, UPL language, `.conf`, accounts and roles, audit, cluster |
+| `urbex` | binary | indexer, search head or manager: REST API, HEC collection, alerts, command line |
+| `urbex-forwarder` | binary | reads files and sends them raw to the indexers |
+| `urbex-mcp` | binary | read-only MCP server (JSON-RPC 2.0 over stdio) |
 
-`urbex-core` définit le trait `urbex_core::backend::Backend`, ce que le moteur UPL
-attend d'un magasin d'événements. `IndexStore` l'implémente pour un nœud,
-`noeud::Grappe` pour un nœud et ses indexeurs, droits du compte compris.
+`urbex-core` defines the trait `urbex_core::backend::Backend`, what the UPL engine
+expects from an event store. `IndexStore` implements it for one node, `noeud::Grappe`
+for a node and its indexers, account rights included.
 
-Le partage du travail suit celui de Splunk :
+The work is shared as in Splunk:
 
-| Étape | Rôle | Code |
+| Step | Role | Code |
 |---|---|---|
-| lire et envoyer du texte brut | forwarder | `urbex-forwarder` |
-| découper, horodater, router | indexeur | `ingest.rs` |
-| stocker, faire vieillir, copier | indexeur | `index.rs`, `cluster.rs` |
-| extraire champs, tags, eventtypes ; calculer | search head | `connaissances.rs`, `langage/` |
-| suivre les pairs, décider des copies | manager | `cluster.rs` (`Registre`), `noeud.rs` |
+| read and send raw text | forwarder | `urbex-forwarder` |
+| split, timestamp, route | indexer | `ingest.rs` |
+| store, age, copy | indexer | `index.rs`, `cluster.rs` |
+| extract fields, tags, eventtypes; compute | search head | `connaissances.rs`, `langage/` |
+| follow the peers, decide on copies | manager | `cluster.rs` (`Registre`), `noeud.rs` |
 
-## 2. Le modèle d'index
+## 2. The index model
 
-Un index est un ensemble de *buckets*. Chaque bucket est un index Tantivy complet,
-donc un répertoire autonome.
+An index is a set of *buckets*. Each bucket is a complete Tantivy index, hence a
+self-contained directory.
 
 ```
 $SPLUNK_DB/
-└── main/                      ← un index
-    ├── db/                    ← buckets hot et warm
-    │   ├── hot_v1_1/          ← écriture active
+└── main/                      ← an index
+    ├── db/                    ← hot and warm buckets
+    │   ├── hot_v1_1/          ← being written
     │   └── db_1798361916_1798361916_2/
-    ├── colddb/                ← buckets cold
-    └── thaweddb/              ← buckets restaurés
+    ├── colddb/                ← cold buckets
+    └── thaweddb/              ← restored buckets
 ```
 
-Le nom d'un bucket fermé porte ses bornes en **secondes**. Sur un pair de cluster, il
-porte aussi l'identifiant du pair d'origine.
+The name of a closed bucket carries its bounds in **seconds**. On a cluster peer, it also
+carries the identifier of the originating peer.
 
-### 2.1 Le cycle de vie
+### 2.1 Life cycle
 
-| État | Passage à la suite |
+| State | Moves on when |
 |---|---|
-| `hot` | `maxDataSize` ou `maxHotIdleSecs` atteint, place à faire, événements tous périmés, ou `roll-hot-buckets` |
-| `warm` | plus de `maxWarmDBCount` buckets, ou volume plein : le plus ancien passe en `cold` |
-| `cold` | `frozenTimePeriodInSecs` ou `maxTotalDataSizeMB` dépassé, ou volume plein : gelé |
-| `frozen` | copié dans `coldToFrozenDir`, **supprimé** sans cette clé |
-| `thawed` | reconnu dans `thaweddb` à l'ouverture ; ne vieillit pas |
+| `hot` | `maxDataSize` or `maxHotIdleSecs` reached, room needed, all events expired, or `roll-hot-buckets` |
+| `warm` | more than `maxWarmDBCount` buckets, or volume full: the oldest goes `cold` |
+| `cold` | `frozenTimePeriodInSecs` or `maxTotalDataSizeMB` exceeded, or volume full: frozen |
+| `frozen` | copied to `coldToFrozenDir`, **deleted** without that key |
+| `thawed` | recognised in `thaweddb` at opening; does not age |
 
-Les quatre premiers états sauf `frozen`, et `thawed`, sont cherchables. La taille d'un
-bucket hot est estimée : texte brut plus 64 octets par événement.
+All states but `frozen` are searchable. The size of a hot bucket is estimated: raw text
+plus 64 bytes per event.
 
-**Plusieurs buckets hot.** Un événement va dans celui que sa date étend le moins, dans
-la limite de `maxHotSpanSecs`. Si aucun ne convient, un autre s'ouvre, jusqu'à
-`maxHotBuckets`. Ensuite, le plus délaissé roule s'il a 10 Mo, si 10 000 événements sont
-allés ailleurs ou s'il n'a rien reçu depuis un jour. Sinon l'événement va dans
-`hot_quar_v1_<n>`, sans limite d'étendue, comme les dates aberrantes. Des dates mélangées
-ne font donc pas une foule de petits buckets.
+**Several hot buckets.** An event goes into the one its date stretches the least, within
+`maxHotSpanSecs`. If none fits, another opens, up to `maxHotBuckets`. After that, the most
+neglected one rolls if it holds 10 MB, if 10,000 events went elsewhere or if it received
+nothing for a day. Otherwise the event goes to `hot_quar_v1_<n>`, with no span limit, as
+do aberrant dates. Mixed dates therefore do not make a crowd of small buckets.
 
-**La rétention** suit le dernier événement, ou la dernière écriture si elle le précède :
-une date future ne retient pas un bucket. Un bucket hot dont tous les événements sont
-périmés roule après un jour sans écriture, puis il est gelé. Un bucket restauré ne
-compte pas dans la taille de l'index.
+**Retention** follows the last event, or the last write if it comes first: a future date
+does not hold a bucket back. A hot bucket whose events are all expired rolls after a day
+without writes, then is frozen. A restored bucket does not count in the size of the index.
 
-**Les déplacements** résistent à un arrêt brutal. Vers un autre disque, la copie porte un
-nom en `tmp_` jusqu'à ce qu'elle soit entière et sur le disque ; la recherche lit
-l'original jusque-là. Un gel ou un passage manqué laisse le bucket en service, et
-l'entretien recommence une minute plus tard. Lui seul efface les restes, et un double
-seulement après avoir vérifié l'autre exemplaire.
+**Moves** survive a brutal stop. To another disk, the copy carries a `tmp_` name until it
+is complete and on disk; search reads the original until then. A missed freeze or move
+leaves the bucket in service, and maintenance tries again a minute later. It alone erases
+leftovers, and a duplicate only after checking the other copy.
 
-**Un bucket illisible** reste sur le disque. Le serveur démarre sans lui, le journalise,
-et les recherches de son index affichent un avertissement. Il revient dès qu'il se relit.
-Un indexeur distant ne transmet pas encore cet avertissement à la tête de recherche.
+**An unreadable bucket** stays on disk. The server starts without it, logs it, and
+searches of its index show a warning. It comes back as soon as it reads again. A remote
+indexer does not pass this warning to the search head yet.
 
-## 3. La chaîne d'indexation
+## 3. The indexing chain
 
-Les entrées (`entrees/`) lisent les fichiers, les ports et les scripts, dans leurs
-propres fils. Le serveur et le forwarder les partagent : l'un les branche sur son
-pipeline, l'autre sur la collecte HTTP des indexeurs. Elles coupent leurs envois entre
-deux événements, et une position n'avance qu'une fois l'envoi accepté.
+Inputs (`entrees/`) read files, ports and scripts in their own threads. The server and
+the forwarder share them: one plugs them into its pipeline, the other into the HTTP
+collection of the indexers. They cut their sends between two events, and a position only
+moves once the send is accepted.
 
-L'indexation (`ingest`) analyse chaque envoi, puis l'écrit. Les files sont bornées : une
-écriture lente ralentit l'émetteur au lieu de perdre des événements.
+Indexing (`ingest`) parses each send, then writes it. Queues are bounded: a slow write
+slows the sender down instead of losing events.
 
-1. **Découpage** : `LINE_BREAKER`, puis `TRUNCATE` ; ou les enregistrements
-   d'`INDEXED_EXTRACTIONS`.
-2. **Fusion** : avec `SHOULD_LINEMERGE`, une ligne sans date rejoint la précédente.
-3. **Horodatage** : `TIME_PREFIX`, `TIME_FORMAT`, sinon les formes courantes (epoch,
-   ISO 8601, Apache, syslog), sinon l'événement précédent, le fichier ou la réception.
-4. **Transformation** : `SEDCMD-`, puis `TRANSFORMS-`.
+1. **Line breaking**: `LINE_BREAKER`, then `TRUNCATE`; or the records of
+   `INDEXED_EXTRACTIONS`.
+2. **Merging**: with `SHOULD_LINEMERGE`, a line without a date joins the previous one.
+3. **Timestamping**: `TIME_PREFIX`, `TIME_FORMAT`, otherwise the usual forms (epoch,
+   ISO 8601, Apache, syslog), otherwise the previous event, the file or the reception.
+4. **Transformation**: `SEDCMD-`, then `TRANSFORMS-`.
 
-Un événement reçu par `/services/collector/event` est déjà entier : il saute le
-découpage et la fusion. Aucun champ n'est extrait ici, hors champs indexés de
-`WRITE_META`, d'`INGEST_EVAL`, d'`INDEXED_EXTRACTIONS` et de HEC.
+An event received by `/services/collector/event` is already whole: it skips line breaking
+and merging. No field is extracted here, apart from the indexed fields of `WRITE_META`,
+`INGEST_EVAL`, `INDEXED_EXTRACTIONS` and HEC.
 
-### 3.1 La segmentation
+### 3.1 Segmentation
 
-Chaque suite de lettres et de chiffres devient un mot, en minuscules ; tout autre
-caractère sépare. Un mot de 40 octets ou plus n'est pas indexé, et la recherche ne
-compte pas dessus.
+Each run of letters and digits becomes a word, in lower case; any other character
+separates. A word of 40 bytes or more is not indexed, and search does not rely on it.
 
-L'index ne sert qu'à écarter vite : la recherche rejoue toujours ses conditions sur
-l'événement lu.
+The index only serves to discard quickly: a search always replays its conditions on the
+event read.
 
-### 3.2 L'écriture et le journal
+### 3.2 Writing and journal
 
-Un événement va à la fois à Tantivy et dans le journal de son bucket hot, `journal.<n>`,
-fait de blocs : taille (u32), contrôle (u32), puis un ou plusieurs événements en JSON. Un
-bloc de plusieurs événements est compressé en LZ4, et marqué par le bit de poids fort de
-sa taille ; il se relit en entier ou pas du tout. Tantivy ne garde
-que ce qui est commité ; le journal rend le reste.
+An event goes both to Tantivy and to the journal of its hot bucket, `journal.<n>`, made of
+blocks: size (u32), checksum (u32), then one or more events as JSON. A block of several
+events is compressed with LZ4, and marked by the high bit of its size; it reads back
+entirely or not at all. Tantivy only keeps what is committed; the journal gives back the
+rest.
 
-- Un commit a lieu avant chaque recherche, toutes les 60 secondes, et tous les 500 000
-  événements. Il note dans l'index le numéro du journal suivant, puis efface l'ancien.
-- À l'ouverture, un journal que l'index n'a pas encore pris est rejoué. Le numéro et le
-  commit s'écrivent ensemble : rien n'est perdu ni pris deux fois.
-- Le journal passe au système par blocs de 256 Ko, et sur le disque tous les
-  25 000 événements, dans un fil à part.
+- A commit happens before each search, every 60 seconds, and every 500,000 events. It
+  records in the index the number of the next journal, then deletes the old one.
+- At opening, a journal the index has not taken yet is replayed. The number and the commit
+  are written together: nothing is lost or taken twice.
+- The journal goes to the system in blocks of 256 KB, and to disk every 25,000 events, in
+  a separate thread.
 
-Ce qui peut se perdre, une fois la réponse `200` rendue :
+What can be lost, once the `200` answer is given:
 
-| Arrêt | Perdu au plus |
+| Stop | Lost at most |
 |---|---|
-| du processus | le dernier bloc de 256 Ko, et ce que la chaîne n'a pas encore écrit |
-| de la machine | 50 000 événements ou 60 secondes, et ce que la chaîne n'a pas encore écrit |
+| of the process | the last 256 KB block, and what the chain had not written yet |
+| of the machine | 50,000 events or 60 seconds, and what the chain had not written yet |
 
-Tantivy indexe avec un fil. Au-delà de 50 000 événements sans commit, il passe à la moitié
-des cœurs, quatre au plus, jusqu'à la prochaine pause.
+Tantivy indexes with one thread. Beyond 50,000 events without a commit, it moves to half
+the cores, four at most, until the next pause.
 
-## 4. Le schéma Tantivy
+## 4. The Tantivy schema
 
-| Champ | Type Tantivy | Rôle |
+| Field | Tantivy type | Role |
 |---|---|---|
-| `_time` | `i64`, `stored` + `fast` | horodatage en millisecondes : bornes et ordre |
-| `host`, `source`, `sourcetype` | texte entier, `stored` + `fast` + indexé | métadonnées |
-| `_all` | texte indexé | les mots du texte brut |
-| `_raw` | texte `stored` | l'événement |
-| `_fields` | texte `stored` (JSON) | champs indexés (HEC, `WRITE_META`) |
-| `_valeurs` | texte entier, indexé | les valeurs que le texte n'écrit pas ainsi |
-| `_ordre` | `u64`, `fast` | rang d'arrivée dans le bucket : départage les dates égales |
+| `_time` | `i64`, `stored` + `fast` | timestamp in milliseconds: bounds and order |
+| `host`, `source`, `sourcetype` | whole text, `stored` + `fast` + indexed | metadata |
+| `_all` | indexed text | the words of the raw text |
+| `_raw` | `stored` text | the event |
+| `_fields` | `stored` text (JSON) | indexed fields (HEC, `WRITE_META`) |
+| `_valeurs` | whole text, indexed | values the text does not spell that way |
+| `_ordre` | `u64`, `fast` | rank of arrival in the bucket: breaks ties between equal dates |
 
-`_valeurs` rend `champ=valeur` cherchable par l'index sans rien manquer : mots des champs
-indexés, valeurs d'un JSON échappé (`caf\u00e9`), forme courte des nombres. Comme chez
-Splunk, `a=200` trouve `200.0` et `2e2`.
+`_valeurs` makes `field=value` searchable through the index without missing anything:
+words of indexed fields, values of an escaped JSON (`caf\u00e9`), short form of numbers.
+As in Splunk, `a=200` finds `200.0` and `2e2`.
 
-Un bucket garde le schéma de sa création. Ceux d'avant `_valeurs` se lisent toujours,
-plus lentement ; ceux d'avant `_ordre` gardent l'ordre de leurs segments.
+A bucket keeps the schema it was created with. Those from before `_valeurs` can still be
+read, more slowly; those from before `_ordre` keep the order of their segments.
 
-## 5. La recherche
+## 5. Search
 
-1. `recherche.rs` vérifie la capacité `search` et la syntaxe, puis crée un job.
-2. `langage::executer` développe les macros et découpe le pipeline. La recherche de tête reçoit les index par
-   défaut du rôle dans ses branches sans `index=`, et `tag=x` y est remplacé par les
-   valeurs étiquetées.
-3. `flux.rs` en tire ce que l'index sait vérifier : index, période, `host`, `source`,
-   `sourcetype`, mots et valeurs de champ. Une valeur que `props.conf` calcule ou
-   extrait n'y est pas cherchée.
-4. Il lit les événements par pages, du plus récent au plus ancien. `Grappe` interroge le nœud et, en parallèle, chaque indexeur
-   (`/services/streams/search`), dans la limite des index permis au compte et de ses
-   filtres (`srchFilter`).
-5. `enrichir.rs` ajoute les connaissances, dans l'ordre de Splunk : `EXTRACT`, `REPORT`,
-   `KV_MODE`, `FIELDALIAS`, `EVAL`, `LOOKUP`, eventtypes, tags.
-6. Chaque page est répartie entre les cœurs. Les commandes qui traitent une ligne à la
-   fois (`eval`, `where`, `rex`…) s'y appliquent aussitôt.
-7. `stats`, `chart`, `timechart`, `geostats`, `top` et `rare` calculent un résultat partiel par lot,
-   puis les fusionnent (`Plan`, `Reduit`) : seuls les groupes restent en mémoire.
-   `head`, `tail`, `dedup` et `sort` ne gardent que les lignes utiles, et `head`
-   arrête la lecture. Devant toute autre commande, au plus 500 000 lignes sont gardées,
-   les plus récentes, avec un avertissement.
+1. `recherche.rs` checks the `search` capability and the syntax, then creates a job.
+2. `langage::executer` expands macros and splits the pipeline. The leading search gets the
+   role's default indexes in its branches without `index=`, and `tag=x` is replaced there
+   by the tagged values.
+3. `flux.rs` draws from it what the index can check: index, time range, `host`, `source`,
+   `sourcetype`, words and field values. A value that `props.conf` computes or extracts is
+   not looked for there.
+4. It reads the events by pages, newest first. `Grappe` queries the node and, in parallel,
+   each indexer (`/services/streams/search`), within the indexes the account is allowed
+   and its filters (`srchFilter`).
+5. `enrichir.rs` adds knowledge, in Splunk's order: `EXTRACT`, `REPORT`, `KV_MODE`,
+   `FIELDALIAS`, `EVAL`, `LOOKUP`, eventtypes, tags.
+6. Each page is shared between the cores. Commands that treat one row at a time (`eval`,
+   `where`, `rex`…) apply right there.
+7. `stats`, `chart`, `timechart`, `geostats`, `top` and `rare` compute a partial result per
+   batch, then merge them (`Plan`, `Reduit`): only the groups stay in memory. `head`,
+   `tail`, `dedup` and `sort` keep only useful rows, and `head` stops the reading. Before
+   any other command, at most 500,000 rows are kept, the newest, with a warning.
 
-Un calcul qui dépend de l'étendue des données (`timechart` sans période, `bins`) ou de
-leurs champs (`avg(*)`) lit les données deux fois. Un calcul qui ne porte que sur
-`_time`, `index`, `host`, `source` et `sourcetype` ne lit pas le texte des événements.
+A computation that depends on the extent of the data (`timechart` without a time range,
+`bins`) or on its fields (`avg(*)`) reads the data twice. A computation that only bears on
+`_time`, `index`, `host`, `source` and `sourcetype` does not read the text of events.
 
-`tstats`, `metadata` et `eventcount` demandent à l'index des comptes tout faits, par
-index, `host`, `source`, `sourcetype` et tranche de temps (`index/comptes.rs`,
-`langage/comptes.rs`). Un indexeur rend les siens par `/services/streams/count`. La
-lecture des événements reprend la main au moindre doute : autre fonction ou champ, règle
-de `props.conf` qui change une métadonnée à la recherche, indexeur muet.
+`tstats`, `metadata` and `eventcount` ask the index for ready-made counts, per index,
+`host`, `source`, `sourcetype` and time slice (`index/comptes.rs`, `langage/comptes.rs`).
+An indexer gives its own through `/services/streams/count`. Reading events takes over at
+the slightest doubt: another function or field, a `props.conf` rule that changes metadata
+at search time, a silent indexer.
 
-Splunk calcule une partie des statistiques sur les indexeurs. Urbex y transporte les
-événements : le résultat est le même, le coût réseau plus élevé.
+Splunk computes part of the statistics on the indexers. Urbex carries the events there:
+the result is the same, the network cost higher.
 
-`modeles.rs` lit les data models. `tstats … from datamodel=` parcourt tous les objets
-descendants de la racine, comme les résumés de Splunk.
+`modeles.rs` reads data models. `tstats … from datamodel=` walks all the objects descending
+from the root, like Splunk's summaries.
 
-**Les résumés de data models** (`langage/resumes.rs`) sont des fichiers du répertoire de
-chaque bucket, `resume.<empreinte>.<de>-<a>` : ils couvrent les événements de rang
-d'arrivée `de` à `a`, 500 000 au plus, et disparaissent avec le bucket. Ils ne comptent
-pas dans sa taille et ne sont pas répliqués. Chaque champ y est un dictionnaire de
-valeurs et un numéro par événement, compressés et contrôlés : une recherche ne lit que
-les colonnes utiles, réunit les événements que rien d'utile ne distingue et les pèse.
+**Data model summaries** (`langage/resumes.rs`) are files in the directory of each bucket,
+`resume.<fingerprint>.<from>-<to>`: they cover the events of arrival rank `from` to `to`,
+500,000 at most, and disappear with the bucket. They do not count in its size and are not
+replicated. Each field there is a dictionary of values and one number per event,
+compressed and checksummed: a search reads only the useful columns, gathers the events
+that nothing useful tells apart and weighs them.
 
-La recherche lit en direct les rangs que rien ne couvre, et fusionne les deux. L'empreinte
-résume la contrainte, les objets et les connaissances (`props`, tags, eventtypes) : au
-moindre changement le résumé n'est plus lu, puis `crates/urbex/src/resumes.rs`
-l'efface et le refait. Un fichier abîmé se lit en direct.
+The search reads live the ranks nothing covers, and merges both. The fingerprint sums up
+the constraint, the objects and the knowledge (`props`, tags, eventtypes): at the slightest
+change the summary is no longer read, then `crates/urbex/src/resumes.rs` erases it and
+makes it again. A damaged file is read live.
 
-Un search head confie ses modèles aux indexeurs : `paquet.rs` réunit la configuration
-fusionnée, les tables de lookup utiles et le fuseau, et l'indexeur range ce paquet dans
-`searchpeers/<guid>.<empreinte>`. Les deux calculent la même empreinte de résumé, faute de
-quoi rien n'est lu. L'indexeur juge le filtre, groupe et compte (`resumes/distants.rs`),
-puis dit quels rangs de quels buckets il a couverts ; la lecture en direct qui suit les
-saute. Ces clés de bucket ne valent que pour un magasin ouvert : un indexeur relancé entre
-les deux refuse la lecture, et la recherche signale un résultat incomplet.
+A search head entrusts its models to the indexers: `paquet.rs` gathers the merged
+configuration, the useful lookup tables and the time zone, and the indexer puts this bundle
+in `searchpeers/<guid>.<fingerprint>`. Both compute the same summary fingerprint, failing
+which nothing is read. The indexer applies the filter, groups and counts
+(`resumes/distants.rs`), then says which ranks of which buckets it covered; the live
+reading that follows skips them. These bucket keys only hold for an open store: an indexer
+restarted between the two refuses the reading, and the search reports an incomplete
+result.
 
-## 6. Le cluster
+## 6. The cluster
 
-Un pair annonce au manager, à chaque battement, la liste de ses buckets fermés. Le
-manager répond par deux consignes :
+At each heartbeat, a peer reports to the manager the list of its closed buckets. The
+manager answers with two orders:
 
-- **copies** : les buckets dont il manque des exemplaires, et les pairs qui doivent les
-  recevoir. Le choix est stable, par hachage FNV-1a du bucket et du pair ;
-- **secondaires** : les buckets que ce pair détient mais ne doit pas chercher, un
-  autre exemplaire étant primaire. Chaque événement ne compte ainsi qu'une fois.
+- **copies**: the buckets lacking copies, and the peers that must receive them. The choice
+  is stable, by FNV-1a hashing of the bucket and the peer;
+- **secondaries**: the buckets this peer holds but must not search, another copy being
+  primary. Each event thus counts only once.
 
-Le manager ne garde rien sur disque : son état se reconstruit avec les annonces.
+The manager keeps nothing on disk: its state is rebuilt from the reports.
 
-Un bucket voyage dans une archive `UPAK1` : la signature, le nombre de fichiers (u32),
-puis pour chacun la taille du nom (u16), le nom, la taille (u64) et le contenu, en
-gros-boutiste. `unpack_dir()` refuse tout chemin qui sort du répertoire cible.
+A bucket travels in a `UPAK1` archive: the signature, the number of files (u32), then for
+each one the size of the name (u16), the name, the size (u64) and the content, big-endian.
+`unpack_dir()` refuses any path that leaves the target directory.
 
-Les nœuds s'identifient par `pass4SymmKey`, comparé en temps constant.
+Nodes identify themselves with `pass4SymmKey`, compared in constant time.
 
-## 7. Ce qui n'est pas implémenté
+## 7. What is not implemented
 
-La liste est dans [etat-du-projet.md](etat-du-projet.md).
+The list is in [status.md](status.md).

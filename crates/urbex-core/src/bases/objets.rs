@@ -1,5 +1,5 @@
-//! Sorties (`db_outputs.conf`) et correspondances (`db_lookups.conf`) de DB
-//! Connect, et le SQL qui ecrit des lignes dans une table.
+//! Outputs (`db_outputs.conf`) and lookups (`db_lookups.conf`) of DB Connect, and
+//! the SQL that writes rows into a table.
 
 use super::dialecte::Dialecte;
 use super::{Base, Colonne};
@@ -8,49 +8,49 @@ use crate::time::Fuseau;
 use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
 
-/// Lignes d'un `INSERT` ; SQL Server en refuse plus de 1 000.
+/// Rows of an `INSERT`; SQL Server refuses more than 1,000.
 const LOT: usize = 500;
-/// Taille au-dela de laquelle un texte SQL part.
+/// Size beyond which an SQL text leaves.
 const TAILLE: usize = 1 << 20;
 
-/// Une stanza de `db_outputs.conf`.
+/// A stanza of `db_outputs.conf`.
 #[derive(Debug, Clone, Default)]
 pub struct Sortie {
     pub nom: String,
     pub connexion: String,
-    /// Deja entre guillemets s'il le faut, comme l'ecrit DB Connect.
+    /// Already between quotes if need be, as DB Connect writes it.
     pub table: String,
-    /// Champ des resultats, colonne de la table.
+    /// Field of the results, column of the table.
     pub colonnes: Vec<(String, String)>,
-    /// Colonne qui designe la ligne a remplacer.
+    /// Column that designates the row to replace.
     pub cle: Option<String>,
-    /// Lignes par transaction ; 0 : toutes ensemble.
+    /// Rows per transaction; 0: all together.
     pub lot: usize,
-    /// Secondes ; 0 : sans limite.
+    /// Seconds; 0: no limit.
     pub delai: u64,
-    /// Fuseau des dates de sa connexion ; `None` : celui du serveur.
+    /// Time zone of the dates of its connection; `None`: that of the server.
     pub fuseau: Option<Fuseau>,
 }
 
-/// Une stanza de `db_lookups.conf`.
+/// A stanza of `db_lookups.conf`.
 #[derive(Debug, Clone, Default)]
 pub struct Consultation {
     pub connexion: String,
     pub sql: String,
-    /// Colonne de la requete, champ des evenements.
+    /// Column of the query, field of the events.
     pub cles: Vec<(String, String)>,
     pub sorties: Vec<(String, String)>,
 }
 
-/// `champ:colonne:type,...`. Le type, un code JDBC, ne sert pas : la base dit
-/// le sien.
+/// `field:column:type,...`. The type, a JDBC code, is not used: the database
+/// states its own.
 fn champs_et_colonnes(v: &str) -> Result<Vec<(String, String)>> {
     let paire = |p: &str| {
         let mut l: Vec<&str> = p.split(':').map(str::trim).collect();
         if l.len() > 2 && l.last().is_some_and(|t| t.parse::<i32>().is_ok()) {
             l.pop();
         }
-        // Un nom de champ peut contenir un deux-points.
+        // A field name may contain a colon.
         let colonne = l.pop().filter(|c| !c.is_empty());
         let champ = Some(l.join(":")).filter(|c| !c.is_empty());
         champ
@@ -61,7 +61,7 @@ fn champs_et_colonnes(v: &str) -> Result<Vec<(String, String)>> {
     l.map(paire).collect()
 }
 
-/// `[{"name": "a", "alias": "b"}]` ou `{"a": "b"}`.
+/// `[{"name": "a", "alias": "b"}]` or `{"a": "b"}`.
 fn paires_json(cle: &str, v: &str) -> Result<Vec<(String, String)>> {
     if v.trim().is_empty() {
         return Ok(Vec::new());
@@ -118,14 +118,14 @@ impl Sortie {
         Ok(s)
     }
 
-    /// Colonnes de la table, dans l'ordre de la sortie. Rien n'est ecrit.
+    /// Columns of the table, in the order of the output. Nothing is written.
     pub fn decrire(&self, base: &mut dyn Base) -> Result<Vec<Colonne>> {
         let d = base.dialecte();
         let noms: Vec<String> = self.colonnes.iter().map(|c| d.nom(&c.1)).collect();
         base.decrire(&format!("SELECT {} FROM {}", noms.join(", "), self.table))
     }
 
-    /// Textes SQL qui ecrivent ces lignes, a jouer dans une transaction.
+    /// SQL texts that write these rows, to be run in one transaction.
     pub fn textes(&self, d: &dyn Dialecte, lignes: &[Vec<Option<String>>]) -> Vec<String> {
         let noms: Vec<String> = self.colonnes.iter().map(|c| d.nom(&c.1)).collect();
         let (table, liste) = (&self.table, noms.join(", "));
@@ -149,7 +149,7 @@ impl Sortie {
             }
             return out;
         };
-        // Sans supposer d'index unique : remplacer, puis ajouter si la cle manque.
+        // Without assuming a unique index: replace, then add if the key is missing.
         let mut texte = String::new();
         for l in lignes {
             let v: Vec<String> = l.iter().map(valeur).collect();
@@ -173,7 +173,7 @@ impl Sortie {
     }
 }
 
-/// `1766188800.5` devient une date de la base, a la milliseconde.
+/// `1766188800.5` becomes a database date, to the millisecond.
 pub fn date(v: &str, c: &Colonne, fuseau: Option<Fuseau>) -> Option<String> {
     let ms = (v.parse::<f64>().ok()? * 1000.0).round();
     super::dates::ecrite(ms as i64, c, fuseau)
@@ -186,7 +186,7 @@ impl Consultation {
             "" => Err(anyhow!("The lookup '{nom}' has no '{cle}'.")),
             t => Ok(t.to_string()),
         };
-        // Avant DB Connect 3.1 : une liste, et parfois les noms de l'ecran.
+        // Before DB Connect 3.1: a list, and sometimes the names of the screen.
         let ancienne = |cle: &str, noms: &str| -> Result<Vec<(String, String)>> {
             let noms = paires_json(noms, v(noms))?;
             let l = v(cle).split(',').map(str::trim).filter(|c| !c.is_empty());
