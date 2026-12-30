@@ -1,31 +1,30 @@
-//! Les jokers des termes de recherche : `*` et `?`.
+//! Wildcards of search terms: `*` and `?`.
 //!
-//! Splunk autorise des jokers dans les termes de recherche : `err*`
-//! designe tous les mots qui commencent par « err », `w?b` les mots de
-//! trois lettres commencant par « w » et finissant par « b ».
+//! Splunk allows wildcards in search terms: `err*` designates all the words that
+//! start with "err", `w?b` the three-letter words starting with "w" and ending with
+//! "b".
 //!
-//! Le moteur travaille sur des valeurs deja segmentees : un joker porte
-//! donc sur un mot, pas sur une phrase. C'est la meme limite que celle de
-//! la recherche plein texte.
+//! The engine works on already segmented values: a wildcard therefore bears on a
+//! word, not on a sentence. This is the same limit as that of full-text search.
 
-/// Vrai si la valeur correspond au motif a jokers.
+/// True if the value matches the wildcard pattern.
 ///
-/// La comparaison est sensible a la casse, comme celle des champs
-/// extraits. Le motif doit correspondre a la valeur **entiere**.
+/// The comparison is case sensitive, like that of extracted fields. The pattern
+/// must match the **whole** value.
 pub fn suit_joker(valeur: &str, motif: &str) -> bool {
     let motif: Vec<char> = motif.chars().collect();
     let valeur: Vec<char> = valeur.chars().collect();
     compare(&motif, &valeur)
 }
 
-/// Compare une valeur a un motif a jokers.
+/// Compares a value with a wildcard pattern.
 ///
-/// Le `*` absorbe un nombre quelconque de caracteres, le `?` exactement
-/// un. L'algorithme revient en arriere sur le dernier `*` rencontre.
+/// `*` absorbs any number of characters, `?` exactly one. The algorithm backtracks
+/// on the last `*` met.
 fn compare(motif: &[char], valeur: &[char]) -> bool {
     let mut m = 0usize;
     let mut v = 0usize;
-    // Position du dernier `*` rencontre et du caractere qu'il absorbait.
+    // Position of the last `*` met and of the character it was absorbing.
     let mut etoile: Option<(usize, usize)> = None;
     while v < valeur.len() {
         if m < motif.len() && (motif[m] == '?' || motif[m] == valeur[v]) {
@@ -35,7 +34,7 @@ fn compare(motif: &[char], valeur: &[char]) -> bool {
             etoile = Some((m, v));
             m += 1;
         } else if let Some((sm, sv)) = etoile {
-            // Le `*` absorbe un caractere de plus.
+            // `*` absorbs one more character.
             m = sm + 1;
             v = sv + 1;
             etoile = Some((sm, v));
@@ -43,7 +42,7 @@ fn compare(motif: &[char], valeur: &[char]) -> bool {
             return false;
         }
     }
-    // Les `*` de la fin peuvent absorber une chaine vide.
+    // The trailing `*` can absorb an empty string.
     while m < motif.len() && motif[m] == '*' {
         m += 1;
     }

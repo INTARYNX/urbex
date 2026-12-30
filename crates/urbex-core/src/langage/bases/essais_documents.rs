@@ -1,9 +1,8 @@
-//! La traduction vers un moteur de texte, sur un vrai serveur : chaque recherche
-//! se joue filtree par la source, puis sur tous les documents lus, et doit
-//! rendre la meme reponse. `URBEX_TEST_OPENSEARCH` et
-//! `URBEX_TEST_ELASTICSEARCH`, de la forme `hote:port[:compte:mot_de_passe]`
-//! (HTTP sans chiffrement), designent les serveurs ; sans elles, ces tests ne
-//! font rien.
+//! The translation to a text engine, on a real server: each search is played
+//! filtered by the source, then on all the documents read, and must give the same
+//! answer. `URBEX_TEST_OPENSEARCH` and `URBEX_TEST_ELASTICSEARCH`, of the form
+//! `host:port[:account:password]` (HTTP without encryption), designate the servers;
+//! without them, these tests do nothing.
 
 use crate::backend::{Backend, SearchRequest};
 use crate::bases::opensearch::{Client, Documents};
@@ -46,8 +45,8 @@ const TOUJOURS: Periode = Periode {
 /// 2026-01-01 00:00:00 UTC.
 const DEBUT: i64 = 1_767_225_600;
 
-/// `propre` : le champ entier `code` ne recoit que des entiers. Sinon il recoit
-/// aussi `007` et `1.9`, que la source indexe comme 7 et 1.
+/// `propre`: the integer field `code` only receives integers. Otherwise it also
+/// receives `007` and `1.9`, which the source indexes as 7 and 1.
 fn documents(i: i64, propre: bool) -> String {
     let choisir = |l: &[&str], n: i64| l[n as usize % l.len()].to_string();
     let mut champs = vec![
@@ -138,7 +137,8 @@ fn documents(i: i64, propre: bool) -> String {
 
 fn correspondance(ferme: bool) -> String {
     let dynamique = if ferme { "\"dynamic\":false," } else { "" };
-    // Le second index ne decrit pas `court` : ferme, il le garde sans l'indexer.
+    // The second index does not describe `court`: closed, it keeps it without indexing
+    // it.
     let court = if ferme {
         ""
     } else {
@@ -161,7 +161,7 @@ fn correspondance(ferme: bool) -> String {
     )
 }
 
-/// Les lignes d'un resultat, en texte.
+/// The rows of a result, as text.
 fn texte(r: &Resultat) -> Vec<String> {
     r.lignes
         .iter()
@@ -176,8 +176,8 @@ fn texte(r: &Resultat) -> Vec<String> {
 }
 
 fn comparer(variable: &str, genre: &str) {
-    // Les calculs de la source supposent des entiers dans les champs entiers ;
-    // le filtrage, lui, ne le suppose pas.
+    // The computations of the source assume integers in integer fields; filtering does
+    // not assume it.
     comparer_sur(variable, genre, false);
     comparer_sur(variable, genre, true);
 }
@@ -198,7 +198,7 @@ fn comparer_sur(variable: &str, genre: &str, propre: bool) {
     };
     let mot_de_passe = p.get(3).copied().unwrap_or_default().to_string();
 
-    // Des index a soi : rien d'existant n'est touche.
+    // Indexes of its own: nothing existing is touched.
     let prefixe = format!("urbex-test-{}", std::process::id());
     source.motif = format!("{prefixe}-*");
     let mut http = HttpClient::from_url(&format!("http://{}:{}", p[0], p[1])).unwrap();
@@ -295,7 +295,7 @@ fn comparer_sur(variable: &str, genre: &str, propre: bool) {
         "source=autre OR code=500",
         "absent=1",
         "id<30",
-        // Des mots entiers, que la source decoupe comme urbex.
+        // Whole words, that the source splits like urbex.
         "refused",
         "login",
         "\"disk full\"",
@@ -339,8 +339,8 @@ fn comparer_sur(variable: &str, genre: &str, propre: bool) {
         "| timechart span=1h dc(level) by ok",
         "| timechart span=1d limit=1 dc(code) by level",
     ];
-    // Avec des entiers douteux, seuls les evenements se comparent ; avec des
-    // entiers surs, les calculs, pour qui `texte` ne change rien.
+    // With doubtful integers, only events compare; with sure integers, the
+    // computations, for which `texte` changes nothing.
     let suites: Vec<&str> = suites
         .into_iter()
         .filter(|s| propre != s.starts_with("| sort"))
@@ -384,7 +384,7 @@ fn comparer_sur(variable: &str, genre: &str, propre: bool) {
         faux[..faux.len().min(8)].join("\n")
     );
 
-    // La source a bien ete chargee de filtrer.
+    // The source was indeed asked to filter.
     let envoi = |condition: &str, texte_brut: &str| {
         let s = serveur(false, texte_brut);
         let q = format!("search index=federated:v {condition}");
@@ -407,13 +407,13 @@ fn comparer_sur(variable: &str, genre: &str, propre: bool) {
     let (envois, avis, _) = envoi("refused", "message");
     assert!(envois.contains("\"match_phrase\":{\"message\""), "{envois}");
     assert!(avis.contains("text search of the source"), "{avis}");
-    // La perte acceptee : la source ne coupe pas `foo_bar`.
+    // The accepted loss: the source does not split `foo_bar`.
     let (_, _, n) = envoi("bar", "message");
     assert_eq!(n, 0);
     let s = serveur(true, "message");
     let r = executer(&s, "search index=federated:v bar", periodes[1], 1000).unwrap();
     assert!(!r.lignes.is_empty());
-    // La source a calcule quand elle le pouvait, et seulement alors.
+    // The source computed when it could, and only then.
     let calcule = |q: &str| {
         let s = serveur(false, "");
         let q = format!("search index=federated:v {q}");
@@ -438,26 +438,26 @@ fn comparer_sur(variable: &str, genre: &str, propre: bool) {
             assert!(envois.contains(attendu), "{q} : {envois}");
         }
         for q in [
-            // Plusieurs valeurs dans un document.
+            // Several values in a document.
             "| stats count by tags",
-            // Des valeurs trop longues, absentes de l'index.
+            // Too long values, absent from the index.
             "| stats count by court",
-            // Des mots seuls, que la source cherche a sa facon.
+            // Bare words, that the source searches its own way.
             "refused | stats count",
-            // Des flottants, un texte sans mot cle.
+            // Floats, a text without keyword.
             "| stats avg(dur)",
             "| stats count by note",
             "| stats dc(dur)",
             "| stats dc(tags)",
             "ip=10.0.0.1 | stats count",
-            // `host` que l'index ne decrit pas : seul le document le dit.
+            // `host` that the index does not describe: only the document tells it.
             "| stats count by host",
         ] {
             let envois = calcule(q);
             assert!(!envois.contains("Aggregation sent"), "{q} : {envois}");
         }
     }
-    // Trop de couples pour un `dc` : urbex lit les evenements, sans le tronquer.
+    // Too many pairs for a `dc`: urbex reads the events, without truncating it.
     if propre {
         let s = serveur(false, "");
         executer(
@@ -470,11 +470,11 @@ fn comparer_sur(variable: &str, genre: &str, propre: bool) {
         let envois = s.envois.lock().unwrap().join(" ");
         assert!(!envois.contains("Aggregation sent"), "{envois}");
     }
-    // Sans le droit ou sans la source, rien.
+    // Without the right or without the source, nothing.
     let s = serveur(false, "");
     let r = executer(&s, "search index=federated:absent", TOUJOURS, 10).unwrap();
     assert!(r.lignes.is_empty());
-    // Au-dela de la limite, les plus recents, et un avertissement.
+    // Beyond the limit, the most recent ones, and a warning.
     let r = executer(&s, "search index=federated:v", TOUJOURS, 10).unwrap();
     assert_eq!(r.lignes.len(), 10);
     assert!(s.avis.lock().unwrap().join(" ").contains("most recent"));

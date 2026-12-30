@@ -1,9 +1,8 @@
-//! Entrees `[WinEventLog://<journal>]` : les journaux d'evenements de Windows.
+//! `[WinEventLog://<log>]` inputs: the Windows event logs.
 //!
-//! Un evenement arrive en XML. Il est livre tel quel (`renderXml`), ou sous
-//! la forme classique de Splunk : une date, des lignes `Cle=valeur`, puis
-//! `Message=` jusqu'a la fin. Tout ce qui ne parle pas a Windows est ici ;
-//! `windows.rs` lit les journaux.
+//! An event arrives as XML. It is delivered as is (`renderXml`), or in Splunk's
+//! classic form: a date, `Key=value` lines, then `Message=` to the end. Everything
+//! that does not talk to Windows is here; `windows.rs` reads the logs.
 
 #[cfg(windows)]
 mod windows;
@@ -13,35 +12,35 @@ use anyhow::{anyhow, bail, Result};
 use chrono::DateTime;
 use fancy_regex::Regex;
 
-/// Un journal a suivre.
+/// A log to follow.
 #[derive(Debug, Clone)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct Journal {
     pub commun: Commun,
     /// `Application`, `Microsoft-Windows-Sysmon/Operational`...
     pub canal: String,
-    /// Rien que ce qui arrive apres le demarrage.
+    /// Nothing but what arrives after startup.
     nouveaux: bool,
     xml: bool,
-    /// Cherche le nom des comptes.
+    /// Looks up the names of accounts.
     comptes: bool,
-    /// `host` est la machine d'origine de l'evenement.
+    /// `host` is the machine of origin of the event.
     host_d_origine: bool,
     omis: Vec<String>,
     garder: Vec<Filtre>,
     jeter: Vec<Filtre>,
 }
 
-/// Une ligne de `whitelist` ou de `blacklist`.
+/// A line of `whitelist` or `blacklist`.
 #[derive(Debug, Clone)]
 enum Filtre {
-    /// Des numeros d'evenements, bornes comprises.
+    /// Event numbers, bounds included.
     Numeros(Vec<(u32, u32)>),
-    /// Toutes les expressions doivent convenir.
+    /// All the expressions must match.
     Champs(Vec<(String, Regex)>),
 }
 
-/// Cles permises dans un filtre.
+/// Keys allowed in a filter.
 const CLES: [&str; 19] = [
     "Category",
     "CategoryString",
@@ -89,7 +88,7 @@ impl Filtre {
                 bail!("cle inconnue '{cle}'");
             };
             let suite = suite.trim_start();
-            // Le premier caractere delimite l'expression.
+            // The first character delimits the expression.
             let d = suite
                 .chars()
                 .next()
@@ -112,7 +111,7 @@ impl Filtre {
         }
     }
 
-    /// Vrai si le filtre lit autre chose que le XML brut.
+    /// True if the filter reads something else than the raw XML.
     fn textes(&self) -> bool {
         matches!(self, Filtre::Champs(l) if l.iter().any(|(c, _)| c != "$XmlRegex"))
     }
@@ -133,13 +132,13 @@ impl Journal {
             "suppress_type",
             "suppress_task",
             "suppress_opcode",
-            // Reglages de vitesse, sans objet ici.
+            // Speed settings, without object here.
             "batch_size",
             "checkpointInterval",
             "use_threads",
             "thread_wait_time_msec",
             "use_old_eventlog_api",
-            // La position dans le journal en tient lieu.
+            // The position in the log takes their place.
             "persistentQueueSize",
             "queueSize",
         ]
@@ -212,8 +211,8 @@ impl Journal {
         })
     }
 
-    /// Vrai s'il faut demander a Windows les textes d'un evenement : c'est ce
-    /// qui coute le plus.
+    /// True if Windows must be asked for the texts of an event: this is what costs the
+    /// most.
     fn textes(&self) -> bool {
         !self.xml || self.garder.iter().chain(&self.jeter).any(Filtre::textes)
     }
@@ -231,13 +230,13 @@ impl Journal {
         }
     }
 
-    /// Nom du fichier qui garde la position dans le journal.
+    /// Name of the file that keeps the position in the log.
     fn repere(&self) -> String {
         format!("{}.xml", super::nom_de_fichier(&self.canal))
     }
 }
 
-/// Un evenement, lu dans son XML.
+/// An event, read in its XML.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Evenement {
     /// En millisecondes.
@@ -246,11 +245,11 @@ struct Evenement {
     source: String,
     numero: u32,
     niveau: u32,
-    /// Nom du niveau, dans la langue de Windows.
+    /// Name of the level, in the language of Windows.
     genre: String,
     machine: String,
     sid: String,
-    /// Nom et sorte du compte, si `evt_resolve_ad_obj`.
+    /// Name and kind of the account, if `evt_resolve_ad_obj`.
     compte: Option<(String, i32)>,
     tache: String,
     categorie: String,
@@ -261,7 +260,7 @@ struct Evenement {
     xml: String,
 }
 
-/// Remplace ce que XML 1.0 interdit et que Windows laisse passer.
+/// Replaces what XML 1.0 forbids and Windows lets through.
 fn nettoyer(xml: &str) -> String {
     let permis = |c: u32| matches!(c, 9 | 10 | 13) || c >= 32;
     let xml: String = xml
@@ -284,7 +283,7 @@ fn nettoyer(xml: &str) -> String {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 impl Evenement {
-    /// Lit un XML, avec ou sans les textes (`RenderingInfo`).
+    /// Reads an XML, with or without the texts (`RenderingInfo`).
     fn lire(xml: &str) -> Result<Evenement> {
         let propre;
         let doc = match roxmltree::Document::parse(xml) {
@@ -330,7 +329,7 @@ impl Evenement {
             .filter_map(|k| k.text().map(str::trim))
             .filter(|t| !t.is_empty())
             .collect();
-        // Une tache ou une operation sans nom garde son numero.
+        // A task or operation without a name keeps its number.
         let ou_numero = |affiche: Option<String>, numero: String, zero: &str| {
             affiche.unwrap_or(match numero.as_str() {
                 "" | "0" => zero.to_string(),
@@ -376,7 +375,7 @@ impl Evenement {
         })
     }
 
-    /// Date locale, au format de Splunk.
+    /// Local date, in Splunk's format.
     fn date(&self) -> String {
         crate::time::locale(self.temps)
             .format("%m/%d/%Y %I:%M:%S %p")
@@ -412,7 +411,7 @@ impl Evenement {
         }
     }
 
-    /// La forme classique, dans l'ordre des lignes de Splunk.
+    /// The classic form, in the order of Splunk's lines.
     fn texte(&self, omis: &[String]) -> String {
         let mut out = self.date();
         for cle in [
@@ -441,7 +440,7 @@ impl Evenement {
     }
 }
 
-/// Message d'un evenement dont le programme n'est pas installe : ses valeurs.
+/// Message of an event whose program is not installed: its values.
 fn sans_description(racine: roxmltree::Node) -> String {
     let valeurs: Vec<&str> = racine
         .children()
@@ -510,7 +509,7 @@ mod tests {
             ("12544", "None")
         );
         assert!(e.message.ends_with("Event data: 5; a & b"), "{}", e.message);
-        // Windows laisse passer des caracteres que XML interdit.
+        // Windows lets through characters XML forbids.
         let e = Evenement::lire(&XML.replace("a &amp; b", "a\u{1}b&#x2;c&#65;")).unwrap();
         assert!(e.message.ends_with("5; a b cA"), "{}", e.message);
         assert!(Evenement::lire("<Event/>").is_err());
@@ -523,7 +522,7 @@ mod tests {
             ("", true),
             ("whitelist = 4,100-200", false),
             ("whitelist = 4, 4600-4700", true),
-            // Une ligne suffit ; dans une ligne, tout doit convenir.
+            // One line is enough; within a line, everything must match.
             ("whitelist = 1\nwhitelist3 = 4624", true),
             (
                 "whitelist = EventCode=%^4624$% Message=\"Type:\\s+5\"",

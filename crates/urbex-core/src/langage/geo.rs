@@ -1,4 +1,4 @@
-//! `iplocation` et `geostats`.
+//! `iplocation` and `geostats`.
 
 use super::agregats::{Accu, Agregat, Arg, Plan, Reduit, F};
 use super::commandes::{arguments_de_stats, poser, sparkline};
@@ -9,7 +9,7 @@ use anyhow::{anyhow, bail, Result};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-/// Valeur d'une option, lue par `f`, ou le refus de Splunk.
+/// Value of an option, read by `f`, or Splunk's refusal.
 pub(super) fn option<T>(
     o: &Options,
     nom: &str,
@@ -34,7 +34,7 @@ pub(super) fn booleen(o: &Options, nom: &str, defaut: bool) -> Result<bool> {
     Ok(lu.unwrap_or(defaut))
 }
 
-/// Cases d'une carte, a chaque niveau de zoom.
+/// Cells of a map, at each zoom level.
 #[derive(Clone)]
 pub struct Grille {
     lat: String,
@@ -44,8 +44,8 @@ pub struct Grille {
     zoom: i32,
 }
 
-/// Coordonnee a cinq decimales. Une moitie s'arrondit vers le haut, jugee sur
-/// l'ecriture decimale du nombre et non sur sa valeur binaire.
+/// Coordinate with five decimals. A half rounds up, judged on the decimal writing
+/// of the number and not on its binary value.
 fn degres(v: f64) -> Val {
     let texte = court(v);
     let moitie = texte
@@ -54,7 +54,7 @@ fn degres(v: f64) -> Val {
     Val::Txt(format!("{:.5}", if moitie { v + 1e-7 } else { v }))
 }
 
-/// Groupe des evenements dont la position est hors du globe.
+/// Group of the events whose position is off the globe.
 const HORS_DU_GLOBE: &str = "";
 
 impl Grille {
@@ -90,7 +90,7 @@ impl Grille {
         [&self.lat, &self.lon]
     }
 
-    /// Case de la ligne a chaque niveau ; aucune si elle n'a pas de position.
+    /// Cell of the row at each level; none if it has no position.
     pub fn cases(&self, l: &Ligne) -> Vec<String> {
         let [lat, lon] = self.champs().map(|c| l.get(c).and_then(Val::f64));
         let (Some(lat), Some(lon)) = (lat, lon) else {
@@ -108,7 +108,7 @@ impl Grille {
         cases.collect()
     }
 
-    /// Ajoute a la ligne d'une case ses bornes et les champs de position.
+    /// Adds to the row of a cell its bounds and the position fields.
     fn borner(&self, l: &mut Ligne, case: &str) {
         let n: Vec<f64> = case.split('_').filter_map(|s| s.parse().ok()).collect();
         let [z, y, x] = n[..] else { return };
@@ -126,8 +126,8 @@ impl Grille {
     }
 }
 
-/// Series qui gardent leur nom, les autres allant dans `OTHER`. Splunk calcule
-/// `score` dans chaque case, puis classe les series sur la somme des cases.
+/// Series that keep their name, the others going into `OTHER`. Splunk computes
+/// `score` in each cell, then ranks the series on the sum of the cells.
 fn series_gardees(
     lignes: &[(String, Ligne)],
     by: &str,
@@ -145,7 +145,7 @@ fn series_gardees(
         }
     }
     let mut series: Vec<_> = sommes.into_iter().collect();
-    // Une serie sans score passe apres les autres ; a egalite, ordre des noms.
+    // A series without a score comes after the others; on a tie, order of names.
     series.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
     series.into_iter().take(limite).map(|s| s.0).collect()
 }
@@ -172,7 +172,7 @@ impl Moteur<'_> {
         }
         let entier = |nom| option(&o, nom, "non-negative integer", |v| v.parse::<usize>().ok());
         let limite = entier("globallimit")?.unwrap_or(10);
-        // Splunk accepte `locallimit`, sans effet.
+        // Splunk accepts `locallimit`, with no effect.
         entier("locallimit")?;
         let croise = booleen(&o, "translatetoxy", true)?;
         let grille = Grille::lire(&o)?;
@@ -195,7 +195,7 @@ impl Moteur<'_> {
                 a.nom
             );
         }
-        // Le classement des series prend pour fonction le premier nom de colonne.
+        // The ranking of the series takes as its function the first column name.
         let croise_par = by.first().filter(|_| croise).cloned();
         let mut score = None;
         if croise_par.is_some() {
@@ -220,8 +220,8 @@ impl Moteur<'_> {
                 Agregat::developper(aggs, &cols.collect::<Vec<_>>())
             }
         };
-        // Splunk calcule la position avec ces memes fonctions, et ne rend pas
-        // celles que la recherche demande.
+        // Splunk computes the position with these same functions, and does not return
+        // those the search asks for.
         let prises: Vec<bool> = aggs
             .iter()
             .map(|a| {
@@ -290,7 +290,7 @@ impl Moteur<'_> {
                         _ => &s,
                     };
                     for a in &aggs {
-                        // Dans `OTHER`, la derniere serie remplace les autres.
+                        // In `OTHER`, the last series replaces the others.
                         if let Some(v) = l.remove(&a.nom) {
                             let nom = match aggs.len() {
                                 1 => s.to_string(),
@@ -336,7 +336,7 @@ impl Moteur<'_> {
         let lieux = self.contexte()?.geoip.lieux()?;
         let (prefixe, langue) = (o.ou("prefix", ""), o.ou("lang", "en"));
         let nom = |n: &str| format!("{prefixe}{n}");
-        // Les champs s'ajoutent des qu'une ligne a une adresse, meme invalide.
+        // The fields are added as soon as a row has an address, even an invalid one.
         if !tab.cols.is_empty() && tab.lignes.iter().any(|l| l.contains_key(&champ)) {
             for (c, toujours) in [
                 ("City", true),

@@ -1,5 +1,5 @@
-//! Index federes : `federated.conf` declare les sources, les stanzas
-//! `[federated:<nom>]` d'`indexes.conf` ce qu'on y lit.
+//! Federated indexes: `federated.conf` declares the sources, the
+//! `[federated:<name>]` stanzas of `indexes.conf` what is read there.
 
 use super::fuseau_de_java;
 use super::mongodb::{designee, serveurs, Collection};
@@ -10,25 +10,25 @@ use crate::time::{fuseau_du_serveur, Fuseau};
 use anyhow::{anyhow, bail, Result};
 use std::collections::BTreeMap;
 
-/// Une table lue comme un index, d'une source `type = db`.
+/// A table read as an index, from a `type = db` source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Federe {
     pub fournisseur: String,
-    /// Stanza de `db_connections.conf`.
+    /// Stanza of `db_connections.conf`.
     pub connexion: String,
-    /// `[schema.]table`, sans guillemets.
+    /// `[schema.]table`, without quotes.
     pub table: String,
-    /// Colonnes designees ; vides si elles ne le sont pas.
+    /// Designated columns; empty if they are not.
     pub date: String,
     pub texte: String,
     pub hote: String,
     pub sourcetype: String,
-    /// `timezone` de la connexion.
+    /// `timezone` of the connection.
     pub timezone: String,
 }
 
 impl Federe {
-    /// Fuseau dans lequel la base garde les dates qui n'en portent pas.
+    /// Time zone in which the database keeps the dates that carry none.
     pub fn fuseau(&self) -> Result<Fuseau> {
         match self.timezone.as_str() {
             "" => Ok(fuseau_du_serveur()),
@@ -42,7 +42,7 @@ impl Federe {
     }
 }
 
-/// Les index federes lisibles, par nom sans `federated:`.
+/// The readable federated indexes, by name without `federated:`.
 #[derive(Debug, Clone, Default)]
 pub struct Federes {
     pub tables: BTreeMap<String, Federe>,
@@ -51,13 +51,13 @@ pub struct Federes {
     pub splunks: BTreeMap<String, Splunk>,
 }
 
-/// Un type absent vaut `splunk`, comme chez Splunk.
+/// A missing type means `splunk`, as in Splunk.
 pub fn est_splunk(genre: &str) -> bool {
     matches!(genre, "" | "splunk")
 }
 
-/// L'index d'un Splunk que designe un jeu de donnees ; sans prefixe, c'est un
-/// index. Les autres genres de Splunk ne sont pas lus.
+/// The index of a Splunk that a dataset designates; without prefix, it is an
+/// index. Splunk's other kinds are not read.
 pub fn index_de_splunk(jeu: &str) -> Result<&str> {
     let nom = match jeu.split_once(':') {
         None => jeu,
@@ -71,7 +71,7 @@ pub fn index_de_splunk(jeu: &str) -> Result<&str> {
     Ok(nom)
 }
 
-/// Une declaration inutilisable est signalee au journal et laissee de cote.
+/// An unusable declaration is reported in the log and left aside.
 pub fn lire(
     sources: &ConfFile,
     indexes: &ConfFile,

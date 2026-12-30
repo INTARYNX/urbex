@@ -1,9 +1,9 @@
-//! Connexion par un fournisseur d'identite SAML.
+//! Login through a SAML identity provider.
 //!
-//! Le front demande une connexion et garde un secret, `state`. Le fournisseur
-//! renvoie le navigateur a `/saml/acs`, qui verifie sa reponse et rend un code
-//! a usage unique ; seul le navigateur qui a garde `state` l'echange contre une
-//! session. Rien n'est retenu avant qu'une reponse soit signee.
+//! The front asks for a login and keeps a secret, `state`. The provider sends the
+//! browser back to `/saml/acs`, which verifies its response and returns a single-use
+//! code; only the browser that kept `state` exchanges it for a session. Nothing is
+//! retained before a response is signed.
 
 use crate::api::AppState;
 use crate::conf::attribuer;
@@ -28,13 +28,13 @@ use urbex_core::time::now_millis;
 
 type App = State<Arc<AppState>>;
 
-/// Le temps de se connecter chez le fournisseur.
+/// Time to log in at the provider.
 const DEMANDE_MS: i64 = 15 * 60_000;
-/// Le temps qu'un navigateur suive une redirection.
+/// Time for a browser to follow a redirection.
 const CODE_MS: i64 = 60_000;
 const DROIT: &str = "change_authentication";
 
-/// Une personne reconnue, qui n'a pas encore sa session.
+/// A recognized person, who does not have a session yet.
 struct Arrivee {
     compte: String,
     etat: String,
@@ -45,7 +45,7 @@ struct Arrivee {
 pub struct Saml {
     fournisseur: RwLock<Option<Arc<Fournisseur>>>,
     cle: [u8; 32],
-    /// Demandes deja honorees, et l'instant ou les oublier.
+    /// Requests already honoured, and the instant to forget them.
     servies: Mutex<HashMap<String, i64>>,
     arrivees: Mutex<HashMap<String, Arrivee>>,
 }
@@ -77,27 +77,27 @@ impl Saml {
         hexa(&m.finalize().into_bytes())
     }
 
-    /// Ce que le nom d'une demande laisse voir de `state`.
+    /// What the name of a request lets show of `state`.
     fn trace(&self, etat: &str) -> String {
         self.sceau(&format!("etat {etat}"))[..32].to_string()
     }
 
-    /// Nom d'une demande : sa date et son `state`, scelles. Rien a retenir.
+    /// Name of a request: its date and its `state`, sealed. Nothing to remember.
     fn nommer(&self, etat: &str, ms: i64) -> String {
         let corps = format!("{ms:013x}{}", self.trace(etat));
         let sceau = self.sceau(&corps);
         format!("_{corps}{}", &sceau[..32])
     }
 
-    /// Reconnait une demande de ce serveur, une seule fois, et rend la trace de
-    /// son `state`.
+    /// Recognizes a request of this server, only once, and returns the trace of its
+    /// `state`.
     fn honorer(&self, demande: &str, ms: i64) -> Result<String, String> {
         let corps = demande.strip_prefix('_').filter(|d| d.is_ascii());
         let corps = corps.filter(|d| d.len() == 13 + 64);
         let (corps, sceau) = corps
             .map(|d| d.split_at(13 + 32))
             .ok_or("this server did not send this request")?;
-        // Deux empreintes : leur comparaison n'apprend rien du sceau attendu.
+        // Two fingerprints: comparing them teaches nothing about the expected seal.
         if self.sceau(&self.sceau(corps)[..32]) != self.sceau(sceau) {
             return Err("this server did not send this request, or has restarted since".into());
         }
@@ -115,8 +115,8 @@ impl Saml {
 }
 
 impl AppState {
-    /// Prend les reglages d'une configuration, et revoit les roles des comptes
-    /// deja venus par SAML.
+    /// Takes the settings of a configuration, and reviews the roles of the accounts
+    /// that already came through SAML.
     pub fn changer_saml(&self, arbre: &ConfTree) {
         let f = saml::en_service(arbre, self.objets.etc()).map(Arc::new);
         *self.saml.fournisseur.write().unwrap() = f.clone();
@@ -130,7 +130,7 @@ impl AppState {
                     continue;
                 };
                 match &f {
-                    // Des reglages illisibles restent declares : on attend.
+                    // Unreadable settings remain declared: wait.
                     None if declare => {}
                     None => perdus.push(nom.clone()),
                     Some(f) => {
@@ -152,7 +152,7 @@ impl AppState {
         self.oublier_externes(&perdus);
     }
 
-    /// Fait d'une personne reconnue un compte de ce serveur.
+    /// Makes a recognized person an account of this server.
     fn accueillir(&self, f: &Fournisseur, p: &Personne) -> Result<(), String> {
         if !nom_de_compte(&p.nom) {
             return Err(format!("'{}' cannot be a user name", p.nom));
@@ -215,7 +215,7 @@ fn ferme() -> Response {
     refus(StatusCode::NOT_FOUND, "SAML sign-in is not enabled.")
 }
 
-/// Dit au front s'il doit montrer le bouton.
+/// Tells the front whether it must show the button.
 async fn ouvert(State(app): App) -> Response {
     let ouvert = app.saml.en_service().is_some();
     (
@@ -244,7 +244,7 @@ async fn commencer(State(app): App) -> Response {
     }
 }
 
-/// Le fournisseur renvoie le navigateur ici.
+/// The provider sends the browser back here.
 async fn recevoir(State(app): App, Form(corps): Form<Params>) -> Response {
     let Some(f) = app.saml.en_service() else {
         return ferme();
@@ -255,7 +255,7 @@ async fn recevoir(State(app): App, Form(corps): Form<Params>) -> Response {
         (StatusCode::SEE_OTHER, [(LOCATION, adresse)]).into_response()
     };
     let echec = |nom: &str, raison: String| {
-        // Le navigateur n'apprend pas pourquoi : la raison est au journal.
+        // The browser does not learn why: the reason is in the log.
         tracing::warn!("SAML : connexion de '{nom}' refusee : {raison}");
         app.audit(AuditEvent::new(nom, "login attempt", "failed").avec("reason", &raison));
         suite("refused")
@@ -285,7 +285,7 @@ async fn recevoir(State(app): App, Form(corps): Form<Params>) -> Response {
     suite(&code)
 }
 
-/// Echange un code contre une session, dans le navigateur qui l'a demandee.
+/// Exchanges a code for a session, in the browser that asked for it.
 async fn finir(State(app): App, Form(corps): Form<Params>) -> Response {
     let lire = |nom: &str| corps.get(nom).map_or("", String::as_str);
     let a = app.saml.arrivees.lock().unwrap().remove(lire("code"));
@@ -326,15 +326,15 @@ async fn sp_metadata(State(app): App, a: Appel) -> Reponse {
     Ok(a.objet(StatusCode::OK, "/services/admin/SAML-sp-metadata", e))
 }
 
-/// Lit les metadonnees d'un fournisseur et range son certificat. Les reglages
-/// eux-memes s'ecrivent ensuite dans `authentication.conf`.
+/// Reads the metadata of a provider and stores its certificate. The settings
+/// themselves are then written into `authentication.conf`.
 async fn idp_metadata(State(app): App, a: Appel) -> Reponse {
     a.exiger(&app, DROIT)?;
     let m = saml::lire_metadonnees(a.param("idpMetadataPayload"))
         .map_err(|e| a.erreur(StatusCode::BAD_REQUEST, &format!("{e:#}")))?;
     let pem: String = m.certificats.iter().map(|c| saml::pem(c)).collect();
-    // Le nom suit le contenu : l'ancien certificat reste en service jusqu'a ce
-    // que les reglages changent.
+    // The name follows the content: the old certificate remains in service until the
+    // settings change.
     let empreinte = saml::signature::empreinte("SHA256", pem.as_bytes());
     let nom = format!("idpCert-{}.pem", &hexa(&empreinte)[..12]);
     let dossier = app.objets.etc().join(saml::CERTIFICATS);

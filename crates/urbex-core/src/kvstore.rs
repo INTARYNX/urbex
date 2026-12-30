@@ -1,40 +1,38 @@
-//! Tables de correspondance (lookups) : stockage CSV, recherche par clé
-//! et enrichissement d'événements.
+//! Lookup tables: CSV storage, search by key and enrichment of events.
 //!
-//! Une table de correspondance associe des valeurs : une colonne servant de
-//! clé (par exemple une adresse IP) et une ou plusieurs colonnes de valeurs
-//! (par exemple le nom d'hôte). Le format d'échange est le CSV, celui des
-//! fichiers de lookup de Splunk : une ligne d'en-tête nomme les colonnes,
-//! puis une ligne par enregistrement.
+//! A lookup table associates values: a column serving as key (for example an IP
+//! address) and one or more value columns (for example the host name). The exchange
+//! format is CSV, that of Splunk's lookup files: a header line names the columns,
+//! then one line per record.
 //!
-//! Le magasin (KvStore) contient plusieurs tables, soit en mémoire, soit dans
-//! un répertoire où chaque table est un fichier CSV nommé d'après la table
-//! (nom de la table suivi de l'extension .csv).
+//! The store (KvStore) holds several tables, either in memory, or in a directory
+//! where each table is a CSV file named after the table (table name followed by the
+//! .csv extension).
 
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Extension des fichiers CSV qui portent une table.
+/// Extension of the CSV files that carry a table.
 const CSV_EXTENSION: &str = "csv";
 
-/// Une table de correspondance : un nom, des colonnes, des lignes de chaînes.
+/// A lookup table: a name, columns, rows of strings.
 ///
-/// Le nombre de valeurs d'une ligne est toujours égal au nombre de colonnes :
-/// add_row refuse les lignes de longueur incorrecte.
+/// The number of values of a row is always equal to the number of columns: add_row
+/// refuses rows of the wrong length.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KvTable {
-    /// Nom de la table (nom de fichier sans extension dans le magasin).
+    /// Name of the table (file name without extension in the store).
     pub name: String,
-    /// En-tête de colonnes.
+    /// Column header.
     pub columns: Vec<String>,
-    /// Lignes de valeurs, dans l'ordre de lecture.
+    /// Rows of values, in reading order.
     pub rows: Vec<Vec<String>>,
 }
 
 impl KvTable {
-    /// Crée une table vide.
+    /// Creates an empty table.
     pub fn new(name: impl Into<String>) -> KvTable {
         KvTable {
             name: name.into(),
@@ -43,10 +41,10 @@ impl KvTable {
         }
     }
 
-    /// Ajoute une colonne en fin de table.
+    /// Adds a column at the end of the table.
     ///
-    /// Les noms vides et les doublons sont ignorés : une table ne peut pas
-    /// contenir deux colonnes de même nom.
+    /// Empty names and duplicates are ignored: a table cannot hold two columns of the
+    /// same name.
     pub fn add_column(&mut self, name: impl Into<String>) {
         let name = name.into();
         let name = name.trim();
@@ -59,9 +57,9 @@ impl KvTable {
         self.columns.push(name.to_string());
     }
 
-    /// Ajoute une ligne de valeurs.
+    /// Adds a row of values.
     ///
-    /// Erreur si le nombre de valeurs ne correspond pas au nombre de colonnes.
+    /// Error if the number of values does not match the number of columns.
     pub fn add_row(&mut self, values: Vec<String>) -> Result<()> {
         if values.len() != self.columns.len() {
             bail!(
@@ -75,36 +73,35 @@ impl KvTable {
         Ok(())
     }
 
-    /// Index de la colonne nommée column, ou None si elle n'existe pas.
+    /// Index of the column named column, or None if it does not exist.
     pub fn index_of(&self, column: &str) -> Option<usize> {
         self.columns.iter().position(|c| c == column)
     }
 
-    /// Ligne numéro i, ou None si la ligne n'existe pas.
+    /// Row number i, or None if the row does not exist.
     pub fn row(&self, i: usize) -> Option<&[String]> {
         self.rows.get(i).map(|r| r.as_slice())
     }
 
-    /// Nombre de lignes de la table.
+    /// Number of rows of the table.
     pub fn len(&self) -> usize {
         self.rows.len()
     }
 
-    /// Vrai si la table ne contient aucune ligne.
+    /// True if the table holds no row.
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
 
-    /// Nombre de colonnes de la table.
+    /// Number of columns of the table.
     pub fn column_count(&self) -> usize {
         self.columns.len()
     }
 
-    /// Rend la table au format CSV : en-tête puis une ligne par enregistrement.
+    /// Renders the table in CSV format: header then one line per record.
     ///
-    /// Les champs contenant une virgule, un guillemet ou un retour à la ligne
-    /// sont encadrés par des guillemets doubles ; un guillemet interne est
-    /// doublé.
+    /// Fields containing a comma, a quote or a line break are enclosed in double
+    /// quotes; an inner quote is doubled.
     pub fn to_csv(&self) -> String {
         let mut out = String::new();
         if self.columns.is_empty() {
@@ -117,10 +114,10 @@ impl KvTable {
         out
     }
 
-    /// Lit une table depuis un contenu CSV.
+    /// Reads a table from CSV content.
     ///
-    /// La première ligne est l'en-tête de colonnes. Comme Splunk, une ligne trop
-    /// courte est complétée par des vides, et les valeurs en trop sont ignorées.
+    /// The first line is the column header. Like Splunk, a row too short is completed
+    /// with blanks, and extra values are ignored.
     pub fn from_csv(name: impl Into<String>, content: &str) -> Result<KvTable> {
         let name = name.into();
         let enregistrements = parse_csv(content);
@@ -138,21 +135,20 @@ impl KvTable {
     }
 }
 
-/// Un magasin de tables de correspondance.
+/// A store of lookup tables.
 ///
-/// Les tables sont en mémoire tant qu'aucun chemin n'est associé ; à partir
-/// du moment où le magasin est ouvert sur un répertoire, chaque table est
-/// écrite dans un fichier CSV nommé d'après elle.
+/// Tables are in memory as long as no path is associated; from the moment the store
+/// is opened on a directory, each table is written into a CSV file named after it.
 #[derive(Debug, Clone, Default)]
 pub struct KvStore {
     tables: BTreeMap<String, KvTable>,
     path: Option<PathBuf>,
-    /// Repertoire des tables lues dans une application.
+    /// Directory of the tables read in an application.
     fichiers: BTreeMap<String, PathBuf>,
 }
 
 impl KvStore {
-    /// Crée un magasin en mémoire (aucun chemin sur disque).
+    /// Creates an in-memory store (no path on disk).
     pub fn new() -> KvStore {
         KvStore {
             tables: BTreeMap::new(),
@@ -161,10 +157,10 @@ impl KvStore {
         }
     }
 
-    /// Ouvre un répertoire de tables CSV.
+    /// Opens a directory of CSV tables.
     ///
-    /// Le répertoire est créé s'il n'existe pas. Chaque fichier X.csv du
-    /// répertoire devient la table X ; les autres fichiers sont ignorés.
+    /// The directory is created if it does not exist. Each X.csv file of the directory
+    /// becomes table X; other files are ignored.
     pub fn open(path: impl AsRef<Path>) -> Result<KvStore> {
         let path = path.as_ref().to_path_buf();
         fs::create_dir_all(&path).with_context(|| {
@@ -201,7 +197,7 @@ impl KvStore {
             let Some(nom) = fichier.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            // Une table illisible n'empeche pas les autres de servir.
+            // An unreadable table does not prevent the others from serving.
             let lue = fs::read(&fichier)
                 .map_err(anyhow::Error::from)
                 .and_then(|t| KvTable::from_csv(nom, &String::from_utf8_lossy(&t)));
@@ -213,9 +209,9 @@ impl KvStore {
         Ok(store)
     }
 
-    /// Ouvre les fichiers de correspondance des applications :
-    /// `etc/apps/<app>/lookups/*.csv`. Les tables creees par une recherche
-    /// vont dans l'application `search`.
+    /// Opens the lookup files of the applications:
+    /// `etc/apps/<app>/lookups/*.csv`. Tables created by a search go into the `search`
+    /// application.
     pub fn des_applications(etc: &Path) -> Result<KvStore> {
         let apps = etc.join("apps");
         let actives = crate::config::applications(etc).into_iter();
@@ -234,12 +230,12 @@ impl KvStore {
         Ok(out)
     }
 
-    /// Fichier d'une table, si le magasin est sur disque.
+    /// File of a table, if the store is on disk.
     pub fn fichier(&self, nom: &str) -> Option<PathBuf> {
         Some(self.dossier(nom)?.join(nom_fichier(nom)))
     }
 
-    /// Repertoire du fichier d'une table.
+    /// Directory of the file of a table.
     fn dossier(&self, nom: &str) -> Option<PathBuf> {
         self.fichiers
             .get(nom)
@@ -247,9 +243,9 @@ impl KvStore {
             .or_else(|| self.path.clone())
     }
 
-    /// Ajoute ou remplace une table.
+    /// Adds or replaces a table.
     ///
-    /// La table est écrite sur disque si le magasin a un chemin.
+    /// The table is written to disk if the store has a path.
     pub fn put(&mut self, table: KvTable) -> Result<()> {
         if table.name.trim().is_empty() {
             bail!("le nom de la table ne peut pas être vide");
@@ -267,39 +263,39 @@ impl KvStore {
         Ok(())
     }
 
-    /// Table nommée name, ou None si elle n'existe pas.
+    /// Table named name, or None if it does not exist.
     pub fn get(&self, name: &str) -> Option<&KvTable> {
         self.tables.get(name)
     }
 
-    /// Noms des tables, dans l'ordre alphabétique.
+    /// Names of the tables, in alphabetical order.
     pub fn names(&self) -> Vec<String> {
         self.tables.keys().cloned().collect()
     }
 
-    /// Toutes les tables, indexées par nom.
+    /// All the tables, indexed by name.
     pub fn tables(&self) -> &BTreeMap<String, KvTable> {
         &self.tables
     }
 
-    /// Nombre de tables du magasin.
+    /// Number of tables of the store.
     pub fn len(&self) -> usize {
         self.tables.len()
     }
 
-    /// Vrai si le magasin ne contient aucune table.
+    /// True if the store holds no table.
     pub fn is_empty(&self) -> bool {
         self.tables.is_empty()
     }
 
-    /// Répertoire sur disque associé au magasin, s'il y en a un.
+    /// Directory on disk associated with the store, if there is one.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
-    /// Supprime une table et son fichier.
+    /// Removes a table and its file.
     ///
-    /// Retourne true si la table existait, false sinon.
+    /// Returns true if the table existed, false otherwise.
     pub fn remove(&mut self, name: &str) -> Result<bool> {
         if self.tables.remove(name).is_none() {
             return Ok(false);
@@ -320,9 +316,9 @@ impl KvStore {
         Ok(true)
     }
 
-    /// Réécrit toutes les tables sur disque.
+    /// Writes all the tables to disk again.
     ///
-    /// Sans chemin associé, l'appel ne fait rien.
+    /// Without an associated path, the call does nothing.
     pub fn save(&self) -> Result<()> {
         let Some(dir) = &self.path else {
             return Ok(());
@@ -340,18 +336,18 @@ impl KvStore {
     }
 }
 
-/// Écrit une table dans le répertoire du magasin (nom de table plus .csv).
+/// Writes a table into the store directory (table name plus .csv).
 fn ecrire_table(dir: &Path, nom: &str, table: &KvTable) -> Result<()> {
     let fichier = dir.join(nom_fichier(nom));
-    // Un arret pendant l'ecriture laisse l'ancien fichier entier.
+    // A stop during the write leaves the old file whole.
     let provisoire = fichier.with_extension("tmp");
     fs::write(&provisoire, table.to_csv())
         .and_then(|()| fs::rename(&provisoire, &fichier))
         .with_context(|| format!("impossible d'écrire le fichier « {} »", fichier.display()))
 }
 
-/// Nom de fichier d'une table : nom de la table plus .csv, débarrassé des
-/// caractères interdits dans un nom de fichier.
+/// File name of a table: table name plus .csv, stripped of the characters forbidden
+/// in a file name.
 fn nom_fichier(nom: &str) -> String {
     let nettoye: String = nom
         .chars()
@@ -371,8 +367,8 @@ fn nom_fichier(nom: &str) -> String {
     }
 }
 
-/// Rend une ligne CSV : champs séparés par des virgules, valeurs à besoin
-/// encadrées par des guillemets doubles.
+/// Renders a CSV line: fields separated by commas, values enclosed in double quotes
+/// when needed.
 fn ligne_csv(valeurs: &[String]) -> String {
     let champs: Vec<String> = valeurs.iter().map(|v| echapper_csv(v)).collect();
     let mut out = champs.join(",");
@@ -380,9 +376,8 @@ fn ligne_csv(valeurs: &[String]) -> String {
     out
 }
 
-/// Encode une valeur CSV : guillemets doublés à l'intérieur, guillemets
-/// extérieurs si la valeur contient une virgule, un guillemet ou un retour
-/// à la ligne.
+/// Encodes a CSV value: quotes doubled inside, outer quotes if the value contains a
+/// comma, a quote or a line break.
 fn echapper_csv(valeur: &str) -> String {
     if !(valeur.contains(',')
         || valeur.contains('"')
@@ -403,11 +398,10 @@ fn echapper_csv(valeur: &str) -> String {
     out
 }
 
-/// Analyse un contenu CSV et renvoie ses enregistrements.
+/// Parses CSV content and returns its records.
 ///
-/// Les champs peuvent être encadrés par des guillemets doubles (un guillemet
-/// interne est alors doublé) et contenir des virgules ou des retours à la
-/// ligne. Les lignes vides sont ignorées.
+/// Fields may be enclosed in double quotes (an inner quote is then doubled) and
+/// contain commas or line breaks. Empty lines are ignored.
 pub(crate) fn parse_csv(contenu: &str) -> Vec<Vec<String>> {
     #[derive(PartialEq)]
     enum Etat {
@@ -442,7 +436,7 @@ pub(crate) fn parse_csv(contenu: &str) -> Vec<Vec<String>> {
                     } else {
                         1
                     };
-                    // Une ligne entièrement vide est ignorée.
+                    // An entirely empty line is ignored.
                     if !enregistrement.is_empty() {
                         enregistrement.push(String::new());
                         enregistrements.push(std::mem::take(&mut enregistrement));
@@ -505,15 +499,15 @@ pub(crate) fn parse_csv(contenu: &str) -> Vec<Vec<String>> {
                     enregistrements.push(std::mem::take(&mut enregistrement));
                     etat = Etat::Debut;
                 }
-                // Comme Splunk, ce qui suit le guillemet fermant est ignoré.
+                // Like Splunk, what follows the closing quote is ignored.
                 _ => i += 1,
             },
         }
     }
 
     match etat {
-        // Fin de fichier sur un champ vide, ou, comme Splunk, dans un champ
-        // jamais refermé : rien à ajouter.
+        // End of file on an empty field, or, like Splunk, in a field never closed: nothing
+        // to add.
         Etat::Debut | Etat::Entoure => {}
         Etat::Nu | Etat::Ferme => {
             enregistrement.push(std::mem::take(&mut champ));
@@ -527,8 +521,8 @@ pub(crate) fn parse_csv(contenu: &str) -> Vec<Vec<String>> {
 mod tests {
     use super::*;
 
-    /// Répertoire temporaire de test, placé dans la cible Cargo (espace de
-    /// travail) et nettoyé avant usage.
+    /// Temporary test directory, placed in the Cargo target (workspace) and cleaned
+    /// before use.
     fn rep_test(nom: &str) -> PathBuf {
         let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/tests-tmp");
         let dir = base.join(nom);

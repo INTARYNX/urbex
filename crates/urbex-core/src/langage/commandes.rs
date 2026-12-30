@@ -1,4 +1,4 @@
-//! Commandes du pipeline, sauf `chart` et ses voisines (voir `graphes`).
+//! Commands of the pipeline, except `chart` and its neighbours (see `graphes`).
 
 use super::agregats::{self, Accu, Agregat, Arg, Plan, Reduit, F};
 use super::expr::{self, E, T};
@@ -27,14 +27,14 @@ savedsearch search selfjoin set sichart sirare sistats sitimechart sitop sort sp
 table tags tail timechart timewrap top transaction transpose trendline tstats union untable where xmlkv \
 xpath xyseries ";
 
-/// Commandes de Splunk qu'urbex n'offre pas.
+/// Commands of Splunk that urbex does not offer.
 const ABSENTES: &str = " analyzefields anomalies anomalousvalue arules associate audit bucketdir cofilter diff dump erex \
 findtypes folderize gauge geom geomfilter history input inputcsv localize localop mcollect meventcollect \
 mpreview msearch nearestneighbor outputcsv outputtext overlap rawstats redistribute relevancy reltime \
 require run script scrub searchtxn sendalert sendemail setfields tscollect typeahead typelearner typer \
 walklex x11 ";
 
-/// Champs que `collect` renomme `orig_*` : l'evenement ecrit a les siens.
+/// Fields `collect` renames `orig_*`: the written event has its own.
 const ORIGINES: &[&str] = &["host", "index", "source", "sourcetype"];
 
 fn echapper(t: &str) -> String {
@@ -48,7 +48,7 @@ pub fn connue(nom: &str) -> bool {
             .any(|l| l.contains(&format!(" {nom} ")))
 }
 
-/// Refuse une commande qui doit ouvrir la recherche et ne l'ouvre pas.
+/// Refuses a command that must open the search and does not.
 pub fn bien_placee(nom: &str, premiere: bool) -> Result<()> {
     match nom {
         "savedsearch" | "pivot" if !premiere => bail!("Error in 'SearchParser': The {nom} command can only be used as the first command on a search"),
@@ -61,7 +61,7 @@ pub(super) fn sur_erreur(nom: &str) -> impl Fn(anyhow::Error) -> anyhow::Error +
     let nom = if nom == "eval" { "EvalCommand" } else { nom };
     move |e| {
         let s = e.to_string();
-        // Une sous-recherche ou `Percentile must be...` portent deja leur texte.
+        // A subsearch or `Percentile must be...` already carry their text.
         if s.starts_with("Error in ")
             || s.starts_with("Unknown search command")
             || s.starts_with("Percentile")
@@ -73,7 +73,7 @@ pub(super) fn sur_erreur(nom: &str) -> impl Fn(anyhow::Error) -> anyhow::Error +
     }
 }
 
-/// Decoupe sur les virgules de premier niveau.
+/// Splits on top-level commas.
 pub(crate) fn virgules(s: &str) -> Vec<&str> {
     let (mut out, mut d, mut n, mut cite, mut echap) = (Vec::new(), 0, 0i32, None, false);
     for (i, c) in s.char_indices() {
@@ -99,7 +99,7 @@ pub(crate) fn virgules(s: &str) -> Vec<&str> {
     out
 }
 
-/// Affectations d'un `eval`.
+/// Assignments of an `eval`.
 pub fn affectations(args: &str) -> Result<Vec<(String, E)>> {
     let erreur = |m: &str| anyhow!("Error in 'EvalCommand': {m}");
     let usage =
@@ -132,7 +132,7 @@ pub fn affectations(args: &str) -> Result<Vec<(String, E)>> {
     Ok(out)
 }
 
-/// `p_{champ}` : la valeur du champ entre dans le nom.
+/// `p_{champ}`: the value of the field enters the name.
 fn nom_dynamique(dest: &str, l: &Ligne) -> Option<String> {
     if !dest.contains('{') || dest.contains("{}") {
         return Some(dest.to_string());
@@ -155,13 +155,13 @@ pub(super) fn poser(l: &mut Ligne, nom: String, v: Val) {
     }
 }
 
-/// Champs de la ligne que designe une liste de noms ou de motifs.
+/// Fields of the row designated by a list of names or patterns.
 fn choisir(motifs: &[String], cols: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for m in motifs {
         if m.contains('*') {
             for c in cols {
-                // Un champ nomme garde sa place, meme apres le joker.
+                // A named field keeps its place, even after the wildcard.
                 if captures_joker(m, c).is_some()
                     && !motifs.contains(c)
                     && (m.starts_with('_') || !c.starts_with('_'))
@@ -197,7 +197,7 @@ pub(super) fn alias(m: &[String]) -> Vec<(String, Option<String>)> {
     out
 }
 
-/// Contenu du premier crochet et texte qui le precede.
+/// Content of the first bracket and text that precedes it.
 fn sous_recherche(args: &str) -> Result<(&str, &str)> {
     match super::crochets(args).first() {
         Some((a, b)) => Ok((args[..*a].trim(), args[a + 1..*b].trim())),
@@ -205,7 +205,7 @@ fn sous_recherche(args: &str) -> Result<(&str, &str)> {
     }
 }
 
-/// Separateurs de `format`.
+/// Separators of `format`.
 pub struct Format {
     s: [String; 6],
     mvsep: String,
@@ -222,7 +222,7 @@ impl Default for Format {
     }
 }
 
-/// Transforme des lignes en condition de recherche.
+/// Turns rows into a search condition.
 pub fn formater(tab: &Tab, f: &Format) -> String {
     let [ouvre, col, et, fin_col, ou, ferme] = &f.s;
     let lignes: Vec<String> = tab
@@ -256,7 +256,7 @@ pub fn formater(tab: &Tab, f: &Format) -> String {
     format!("{ouvre} {} {ferme}", lignes.join(&format!(" {ou} ")))
 }
 
-/// Une cle de tri.
+/// A sort key.
 struct Cle {
     champ: String,
     desc: bool,
@@ -305,7 +305,7 @@ fn cles_de_tri(m: &[String]) -> Vec<Cle> {
                 s.strip_prefix('+').unwrap_or(s),
             ),
         };
-        // « - a b » : un signe isole vaut pour tous les champs qui suivent.
+        // "- a b": a lone sign applies to all the fields that follow.
         if let (Some(d), true) = (signe, corps.is_empty()) {
             desc = d;
             continue;
@@ -325,7 +325,7 @@ fn cles_de_tri(m: &[String]) -> Vec<Cle> {
     out
 }
 
-/// Somme qui garde les decimales, comme `stats sum`.
+/// Sum that keeps the decimals, like `stats sum`.
 fn somme<'a>(valeurs: impl Iterator<Item = &'a Val>) -> Val {
     let g = Agregat {
         f: F::Sum,
@@ -388,7 +388,7 @@ fn sed(s: &str, texte: &str) -> Result<String> {
         parts[2].parse().unwrap_or(1)
     };
     if n > 1 {
-        // `s/x/y/2` : remplace la deuxieme occurrence seulement.
+        // `s/x/y/2`: replaces the second occurrence only.
         let mut k = 0;
         return Ok(re
             .replace_all(texte, |c: &fancy_regex::Captures<_>| {
@@ -541,7 +541,7 @@ fn convertir(f: &str, v: &str, format: &str) -> Option<Val> {
         "rmcomma" => num(&v.replace(',', "")).or_else(|| Some(Val::Txt(v.replace(',', "")))),
         "rmunit" => tete(v),
         "none" => Some(Val::txt(v)),
-        // `num` rend nul ce qu'il ne sait pas lire ; `auto` le laisse.
+        // `num` empties what it cannot read; `auto` leaves it.
         "num" => num(v)
             .or_else(|| num(&v.replace(',', "")))
             .or_else(|| duree(v))
@@ -678,7 +678,7 @@ fn dedup(args: &str, tab: &mut Tab) -> Result<()> {
         }
         let v = vus.entry(k).or_default();
         *v += 1;
-        // `keepevents` garde la ligne mais efface les champs repetes.
+        // `keepevents` keeps the row but erases the repeated fields.
         if *v > n && garde_tout {
             champs.iter().for_each(|c| drop(l.remove(c)));
         }
@@ -687,7 +687,7 @@ fn dedup(args: &str, tab: &mut Tab) -> Result<()> {
     Ok(())
 }
 
-/// `top` et `rare`.
+/// `top` and `rare`.
 pub(super) fn frequences<'a>(nom: &str, args: &str) -> Result<Prepare<'a>> {
     let o = Options::lire(
         args,
@@ -720,7 +720,7 @@ pub(super) fn frequences<'a>(nom: &str, args: &str) -> Result<Prepare<'a>> {
     Ok(Prepare::pret(plan, finir))
 }
 
-/// Classe les valeurs comptees par `top` ou `rare`.
+/// Ranks the values counted by `top` or `rare`.
 fn classer(
     r: Reduit,
     o: &Options,
@@ -802,8 +802,8 @@ fn addtotals(args: &str, mut tab: Tab, colonne_seule: bool) -> Result<Tab> {
             let s = somme(vises.iter().filter_map(|c| l.get(c)));
             l.insert(total.clone(), if s.est_nul() { Val::nb(0.0) } else { s });
         }
-        // Le total suit les champs visibles ; les champs internes que la
-        // recherche n'a pas places restent a la fin.
+        // The total follows the visible fields; the internal fields the search did not
+        // place stay at the end.
         let mut ordre: Vec<String> = cols
             .iter()
             .filter(|c| !c.starts_with('_') || tab.cols.contains(c))
@@ -830,7 +830,7 @@ fn addtotals(args: &str, mut tab: Tab, colonne_seule: bool) -> Result<Tab> {
     Ok(tab)
 }
 
-/// Un agregat sur une expression doit recevoir un nom.
+/// An aggregate on an expression must be given a name.
 pub(super) fn nommes(aggs: &[Agregat]) -> Result<()> {
     let noms: Vec<&str> = aggs.iter().map(|a| a.nom.as_str()).collect();
     let doubles = (0..noms.len()).filter(|i| noms[..*i].contains(&noms[*i]));
@@ -904,7 +904,7 @@ fn streamstats(args: &str, mut tab: Tab) -> Result<Tab> {
                 let ici = t(l);
                 f.retain(|x| (t(&x.1) - ici).abs() <= d);
             }
-            // Sans la ligne courante, la fenetre porte sur les precedentes.
+            // Without the current row, the window bears on the previous ones.
             let garde = if fenetre > 0 {
                 fenetre + usize::from(!courant)
             } else {
@@ -995,7 +995,7 @@ fn trendline(args: &str, mut tab: Tab) -> Result<Tab> {
     Ok(tab)
 }
 
-/// Lignes et colonnes d'un tableau croise.
+/// Rows and columns of a cross table.
 fn xyseries(args: &str, tab: Tab) -> Result<Tab> {
     let o = Options::lire(args, &["sep", "format", "grouped"]);
     let m = noms(&o.reste);
@@ -1394,7 +1394,7 @@ fn joindre(gauche: Tab, droite: Tab, args: &str) -> Result<Tab> {
     })
 }
 
-/// Transaction en cours : evenements du plus recent au plus ancien.
+/// Transaction in progress: events from the most recent to the oldest.
 struct Transaction {
     cle: Vec<Option<String>>,
     ev: Vec<Ligne>,
@@ -1460,15 +1460,14 @@ fn transaction(args: &str, tab: Tab) -> Result<Tab> {
             debut.as_ref().is_some_and(|f| f(&l)),
             fin.as_ref().is_some_and(|f| f(&l)),
         );
-        // Un champ absent n'empeche pas de rejoindre une transaction.
+        // An absent field does not prevent joining a transaction.
         let compatible = |c: &[Option<String>]| {
             c.iter()
                 .zip(&cle)
                 .all(|(a, b)| a.is_none() || b.is_none() || a == b)
                 && (champs.is_empty() || c.iter().zip(&cle).any(|(a, b)| a.is_some() && a == b))
         };
-        // Une fin s'empile sur la transaction en cours, que rejoindra un debut
-        // plus ancien.
+        // An end stacks on the transaction in progress, which an older start will join.
         let empile = est_fin && debut.is_some();
         let i = tx
             .iter()
@@ -1641,7 +1640,7 @@ fn remplacer(args: &str, tab: &mut Tab) -> Result<()> {
     Ok(())
 }
 
-/// Tableau texte (`ps`, `netstat`) : une ligne d'entete, une ligne par rang.
+/// Text table (`ps`, `netstat`): a header line, one line per row.
 fn multikv(tab: &mut Tab) {
     let mut out = Vec::new();
     for l in std::mem::take(&mut tab.lignes) {
@@ -1665,8 +1664,8 @@ fn multikv(tab: &mut Tab) {
     tab.lignes = out;
 }
 
-/// Ramene a la limite les valeurs trop eloignees de la mediane.
-/// Ramene les valeurs trop eloignees des quartiles a la borne, ou les retire.
+/// Brings back to the limit the values too far from the median.
+/// Brings the values too far from the quartiles back to the bound, or removes them.
 pub(super) fn outlier(args: &str, tab: &mut Tab) -> Result<()> {
     let o = Options::lire(args, &["action", "param", "uselower", "mark"]);
     let retire = match o.ou("action", "tf").to_lowercase().as_str() {
@@ -1703,8 +1702,8 @@ pub(super) fn outlier(args: &str, tab: &mut Tab) -> Result<()> {
     for c in &vises {
         let mut v: Vec<f64> = tab.lignes.iter().filter_map(|l| nombre(l, c)).collect();
         v.sort_by(f64::total_cmp);
-        // Splunk interpole entre les deux valeurs voisines en echangeant
-        // leurs poids.
+        // Splunk interpolates between the two neighbouring values by swapping their
+        // weights.
         let quartile = |p: f64| {
             let place = (v.len() - 1) as f64 * p;
             let (i, reste) = (place.floor() as usize, place.fract());
@@ -1724,7 +1723,7 @@ pub(super) fn outlier(args: &str, tab: &mut Tab) -> Result<()> {
                 Some(x) if x < bas && basses => bas,
                 _ => continue,
             };
-            // La borne prend les decimales de la valeur remplacee.
+            // The bound takes the decimals of the replaced value.
             let texte = l[c].texte();
             let decimales = texte.split_once('.').map_or(0, |p| p.1.len());
             let borne = Nb::avec(borne, decimales as i32);
@@ -1776,7 +1775,7 @@ fn correler(tab: Tab) -> Tab {
     Tab::de(c, lignes)
 }
 
-/// Applique `f` a la valeur d'un champ de chaque ligne.
+/// Applies `f` to the value of a field of each row.
 fn sur_champ(tab: &mut Tab, champ: &str, f: impl Fn(&Val) -> Val) {
     for l in &mut tab.lignes {
         if let Some(v) = l.get(champ).map(&f) {
@@ -1785,7 +1784,7 @@ fn sur_champ(tab: &mut Tab, champ: &str, f: impl Fn(&Val) -> Val) {
     }
 }
 
-/// Analyse les arguments de `stats`.
+/// Analyses the arguments of `stats`.
 pub(super) fn arguments_de_stats(args: &str) -> Result<(Vec<Agregat>, Vec<String>)> {
     let o = Options::lire(args, &["allnum", "delim", "partitions", "dedup_splitvals"]);
     let (a, by) = agregats::aggs_by(&o.reste.join(" "));
@@ -1806,7 +1805,7 @@ pub(super) fn arguments_de_stats(args: &str) -> Result<(Vec<Agregat>, Vec<String
     Ok((aggs, by))
 }
 
-/// Nombre d'evenements par tranche de temps, dans l'ecriture de Splunk.
+/// Number of events per time slice, in Splunk's writing.
 pub(super) fn sparkline(a: &Accu, etendue: Option<(f64, f64)>, periode: super::Periode) -> Val {
     let Some((min, max)) = etendue else {
         return Val::Nul;
@@ -1827,7 +1826,7 @@ pub(super) fn sparkline(a: &Accu, etendue: Option<(f64, f64)>, periode: super::P
     Val::Mv(out)
 }
 
-/// Les tsidx datent les evenements a la seconde ; `i` decoupe le temps.
+/// The tsidx files date events to the second; `i` splits the time.
 pub(super) fn dater(lignes: &mut Vec<Ligne>, i: Option<&Intervalle>) {
     for l in lignes {
         if let Some(t) = l.get("_time").and_then(Val::f64) {
@@ -1855,7 +1854,7 @@ impl Moteur<'_> {
             bail!("Unknown search command '{nom}'.");
         }
         bien_placee(nom, premiere)?;
-        // Seule, avec `append`, elle peut suivre une autre commande.
+        // Alone, with `append`, it may follow another command.
         if nom == "mstats" {
             let r = self.mstats(args, tab, premiere);
             return r.map_err(sur_erreur(nom));
@@ -1951,8 +1950,8 @@ impl Moteur<'_> {
             "outlier" => outlier(args, &mut tab)?,
             "correlate" => return Ok(correler(tab)),
             "iconify" | "highlight" | "abstract" => {}
-            // Resultats partiels : la commande finale (`stats`, `chart`...)
-            // recalcule sur les evenements, qui passent donc tels quels.
+            // Partial results: the final command (`stats`, `chart`...) recomputes on the
+            // events, which therefore pass as they are.
             "sistats" | "sichart" | "sitimechart" | "sitop" | "sirare" => {}
 
             "fields" | "table" => {
@@ -1973,11 +1972,11 @@ impl Moteur<'_> {
                         .iter_mut()
                         .for_each(|l| l.retain(|k, _| !vises.contains(k)));
                 } else {
-                    // Un joker rend ses colonnes par ordre alphabetique.
+                    // A wildcard returns its columns in alphabetical order.
                     cols.sort();
                     tab.cols = choisir(&m, &cols);
                     let garde: HashSet<&String> = tab.cols.iter().collect();
-                    // `*` garde aussi les champs internes, sans les nommer.
+                    // `*` also keeps the internal fields, without naming them.
                     let interne = nom == "fields" || m.iter().any(|x| x == "*");
                     tab.lignes.iter_mut().for_each(|l| {
                         l.retain(|k, _| garde.contains(k) || (interne && k.starts_with('_')))
@@ -1992,7 +1991,7 @@ impl Moteur<'_> {
                     n = x;
                     m.remove(0);
                 }
-                // `sort x d` : tri inverse ; `sort - d` : tri sur le champ d.
+                // `sort x d`: reverse sort; `sort - d`: sort on field d.
                 let desc = m.len() > 1
                     && !matches!(m[m.len() - 2].as_str(), "-" | "+")
                     && matches!(m[m.len() - 1].to_lowercase().as_str(), "d" | "desc");
@@ -2247,8 +2246,8 @@ impl Moteur<'_> {
                         if !matches!(l.get(&champ), Some(Val::Mv(_))) {
                             return vec![l];
                         }
-                        // La liste quitte la ligne : la recopier avec chaque
-                        // valeur couterait le carre de sa longueur.
+                        // The list leaves the row: copying it with each value would cost the square of its
+                        // length.
                         let liste = l.insert(champ.clone(), Val::Txt(String::new()));
                         let Some(Val::Mv(v)) = liste else {
                             return vec![l];
@@ -2341,7 +2340,7 @@ impl Moteur<'_> {
             "append" => {
                 let (_, q) = sous_recherche(args)?;
                 let mut s = self.sous(q)?;
-                // Des lignes sans ordre de colonnes n'en recoivent pas un.
+                // Rows without a column order do not receive one.
                 if tab.cols.is_empty() && !tab.lignes.is_empty() {
                     s.cols.clear();
                 }
@@ -2407,7 +2406,7 @@ impl Moteur<'_> {
                     let s = self.sous(&args[a + 1..b])?;
                     self.ajouter(&mut tab, s);
                 }
-                // Des evenements restent du plus recent au plus ancien.
+                // Events remain from the most recent to the oldest.
                 if tab.cols.is_empty() {
                     trier(
                         &mut tab.lignes,
@@ -2556,7 +2555,7 @@ impl Moteur<'_> {
                 }
                 let c = self.contexte()?;
                 let nom = nom.trim_end_matches(".csv");
-                // Splunk garde aussi les colonnes internes, dont `_time`.
+                // Splunk also keeps the internal columns, including `_time`.
                 let cols = tab.colonnes();
                 let remplir = |t: &mut KvTable| -> Result<()> {
                     for c in &cols {
@@ -2650,7 +2649,7 @@ impl Moteur<'_> {
         Ok(tab)
     }
 
-    /// Date d'un resume sans `_time` : le debut de la periode.
+    /// Date of a summary without `_time`: the start of the time range.
     fn date_du_resume(&self, l: &Ligne) -> f64 {
         l.get("_time")
             .and_then(Val::f64)
@@ -2658,8 +2657,7 @@ impl Moteur<'_> {
             .unwrap_or_else(temps::maintenant)
     }
 
-    /// L'evenement que `collect` ecrit pour une ligne ; `texte` remplace le
-    /// sien.
+    /// The event `collect` writes for a row; `texte` replaces its own.
     fn a_ecrire(&self, l: &Ligne, texte: Option<String>, index: &str, o: &Options) -> Ligne {
         let mut e = l.clone();
         if let Some(t) = texte {
@@ -2680,8 +2678,7 @@ impl Moteur<'_> {
         e
     }
 
-    /// Texte de l'evenement que `collect` ecrit pour une ligne ; rien si elle
-    /// garde le sien.
+    /// Text of the event `collect` writes for a row; nothing if it keeps its own.
     fn resume(&self, l: &Ligne, o: &Options) -> Option<String> {
         let suite = o.texte("marker").filter(|m| !m.is_empty());
         if let Some(brut) = l.get("_raw") {
@@ -2770,8 +2767,8 @@ impl Moteur<'_> {
         Ok(tab)
     }
 
-    /// `lookup t cle AS champ OUTPUT a AS b` ; plusieurs lignes qui
-    /// correspondent donnent un champ a plusieurs valeurs.
+    /// `lookup t key AS field OUTPUT a AS b`; several matching rows give a multivalue
+    /// field.
     pub(super) fn lookup(&self, args: &str, tab: Tab) -> Result<Tab> {
         let o = Options::lire(args, &["local", "update", "event_time_field"]);
         let (nom, m) = o
@@ -2781,8 +2778,8 @@ impl Moteur<'_> {
         self.completer_par(&self.table(&nu(nom))?, m, tab)
     }
 
-    /// Complete les lignes par celles d'une table : `cle [AS champ]... [OUTPUT
-    /// colonne [AS champ]...]`.
+    /// Completes the rows with those of a table: `key [AS field]... [OUTPUT column [AS
+    /// field]...]`.
     pub(super) fn completer_par(&self, t: &KvTable, m: &[String], mut tab: Tab) -> Result<Tab> {
         let i = m
             .iter()
@@ -2831,7 +2828,7 @@ impl Moteur<'_> {
             else {
                 continue;
             };
-            // Un champ a plusieurs valeurs cherche chacune d'elles.
+            // A multivalue field searches for each of its values.
             let n = k.iter().map(Vec::len).max().unwrap_or(0);
             let mut trouve: Vec<usize> = Vec::new();
             for j in 0..n {
@@ -2871,7 +2868,7 @@ impl Moteur<'_> {
         tab.lignes.extend(s.lignes);
     }
 
-    /// `stats` et les commandes qui s'y ramenent.
+    /// `stats` and the commands that come down to it.
     pub(super) fn preparer_stats<'a>(
         &self,
         aggs: Vec<Agregat>,
@@ -2917,7 +2914,7 @@ impl Moteur<'_> {
                 }
                 lignes.push(l);
             }
-            // Sans evenement, seuls les comptages rendent une ligne.
+            // Without events, only counts return a row.
             if vide && !aggs.iter().any(|g| g.f.compte()) {
                 lignes.clear();
             }
@@ -2964,7 +2961,7 @@ impl Moteur<'_> {
                 };
                 let mut t = Tab::de(cols.clone(), vec![l]);
                 for x in items {
-                    // Un element qui n'est pas un nombre est un texte.
+                    // An element that is not a number is a text.
                     let lit = if Nb::lire(&x).is_some() {
                         x
                     } else {
@@ -3073,7 +3070,7 @@ impl Moteur<'_> {
             .map(|s| m.sur_le_modele(&s, resumes_seuls))
             .transpose()?;
         let par_temps = champs.iter().any(|c| c == "_time");
-        // Les calculs gardent l'heure de l'evenement : seul le groupe a la tranche.
+        // Computations keep the time of the event: only the group has the slice.
         let mut groupes = champs.clone();
         for c in groupes.iter_mut().filter(|c| *c == "_time") {
             *c = TRANCHE.into();
@@ -3128,7 +3125,7 @@ impl Moteur<'_> {
             let detail = !o.bool("summarize", true);
             let by = detail.then(|| "index".to_string());
             let lecture = Lecture {
-                // Splunk compte l'index entier, sans le filtre du role.
+                // Splunk counts the whole index, without the role's filter.
                 sans_filtre: true,
                 genre: Genre::Tous,
                 ..Default::default()

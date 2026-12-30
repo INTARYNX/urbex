@@ -1,16 +1,16 @@
-//! Un programme qui se relance lui-meme pour relire toute sa configuration.
+//! A program that restarts itself to read all its configuration again.
 
 use anyhow::Result;
 
-/// Relance ce programme avec la meme commande. Sous Unix il garde son numero de
-/// processus ; sous Windows le premier reste, et attend celui qui le remplace.
+/// Restarts this program with the same command. On Unix it keeps its process
+/// number; on Windows the first one stays, and waits for the one replacing it.
 pub fn relancer() -> Result<()> {
     let args = std::env::args_os().skip(1);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         let programme = std::env::current_exe()?;
-        // Un binaire remplace par une mise a jour garde ce suffixe.
+        // A binary replaced by an update keeps this suffix.
         let texte = programme.to_string_lossy();
         let programme = texte.trim_end_matches(" (deleted)");
         Err(std::process::Command::new(programme)

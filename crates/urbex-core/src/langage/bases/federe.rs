@@ -1,6 +1,6 @@
-//! `index=federated:<nom>` : une table lue comme un index. La recherche y est
-//! ecrite en UPL ; la base filtre et calcule quand elle repond comme urbex, sinon
-//! elle rend plus de lignes et urbex acheve.
+//! `index=federated:<name>`: a table read like an index. The search is written in
+//! UPL; the database filters and computes when it answers like urbex, otherwise it
+//! returns more rows and urbex finishes.
 
 use super::ailleurs::Ailleurs;
 use super::collections::Rangement;
@@ -24,10 +24,10 @@ use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use std::collections::HashSet;
 
-/// `sourcetype` d'une ligne qu'aucune colonne ne nomme.
+/// `sourcetype` of a row no column names.
 const SORTE: &str = "db";
 
-/// Champs que l'evenement porte sans les tenir d'une colonne du meme nom.
+/// Fields the event carries without taking them from a column of the same name.
 pub(super) const RESERVES: &[&str] = &[
     "_time",
     "_raw",
@@ -41,18 +41,18 @@ pub(super) const RESERVES: &[&str] = &[
     "tag",
 ];
 
-/// Champs que tout evenement porte, et qu'une base peut donner.
+/// Fields every event carries, and that a database can give.
 pub(super) const ORIGINES: [&str; 3] = ["host", "source", "sourcetype"];
 
-/// D'ou un de ces champs tient sa valeur.
+/// Where one of these fields takes its value from.
 enum Origine {
-    /// La meme pour toute la table.
+    /// The same for the whole table.
     Constante(String),
-    /// Le texte d'une colonne, et la valeur des lignes qui n'en ont pas.
+    /// The text of a column, and the value of the rows that have none.
     Lue(Colonne, String),
 }
 
-/// La meme condition, portee sur un autre champ.
+/// The same condition, applied to another field.
 fn renommee(r: &R, de: &str, vers: &str) -> R {
     let tous = |l: &[R]| l.iter().map(|r| renommee(r, de, vers)).collect();
     match r {
@@ -72,58 +72,58 @@ fn renommee(r: &R, de: &str, vers: &str) -> R {
     }
 }
 
-/// Vrai si une ligne qui n'a que ce champ passe la condition.
+/// True if a row that has only this field passes the condition.
 fn vraie_pour(r: &R, champ: &str, valeur: &str) -> bool {
     let mut l = Ligne::new();
     l.insert(champ.to_string(), Val::txt(valeur));
     r.accepte(&l)
 }
 
-/// Ce que la table fait d'une condition.
+/// What the table does with a condition.
 enum Sort {
-    /// Toutes ses lignes la remplissent.
+    /// All its rows satisfy it.
     Toutes,
     /// Aucune.
     Aucune,
     Sql(String),
-    /// urbex la juge sur les lignes lues.
+    /// urbex judges it on the rows read.
     Ici,
 }
 
-/// Ou chercher ce que demande une recherche.
+/// Where to look for what a search asks.
 pub(in crate::langage) enum Lieu {
-    /// Dans les index du serveur.
+    /// In the indexes of the server.
     Local,
-    /// Index federe inconnu ou interdit : rien, sans message, comme Splunk.
+    /// Unknown or forbidden federated index: nothing, without a message, like Splunk.
     Rien,
     Table(Box<Distant>),
-    /// Des index d'un moteur de texte.
+    /// Indexes of a text engine.
     Documents(Box<Indexe>),
-    /// Une collection MongoDB.
+    /// A MongoDB collection.
     Collection(Box<Rangement>),
-    /// Un index d'un autre Splunk.
+    /// An index of another Splunk.
     Splunk(Box<Ailleurs>),
 }
 
-/// Une source distante, pour la lecture de ses evenements.
+/// A remote source, for reading its events.
 pub(in crate::langage) trait Distante {
-    /// Les evenements retenus, du plus recent au plus ancien, `max` au plus, et
-    /// vrai s'il en restait. `debut` et `fin` sont inclus.
+    /// The events kept, from the most recent to the oldest, `max` at most, and true if
+    /// some were left. `debut` and `fin` are inclusive.
     fn lire(
         &mut self,
         max: usize,
         debut: Option<i64>,
         fin: Option<i64>,
     ) -> Result<(Vec<Event>, bool)>;
-    /// Vrai si les evenements portent une date.
+    /// True if the events carry a date.
     fn datee(&self) -> bool;
-    /// Champs dont la source fait foi.
+    /// Fields for which the source is authoritative.
     fn colonnes(&self) -> &HashSet<String>;
     fn index(&self) -> &str;
-    /// Ce qui est envoye a la source.
+    /// What is sent to the source.
     fn annonce(&self, debut: Option<i64>, fin: Option<i64>) -> String;
-    /// Le calcul fait par la source, sur tous ses evenements ; `None` si elle ne
-    /// repondrait pas comme urbex. La periode exclut `fin`.
+    /// The computation done by the source, on all its events; `None` if it would not
+    /// answer like urbex. The time range excludes `fin`.
     fn calculer(
         &self,
         _plan: &Plan,
@@ -133,32 +133,32 @@ pub(in crate::langage) trait Distante {
     ) -> Result<Option<Calcul>> {
         Ok(None)
     }
-    /// Ce qui peut manquer a la reponse.
+    /// What may be missing from the answer.
     fn reserve(&self) -> Option<String> {
         None
     }
 }
 
-/// La table d'un index federe, et ce que la base fera de la recherche.
+/// The table of a federated index, and what the database will do with the search.
 pub(in crate::langage) struct Distant {
     index: String,
     federe: Federe,
     base: Box<dyn Base>,
     source: Source,
     date: Option<Colonne>,
-    /// Fuseau des dates que la base rend sans le leur.
+    /// Time zone of the dates the database returns without theirs.
     zone: Fuseau,
-    /// Fuseau dans lequel la base les garde.
+    /// Time zone in which the database keeps them.
     zone_base: Fuseau,
-    /// La base retient exactement les lignes de la recherche.
+    /// The database keeps exactly the rows of the search.
     exact: bool,
-    /// Colonnes qui sont des champs : ce qui s'y applique peut partir.
+    /// Columns that are fields: what applies to them can be sent.
     colonnes: HashSet<String>,
-    /// Parmi [`ORIGINES`], ceux qu'aucune regle ne recalcule.
+    /// Among [`ORIGINES`], those no rule recomputes.
     origines: HashSet<&'static str>,
 }
 
-/// Les index que la recherche nomme, partout dans la condition.
+/// The indexes the search names, anywhere in the condition.
 pub(super) fn nommes<'a>(r: &'a R, out: &mut Vec<&'a str>) {
     match r {
         R::Et(l) | R::Ou(l) => l.iter().for_each(|r| nommes(r, out)),
@@ -172,14 +172,14 @@ pub(super) fn federe_nomme(v: &str) -> bool {
     v.to_ascii_lowercase().starts_with("federated:")
 }
 
-/// Vrai si la recherche nomme un index federe.
+/// True if the search names a federated index.
 pub(in crate::langage) fn est_federee(r: &R) -> bool {
     let mut l = Vec::new();
     nommes(r, &mut l);
     l.into_iter().any(federe_nomme)
 }
 
-/// Les conditions que la recherche exige toutes.
+/// The conditions the search all requires.
 fn exigees<'a>(r: &'a R, out: &mut Vec<&'a R>) {
     match r {
         R::Et(l) => l.iter().for_each(|r| exigees(r, out)),
@@ -188,7 +188,7 @@ fn exigees<'a>(r: &'a R, out: &mut Vec<&'a R>) {
     }
 }
 
-/// Instant, en millisecondes, d'une date telle qu'une base l'ecrit.
+/// Instant, in milliseconds, of a date as a database writes it.
 fn instant(v: &str, c: &Colonne, zone: Fuseau) -> Option<i64> {
     if c.classe.numerique() {
         let s = v.parse::<f64>().ok().filter(|s| s.is_finite())?;
@@ -209,20 +209,20 @@ fn instant(v: &str, c: &Colonne, zone: Fuseau) -> Option<i64> {
 }
 
 impl Distant {
-    /// Borne la requete a la periode. Faux si la base rend plus de lignes que
-    /// la periode n'en a.
+    /// Bounds the query to the time range. False if the database returns more rows than
+    /// the time range has.
     fn borner(&mut self, debut: Option<i64>, fin: Option<i64>) -> bool {
         let Some(c) = self.date.clone() else {
             return true;
         };
         let d = self.source.dialecte;
         let nom = d.nom(&c.nom);
-        // Un evenement a toujours une date.
+        // An event always has a date.
         self.source.filtrer(format!("{nom} IS NOT NULL"));
         if let Some(x) = d.finie(&c) {
             self.source.filtrer(x);
         }
-        // `fin` est exclue.
+        // `fin` is excluded.
         let bornes = [(">=", debut), ("<", fin)];
         if bornes.iter().all(|b| b.1.is_none()) {
             return !matches!(c.classe, Classe::Texte | Classe::Autre | Classe::Booleen);
@@ -245,7 +245,7 @@ impl Distant {
             Classe::Date => false,
             _ => return false,
         };
-        // Autour d'un changement d'heure, l'heure murale recule : on elargit.
+        // Around a time change, wall clock time goes back: widen.
         let marge = if exact { 0 } else { 7_200_000 };
         let ecrivable = Colonne {
             classe: match c.classe {
@@ -258,7 +258,7 @@ impl Distant {
             let Some(ms) = ms else { continue };
             let (ms, op) = match op {
                 ">=" => (ms - marge, op),
-                // Le jour de la borne en fait partie.
+                // The day of the bound is part of it.
                 _ if c.classe == Classe::Date => (ms + marge, "<="),
                 _ => (ms + marge, op),
             };
@@ -273,7 +273,7 @@ impl Distant {
         exact
     }
 
-    /// `None` si le champ n'est pas de ceux que la base peut donner.
+    /// `None` if the field is not one the database can give.
     fn origine(&self, champ: &str) -> Option<Origine> {
         if !self.origines.contains(champ) {
             return None;
@@ -286,14 +286,14 @@ impl Distant {
         let nom = if designe.is_empty() { champ } else { designe };
         match self.source.colonne(nom) {
             None => Some(Origine::Constante(sinon.to_string())),
-            // Un autre type ne s'ecrit pas forcement comme la base le rend.
+            // Another type is not necessarily written as the database returns it.
             Some(c) => {
                 (c.classe == Classe::Texte).then(|| Origine::Lue(c.clone(), sinon.to_string()))
             }
         }
     }
 
-    /// La part que la table prend d'une condition qui lit ces champs.
+    /// The part the table takes of a condition that reads these fields.
     fn juger(&self, r: &R, lus: &HashSet<String>) -> Sort {
         let sql = |r: &R| condition(&self.source, r).map_or(Sort::Ici, Sort::Sql);
         if lus.iter().all(|l| self.colonnes.contains(l)) {
@@ -306,8 +306,8 @@ impl Distant {
         match self.origine(champ) {
             Some(Origine::Constante(v)) if vraie_pour(r, champ, &v) => Sort::Toutes,
             Some(Origine::Constante(_)) => Sort::Aucune,
-            // Sur la colonne, les lignes sans valeur ne passent pas : il faut que
-            // leur valeur de repli ne passe pas non plus.
+            // On the column, rows without a value do not pass: their fallback value must not
+            // pass either.
             Some(Origine::Lue(c, sinon)) if !vraie_pour(r, champ, &sinon) => {
                 sql(&renommee(r, champ, &c.nom))
             }
@@ -315,8 +315,8 @@ impl Distant {
         }
     }
 
-    /// La source des calculs qui lisent ces champs ; `None` si la base ne les a
-    /// pas tous.
+    /// The source of the computations that read these fields; `None` if the database
+    /// does not have them all.
     fn source_de(&self, lus: &Noms) -> Option<Source> {
         let mut source = match lus.contains("_time") {
             true => self.avec_temps()?,
@@ -340,8 +340,8 @@ impl Distant {
         lus.iter().all(connu).then_some(source)
     }
 
-    /// La source avec `_time` en secondes, pour les calculs dans le temps.
-    /// `None` si la base ne sait pas le dire comme urbex.
+    /// The source with `_time` in seconds, for computations over time. `None` if the
+    /// database cannot say it like urbex.
     fn avec_temps(&self) -> Option<Source> {
         let c = self.date.as_ref()?;
         if c.nom == "_time" {
@@ -350,8 +350,8 @@ impl Distant {
         if self.source.colonne("_time").is_some() {
             return None;
         }
-        // Dans un fuseau a heure d'ete, urbex et la base liraient autrement
-        // l'heure doublee.
+        // In a time zone with daylight saving time, urbex and the database would read the
+        // doubled hour differently.
         let decalage = match self.zone {
             Fuseau::Fixe(m) => m,
             _ if c.situee || c.classe.numerique() => 0,
@@ -362,7 +362,7 @@ impl Distant {
         Some(self.source.avec_colonne(&secondes, temps))
     }
 
-    /// L'evenement d'une ligne ; `None` s'il n'a pas de date lisible.
+    /// The event of a row; `None` if it has no readable date.
     fn evenement(&self, l: Rangee) -> Option<Event> {
         let mut champs = std::collections::BTreeMap::new();
         let mut json = serde_json::Map::new();
@@ -407,8 +407,8 @@ impl Distant {
 }
 
 impl Distante for Distant {
-    /// Les evenements retenus, du plus recent au plus ancien, `max` au plus, et
-    /// vrai s'il en restait. `debut` et `fin` sont inclus.
+    /// The events kept, from the most recent to the oldest, `max` at most, and true if
+    /// some were left. `debut` and `fin` are inclusive.
     fn lire(
         &mut self,
         max: usize,
@@ -453,8 +453,8 @@ impl Distante for Distant {
     }
 }
 
-/// La valeur d'une colonne seule fait foi : une extraction ne doit pas en donner
-/// une a la ligne qui n'en a pas.
+/// The value of a single column is authoritative: an extraction must not give one
+/// to the row that has none.
 pub(in crate::langage) fn faire_foi(colonnes: &HashSet<String>, e: &Event, l: &mut Ligne) {
     for c in colonnes {
         if !e.fields.contains_key(c) {
@@ -463,26 +463,26 @@ pub(in crate::langage) fn faire_foi(colonnes: &HashSet<String>, e: &Event, l: &m
     }
 }
 
-/// Ce qui decide des regles de `props.conf` qui visent une source distante.
+/// What decides the `props.conf` rules that target a remote source.
 struct Regles<'a> {
     fournisseur: &'a str,
     source: &'a str,
-    /// `sourcetype` des lignes qu'aucun champ ne nomme.
+    /// `sourcetype` of the rows no field names.
     sorte: &'a str,
-    /// Vrai si `host`, ou `sourcetype`, change d'une ligne a l'autre.
+    /// True if `host`, or `sourcetype`, changes from one row to another.
     hote_lu: bool,
     sorte_lue: bool,
 }
 
 impl Moteur<'_> {
-    /// Champs que les regles de `props.conf` peuvent donner aux lignes d'une
-    /// table ; `None` si leurs noms ne se connaissent qu'a l'execution.
+    /// Fields the `props.conf` rules can give to the rows of a table; `None` if their
+    /// names are only known at run time.
     fn calcules(&self, table: &Regles) -> Option<HashSet<String>> {
         let Some(c) = self.backend.context() else {
             return Some(HashSet::new());
         };
         let c = c.connaissances();
-        // Une origine qui vient d'une colonne change d'une ligne a l'autre.
+        // An origin that comes from a column changes from one row to another.
         let visent = c.props.0.iter().filter(|(stanza, _)| {
             if let Some(m) = stanza.strip_prefix("host::") {
                 table.hote_lu || suit_joker(table.fournisseur, m)
@@ -495,7 +495,7 @@ impl Moteur<'_> {
         produits_de(&visent.map(|(_, r)| r).collect::<Vec<_>>())
     }
 
-    /// Ou chercher `r`.
+    /// Where to look for `r`.
     pub(in crate::langage) fn lieu(&self, r: &R) -> Result<Lieu> {
         if !est_federee(r) {
             return Ok(Lieu::Local);
@@ -538,13 +538,13 @@ impl Moteur<'_> {
                 )
             })?),
         };
-        // Les dates que la connexion a converties sont a l'heure du serveur.
+        // The dates the connection converted are at the server's time.
         let zone_base = federe.fuseau()?;
         let zone = match &date {
             Some(c) if c.classe == Classe::Convertie => fuseau_du_serveur(),
             _ => zone_base,
         };
-        // Une origine qui vient d'une colonne change d'une ligne a l'autre.
+        // An origin that comes from a column changes from one row to another.
         let lu = |designe: &str, sinon: &str| {
             !designe.is_empty() || source.colonnes.iter().any(|c| c.nom == sinon)
         };
@@ -582,14 +582,14 @@ impl Moteur<'_> {
             colonnes,
         };
         let ms = |t: f64| (t * 1000.0).round() as i64;
-        // Sans traduction, tout est lu et juge par urbex.
+        // Without translation, everything is read and judged by urbex.
         let traduit = distant.base.traduit();
         let borne = |t: Option<f64>| t.filter(|_| traduit).map(ms);
         distant.exact = distant.borner(borne(self.periode.earliest), borne(self.periode.latest));
         let mut conditions = Vec::new();
         exigees(r, &mut conditions);
         for c in conditions {
-            // L'index est verifie par le choix de la table.
+            // The index is checked by the choice of the table.
             if matches!(c, R::Champ { nom, op: "=", val } if nom == "index" && val == index) {
                 continue;
             }
@@ -667,7 +667,7 @@ impl Moteur<'_> {
         Ok(Lieu::Collection(Box::new(d)))
     }
 
-    /// Les evenements d'une source distante, pour les calculs d'urbex.
+    /// The events of a remote source, for the computations of urbex.
     pub(in crate::langage) fn lire_la_source(
         &self,
         d: &mut dyn Distante,
@@ -699,8 +699,8 @@ impl Moteur<'_> {
         }
     }
 
-    /// Le calcul fait par une source de documents, sur tous ; `None` s'il faut
-    /// les lire.
+    /// The computation done by a document source, on all of them; `None` if they have
+    /// to be read.
     pub(in crate::langage) fn calculer_dans_les_documents(
         &self,
         d: &dyn Distante,
@@ -733,8 +733,8 @@ impl Moteur<'_> {
         Ok(Some(c.total))
     }
 
-    /// Le calcul fait par la base, sur toutes ses lignes ; `None` s'il faut les
-    /// lire. `lus` : champs que le plan lit.
+    /// The computation done by the database, on all its rows; `None` if they have to be
+    /// read. `lus`: fields the plan reads.
     pub(in crate::langage) fn calculer_dans_la_table(
         &self,
         d: &mut Distant,
@@ -742,7 +742,7 @@ impl Moteur<'_> {
         lus: Option<Noms>,
     ) -> Result<Option<Reduit>> {
         let Some(lus) = lus else { return Ok(None) };
-        // Sans agregat, seule l'etendue d'un champ se demande a la base.
+        // Without an aggregate, only the extent of a field is asked of the database.
         let releve = plan.aggs.is_empty() && (plan.colonnes || plan.etendue.is_none());
         if !d.exact || releve || !d.base.traduit() {
             return Ok(None);

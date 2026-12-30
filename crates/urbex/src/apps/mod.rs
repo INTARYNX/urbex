@@ -1,5 +1,5 @@
-//! Applications : `etc/apps/<app>`. Une archive s'installe, se met a jour, se
-//! coupe et se retire par l'API ; ce que l'application apporte suit aussitot.
+//! Applications: `etc/apps/<app>`. An archive is installed, updated, disabled and
+//! removed through the API; what the application brings follows at once.
 
 pub mod archive;
 mod contenu;
@@ -30,13 +30,13 @@ use urbex_core::connaissances::Connaissances;
 use urbex_core::kvstore::KvStore;
 
 const CHEMIN: &str = "/services/apps/local";
-/// Une archive envoyee dans le corps de l'appel, propre a urbex : Splunk n'en
-/// recoit que par son interface web.
+/// An archive sent in the body of the call, specific to urbex: Splunk only receives
+/// them through its web interface.
 const ENVOI: &str = "/services/apps/upload";
 const DROIT: &str = "install_apps";
 const ARCHIVE_MAX: usize = 128 << 20;
 
-/// Applications qu'urbex remplit lui-meme.
+/// Applications urbex fills itself.
 const PROTEGEES: &[&str] = &[
     "search",
     "splunk_app_db_connect",
@@ -127,7 +127,7 @@ async fn lire(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse
     un(&a, CHEMIN, entrees(&app, &a), &nom)
 }
 
-/// Fait un changement hors du fil asynchrone, puis regle la collecte HTTP.
+/// Makes a change outside the asynchronous thread, then adjusts the HTTP collector.
 async fn changer(
     app: Arc<AppState>,
     a: Appel,
@@ -153,8 +153,8 @@ fn refus(a: &Appel, e: impl std::fmt::Display) -> Response {
 
 // ---------------------------------------------------------- installation
 
-/// Dossier de travail, sur le disque des applications : y passer est un
-/// simple renommage. Il s'efface avec sa variable.
+/// Working folder, on the disk of the applications: going through it is a mere
+/// rename. It is erased with its variable.
 pub struct Atelier(pub PathBuf);
 
 impl Atelier {
@@ -175,7 +175,7 @@ impl Drop for Atelier {
     }
 }
 
-/// Refuse une application qu'on ne peut pas poser sous ce nom.
+/// Refuses an application that cannot be installed under this name.
 fn verifier_nom(app: &AppState, nom: &str) -> Result<()> {
     if !nom_de_fichier(nom) || !archive::nom_permis(nom) || nom.eq_ignore_ascii_case("system") {
         bail!("Invalid app name '{nom}': use letters, digits, '_', '-' and '.' only.");
@@ -183,7 +183,7 @@ fn verifier_nom(app: &AppState, nom: &str) -> Result<()> {
     if protegee(nom) {
         bail!("The app '{nom}' belongs to urbex: it cannot be replaced.");
     }
-    // Windows confond les casses, pas Linux : deux noms si proches jamais.
+    // Windows confuses cases, Linux does not: never two names so close.
     let proche = dossiers(app)
         .into_iter()
         .find(|d| d != nom && d.to_lowercase() == nom.to_lowercase());
@@ -193,7 +193,7 @@ fn verifier_nom(app: &AppState, nom: &str) -> Result<()> {
     Ok(())
 }
 
-/// Installe une archive ; avec `preview`, dit seulement ce qu'elle contient.
+/// Installs an archive; with `preview`, only says what it contains.
 fn installer(app: &AppState, a: &Appel, octets: &[u8]) -> Reponse {
     let atelier = Atelier::ouvrir(app).map_err(|e| panne(a, format!("{e:#}")))?;
     let neuves = atelier.0.join("neuve");
@@ -233,8 +233,8 @@ fn installer(app: &AppState, a: &Appel, octets: &[u8]) -> Reponse {
     Ok(a.objet(code, CHEMIN, entree(app, a, &nom)))
 }
 
-/// Une mise a jour garde ce qui a ete regle sur place : `local`, ses droits,
-/// et les tables que l'archive n'apporte pas.
+/// An update keeps what was set on site: `local`, its rights, and the tables the
+/// archive does not bring.
 pub fn garder(posee: &Path, neuve: &Path) -> Result<()> {
     let local = neuve.join("local");
     if local.exists() {
@@ -254,7 +254,7 @@ pub fn garder(posee: &Path, neuve: &Path) -> Result<()> {
     copier(&posee.join("lookups"), &neuve.join("lookups"), false)
 }
 
-/// Renomme un dossier. Sous Windows, un script qui finit le retient un peu.
+/// Renames a folder. On Windows, a script that is finishing holds it a little.
 fn deplacer(de: &Path, vers: &Path) -> Result<()> {
     let mut essais = 25;
     loop {
@@ -270,13 +270,13 @@ fn deplacer(de: &Path, vers: &Path) -> Result<()> {
     }
 }
 
-/// Met un dossier a la place d'une application, ou la retire. Si le serveur ne
-/// pourrait plus demarrer ainsi, tout revient comme avant.
+/// Puts a folder in the place of an application, or removes it. If the server could
+/// not start like that any more, everything comes back as before.
 fn remplacer(app: &AppState, atelier: &Atelier, nom: &str, neuve: Option<&Path>) -> Result<()> {
     let (posee, ancienne) = (app.objets.dossier(nom), atelier.0.join("ancienne"));
     let connue = posee.is_dir();
     if connue {
-        // Ses entrees s'arretent d'abord : elles tiennent ses fichiers.
+        // Its inputs stop first: they hold its files.
         let mut sans = ConfTree::load_etc(app.objets.etc())?;
         sans.oublier_application(nom);
         app.entrees.lock().unwrap().appliquer(&sans);
@@ -304,8 +304,8 @@ fn remplacer(app: &AppState, atelier: &Atelier, nom: &str, neuve: Option<&Path>)
     Err(e)
 }
 
-/// Relit la configuration : roles, bases, connaissances, tables et entrees.
-/// Echoue, sans rien changer, si le serveur ne pourrait plus demarrer avec.
+/// Rereads the configuration: roles, databases, knowledge objects, tables and
+/// inputs. Fails, changing nothing, if the server could no longer start with it.
 pub fn recharger(app: &AppState) -> Result<()> {
     const REFUS: &str = "This configuration cannot be loaded";
     let etc = app.objets.etc();
@@ -339,8 +339,8 @@ pub fn recharger(app: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// Le corps de l'appel est l'archive ; `preview` et `update` sont dans
-/// l'adresse. Les droits passent avant la lecture du corps.
+/// The body of the call is the archive; `preview` and `update` are in the address.
+/// Rights come before the reading of the body.
 async fn envoyer(State(app): App, requete: Request) -> Reponse {
     let (tete, corps) = requete.into_parts();
     let vide = Request::from_parts(tete, Body::empty());
@@ -355,8 +355,8 @@ async fn envoyer(State(app): App, requete: Request) -> Reponse {
     changer(app, a, move |app, a| installer(app, a, &octets)).await
 }
 
-/// Comme Splunk : `filename=1` installe l'archive `name`, un chemin du
-/// serveur ; sinon une application vide est creee.
+/// As in Splunk: `filename=1` installs the archive `name`, a path on the server;
+/// otherwise an empty application is created.
 async fn creer(State(app): App, a: Appel) -> Reponse {
     changer(app, a, |app, a| {
         let nom = a.param("name");
@@ -411,7 +411,7 @@ async fn creer(State(app): App, a: Appel) -> Reponse {
 
 type Cles = BTreeMap<String, String>;
 
-/// Stanzas d'`app.conf` que demandent les parametres recus.
+/// `app.conf` stanzas the received parameters ask for.
 fn cles_de_la_fiche(a: &Appel) -> Result<BTreeMap<&'static str, Cles>, String> {
     let mut out: BTreeMap<&'static str, Cles> = BTreeMap::new();
     for (k, v) in &a.params {
@@ -435,7 +435,7 @@ fn cles_de_la_fiche(a: &Appel) -> Result<BTreeMap<&'static str, Cles>, String> {
     Ok(out)
 }
 
-/// Change des cles d'une stanza sans toucher aux autres.
+/// Changes keys of a stanza without touching the others.
 fn completer(fichier: &Path, stanza: &str, cles: &Cles) -> Result<()> {
     let mut l = match fichier.is_file() {
         true => load_conf(fichier)?
@@ -448,7 +448,7 @@ fn completer(fichier: &Path, stanza: &str, cles: &Cles) -> Result<()> {
     ecrire_stanza(fichier, stanza, Some(&l))
 }
 
-/// Refuse une application absente.
+/// Refuses an absent application.
 fn exiger_posee(app: &AppState, a: &Appel, nom: &str) -> Result<(), Response> {
     match dossiers(app).iter().any(|d| d == nom) {
         true => Ok(()),
@@ -456,7 +456,7 @@ fn exiger_posee(app: &AppState, a: &Appel, nom: &str) -> Result<(), Response> {
     }
 }
 
-/// Change la fiche : nom affiche, version, auteur, description, visibilite.
+/// Changes the record: displayed name, version, author, description, visibility.
 async fn modifier(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
     changer(app, a, move |app, a| {
         exiger_posee(app, a, &nom)?;
@@ -470,7 +470,7 @@ async fn modifier(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Rep
     .await
 }
 
-/// Coupe une application, ou la remet en service.
+/// Disables an application, or puts it back in service.
 fn basculer(app: &AppState, a: &Appel, nom: &str, active: bool) -> Reponse {
     exiger_posee(app, a, nom)?;
     if protegee(nom) {
@@ -499,8 +499,8 @@ fn basculer(app: &AppState, a: &Appel, nom: &str, active: bool) -> Reponse {
     Ok(a.objet(StatusCode::OK, CHEMIN, entree(app, a, nom)))
 }
 
-/// Retire une application, avec l'accord donne a ses scripts. Les objets
-/// prives des comptes restent dans `etc/users`.
+/// Removes an application, with the permission given to its scripts. The private
+/// objects of accounts stay in `etc/users`.
 async fn retirer(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
     changer(app, a, move |app, a| {
         exiger_posee(app, a, &nom)?;
@@ -521,7 +521,7 @@ async fn retirer(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Repo
     .await
 }
 
-/// Vrai si une application regle ce qui n'est lu qu'au demarrage.
+/// True if an application sets what is only read at startup.
 fn demande_un_redemarrage(dossier: &Path) -> bool {
     arbre_seul(dossier).is_ok_and(|a| contenu::au_demarrage(&a))
 }

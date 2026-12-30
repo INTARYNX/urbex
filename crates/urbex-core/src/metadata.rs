@@ -1,18 +1,18 @@
-//! Droits des objets d'une application : `metadata/default.meta`, puis
-//! `metadata/local.meta` qui l'emporte.
+//! Rights on the objects of an application: `metadata/default.meta`, then
+//! `metadata/local.meta` which takes precedence.
 
 use crate::config::{load_conf, ConfFile};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// Roles d'une ligne `access = read : [ a, b ], write : [ c ]`.
+/// Roles of a line `access = read : [ a, b ], write : [ c ]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Acces {
     pub lire: BTreeSet<String>,
     pub ecrire: BTreeSet<String>,
 }
 
-/// Roles d'un des deux droits ; `None` si la ligne ne le donne pas.
+/// Roles of one of the two rights; `None` if the line does not give it.
 pub fn roles(acces: &str, droit: &str) -> Option<BTreeSet<String>> {
     let (_, r) = acces.split_once(droit)?;
     let r = r.trim_start().strip_prefix(':')?.trim_start();
@@ -21,13 +21,13 @@ pub fn roles(acces: &str, droit: &str) -> Option<BTreeSet<String>> {
     Some(roles.filter(|x| !x.is_empty()).collect())
 }
 
-/// Vrai si l'un de ces roles a ce droit.
+/// True if one of these roles has this right.
 pub fn permis(droit: &BTreeSet<String>, roles: &BTreeSet<String>) -> bool {
     droit.contains("*") || !droit.is_disjoint(roles)
 }
 
 impl Acces {
-    /// Un droit illisible n'ouvre rien.
+    /// An unreadable right opens nothing.
     fn lire_ligne(l: &str) -> Acces {
         Acces {
             lire: roles(l, "read").unwrap_or_default(),
@@ -45,15 +45,15 @@ impl Acces {
     }
 }
 
-/// Les deux fichiers d'une application, `local` d'abord.
+/// The two files of an application, `local` first.
 pub struct Metadata {
     fichiers: [ConfFile; 2],
-    /// Droits sans aucune ligne `access`.
+    /// Rights without any `access` line.
     defaut: Acces,
 }
 
 impl Metadata {
-    /// `dossier` : celui de l'application.
+    /// `dossier`: that of the application.
     pub fn charger(dossier: &Path) -> Metadata {
         let lire = |nom: &str| {
             let f = dossier.join("metadata").join(nom);
@@ -65,7 +65,7 @@ impl Metadata {
                 ConfFile::default()
             })
         };
-        // Comme dans Splunk, `power` ecrit aussi dans l'application `search`.
+        // As in Splunk, `power` also writes in the `search` application.
         let ecrivains: &[&str] = match dossier.file_name().is_some_and(|n| n == "search") {
             true => &["admin", "power"],
             false => &["admin"],
@@ -79,8 +79,8 @@ impl Metadata {
         }
     }
 
-    /// Cle d'un objet `genre/nom`, sinon celle de son genre, sinon celle de
-    /// l'application. Un nom vide designe l'application.
+    /// Key of an object `kind/name`, otherwise that of its kind, otherwise that of the
+    /// application. An empty name designates the application.
     fn valeur(&self, objet: &str, cle: &str) -> Option<&str> {
         let genre = objet.split('/').next().unwrap_or_default();
         let stanzas = [objet, genre, ""];
@@ -96,7 +96,7 @@ impl Metadata {
         l.unwrap_or_else(|| self.defaut.clone())
     }
 
-    /// Droits ecrits pour cet objet meme.
+    /// Rights written for this very object.
     pub fn acces_propre(&self, objet: &str) -> Option<Acces> {
         self.propre(objet, "access").map(Acces::lire_ligne)
     }
@@ -107,12 +107,12 @@ impl Metadata {
             .map(String::as_str)
     }
 
-    /// Vu des autres applications.
+    /// Seen from the other applications.
     pub fn exporte(&self, objet: &str) -> bool {
         self.valeur(objet, "export") == Some("system")
     }
 
-    /// Proprietaire ecrit pour cet objet meme.
+    /// Owner written for this very object.
     pub fn proprietaire(&self, objet: &str) -> Option<&str> {
         self.propre(objet, "owner")
     }

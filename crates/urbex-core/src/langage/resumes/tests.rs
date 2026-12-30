@@ -1,5 +1,5 @@
-//! Un resume ne change que la vitesse : chaque recherche est jouee avec et
-//! sans lui, et doit rendre la meme chose.
+//! A summary only changes speed: each search is played with and without it, and
+//! must give the same thing.
 
 use super::*;
 use crate::backend::{Backend, ResumeDeBucket};
@@ -21,7 +21,7 @@ const MODELE: &str = r#"{"objects":[
  {"objectName":"Erreurs","parentName":"Acces","constraints":[{"search":"status>=400"}],
   "fields":[{"fieldName":"detail"}]}]}"#;
 
-/// Le meme magasin, avec ou sans ses resumes.
+/// The same store, with or without its summaries.
 struct Temoin<'a> {
     store: &'a IndexStore,
     resumes: bool,
@@ -55,13 +55,13 @@ impl Backend for Temoin<'_> {
     }
 }
 
-/// Une somme de decimaux depend de l'ordre des evenements, lus en parallele :
-/// ses derniers chiffres ne comptent pas.
+/// A sum of decimals depends on the order of events, read in parallel: its last
+/// digits do not count.
 fn arrondie(mut l: serde_json::Value) -> String {
     for v in l.as_object_mut().unwrap().values_mut() {
         let nombre = v.as_str().filter(|s| s.contains('.'));
         if let Some(x) = nombre.and_then(|s| s.parse::<f64>().ok()) {
-            // Un entier a un arrondi pres en est un.
+            // An integer up to rounding is one.
             *v = match (x.round() - x).abs() < 1e-9 * x.abs() {
                 true => format!("{x:.0}").into(),
                 false => format!("{x:.12e}").into(),
@@ -90,7 +90,7 @@ fn jouer(store: &IndexStore, resumes: bool, filtre: Option<&str>, q: &str) -> (R
     (r, t.rendus.into_inner())
 }
 
-/// Memes resultats avec et sans resumes ; rend le nombre de fichiers lus.
+/// Same results with and without summaries; returns the number of files read.
 fn comparer(store: &IndexStore, filtre: Option<&str>, q: &str) -> usize {
     let (attendu, _) = jouer(store, false, filtre, q);
     let (obtenu, n) = jouer(store, true, filtre, q);
@@ -147,7 +147,7 @@ fn dossier(nom: &str) -> PathBuf {
         .join(nom)
 }
 
-/// Deux buckets fermes et un bucket hot, en desordre.
+/// Two closed buckets and a hot bucket, out of order.
 fn magasin(nom: &str) -> IndexStore {
     let dir = dossier(nom);
     let _ = std::fs::remove_dir_all(&dir);
@@ -192,7 +192,7 @@ fn etendue(store: &IndexStore) -> EtendueDesResumes {
     e.etendue
 }
 
-/// Aucun bucket n'a d'evenement aussi recent.
+/// No bucket has an event this recent.
 const HORS_PERIODE: &str = "earliest=1900000000";
 
 const QUESTIONS: &[&str] = &[
@@ -230,7 +230,7 @@ const QUESTIONS: &[&str] = &[
     "| tstats prestats=t avg(Acces.ms) from datamodel=Web by _time host span=1h | timechart span=1h avg(Acces.ms) by host",
 ];
 
-/// Ce qu'un resume ne sait pas rendre se lit dans les evenements.
+/// What a summary cannot give is read in the events.
 const EN_DIRECT: &[&str] = &[
     "| tstats first(Acces.u) last(Acces.u) from datamodel=Web by host",
     "| tstats list(Acces.status) from datamodel=Web by host",
@@ -242,7 +242,7 @@ fn un_resume_rend_les_memes_resultats() {
     resumer_tout(&store);
     let e = etendue(&store);
     assert_eq!((e.buckets, e.evenements, e.resumes), (3, 90, 90));
-    // 25, 35 et 30 evenements, par blocs de 10.
+    // 25, 35 and 30 events, in blocks of 10.
     assert_eq!(fichiers("resumes").len(), 3 + 4 + 3);
     for q in QUESTIONS {
         let servent = !q.contains(HORS_PERIODE);
@@ -258,7 +258,7 @@ fn un_resume_rend_les_memes_resultats() {
 fn les_nouveaux_evenements_s_ajoutent_aux_resumes() {
     let store = magasin("resumes-nouveaux");
     resumer_tout(&store);
-    // Trop peu pour que le bucket hot soit resume de nouveau.
+    // Too few for the hot bucket to be summarized again.
     for i in 90..93 {
         store.write_event("web", &evenement(i)).unwrap();
     }
@@ -277,14 +277,14 @@ fn les_nouveaux_evenements_s_ajoutent_aux_resumes() {
     let seuls = "| tstats summariesonly=t count from datamodel=Web";
     assert_eq!(lignes(&store, seuls), [r#"{"count":"90"}"#]);
 
-    // Le dernier fichier se complete jusqu'a sa taille, puis un autre suit.
+    // The last file is filled up to its size, then another follows.
     for i in 93..107 {
         store.write_event("web", &evenement(i)).unwrap();
         store.commit_et_liberer().unwrap();
         resumer_tout(&store);
         assert!(comparer(&store, None, QUESTIONS[2]) > 0);
     }
-    // Un bucket ferme se resume jusqu'au bout, et garde ses fichiers.
+    // A closed bucket is summarized to the end, and keeps its files.
     store.roll("web").unwrap();
     resumer_tout(&store);
     let e = etendue(&store);
@@ -296,8 +296,7 @@ fn les_nouveaux_evenements_s_ajoutent_aux_resumes() {
         );
     }
 
-    // Les resumes survivent a une reouverture, et ne comptent pas dans la
-    // taille des index.
+    // Summaries survive a reopening, and do not count in the size of the indexes.
     let (racine, avant) = (dossier("resumes-nouveaux"), fichiers("resumes-nouveaux"));
     let contexte = store.context().unwrap();
     drop(store);
@@ -366,7 +365,7 @@ fn le_filtre_d_un_role_s_applique_aux_resumes() {
     for (filtre, servent, questions) in [
         ("host=web1", true, tout),
         ("NOT sourcetype=app source=*3.log", true, tout),
-        // `status` se lit avec l'objet : `Acces.status`, pas `status`.
+        // `status` is read with the object: `Acces.status`, not `status`.
         ("status=500", false, 3),
         ("panne", false, 3),
     ] {
@@ -399,8 +398,8 @@ fn les_modeles_que_rien_ne_resume_se_lisent() {
         assert!(refus.contains(raison), "{refus:?} : {raison}");
         assert_eq!(comparer(&store, None, QUESTIONS[1]), 0);
     }
-    // Sans index nomme, celui par defaut du compte ; nomme dans une seule
-    // branche, les resumes ne savent pas les distinguer.
+    // Without a named index, the account's default one; named in a single branch,
+    // summaries cannot tell them apart.
     let tout = QUESTIONS.len();
     for (c, servent, questions) in [
         ("status=*", true, tout),
@@ -421,7 +420,7 @@ fn summariesonly_ne_lit_que_les_resumes() {
     let store = magasin("resumes-seuls");
     let q = "| tstats summariesonly=t count from datamodel=Web";
     assert_eq!(lignes(&store, q), [r#"{"count":"0"}"#]);
-    // Un entretien interrompu garde ce qu'il a fait.
+    // An interrupted maintenance keeps what it did.
     entretenir(&store, &[], &|| fichiers("resumes-seuls").len() == 2);
     let e = etendue(&store);
     assert!(e.resumes > 0 && e.resumes < 90, "{e:?}");
@@ -458,8 +457,8 @@ fn un_calcul_a_l_heure_locale_suit_le_fuseau_du_compte() {
     }
 }
 
-/// Un search head sans evenement, et ses indexeurs. Tout ce qui voyage passe
-/// par sa forme sur le reseau.
+/// A search head without events, and its indexers. Everything that travels goes
+/// through its network form.
 struct Tete<'a> {
     contexte: Arc<Contexte>,
     indexeurs: Vec<&'a IndexStore>,
@@ -471,7 +470,7 @@ struct Tete<'a> {
 
 impl Backend for Tete<'_> {
     fn search(&self, req: &SearchRequest) -> Result<Vec<Event>> {
-        // Une page qui contient tout : la fusion des pages n'est pas en cause.
+        // A page that contains everything: the merging of pages is not in question.
         let mut out = Vec::new();
         for (i, s) in self.indexeurs.iter().enumerate() {
             let mut req = req.clone();
@@ -509,8 +508,8 @@ impl Backend for Tete<'_> {
     }
 }
 
-/// Memes resultats avec et sans les resumes des indexeurs ; rend combien
-/// d'evenements ces resumes couvrent.
+/// Same results with and without the indexers' summaries; returns how many events
+/// these summaries cover.
 fn comparer_a_distance(
     contexte: &Arc<Contexte>,
     indexeurs: &[&IndexStore],
@@ -540,7 +539,7 @@ fn comparer_a_distance(
     n
 }
 
-/// Un indexeur ne connait rien des modeles : le paquet les lui apporte.
+/// An indexer knows nothing of models: the bundle brings them to it.
 fn indexeur(nom: &str) -> IndexStore {
     let mut store = magasin(nom);
     store.set_context(Contexte::empty());
@@ -553,7 +552,7 @@ fn les_resumes_des_indexeurs_rendent_les_memes_resultats() {
     let tete = contexte(MODELE, "[app]\nEVAL-ms = ms*2\n");
     let (_, paquet) = crate::paquet::composer(&tete).unwrap().unwrap();
     let recu = crate::paquet::ouvrir(&paquet).unwrap();
-    // Un seul des deux a fini : l'autre se lit en entier.
+    // Only one of the two has finished: the other is read entirely.
     entretenir(&a, std::slice::from_ref(&recu), &|| false);
     for q in QUESTIONS {
         let n = comparer_a_distance(&tete, &[&a, &b], None, q);
@@ -564,7 +563,7 @@ fn les_resumes_des_indexeurs_rendent_les_memes_resultats() {
         comparer_a_distance(&tete, &[&a, &b], None, QUESTIONS[0]),
         180
     );
-    // De nouveaux evenements, que rien ne resume encore.
+    // New events, that nothing summarizes yet.
     for i in 90..93 {
         a.write_event("web", &evenement(i)).unwrap();
     }
@@ -581,7 +580,7 @@ fn les_resumes_des_indexeurs_rendent_les_memes_resultats() {
             comparer_a_distance(&tete, &[&a, &b], Some(filtre), q);
         }
     }
-    // Sans paquet, l'indexeur efface ce qui ne sert plus.
+    // Without a bundle, the indexer erases what is no longer used.
     entretenir(&a, &[], &|| false);
     assert_eq!(fichiers("distants-a").len(), 0);
     assert_eq!(
@@ -593,7 +592,7 @@ fn les_resumes_des_indexeurs_rendent_les_memes_resultats() {
 #[test]
 fn une_tranche_a_cheval_se_redemande_a_la_seconde() {
     use crate::time::{au_fuseau, Fuseau};
-    // Avant 1911, Paris avait 9 minutes et 21 secondes d'avance.
+    // Before 1911, Paris was 9 minutes and 21 seconds ahead.
     let paris = Fuseau::lire("Europe/Paris");
     let store = indexeur("distants-cheval");
     for i in 0..40 {
@@ -615,7 +614,7 @@ fn une_tranche_a_cheval_se_redemande_a_la_seconde() {
         false
     });
     au_fuseau(paris, || {
-        // Les 90 + 40 evenements viennent une fois, ou deux s'il faut redemander.
+        // The 90 + 40 events come once, or twice if they have to be asked again.
         for (span, rendus) in [("1h", 130), ("1d", 260), ("1mon", 130)] {
             let q = format!("| tstats count from datamodel=Web by _time span={span}");
             let n = comparer_a_distance(&tete, &[&store], None, &q);
@@ -670,7 +669,7 @@ fn un_paquet_porte_les_tables_et_le_fuseau() {
     let q = "| tstats count from datamodel=Web by Acces.libelle";
     assert_eq!(comparer_a_distance(&tete, &[&store], None, q), 90);
 
-    // Trop grande, elle reste : l'indexeur ne peut rien resumer.
+    // Too big, it stays: the indexer can summarize nothing.
     let longue: String = (0..500).map(|i| format!("{i},x\n")).collect();
     tete.write_table(table(&format!("code,nom\n{longue}")))
         .unwrap();

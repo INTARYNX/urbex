@@ -1,4 +1,4 @@
-//! Ce qu'une application apporte, lu dans son dossier avant ou apres sa pose.
+//! What an application brings, read in its folder before or after it is installed.
 
 use crate::conf::{de_recherche, AU_DEMARRAGE};
 use anyhow::Result;
@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use urbex_core::config::{booleen, load_conf, ConfFile, ConfTree};
 
-/// Fichiers `.conf` qu'urbex lit. Les autres sont gardes, sans effet.
+/// `.conf` files urbex reads. The others are kept, with no effect.
 const LUS: &[&str] = &[
     "alert_actions",
     "app",
@@ -39,7 +39,7 @@ const VUES: &str = "data/ui/views";
 const PUBLIES: &str = "appserver/static";
 const EXTENSIONS: &str = "appserver/static/extensions";
 
-/// L'identite d'une application, dans son `app.conf`.
+/// The identity of an application, in its `app.conf`.
 pub struct Fiche {
     label: String,
     pub version: Option<String>,
@@ -85,7 +85,7 @@ impl Fiche {
     }
 }
 
-/// Les `.conf` d'une seule application.
+/// The `.conf` files of a single application.
 pub fn arbre_seul(dossier: &Path) -> Result<ConfTree> {
     let mut arbre = ConfTree::default();
     for couche in ["default", "local"] {
@@ -99,7 +99,7 @@ pub fn arbre_seul(dossier: &Path) -> Result<ConfTree> {
     Ok(arbre)
 }
 
-/// Fichiers d'un dossier, par chemin relatif ; rien s'il manque.
+/// Files of a folder, by relative path; nothing if it is missing.
 fn fichiers(dossier: &Path, partout: bool) -> Vec<PathBuf> {
     let (mut out, mut restent) = (Vec::new(), vec![PathBuf::new()]);
     while let Some(d) = restent.pop() {
@@ -119,7 +119,7 @@ fn fichiers(dossier: &Path, partout: bool) -> Vec<PathBuf> {
     out
 }
 
-/// Copie un dossier, s'il existe, sans toucher au-dela d'un lien.
+/// Copies a folder, if it exists, without touching anything beyond a link.
 pub fn copier(de: &Path, vers: &Path, ecraser: bool) -> Result<()> {
     for f in fichiers(de, true) {
         let cible = vers.join(&f);
@@ -144,7 +144,7 @@ pub fn au_demarrage(arbre: &ConfTree) -> bool {
         || props.stanzas.values().flat_map(|s| s.keys()).any(indexe)
 }
 
-/// Tout ce qu'une personne doit savoir avant d'installer.
+/// Everything a person must know before installing.
 pub fn decrire(nom: &str, dossier: &Path) -> Result<Value> {
     let arbre = arbre_seul(dossier)?;
     let texte = |f: &Path| f.to_string_lossy().replace('\\', "/");

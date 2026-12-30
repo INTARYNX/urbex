@@ -1,9 +1,9 @@
-//! La traduction vers MongoDB, sur un vrai serveur : chaque recherche se joue
-//! filtree par la source, puis sur tous les documents lus, et doit rendre la
-//! meme reponse. `URBEX_TEST_MONGODB`, de la forme
-//! `hote:port[:compte:mot_de_passe]`, designe le serveur ; sans elle, ce test
-//! ne fait rien. `URBEX_TEST_MONGODB_CA`, le fichier d'une autorite, fait
-//! chiffrer ; `URBEX_TEST_MONGODB_REPLICAS` nomme un replica set.
+//! The translation to MongoDB, on a real server: each search is played filtered by
+//! the source, then on all the documents read, and must give the same answer.
+//! `URBEX_TEST_MONGODB`, of the form `host:port[:account:password]`, designates the
+//! server; without it, this test does nothing. `URBEX_TEST_MONGODB_CA`, the file of
+//! an authority, turns on encryption; `URBEX_TEST_MONGODB_REPLICAS` names a replica
+//! set.
 
 use crate::backend::{Backend, SearchRequest};
 use crate::bases::mongodb::{Client, Collection};
@@ -41,7 +41,7 @@ impl Backend for Serveur {
 /// 2026-01-01 00:00:00 UTC.
 const DEBUT: i64 = 1_767_225_600;
 
-/// Un document ; ses champs changent de type de l'un a l'autre.
+/// A document; its fields change type from one to another.
 fn document(i: i64) -> Document {
     let secondes = DEBUT + (i % 97) * 1800;
     let mut d = doc! {
@@ -52,7 +52,7 @@ fn document(i: i64) -> Document {
     };
     let mut mettre = |nom: &str, l: Vec<Bson>| {
         let v = l[i as usize % l.len()].clone();
-        // `Undefined` : le document n'a pas ce champ.
+        // `Undefined`: the document does not have this field.
         if v != Bson::Undefined {
             d.insert(nom, v);
         }
@@ -190,7 +190,7 @@ fn document(i: i64) -> Document {
     d
 }
 
-/// Des documents dont la date n'en est pas toujours une.
+/// Documents whose date is not always one.
 fn mal_date(i: i64) -> Document {
     let mut d = document(i);
     let secondes = DEBUT - 30 * 86_400 + (i - 700) * 977;
@@ -223,7 +223,7 @@ fn texte(r: &Resultat) -> Vec<String> {
     r.lignes.iter().map(ligne).collect()
 }
 
-/// Une collection remplie, dans une base a soi : rien d'existant n'est touche.
+/// A filled collection, in a database of its own: nothing existing is touched.
 struct Essai {
     source: Collection,
     mot_de_passe: String,
@@ -231,7 +231,7 @@ struct Essai {
 }
 
 impl Essai {
-    /// `None` sans serveur designe.
+    /// `None` without a designated server.
     fn nouveau(nom: &str, documents: Vec<Document>) -> Option<Essai> {
         let acces = std::env::var("URBEX_TEST_MONGODB").ok()?;
         let p: Vec<&str> = acces.split(':').collect();
@@ -277,8 +277,8 @@ impl Essai {
     }
 }
 
-/// Joue `n` essais sur plusieurs fils : chacun ouvre sa connexion, et
-/// l'attente domine.
+/// Plays `n` trials on several threads: each opens its connection, and waiting
+/// dominates.
 fn en_parallele(n: usize, essayer: impl Fn(usize) + Sync) {
     let suivant = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|t| {
@@ -369,7 +369,7 @@ fn mongodb_rend_ce_que_rendent_ses_documents() {
         "source=autre OR code=500",
         "absent=1",
         "absent!=1",
-        // Tire du texte par urbex : aucun document n'a ce champ.
+        // Drawn from the text by urbex: no document has this field.
         "user=bob",
         "refused",
         "LOGIN",
@@ -395,14 +395,14 @@ fn mongodb_rend_ce_que_rendent_ses_documents() {
         "| stats count sum(code) dc(level) by tags",
         "| timechart span=1h count by level",
     ];
-    // Montages et periodes tournent : les jouer tous a chaque fois durerait
-    // six fois plus sans rien montrer d'autre.
+    // Setups and time ranges rotate: playing them all every time would take six times
+    // longer without showing anything more.
     let montages = [("ts", ""), ("ts", "message"), ("sec", "message")];
     let faux = Mutex::new(Vec::new());
     let essayer = |i: usize, condition: &str| {
         let (date, champ_texte) = montages[i % 3];
         let periode = [toujours, bornee][i / 3 % 2];
-        // La table montre tout : elle se joue toujours.
+        // The table shows everything: it is always played.
         for suite in [suites[0], suites[1 + i % 2]] {
             let q = format!("search index=federated:v {condition} {suite}");
             let jouer = |tout_lire| {
@@ -467,7 +467,7 @@ fn mongodb_rend_ce_que_rendent_ses_documents() {
         faux.len(),
         faux[..faux.len().min(8)].join("\n")
     );
-    // La source a bien ete chargee de filtrer.
+    // The source was indeed asked to filter.
     for (envois, attendu) in essais.into_iter().chain(date_fausse) {
         assert!(envois.contains(attendu), "{attendu} : {envois}");
     }
@@ -475,7 +475,7 @@ fn mongodb_rend_ce_que_rendent_ses_documents() {
     assert!(avis.contains("most recent"), "{avis}");
 }
 
-/// Les calculs confies a la source, puis faits par urbex sur les documents.
+/// The computations entrusted to the source, then done by urbex on the documents.
 #[test]
 fn mongodb_rend_ce_que_rendent_ses_documents_calcules() {
     let documents = (0..700).map(document).chain((700..760).map(mal_date));
@@ -559,10 +559,10 @@ fn mongodb_rend_ce_que_rendent_ses_documents_calcules() {
         "id<50",
     ];
     let montages = [("ts", ""), ("ts", "message"), ("sec", "message"), ("", "")];
-    // `7` et `007` sont le meme minimum : lequel s'affiche depend de l'ordre de
-    // lecture, comme `var` a son dernier chiffre. Rien ici n'en depend.
-    // Toutes les suites avec quelques conditions, toutes les conditions avec
-    // quelques suites.
+    // `7` and `007` are the same minimum: which one shows depends on the reading
+    // order, like `var` in its last digit. Nothing here depends on it.
+    // All the command sequences with a few conditions, all the conditions with a few
+    // sequences.
     let mut essais = Vec::new();
     for (i, c) in conditions.iter().enumerate() {
         for (j, s) in suites.iter().enumerate() {
@@ -624,12 +624,12 @@ fn mongodb_rend_ce_que_rendent_ses_documents_calcules() {
     ]
     .map(|(q, t)| (q, envois(q, t, 1_000_000)));
     let restes = [
-        // L'ordre, ou les dates, de chaque evenement.
+        // The order, or the dates, of each event.
         ("| stats first(level)", "", 1_000_000),
         ("| stats stdev(duree)", "", 1_000_000),
-        // Le texte est le document entier.
+        // The text is the whole document.
         ("refused | stats count", "", 1_000_000),
-        // Trop de valeurs.
+        // Too many values.
         ("| stats dc(id)", "", 10),
     ]
     .map(|(q, t, n)| (q, envois(q, t, n)));

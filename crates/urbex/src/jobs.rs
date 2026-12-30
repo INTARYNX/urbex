@@ -1,16 +1,14 @@
-//! Gestion des jobs de recherche.
+//! Management of search jobs.
 //!
-//! Comme Splunk, une recherche soumise devient un job : il s'execute en
-//! arriere-plan, son etat est consultable, et ses resultats sont conserves
-//! en memoire jusqu'a expiration.
+//! As in Splunk, a submitted search becomes a job: it runs in the background, its
+//! state can be consulted, and its results are kept in memory until they expire.
 
 use chrono::Utc;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use urbex_core::langage::Resultat;
 
-/// Duree de vie d'un job apres son dernier usage, comme le `ttl` par defaut
-/// de Splunk.
+/// Lifetime of a job after its last use, like Splunk's default `ttl`.
 pub const TTL_MS: i64 = 10 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,30 +16,30 @@ pub enum JobState {
     Running,
     Done,
     Failed,
-    /// Recherche arretee a la demande (`finalize`).
+    /// Search stopped on request (`finalize`).
     Finalized,
 }
 
 #[derive(Debug, Clone)]
 pub struct Job {
     pub sid: String,
-    /// Compte qui a lance la recherche.
+    /// Account that launched the search.
     pub compte: String,
     pub query: String,
-    /// Vrai si la recherche produit un tableau.
+    /// True if the search produces a table.
     pub transformante: bool,
-    /// Recherche planifiee a son origine : compte, application, nom.
+    /// Scheduled search at its origin: account, application, name.
     pub origine: Option<(String, String, String)>,
     pub state: JobState,
-    /// Present quand la recherche est terminee sans erreur.
+    /// Present when the search has finished without error.
     pub resultat: Option<Arc<Resultat>>,
     pub error: Option<String>,
     pub started: i64,
     rang: u64,
     pub finished: Option<i64>,
-    /// Dernier usage, pour l'expiration.
+    /// Last use, for expiry.
     pub touche: i64,
-    /// Duree de vie apres ce dernier usage, en millisecondes.
+    /// Lifetime after this last use, in milliseconds.
     pub vie: i64,
 }
 
@@ -58,7 +56,7 @@ fn maintenant() -> i64 {
 #[derive(Default)]
 struct Depot {
     jobs: HashMap<String, Arc<Job>>,
-    /// Taches d'execution, pour pouvoir interrompre une recherche en cours.
+    /// Execution tasks, to be able to interrupt a running search.
     taches: HashMap<String, tokio::task::AbortHandle>,
     compteur: u64,
 }
@@ -77,7 +75,7 @@ impl Depot {
     }
 }
 
-/// Depot de jobs, partage entre les handlers HTTP.
+/// Store of jobs, shared between the HTTP handlers.
 #[derive(Default)]
 pub struct JobManager {
     depot: Mutex<Depot>,
@@ -88,7 +86,7 @@ impl JobManager {
         Arc::new(JobManager::default())
     }
 
-    /// Enregistre un nouveau job a l'etat Running, et oublie les jobs expires.
+    /// Registers a new job in the Running state, and forgets the expired jobs.
     pub fn create(
         &self,
         compte: &str,
@@ -109,7 +107,7 @@ impl JobManager {
         }
         d.compteur += 1;
         let job = Arc::new(Job {
-            // Secondes puis rang, comme chez Splunk.
+            // Seconds then rank, as in Splunk.
             sid: format!("{}.{}", t / 1000, d.compteur),
             compte: compte.to_string(),
             query: query.to_string(),
@@ -128,7 +126,7 @@ impl JobManager {
         job
     }
 
-    /// Un job deja fini, pour poursuivre un resultat.
+    /// A job already finished, to pursue a result.
     pub fn deposer(&self, compte: &str, r: Arc<Resultat>) -> String {
         let sid = self.create(compte, "", r.transformante, None).sid.clone();
         self.depot.lock().unwrap().modifier(&sid, |j| {
@@ -137,7 +135,7 @@ impl JobManager {
         sid
     }
 
-    /// Allonge la vie d'un job ; elle ne descend pas sous la duree commune.
+    /// Extends the life of a job; it does not go below the common duration.
     pub fn garder(&self, sid: &str, secondes: i64) {
         let vie = secondes.saturating_mul(1000).max(TTL_MS);
         self.depot
@@ -146,14 +144,14 @@ impl JobManager {
             .modifier(sid, |j| j.vie = j.vie.max(vie));
     }
 
-    /// Lit un job, ce qui prolonge sa vie.
+    /// Reads a job, which extends its life.
     pub fn get(&self, sid: &str) -> Option<Arc<Job>> {
         let mut d = self.depot.lock().unwrap();
         d.modifier(sid, |j| j.touche = maintenant());
         d.jobs.get(sid).cloned()
     }
 
-    /// Enregistre la tache d'execution d'un job encore en cours.
+    /// Registers the execution task of a job still running.
     pub fn attach(&self, sid: &str, tache: tokio::task::AbortHandle) {
         let mut d = self.depot.lock().unwrap();
         if d.jobs
@@ -164,8 +162,8 @@ impl JobManager {
         }
     }
 
-    /// Arrete une recherche en cours ; le job reste consultable, sans
-    /// resultat. Sans effet sur un job termine. Faux si le job est inconnu.
+    /// Stops a running search; the job remains available, without a result. No effect
+    /// on a finished job. False if the job is unknown.
     pub fn finalize(&self, sid: &str) -> bool {
         let mut d = self.depot.lock().unwrap();
         if let Some(t) = d.taches.remove(sid) {
@@ -179,13 +177,12 @@ impl JobManager {
         })
     }
 
-    /// Supprime un job, en interrompant sa recherche. Faux si le job est
-    /// inconnu.
+    /// Removes a job, interrupting its search. False if the job is unknown.
     pub fn delete(&self, sid: &str) -> bool {
         self.depot.lock().unwrap().supprimer(sid)
     }
 
-    /// Termine un job. Un job arrete entre-temps garde son etat.
+    /// Finishes a job. A job stopped in the meantime keeps its state.
     pub fn finish(&self, sid: &str, issue: Result<Resultat, String>) {
         let mut d = self.depot.lock().unwrap();
         d.taches.remove(sid);
@@ -202,7 +199,7 @@ impl JobManager {
         });
     }
 
-    /// Liste des jobs (les plus recents d'abord).
+    /// List of the jobs (most recent first).
     pub fn list(&self) -> Vec<Arc<Job>> {
         let mut v: Vec<Arc<Job>> = self.depot.lock().unwrap().jobs.values().cloned().collect();
         v.sort_by_key(|j| std::cmp::Reverse((j.started, j.rang)));

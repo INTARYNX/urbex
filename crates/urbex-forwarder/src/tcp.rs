@@ -1,4 +1,4 @@
-//! Envoi par `[tcpout]`, au protocole des forwarders de Splunk.
+//! Sending through `[tcpout]`, with the protocol of Splunk forwarders.
 
 use crate::annonce::{systeme, PERIODE};
 use anyhow::Result;
@@ -25,7 +25,7 @@ impl Envoi {
         )
     }
 
-    /// Reste connecte, meme sans rien a envoyer.
+    /// Stays connected, even with nothing to send.
     pub fn veiller(&self) {
         std::thread::scope(|s| {
             for g in &self.0 {
@@ -37,8 +37,8 @@ impl Envoi {
         });
     }
 
-    /// Une fois le premier groupe servi, un echec ne se rend plus : tout
-    /// repartirait, et il recevrait deux fois.
+    /// Once the first group is served, a failure is no longer returned: everything
+    /// would go again, and it would receive twice.
     fn livrer(&self, lignes: &[RawLine]) -> Result<()> {
         for (i, g) in self.0.iter().enumerate() {
             let mut pause = Duration::from_secs(1);
@@ -86,7 +86,7 @@ impl Sortie for Envoi {
         Ok(self.0.iter().zip(jalon).all(|(g, n)| g.acquis(*n)))
     }
 
-    /// Un accuse tarde une seconde ou plus : de gros lots l'amortissent.
+    /// An acknowledgement takes a second or more: big batches absorb it.
     fn taille_lot(&self) -> usize {
         512 * 1024
     }

@@ -1,6 +1,6 @@
-//! `index=federated:<nom>` sur un moteur de texte : ses documents deviennent des
-//! evenements. La source filtre ce qu'elle sait, quitte a rendre trop, et
-//! urbex refiltre. Les mots seuls emploient sa recherche de texte.
+//! `index=federated:<name>` on a text engine: its documents become events. The
+//! source filters what it can, even if it returns too much, and urbex filters
+//! again. Bare words use its text search.
 
 use super::{cle, intervalle, Distante};
 use crate::bases::opensearch::{Champ, Client, Documents};
@@ -13,52 +13,51 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 
-/// Ce que la source fait d'une condition.
+/// What the source does with a condition.
 enum Filtre {
-    /// Rien : urbex juge seul.
+    /// Nothing: urbex judges alone.
     Rien,
-    /// Aucun document ne la remplit.
+    /// No document satisfies it.
     Aucun,
     Requete(Value),
 }
 
-/// Cles de regroupement demandees par appel ; peu dans les tests, pour qu'ils
-/// tournent les pages.
+/// Grouping keys asked for per call; few in the tests, so that they turn the pages.
 const PAGE_DE_GROUPES: usize = if cfg!(test) { 7 } else { 20_000 };
-/// Documents sans valeur indexee que l'on relit pour s'assurer qu'ils n'en ont
-/// pas.
+/// Documents without an indexed value that are read again to make sure they have
+/// none.
 const A_VERIFIER: u64 = 10_000;
 
-/// Une cle de regroupement.
+/// A grouping key.
 enum Groupe {
-    /// La meme valeur pour tous les documents.
+    /// The same value for all documents.
     Constante(String),
-    /// Un champ, et la valeur des documents qui ne l'ont pas.
+    /// A field, and the value of the documents that do not have it.
     Champ(String, Option<String>),
-    /// Debut de tranches de temps de cette largeur, en millisecondes.
+    /// Start of time slices of this width, in milliseconds.
     Temps(i64),
 }
 
-/// Un champ que la source lit pour un calcul.
+/// A field the source reads for a computation.
 #[derive(Clone)]
 struct Lu {
-    /// Son nom dans l'index.
+    /// Its name in the index.
     indexe: String,
-    /// Son nom dans le document.
+    /// Its name in the document.
     document: String,
     texte: bool,
     entier: bool,
     limite: Option<usize>,
 }
 
-/// Le resultat d'un calcul fait par la source.
+/// The result of a computation done by the source.
 pub(in crate::langage) struct Calcul {
     pub total: Reduit,
     /// Premiere recherche envoyee.
     pub envoi: String,
-    /// Des champs entiers ont servi : la source en tronque les decimales.
+    /// Integer fields were used: the source truncates their decimals.
     pub entiers: bool,
-    /// Il restait des groupes.
+    /// Some groups were left.
     pub tronque: bool,
 }
 
@@ -70,7 +69,7 @@ fn mot_cle_brut(genre: &str) -> bool {
     matches!(genre, "keyword" | "constant_keyword" | "wildcard")
 }
 
-/// Un nombre rendu par la source, ecrit comme dans un document.
+/// A number returned by the source, written as in a document.
 fn ecrit(v: &Value) -> Option<String> {
     match v {
         Value::Null => None,
@@ -83,24 +82,23 @@ fn ecrit(v: &Value) -> Option<String> {
     }
 }
 
-/// Les index d'une source, et ce qu'elle fera de la recherche.
+/// The indexes of a source, and what it will do with the search.
 pub(in crate::langage) struct Indexe {
     index: String,
     source: Documents,
     client: Client,
     champs: BTreeMap<String, Champ>,
-    /// Champs qui sont ceux des documents : ce qui s'y applique peut partir.
+    /// Fields that are those of the documents: what applies to them can be sent.
     colonnes: HashSet<String>,
-    /// Parmi `host`, `source` et `sourcetype`, ceux qu'aucune regle ne
-    /// recalcule.
+    /// Among `host`, `source` and `sourcetype`, those no rule recomputes.
     origines: HashSet<&'static str>,
     filtres: Vec<Value>,
-    /// Les conditions qui retiennent exactement les documents de la recherche ;
-    /// `None` des qu'une n'y suffit pas, et la source ne calcule alors rien.
+    /// The conditions that keep exactly the documents of the search; `None` as soon as
+    /// one is not enough, and the source then computes nothing.
     comptage: Option<Vec<Value>>,
-    /// Une de ces conditions porte sur un champ entier.
+    /// One of these conditions is on an integer field.
     sur_des_entiers: bool,
-    /// Des mots seuls ont ete confies a la source.
+    /// Bare words were entrusted to the source.
     mots: bool,
 }
 
@@ -121,13 +119,13 @@ fn requete(genre: &str, champ: &str, v: Value) -> Value {
     Value::Object(q)
 }
 
-/// Un texte dans un motif a jokers : seul `*` en reste un.
+/// A text in a wildcard pattern: only `*` remains a wildcard.
 fn motif(texte: &str) -> String {
     texte.replace('\\', "\\\\").replace('?', "\\?")
 }
 
-/// Vrai si la source peut comparer sans la casse comme urbex : elle ne le fait
-/// que pour l'ASCII.
+/// True if the source can compare without case like urbex: it only does so for
+/// ASCII.
 fn sans_casse(texte: &str) -> bool {
     texte.is_ascii()
 }
@@ -136,19 +134,19 @@ fn a_des_mots(texte: &str) -> bool {
     texte.chars().any(char::is_alphanumeric)
 }
 
-/// Un champ `keyword` qui contient ce texte, sans la casse.
+/// A `keyword` field that contains this text, without case.
 fn contient(champ: &str, texte: &str) -> Value {
     let v = json!({ "value": format!("*{}*", motif(texte)), "case_insensitive": true });
     requete("wildcard", champ, v)
 }
 
-/// Egalite sur un champ `keyword`.
+/// Equality on a `keyword` field.
 fn mot_cle(champ: &str, limite: Option<usize>, val: &str, casse: bool) -> Option<Value> {
     if !casse && !sans_casse(val) {
         return None;
     }
     if val.contains('*') {
-        // Une valeur trop longue n'est pas indexee, et le motif la manquerait.
+        // A too long value is not indexed, and the pattern would miss it.
         if limite.is_some() {
             return None;
         }
@@ -162,13 +160,13 @@ fn mot_cle(champ: &str, limite: Option<usize>, val: &str, casse: bool) -> Option
     Some(requete("term", champ, v))
 }
 
-/// Comparaison d'un champ a une valeur, en plus large si besoin.
+/// Comparison of a field with a value, wider if needed.
 fn comparaison(nom: &str, c: &Champ, op: &str, val: &str) -> Option<Value> {
     let nombre = Nb::lire(val).map(|n| n.v);
     let egal = op == "=";
     match c.genre.as_str() {
         "keyword" | "constant_keyword" | "wildcard" | "text" | "match_only_text" => {
-            // Pour urbex, `5` egale aussi `5.0` ; un reseau, ses adresses.
+            // For urbex, `5` also equals `5.0`; a network, its addresses.
             if !egal || nombre.is_some() || (val.contains('/') && cidr(val, "0.0.0.0").is_some()) {
                 return None;
             }
@@ -184,7 +182,7 @@ fn comparaison(nom: &str, c: &Champ, op: &str, val: &str) -> Option<Value> {
         "long" | "integer" | "short" | "byte" | "unsigned_long" | "double" | "float"
         | "half_float" | "scaled_float" => {
             let mut v = nombre.filter(|v| v.is_finite())?;
-            // Une decimale est tronquee a l'indexation d'un champ entier.
+            // A decimal is truncated when an integer field is indexed.
             if !matches!(
                 c.genre.as_str(),
                 "double" | "float" | "half_float" | "scaled_float"
@@ -215,7 +213,7 @@ fn comparaison(nom: &str, c: &Champ, op: &str, val: &str) -> Option<Value> {
     }
 }
 
-/// Valeurs d'un document, par chemin ; un tableau en donne plusieurs.
+/// Values of a document, by path; an array gives several.
 pub(super) fn aplatir(v: &Value, chemin: &str, out: &mut BTreeMap<String, Vec<String>>) {
     match v {
         Value::Null => {}
@@ -237,18 +235,18 @@ pub(super) fn aplatir(v: &Value, chemin: &str, out: &mut BTreeMap<String, Vec<St
     }
 }
 
-/// D'ou un evenement tient ce que son document ne dit pas. `host` et
-/// `sourcetype` : le champ qui les porte, et leur valeur a defaut.
+/// Where an event takes what its document does not say. `host` and `sourcetype`:
+/// the field that carries them, and their default value.
 pub(super) struct Origines<'a> {
     pub index: &'a str,
     pub source: &'a str,
-    /// Champ de `_raw`, vide s'il n'est pas designe.
+    /// Field of `_raw`, empty if not designated.
     pub texte: &'a str,
     pub host: (&'a str, &'a str),
     pub sourcetype: (&'a str, &'a str),
 }
 
-/// Le texte d'un document : le champ designe, sinon le document en JSON.
+/// The text of a document: the designated field, otherwise the document as JSON.
 pub(super) fn texte_brut(document: &Value, designe: &str) -> String {
     let mut champs = BTreeMap::new();
     aplatir(document, "", &mut champs);
@@ -286,8 +284,7 @@ pub(super) fn evenement_de(document: &Value, time: i64, o: &Origines) -> Event {
 }
 
 impl Indexe {
-    /// `calcules` : champs qu'une regle recalcule ; `None` si leurs noms ne se
-    /// connaissent pas.
+    /// `calcules`: fields a rule recomputes; `None` if their names are not known.
     pub(super) fn new(
         index: &str,
         source: Documents,
@@ -341,7 +338,7 @@ impl Indexe {
         })
     }
 
-    /// Nom du champ qui porte `host` ou `sourcetype`, et sa valeur a defaut.
+    /// Name of the field that carries `host` or `sourcetype`, and its default value.
     fn origine<'a>(&'a self, champ: &str) -> (&'a str, &'a str) {
         let (designe, nom, sinon) = match champ {
             "host" => (&self.source.hote_champ, "host", &self.source.fournisseur),
@@ -389,7 +386,7 @@ impl Indexe {
                 };
             }
             let (porteur, sinon) = self.origine(nom);
-            // Un document sans le champ passe avec la valeur de repli.
+            // A document without the field passes with the fallback value.
             if vraie(sinon) {
                 return Filtre::Rien;
             }
@@ -412,8 +409,7 @@ impl Indexe {
         q.map_or(Filtre::Rien, Filtre::Requete)
     }
 
-    /// Un mot dans n'importe quel champ ; `None` si la source ne peut pas le
-    /// chercher assez large.
+    /// A word in any field; `None` if the source cannot search widely enough for it.
     fn partout(&self, mot: &str) -> Option<Value> {
         let cles: Vec<&String> = self
             .champs
@@ -432,7 +428,7 @@ impl Indexe {
         Some(booleen("should", l))
     }
 
-    /// Un mot seul, confie a la recherche de texte de la source.
+    /// A bare word, entrusted to the text search of the source.
     fn mot(&mut self, mot: &str) -> Filtre {
         if mot.contains('*') || !a_des_mots(mot) {
             return Filtre::Rien;
@@ -444,8 +440,8 @@ impl Indexe {
             _ => None,
         };
         let q = match designe {
-            // Un document sans ce champ a pour texte son JSON : le mot peut y
-            // etre partout.
+            // A document without this field has its JSON as text: the word may be anywhere in
+            // it.
             Some(q) => self.partout(mot).map(|p| {
                 let absent = json!({ "bool": {
                     "must_not": [{ "exists": { "field": nom } }], "filter": [p]
@@ -498,13 +494,13 @@ impl Indexe {
                 self.champ(nom, op, val, false)
             }
             R::Exact { nom, motif } => self.champ(nom, "=", motif, true),
-            // La negation d'un filtre trop large en oublierait.
+            // The negation of a too wide filter would forget some.
             _ => Filtre::Rien,
         }
     }
 
-    /// Retient ce que la source sait d'une condition exigee ; faux si aucun
-    /// document ne la remplit.
+    /// Keeps what the source knows of a required condition; false if no document
+    /// satisfies it.
     pub(super) fn filtrer(&mut self, r: &R) -> bool {
         if self.source.tout_lire {
             self.comptage = None;
@@ -525,8 +521,7 @@ impl Indexe {
         }
     }
 
-    /// La requete qui retient exactement les documents qui remplissent `r`,
-    /// s'il en existe une.
+    /// The query that keeps exactly the documents that satisfy `r`, if there is one.
     fn exacte(&mut self, r: &R) -> Option<Value> {
         match r {
             R::Et(l) => {
@@ -578,7 +573,7 @@ impl Indexe {
                 if c.genre == "boolean" {
                     return comparaison(nom, &c, op, val);
                 }
-                // Sans nombre ni reseau, l'egalite d'un mot cle est exacte.
+                // Without number or network, the equality of a keyword is exact.
                 if nombre.is_some()
                     || !sans_casse(val)
                     || (val.contains('/') && cidr(val, "0.0.0.0").is_some())
@@ -591,7 +586,7 @@ impl Indexe {
                     None => return None,
                 };
                 let q = mot_cle(champ, limite, val, false)?;
-                // `*` ne retient pas un texte vide, qui n'est pas une valeur.
+                // `*` does not keep an empty text, which is not a value.
                 if !val.is_empty() && val.chars().all(|c| c == '*') {
                     let mut vide = Map::new();
                     vide.insert(champ.to_string(), json!(""));
@@ -606,7 +601,7 @@ impl Indexe {
         }
     }
 
-    /// Le champ `nom` tel que la source peut le regrouper ou le compter.
+    /// The field `nom` in a form the source can group or count it.
     fn lu(&self, nom: &str) -> Option<Lu> {
         let c = self.champs.get(nom).filter(|c| !c.transforme)?;
         let (indexe, limite) = match &c.exact {
@@ -648,8 +643,8 @@ impl Indexe {
         Some(g)
     }
 
-    /// Vrai si, pour les documents retenus, l'index dit de ces champs ce que
-    /// disent les documents : une valeur au plus, et aucune de cachee.
+    /// True if, for the documents kept, the index says of these fields what the
+    /// documents say: one value at most, and none hidden.
     fn fidele(&self, requete: &Value, lus: &[Lu]) -> Result<bool> {
         let mut aggs = Map::new();
         for (i, l) in lus.iter().enumerate() {
@@ -672,12 +667,12 @@ impl Indexe {
             let valeurs = v["aggregations"][format!("v{i}")]["value"]
                 .as_u64()
                 .unwrap_or(u64::MAX);
-            // Plusieurs valeurs dans un document : urbex les compte chacune.
+            // Several values in a document: urbex counts each of them.
             if valeurs > avec {
                 return Ok(false);
             }
             let sans = total.saturating_sub(avec);
-            // Une valeur trop longue n'est pas indexee : seul le document la dit.
+            // A too long value is not indexed: only the document tells it.
             if l.limite.is_none() || sans == 0 {
                 continue;
             }
@@ -707,8 +702,8 @@ impl Indexe {
         Ok(true)
     }
 
-    /// Le calcul fait par la source ; `None` si elle ne repondrait pas comme
-    /// urbex sur les documents. La periode exclut `fin`.
+    /// The computation done by the source; `None` if it would not answer like urbex on
+    /// the documents. The time range excludes `fin`.
     fn calcul(
         &self,
         plan: &Plan,
@@ -723,7 +718,7 @@ impl Indexe {
             return Ok(None);
         }
         let mut lus: Vec<Lu> = Vec::new();
-        // Les cles, et le nom du champ de chacune pour la relire.
+        // The keys, and the name of the field of each to read it back.
         let mut groupes: Vec<Groupe> = Vec::new();
         let date = &self.source.date;
         let temps = |pas: &crate::langage::temps::Pas| {
@@ -763,7 +758,7 @@ impl Indexe {
                 }
             }
         }
-        // Pour chaque agregat, le champ qu'il lit.
+        // For each aggregate, the field it reads.
         let mut champs: Vec<Option<Lu>> = Vec::new();
         for a in &plan.aggs {
             let c = match &a.arg {
@@ -801,7 +796,7 @@ impl Indexe {
                 }
             }
             if !bornes.is_empty() {
-                // A la nanoseconde, ou en secondes, la borne tomberait ailleurs.
+                // To the nanosecond, or in seconds, the bound would fall elsewhere.
                 if c.genre != "date" {
                     return Ok(None);
                 }
@@ -838,12 +833,12 @@ impl Indexe {
         }
         let mut mesures = Map::new();
         for (i, (a, c)) in plan.aggs.iter().zip(&champs).enumerate() {
-            // Les distincts se lisent a part, une valeur par groupe.
+            // Distinct values are read apart, one value per group.
             let Some(l) = c.as_ref().filter(|_| a.f != F::Dc) else {
                 continue;
             };
             let mut present = json!({ "filter": [{ "exists": { "field": l.indexe } }] });
-            // Un texte vide n'est pas une valeur.
+            // An empty text is not a value.
             if l.texte {
                 present["must_not"] = json!([{ "term": { &l.indexe: "" } }]);
             }
@@ -865,7 +860,7 @@ impl Indexe {
         let mut corps = json!({ "size": 0, "query": filtre });
         let cles = sources.clone();
         if sources.is_empty() {
-            // Un seul groupe : tout ce que la requete retient.
+            // A single group: everything the query keeps.
             corps["aggs"] = json!({ "g": { "filter": { "match_all": {} }, "aggs": mesures } });
         } else {
             corps["aggs"] = json!({ "g": {
@@ -905,7 +900,7 @@ impl Indexe {
                 .zip(&champs)
                 .enumerate()
                 .map(|(i, (a, c))| {
-                    // Rien encore : les valeurs distinctes suivent.
+                    // Nothing yet: the distinct values follow.
                     if a.f == F::Dc {
                         return Accu::resume(a.f, Resume::default());
                     }
@@ -930,9 +925,9 @@ impl Indexe {
             verser(&mut total.groupes, k, accus.collect());
             true
         })?;
-        // Pour chaque `dc`, les couples distincts de cles et de valeurs. Il en
-        // faut bien plus que de groupes ; et un `dc` tronque serait faux pour des
-        // groupes entiers : au-dela, urbex lit les evenements.
+        // For each `dc`, the distinct pairs of keys and values. Many more of them than of
+        // groups are needed; and a truncated `dc` would be wrong for whole groups: beyond,
+        // urbex reads the events.
         let couples_max = limite.saturating_mul(10);
         for (i, (a, c)) in plan.aggs.iter().zip(&champs).enumerate() {
             let Some(l) = c.as_ref().filter(|_| a.f == F::Dc) else {
@@ -943,7 +938,7 @@ impl Indexe {
             let mut corps = json!({ "size": 0, "query": filtre, "aggs": { "g": {
                 "composite": { "size": PAGE_DE_GROUPES, "sources": sources }
             } } });
-            // Un texte vide n'est pas une valeur.
+            // An empty text is not a value.
             if l.texte {
                 corps["query"] = json!({ "bool": {
                     "filter": [filtre],
@@ -978,8 +973,8 @@ impl Indexe {
         }))
     }
 
-    /// Donne a `voir` chaque groupe d'une agregation `g`, page apres page, tant
-    /// qu'il rend vrai.
+    /// Gives `voir` each group of an aggregation `g`, page after page, as long as it
+    /// returns true.
     fn parcourir(&self, mut corps: Value, mut voir: impl FnMut(&Value) -> bool) -> Result<()> {
         let paginee = corps["aggs"]["g"].get("composite").is_some();
         loop {
@@ -1007,7 +1002,7 @@ impl Indexe {
         self.champs.get(&self.source.date)
     }
 
-    /// La recherche envoyee pour cette periode ; `fin` comprise.
+    /// The search sent for this time range; `fin` included.
     pub(super) fn corps(&self, debut: Option<i64>, fin: Option<i64>) -> Value {
         let mut filtres = self.filtres.clone();
         let (debut, fin) = match self.source.tout_lire {
@@ -1018,12 +1013,12 @@ impl Indexe {
         let mut corps = json!({ "sort": ["_doc"] });
         if let Some(c) = self.date() {
             let en_date = matches!(c.genre.as_str(), "date" | "date_nanos");
-            // Un evenement a toujours une date.
+            // An event always has a date.
             filtres.push(json!({ "exists": { "field": champ } }));
             let mut bornes = Map::new();
             for (op, ms) in [("gte", debut), ("lte", fin)] {
                 let Some(ms) = ms else { continue };
-                // Un nombre est en secondes.
+                // A number is in seconds.
                 let v = match (en_date, op) {
                     (true, _) => json!(ms),
                     (false, "gte") => json!(ms.div_euclid(1000)),
@@ -1048,7 +1043,7 @@ impl Indexe {
         corps
     }
 
-    /// L'evenement d'un document ; `None` s'il n'a pas de date lisible.
+    /// The event of a document; `None` if it has no readable date.
     fn evenement(&self, hit: &Value) -> Option<Event> {
         let time = match self.date() {
             None => 0,
@@ -1074,7 +1069,7 @@ impl Indexe {
     }
 }
 
-/// Les valeurs des cles d'un groupe, `None` pour celles qu'il n'a pas.
+/// The values of the keys of a group, `None` for those it does not have.
 fn valeurs_des_cles(groupes: &[Groupe], cles: &Value) -> Vec<Option<String>> {
     groupes
         .iter()
@@ -1092,7 +1087,8 @@ fn valeurs_des_cles(groupes: &[Groupe], cles: &Value) -> Vec<Option<String>> {
         .collect()
 }
 
-/// Tri du plus recent au plus ancien ; un index sans le champ n'y gene pas.
+/// Sort from the most recent to the oldest; an index without the field does not get
+/// in the way.
 fn requete_de_tri(champ: &str) -> Value {
     let mut o = Map::new();
     o.insert(

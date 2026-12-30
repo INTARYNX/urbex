@@ -1,5 +1,5 @@
-//! JSON et XML lus comme `spath`, sans perdre l'ecriture des nombres ni
-//! l'ordre des cles.
+//! JSON and XML read like `spath`, without losing the writing of numbers or the
+//! order of keys.
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum J {
@@ -44,7 +44,7 @@ impl J {
         }
     }
 
-    /// Texte d'une valeur extraite : un texte perd ses guillemets.
+    /// Text of an extracted value: a text loses its quotes.
     pub fn texte(&self) -> String {
         match self {
             J::Txt(s) => s.clone(),
@@ -52,7 +52,7 @@ impl J {
         }
     }
 
-    /// Valeurs designees par un chemin `a.b{}.c`, `a{0}`.
+    /// Values designated by a path `a.b{}.c`, `a{0}`.
     pub fn chemin<'a>(&'a self, chemin: &str) -> Vec<&'a J> {
         let mut noeuds = vec![self];
         for etape in etapes(chemin) {
@@ -97,7 +97,7 @@ impl J {
         }
     }
 
-    /// Champs `a.b`, `l{}.c` d'un document, dans l'ordre de lecture.
+    /// Fields `a.b`, `l{}.c` of a document, in reading order.
     pub fn aplatir(&self) -> Vec<(String, String)> {
         fn aller(v: &J, nom: String, out: &mut Vec<(String, String)>) {
             match v {
@@ -236,8 +236,7 @@ impl Lecteur<'_> {
     }
 }
 
-/// Champs d'un document XML : `r.a` pour le texte, `r.a{@id}` pour un
-/// attribut.
+/// Fields of an XML document: `r.a` for the text, `r.a{@id}` for an attribute.
 pub fn xml(s: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut pile: Vec<String> = Vec::new();

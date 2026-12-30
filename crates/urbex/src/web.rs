@@ -1,5 +1,5 @@
-//! Le front, servi par urbex (`web.conf`, `startwebserver`) : ses pages, et
-//! derriere elles les routes du port de gestion.
+//! The front, served by urbex (`web.conf`, `startwebserver`): its pages, and behind
+//! them the routes of the management port.
 
 use axum::body::Body;
 use axum::extract::Request;
@@ -14,7 +14,7 @@ mod loges {
 }
 pub use loges::{CONFIGURATION, FRONT};
 
-/// Vrai si l'adresse est servie par le port de gestion.
+/// True if the address is served by the management port.
 fn de_gestion(chemin: &str) -> bool {
     let mut l = chemin.trim_start_matches('/').split('/');
     let premier = l.next().unwrap_or_default();
@@ -23,7 +23,8 @@ fn de_gestion(chemin: &str) -> bool {
         || (l.next() == Some("static") && l.next() == Some("app"))
 }
 
-/// Une page du front ; toute autre adresse rend `index.html`, qui sait la lire.
+/// A page of the front; any other address returns `index.html`, which knows how to
+/// read it.
 fn page(chemin: &str) -> Response {
     let nom = chemin.trim_start_matches('/');
     let trouver = |n: &str| FRONT.iter().find(|f| f.0 == n);
@@ -36,7 +37,7 @@ fn page(chemin: &str) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     };
     let garde = match fige {
-        // Leur nom change avec leur contenu.
+        // Their name changes with their content.
         true => "public, max-age=31536000, immutable",
         false => "no-cache",
     };

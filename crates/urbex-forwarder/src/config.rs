@@ -1,6 +1,6 @@
-//! Configuration du forwarder, dans les fichiers de Splunk : `inputs.conf`
-//! pour ce qu'il lit, `outputs.conf` pour les indexeurs, `props.conf` pour
-//! l'encodage et les limites d'evenements.
+//! Configuration of the forwarder, in Splunk's files: `inputs.conf` for what it
+//! reads, `outputs.conf` for the indexers, `props.conf` for the encoding and the
+//! event limits.
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::path::Path;
@@ -11,7 +11,7 @@ use urbex_core::ingest::Analyse;
 use urbex_core::s2s::envoi::Reglages;
 use urbex_core::tls::{config_client_nomme, Confiance};
 
-/// Octets en attente d'un accuse, comme la file de Splunk avec `useACK`.
+/// Bytes awaiting an acknowledgement, like Splunk's queue with `useACK`.
 const FENETRE: usize = 21 << 20;
 
 /// `outputs.conf`, `[httpout]`.
@@ -21,24 +21,24 @@ pub struct Sortie {
     pub jeton: String,
     /// Octets par envoi.
     pub taille_lot: usize,
-    /// Attente maximale d'un lot incomplet.
+    /// Maximum wait of an incomplete batch.
     pub attente: Duration,
-    /// Certificats acceptes des indexeurs.
+    /// Certificates accepted from the indexers.
     pub confiance: Confiance,
 }
 
-/// Par ou partent les donnees.
+/// Where the data goes out.
 #[derive(Debug, Clone)]
 pub enum Voie {
-    /// `[httpout]` : la collecte HTTP.
+    /// `[httpout]`: the HTTP collector.
     Http(Sortie),
-    /// `[tcpout]` : le protocole des forwarders de Splunk, a chaque groupe.
+    /// `[tcpout]`: the protocol of Splunk forwarders, to each group.
     Tcp(Vec<Reglages>),
 }
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Nom et GUID sous lesquels ce forwarder s'annonce.
+    /// Name and GUID under which this forwarder announces itself.
     pub nom: String,
     pub guid: String,
     pub entrees: Entrees,
@@ -51,7 +51,7 @@ impl Config {
         let arbre = ConfTree::load_etc(etc)?;
         let mut serveur = ServerSettings::load(etc, Path::new("."))?;
 
-        // Le forwarder n'a ni port de gestion, ni collecte HTTP.
+        // The forwarder has neither a management port nor an HTTP collector.
         (serveur.tls, serveur.hec) = (false, None);
         if let Err(e) = serveur.preparer_certificat(etc) {
             tracing::error!("certificat des ports chiffres : {e:#}");
@@ -91,7 +91,7 @@ impl Config {
                     .ok_or_else(|| anyhow!("outputs.conf [httpout] : {cle} invalide '{n}'"))
             })
         };
-        // `[httpout]` l'emporte sur `server.conf`.
+        // `[httpout]` takes precedence over `server.conf`.
         if let Some(p) = v("sslRootCAPath") {
             let home = etc.parent().unwrap_or(Path::new("."));
             serveur.autorite = Some(p.replace("$SPLUNK_HOME", &home.to_string_lossy()).into());
@@ -124,7 +124,7 @@ impl Config {
     }
 }
 
-/// Les groupes de `defaultGroup` : chacun recoit tout.
+/// The groups of `defaultGroup`: each receives everything.
 fn groupes(outputs: &ConfFile, etc: &Path, serveur: &ServerSettings) -> Result<Vec<Reglages>> {
     let liste = |v: &str| -> Vec<String> {
         let l = v.split(',').map(str::trim).filter(|x| !x.is_empty());
@@ -201,7 +201,7 @@ fn groupe(outputs: &ConfFile, nom: &str, etc: &Path, serveur: &ServerSettings) -
         let lu = std::fs::read(&p).with_context(|| format!("{cle} : lecture de {p}"))?;
         Ok(Some(lu))
     };
-    // `useSSL = legacy`, le defaut de Splunk : chiffre si `clientCert` est la.
+    // `useSSL = legacy`, Splunk's default: encrypted if `clientCert` is there.
     let chiffre = match v("useSSL") {
         None | Some("legacy") => v("clientCert").is_some(),
         Some(u) => booleen(u),

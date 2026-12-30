@@ -1,23 +1,23 @@
-//! Compteurs cumules d'une base (`delta_columns`) : ce qu'ils ont gagne depuis
-//! la lecture d'avant.
+//! Cumulative counters of a database (`delta_columns`): what they gained since the
+//! previous reading.
 //!
-//! Une remise a zero ne donne jamais d'ecart negatif : le compteur vaut alors
-//! ce qu'il a compte depuis. La requete doit rendre tous ses compteurs a chaque
-//! fois, sinon un compteur ancien passerait pour nouveau.
+//! A reset never gives a negative gap: the counter is then worth what it counted
+//! since. The query must return all its counters every time, otherwise an old
+//! counter would pass for new.
 
 use crate::bases::{Classe, Colonne, Rangee};
 use anyhow::{anyhow, bail, Result};
 use std::collections::HashMap;
 
-/// Colonne ajoutee : secondes entre les deux lectures.
+/// Added column: seconds between the two readings.
 const DUREE: &str = "delta_seconds";
 
-/// Colonnes qui designent un compteur, et celles qui comptent.
+/// Columns that designate a counter, and those that count.
 #[derive(Debug, Clone)]
 pub(super) struct Reglage {
     pub cles: Vec<String>,
     pub compteurs: Vec<String>,
-    /// Indexer aussi la premiere lecture, avec ses valeurs entieres.
+    /// Index the first reading too, with its whole values.
     pub premiere: bool,
 }
 
@@ -60,7 +60,7 @@ impl Nombre {
 
 type Compteurs = Vec<Option<Nombre>>;
 
-/// Une lecture : son heure en millisecondes, et ses compteurs par cle.
+/// A reading: its time in milliseconds, and its counters by key.
 #[derive(Debug)]
 pub(super) struct Lecture {
     ms: i64,
@@ -78,9 +78,9 @@ fn rangs(noms: &[String], colonnes: &[Colonne]) -> Result<Vec<usize>> {
 }
 
 impl Reglage {
-    /// Remplace les compteurs par leurs ecarts et ne garde que les lignes qui
-    /// ont bouge. Sans lecture d'avant, rien : elle ne sert que de repere, sauf
-    /// si `premiere` la demande.
+    /// Replaces the counters by their gaps and only keeps the rows that moved.
+    /// Without a previous reading, nothing: it only serves as a mark, unless
+    /// `premiere` asks for it.
     pub fn ecarts(
         &self,
         avant: Option<&Lecture>,
@@ -111,7 +111,7 @@ impl Reglage {
             let cle: Vec<_> = cles.iter().map(|r| l[*r].clone()).collect();
             if avant.is_some() || self.premiere {
                 let connus = avant.and_then(|a| a.compteurs.get(&cle));
-                // Un seul compteur qui recule : tous sont repartis de zero.
+                // A single counter going back: all started again from zero.
                 let recule = connus.is_some_and(|c| {
                     let paires = c.iter().zip(&lus);
                     paires.into_iter().any(|p| match p {
@@ -177,9 +177,9 @@ mod tests {
         assert!(l.is_empty());
         let lues = [
             ("a", "12"),
-            // Inchange : pas d'evenement.
+            // Unchanged: no event.
             ("b", "5"),
-            // Au-dela de ce qu'un flottant garde exactement.
+            // Beyond what a float keeps exactly.
             ("g", "9007199254740994"),
             ("r", "2.25"),
             ("neuf", "7"),
@@ -190,7 +190,7 @@ mod tests {
             l,
             ["a 2 1.003", "g 1 1.003", "r 0.75 1.003", "neuf 7 1.003"]
         );
-        // Remis a zero, puis compte jusqu'a 3.
+        // Reset, then counted up to 3.
         let (l, _) = jouer(Some(&b), 2003, &[("a", "3")]);
         assert_eq!(l, ["a 3 1.000"]);
     }
@@ -210,9 +210,9 @@ mod tests {
         };
         let l = |k: &str| vec![Some(k.to_string()), Some("1".to_string())];
         let (vus, a) = r.ecarts(None, 0, &mut c(), vec![l("x")]).unwrap();
-        // Sans lecture d'avant, pas de duree.
+        // Without a previous reading, no duration.
         assert_eq!(vus, [[l("x"), vec![None]].concat()]);
-        // Une constante pour compteur : chaque cle ne passe qu'une fois.
+        // A constant as counter: each key only passes once.
         let (vus, _) = r
             .ecarts(Some(&a), 1000, &mut c(), vec![l("x"), l("y")])
             .unwrap();

@@ -1,5 +1,5 @@
-//! Resumes tenus par un indexeur : il les lit, filtre, compte, et n'envoie au
-//! search head que des groupes d'evenements.
+//! Summaries held by an indexer: it reads them, filters, counts, and only sends the
+//! search head groups of events.
 
 use super::colonnes::{ecrire, lire, nombre};
 use super::*;
@@ -9,22 +9,22 @@ use serde::{Deserialize, Serialize};
 
 const SIGNATURE: &[u8; 6] = b"URESG1";
 
-/// Ce qu'un search head demande a un indexeur.
+/// What a search head asks an indexer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DemandeDeResumes {
-    /// Index, droits et periode.
+    /// Indexes, rights and time range.
     pub recherche: SearchRequest,
     pub empreinte: String,
     /// Champs a lire, filtre compris.
     champs: Vec<String>,
     grain: i64,
     filtre: recherche::R,
-    /// Champs et precision des dates a rendre.
+    /// Fields and precision of the dates to return.
     rendre: Vec<String>,
     grain_rendu: i64,
 }
 
-/// La reponse d'un indexeur.
+/// The answer of an indexer.
 #[derive(Debug, Default)]
 pub struct GroupesDeResumes {
     pub rendus: Rendus,
@@ -40,7 +40,7 @@ impl GroupesDeResumes {
         (self.rendus, self.groupes)
     }
 
-    /// Lit la reponse d'un indexeur.
+    /// Reads the answer of an indexer.
     pub fn relire(octets: &[u8]) -> Result<GroupesDeResumes> {
         let corps = octets.strip_prefix(SIGNATURE);
         let brut = lz4_flex::decompress_size_prepended(corps.context("signature inconnue")?)?;
@@ -97,14 +97,14 @@ impl DemandeDeResumes {
         }
     }
 
-    /// La meme, avec des dates a la seconde.
+    /// The same, with dates to the second.
     pub(super) fn a_la_seconde(mut self) -> DemandeDeResumes {
         self.grain = self.grain.min(1000);
         self.grain_rendu = 1000;
         self
     }
 
-    /// La reponse de ce magasin.
+    /// The answer of this store.
     pub fn servir(&self, store: &IndexStore) -> Result<Vec<u8>> {
         let demande = Demande {
             champs: self.champs.clone(),
@@ -112,7 +112,7 @@ impl DemandeDeResumes {
             earliest: self.recherche.earliest.unwrap_or(i64::MIN),
             latest: self.recherche.latest.unwrap_or(i64::MAX),
         };
-        // Un groupe : les octets de ses valeurs, et sa tranche de temps.
+        // A group: the bytes of its values, and its time slice.
         type Groupes = HashMap<(Vec<u8>, i64), (u64, i64, i64)>;
         let verser = |g: &mut Groupes, cle, (n, min, max): (u64, i64, i64)| {
             let x = g.entry(cle).or_insert((0, min, max));

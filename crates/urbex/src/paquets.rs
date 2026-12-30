@@ -1,6 +1,6 @@
-//! Connaissances que des search heads confient a cet indexeur, pour qu'il
-//! tienne les resumes de leurs data models. Un fichier par search head,
-//! `searchpeers/<guid>.<empreinte>`, garde au redemarrage.
+//! Knowledge objects search heads entrust to this indexer, so that it keeps the
+//! summaries of their data models. One file per search head,
+//! `searchpeers/<guid>.<fingerprint>`, kept across restarts.
 
 use anyhow::{ensure, Result};
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use urbex_core::context::Contexte;
 use urbex_core::paquet;
 use urbex_core::time::Fuseau;
 
-/// Un search head muet depuis plus longtemps n'a plus de resumes ici.
+/// A search head silent for longer has no more summaries here.
 const OUBLI: Duration = Duration::from_secs(7 * 86_400);
 
 struct Recu {
@@ -24,17 +24,17 @@ struct Recu {
 pub struct Paquets {
     dossier: PathBuf,
     recus: Mutex<BTreeMap<String, Recu>>,
-    /// Sonnette du fil d'entretien, pour quand un paquet arrive.
+    /// Bell of the maintenance thread, for when a bundle arrives.
     entretien: OnceLock<SyncSender<()>>,
 }
 
-/// Vrai si ce texte peut faire partie d'un nom de fichier.
+/// True if this text can be part of a file name.
 fn sur(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 impl Paquets {
-    /// Relit les paquets recus avant un redemarrage.
+    /// Rereads the bundles received before a restart.
     pub fn ouvrir(dossier: PathBuf) -> Paquets {
         let mut recus = BTreeMap::new();
         for f in std::fs::read_dir(&dossier).into_iter().flatten().flatten() {
@@ -58,11 +58,11 @@ impl Paquets {
         let _ = self.entretien.set(sonnette);
     }
 
-    /// Vrai si ce search head n'a pas a renvoyer son paquet.
+    /// True if this search head does not have to send its bundle again.
     pub fn connait(&self, guid: &str, empreinte: &str) -> bool {
         let recus = self.recus.lock().unwrap();
         let recu = recus.get(guid).filter(|r| r.empreinte == empreinte);
-        // La date du fichier dit quand le search head s'est manifeste.
+        // The date of the file says when the search head showed up.
         recu.is_some_and(|r| {
             let f = std::fs::File::options().append(true).open(&r.fichier);
             f.and_then(|f| f.set_modified(SystemTime::now())).is_ok()
@@ -91,20 +91,20 @@ impl Paquets {
         }
         drop(recus);
         if let Some(sonnette) = self.entretien.get() {
-            // Une sonnette deja tiree suffit.
+            // A bell already rung is enough.
             let _ = sonnette.try_send(());
         }
         Ok(())
     }
 
-    /// Ce search head n'accelere plus rien.
+    /// This search head no longer accelerates anything.
     pub fn oublier(&self, guid: &str) {
         if let Some(r) = self.recus.lock().unwrap().remove(guid) {
             let _ = std::fs::remove_file(r.fichier);
         }
     }
 
-    /// Connaissances des search heads encore presents.
+    /// Knowledge objects of the search heads still present.
     pub fn presents(&self) -> Vec<(Arc<Contexte>, Fuseau)> {
         let mut recus = self.recus.lock().unwrap();
         recus.retain(|guid, r| {
@@ -178,7 +178,7 @@ mod tests {
         p.recevoir("G-1", &deux, &octets).unwrap();
         assert_eq!(noms(), [format!("G-1.{deux}")]);
 
-        // Un fichier abime ne compte pas : le search head le renverra.
+        // A damaged file does not count: the search head will send it again.
         std::fs::write(d.join(format!("G-2.{deux}")), "abime").unwrap();
         let p = Paquets::ouvrir(d.clone());
         assert_eq!(p.presents().len(), 1);

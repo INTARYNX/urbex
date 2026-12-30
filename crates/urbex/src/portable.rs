@@ -1,8 +1,8 @@
-//! urbex sans installation : `urbex portable`, ou le programme lance sans
-//! argument. Tout tient dans un dossier pose a cote de lui.
+//! urbex without installation: `urbex portable`, or the program launched without an
+//! argument. Everything fits in a folder placed next to it.
 //!
-//! Le navigateur s'ouvre deja connecte. Son adresse porte un ticket scelle par
-//! une cle qui n'existe que dans ce dossier : il vaut une minute, une fois.
+//! The browser opens already logged in. Its address carries a ticket sealed with a
+//! key that only exists in this folder: it is valid for one minute, once.
 
 use crate::api::AppState;
 use crate::rest::Params;
@@ -26,7 +26,7 @@ use urbex_core::config::ServerSettings;
 use urbex_core::time::now_millis;
 
 const TICKET_MS: i64 = 60_000;
-/// Ports deja choisis, gardes d'un redemarrage a l'autre : `gestion web`.
+/// Ports already chosen, kept from one restart to the next: `management web`.
 const PORTS: &str = "URBEX_PORTABLE_PORTS";
 const ROUTE: &str = "/services/auth/portable";
 
@@ -53,7 +53,7 @@ fn ticket(cle: &str, ms: i64) -> String {
     format!("{ms}.{}", sceau(cle, ms))
 }
 
-/// Les tickets d'une execution.
+/// The tickets of one execution.
 pub struct Tickets {
     cle: String,
     servis: Mutex<HashMap<i64, i64>>,
@@ -67,7 +67,7 @@ impl Tickets {
         let Ok(ms) = ms.parse::<i64>() else {
             return false;
         };
-        // Deux empreintes : leur comparaison n'apprend rien du sceau attendu.
+        // Two fingerprints: comparing them teaches nothing about the expected seal.
         let attendu = sceau(&self.cle, ms);
         if hors_delai(ms, ici) || sceau(&attendu, 0) != sceau(s, 0) {
             return false;
@@ -86,7 +86,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new().route(ROUTE, get(ouvert).post(entrer))
 }
 
-/// Dit au front comment on se connecte.
+/// Tells the front how to log in.
 async fn ouvert(State(app): State<Arc<AppState>>) -> Response {
     let oui = app.tickets.is_some();
     (
@@ -122,7 +122,7 @@ async fn entrer(State(app): State<Arc<AppState>>, Form(corps): Form<Params>) -> 
         .into_response()
 }
 
-/// Ecrit un fichier, sauf s'il a deja ce contenu.
+/// Writes a file, unless it already has this content.
 fn poser(f: &Path, contenu: &[u8]) -> Result<()> {
     if std::fs::read(f).is_ok_and(|c| c == contenu) {
         return Ok(());
@@ -133,8 +133,8 @@ fn poser(f: &Path, contenu: &[u8]) -> Result<()> {
     std::fs::write(f, contenu).with_context(|| f.display().to_string())
 }
 
-/// La configuration d'un dossier : celle du programme, et au premier demarrage
-/// des reglages et un compte. Son mot de passe est tire au hasard et oublie.
+/// The configuration of a folder: that of the program, and at the first start
+/// settings and an account. Its password is drawn at random and forgotten.
 fn garnir(etc: &Path) -> Result<()> {
     for (nom, octets) in crate::web::CONFIGURATION {
         poser(&etc.join("system/default").join(nom), octets)?;
@@ -159,7 +159,7 @@ fn garnir(etc: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Le premier port libre a partir de celui d'une adresse.
+/// The first free port from that of an address.
 fn libre(adresse: &str, pris: Option<u16>) -> Result<String> {
     let (hote, port) = adresse
         .rsplit_once(':')
@@ -167,7 +167,7 @@ fn libre(adresse: &str, pris: Option<u16>) -> Result<String> {
         .ok_or_else(|| anyhow!("invalid address in web.conf: {adresse}"))?;
     (port..=port.saturating_add(99))
         .filter(|p| Some(*p) != pris)
-        // Sous Windows, un autre programme peut tenir le port sans l'interdire.
+        // On Windows, another program may hold the port without forbidding it.
         .filter(|p| {
             let ici = std::net::SocketAddr::from(([127, 0, 0, 1], *p));
             std::net::TcpStream::connect_timeout(&ici, Duration::from_millis(200)).is_err()
@@ -199,7 +199,7 @@ fn ouvrir_le_navigateur(adresse: &str) {
     }
 }
 
-/// Un dossier pret a servir.
+/// A folder ready to serve.
 pub struct Portable {
     pub etc: PathBuf,
     pub data: PathBuf,
@@ -210,7 +210,8 @@ pub struct Portable {
     _verrou: File,
 }
 
-/// Prepare le dossier. Rien si urbex y tourne deja : le navigateur est rouvert.
+/// Prepares the folder. Nothing if urbex already runs there: the browser is
+/// reopened.
 pub fn preparer(dir: Option<PathBuf>, navigateur: bool) -> Result<Option<Portable>> {
     let rep = match dir {
         Some(d) => d,
@@ -262,7 +263,7 @@ impl Portable {
         }
     }
 
-    /// Choisit des ports libres, puis annonce urbex des qu'il repond.
+    /// Chooses free ports, then announces urbex as soon as it answers.
     pub fn installer(&self, s: &mut ServerSettings) -> Result<()> {
         let choisis = std::env::var(PORTS).ok();
         let relance = choisis.is_some();
@@ -279,7 +280,7 @@ impl Portable {
             }
         }
         let web = s.web.clone().unwrap_or_default();
-        // Un seul fil lit et ecrit l'environnement avant et apres le service.
+        // A single thread reads and writes the environment before and after the service.
         std::env::set_var(PORTS, format!("{} {web}", s.bind));
         let schema = if s.web_tls { "https" } else { "http" };
         let url = format!("{schema}://127.0.0.1:{}/", port(&web));
@@ -315,7 +316,7 @@ impl Portable {
     }
 }
 
-/// Lancee d'un double-clic, la fenetre se fermerait sur l'erreur.
+/// Launched by a double-click, the window would close on the error.
 pub fn montrer_l_erreur(e: &anyhow::Error) {
     use std::io::IsTerminal;
     eprintln!("\n  urbex could not start: {e:#}\n");
@@ -338,7 +339,7 @@ mod tests {
         let bon = ticket("k", 1_000_000);
         assert!(!t.honorer(&ticket("autre", 1_000_000), 1_000_000));
         assert!(!t.honorer(&bon, 1_000_000 + TICKET_MS + 1));
-        // Date dans l'avenir : pas emis par cette horloge.
+        // Date in the future: not emitted by this clock.
         assert!(!t.honorer(&bon, 999_999));
         assert!(t.honorer(&bon, 1_000_500));
         assert!(!t.honorer(&bon, 1_000_600));

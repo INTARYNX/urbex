@@ -1,5 +1,5 @@
-//! Ce que le corpus `compat/` ne couvre pas : tables de correspondance, data
-//! models, ecriture, bornes.
+//! What the `compat/` corpus does not cover: lookup tables, data models, writing,
+//! bounds.
 
 use super::*;
 use crate::backend::{Mots, SearchRequest};
@@ -129,7 +129,7 @@ fn inputlookup_filtre_et_outputlookup_ecrit() {
         jouer(&b, "| inputlookup totaux | stats sum(count) as n"),
         ["8"]
     );
-    // Deux ajouts simultanes ne s'ecrasent pas.
+    // Two simultaneous appends do not overwrite each other.
     std::thread::scope(|s| {
         for _ in 0..8 {
             s.spawn(|| {
@@ -141,7 +141,7 @@ fn inputlookup_filtre_et_outputlookup_ecrit() {
     });
     let somme = "| inputlookup totaux | stats sum(count) as n";
     assert_eq!(jouer(&b, somme), ["168"]);
-    // Les colonnes internes restent, dont la date.
+    // The internal columns remain, including the date.
     jouer(
         &b,
         "| makeresults | eval _time=1500, _n=2 | outputlookup dates.csv",
@@ -150,7 +150,7 @@ fn inputlookup_filtre_et_outputlookup_ecrit() {
         jouer(&b, "| inputlookup dates.csv | eval t=_time+0 | table t _n"),
         ["1500|2"]
     );
-    // Sans resultat, la table reste si la commande le demande.
+    // Without a result, the table remains if the command asks for it.
     let vide = "| makeresults | where 1=2 | outputlookup totaux override_if_empty";
     jouer(&b, &format!("{vide}=false"));
     assert_eq!(jouer(&b, somme), ["168"]);
@@ -190,7 +190,7 @@ fn les_filtres_descendent_jusqu_a_l_index() {
         d.metadata_any,
         [("host".to_string(), vec!["A*".to_string()])]
     );
-    // La borne haute est exclue.
+    // The upper bound is excluded.
     assert_eq!((d.earliest, d.latest), (Some(10_000), Some(19_999)));
 }
 
@@ -291,7 +291,7 @@ fn avec_modele() -> Faux {
     sachant(&[], &[("Web", WEB)])
 }
 
-// Formes et messages releves sur Splunk avec des modeles equivalents.
+// Forms and messages observed on Splunk with equivalent models.
 #[test]
 fn datamodel_rend_les_evenements_d_un_objet() {
     let b = avec_modele();
@@ -420,7 +420,7 @@ fn tstats_lit_un_datamodel() {
             "| tstats summariesonly=t count from datamodel=Web",
             vec!["0"],
         ),
-        // Sans la lignee, le champ n'existe pas dans le modele.
+        // Without the lineage, the field does not exist in the model.
         ("| tstats count from datamodel=Web by status", vec![]),
     ] {
         assert_eq!(jouer(&b, q), attendu, "{q}");
@@ -451,7 +451,7 @@ fn avec_tags() -> Faux {
     )
 }
 
-// Comportements releves sur Splunk avec les memes fichiers.
+// Behaviour observed on Splunk with the same files.
 #[test]
 fn tags_et_eventtypes_sont_poses_sur_chaque_evenement() {
     let b = avec_tags();
@@ -484,8 +484,8 @@ fn tags_et_eventtypes_sont_poses_sur_chaque_evenement() {
             "{q}"
         );
     }
-    // Lue dans les index, une etiquette vaut pour ses valeurs, joker et casse
-    // compris ; plus loin, seul compte le champ `tag`.
+    // Read in the indexes, a tag applies to its values, wildcard and case included;
+    // further on, only the `tag` field counts.
     for (q, n, ensuite) in [
         ("tag=joker", "3", "0"),
         ("tag::host=jok*", "3", "0"),
@@ -497,7 +497,7 @@ fn tags_et_eventtypes_sont_poses_sur_chaque_evenement() {
             assert_eq!(jouer(&b, &q), [n], "{q}");
         }
     }
-    // Une valeur calculee ensuite n'est pas etiquetee.
+    // A value calculated afterwards is not tagged.
     assert_eq!(
         jouer(&b, "index=web status=200 | eval status=500 | table tag"),
         ["facade prod"]
@@ -584,7 +584,7 @@ fn les_commandes_etrangeres_a_splunk_sont_refusees() {
     );
 }
 
-/// Resultats releves sur Splunk 10.
+/// Results observed on Splunk 10.
 #[test]
 fn les_paires_respectent_les_blocs() {
     for (brut, attendu) in [
@@ -653,7 +653,7 @@ definition = status=500
 definition = search status=200 | stats count
 "#;
 
-/// Reponses relevees sur Splunk 10.
+/// Answers observed on Splunk 10.
 #[test]
 fn les_macros_se_developpent_comme_chez_splunk() {
     let b = sachant(&[("macros.conf", MACROS)], &[]);
@@ -695,7 +695,7 @@ fn les_macros_se_developpent_comme_chez_splunk() {
     assert_eq!(x(q).0, "`simple`");
     let q = "| makeresults | eval x=\"a```b```c\" ```un \"guillemet```";
     assert_eq!(x(q).0, "a```b```c");
-    // Une sous-recherche, et le texte de `map`, voient aussi les macros.
+    // A subsearch, and the text of `map`, see the macros too.
     let q = "| makeresults | map search=\"| makeresults | `simple`\"";
     assert_eq!(x(q).0, "a");
     assert_eq!(champs(&b, "`filtre` | table u"), ["u"]);
@@ -744,7 +744,7 @@ fn les_commandes_du_serveur_ouvrent_la_recherche() {
     );
 }
 
-/// 1000 evenements, dans un ordre qui n'est pas celui du temps.
+/// 1000 events, in an order that is not that of time.
 fn volume() -> Faux {
     let mut b = faux();
     b.events = (0..1000u64)
@@ -762,7 +762,7 @@ fn volume() -> Faux {
 #[test]
 fn les_calculs_ne_dependent_pas_du_nombre_de_pages() {
     let b = volume();
-    // Meme calcul sur des lignes toutes en memoire : `reverse` les y met.
+    // Same computation on rows all in memory: `reverse` puts them there.
     for q in [
         "stats count sum(n) avg(v) min(n) max(n) stdev(n) median(n) dc(u) values(u) mode(u) range(v) by host",
         "stats count",
@@ -802,11 +802,11 @@ fn les_derniers_evenements_viennent_d_abord() {
     assert_eq!(n("search index=web | dedup host"), sans("999 998 997"));
     assert_eq!(n("search index=web | sort 2 n"), sans("0 1"));
     assert_eq!(n("search index=web | stats count as n"), sans("1000"));
-    // Rien n'a servi a lire tout l'index pour ses derniers evenements.
+    // Nothing was used to read the whole index for its last events.
     b.demandes.lock().unwrap().clear();
     n("search index=web | head 3");
     assert_eq!(b.demandes.lock().unwrap().len(), 1);
-    // Une commande qui veut tout voir garde les plus recents, et le dit.
+    // A command that wants to see everything keeps the most recent, and says so.
     let (l, tronque) = n("search index=web | reverse");
     assert!(l.ends_with("998 999") && tronque);
     assert_eq!(l.split(' ').count(), 50);
@@ -829,7 +829,7 @@ fn l_index_ne_verifie_que_les_valeurs_ecrites_dans_l_evenement() {
         Mots::Texte(l(&["acces", "refuse"]))
     );
     assert_eq!(mots("u=A-b"), Mots::Valeur(l(&["a", "b"])));
-    // Une regle d'un sourcetype ne gene que la recherche dans ce sourcetype.
+    // A rule of one sourcetype only gets in the way of the search in that sourcetype.
     assert_eq!(
         mots("extrait=x"),
         Mots::Ou(vec![
@@ -854,7 +854,7 @@ fn l_index_ne_verifie_que_les_valeurs_ecrites_dans_l_evenement() {
     }
 }
 
-/// Des regles de chaque sorte, qui s'enchainent.
+/// Rules of each kind, that chain.
 fn savant() -> Faux {
     let b = sachant(
         &[
@@ -931,14 +931,14 @@ fn ne_calculer_que_les_champs_utiles_ne_change_rien() {
         "fields - nom | sort u | head 1",
         "sort - nom | head 1 | table nom",
     ] {
-        // `highlight` ne fait rien, mais demande tous les champs.
+        // `highlight` does nothing, but asks for all the fields.
         assert_eq!(
             jouer(&b, &format!("index=web | {suite}")),
             jouer(&b, &format!("index=web | highlight x | {suite}")),
             "{suite}"
         );
     }
-    // Comme Splunk, la couleur ne vient qu'avec l'eventtype.
+    // Like Splunk, the colour only comes with the eventtype.
     let couleur = |q: &str| champs(&b, q).contains(&"_eventtype_color".to_string());
     assert!(couleur("index=web | fields nom eventtype"));
     assert!(!couleur("index=web | fields nom"));
@@ -961,7 +961,7 @@ fn le_texte_n_est_lu_que_s_il_sert() {
     ));
     assert!(!sans_texte(&b, "index=web | stats count by nom"));
     assert!(!sans_texte(&b, "index=web panne | stats count by host"));
-    // Une regle tire l'hote du texte.
+    // A rule draws the host from the text.
     let props = |sourcetype: &str| {
         let regle = format!("[{sourcetype}]\nFIELDALIAS-h = u AS host\n");
         sachant(&[("props.conf", regle.as_str())], &[])
@@ -1058,7 +1058,7 @@ fn iplocation_situe_les_adresses() {
         depuis("\"::ffff:203.0.113.7\"", "ip | table City"),
         Vec::<String>::new()
     );
-    // Adresse privee, invalide ou multivaluee : les colonnes restent vides.
+    // Private, invalid or multivalue address: the columns remain empty.
     for ip in [
         "\"10.0.0.1\"",
         "\"x\"",
@@ -1066,7 +1066,7 @@ fn iplocation_situe_les_adresses() {
     ] {
         assert!(depuis(ip, "ip")[0].ends_with("|-|-|-|-|-"), "{ip}");
     }
-    // Une option inconnue est prise pour le champ, absent des lignes.
+    // An unknown option is taken for the field, absent from the rows.
     assert_eq!(depuis(ip, "userdb=t ip"), ["203.0.113.7"]);
     assert_eq!(
         jouer(
@@ -1094,7 +1094,7 @@ fn predict_prolonge_la_serie_et_refuse_ce_qu_il_ne_sait_pas_faire() {
             .map(|l| l.get(c).map(Val::texte).unwrap_or_default())
             .collect()
     };
-    // Une droite se prolonge sans incertitude.
+    // A straight line extends without uncertainty.
     assert_eq!(col("p"), ["1.0", "2.0", "3.0", "4.0", "5.0", "6.0", "7.0"]);
     assert_eq!(col("upper95(p)"), col("p"));
     assert_eq!(col("_time")[5..], ["360", "420"]);
@@ -1112,7 +1112,7 @@ const PIVOT: &str = r#"{"objects":[
    "outputFields":[{"fieldName":"grave","type":"boolean"}]}]},
  {"objectName":"Erreurs","parentName":"Acces","constraints":[{"search":"status>=400"}],"fields":[]}]}"#;
 
-// Traductions et refus releves sur Splunk avec `internal_audit_logs`.
+// Translations and refusals observed on Splunk with `internal_audit_logs`.
 #[test]
 fn pivot_se_traduit_en_stats_et_en_chart() {
     let b = sachant(&[], &[("Web", PIVOT)]);
@@ -1142,7 +1142,7 @@ fn pivot_se_traduit_en_stats_et_en_chart() {
             "count(Acces) AS n, sum(status) AS s count(is_Erreurs) AS e",
             vec!["n|s|e", "3|1118|2"],
         ),
-        // Sans cellule, les objets sont comptes ; le titre est `displayName`.
+        // Without a cell, the objects are counted; the title is `displayName`.
         (
             "SPLITROW status",
             vec!["code|count(Acces)", "200|1", "418|1", "500|1"],
@@ -1184,7 +1184,7 @@ fn pivot_se_traduit_en_stats_et_en_chart() {
         ("count(Acces) AS n FILTER u in (a, \"b\")", vec!["n", "2"]),
         ("count(Acces) AS n FILTER status >= 418", vec!["n", "2"]),
         ("count(Acces) AS n FILTER grave = 1", vec!["n", "1"]),
-        // Un champ cache filtre, mais ne se compte pas.
+        // A hidden field filters, but is not counted.
         (
             "count(Acces) AS n count(host) AS h FILTER host is a",
             vec!["n|h", "3|3"],
@@ -1193,7 +1193,7 @@ fn pivot_se_traduit_en_stats_et_en_chart() {
             "count(Acces) AS n SPLITROW u LIMIT u BY TOP 1 max(status)",
             vec!["u|n", "b|1"],
         ),
-        // `LIMIT` agit avant les calculs du modele.
+        // `LIMIT` acts before the calculations of the model.
         (
             "count(Acces) AS n LIMIT grave BY TOP 1 count(Acces)",
             vec!["n", "0"],
@@ -1201,7 +1201,7 @@ fn pivot_se_traduit_en_stats_et_en_chart() {
     ] {
         assert_eq!(tableau(suite), attendu, "{suite}");
     }
-    // La marque du fils n'existe pas dans le fils lui-meme.
+    // The mark of the child does not exist in the child itself.
     assert_eq!(jouer(&b, "| pivot Web Erreurs count(is_Erreurs)"), [""; 0]);
     let mal = "Could not parse pivot search. Search appears to be malformed.";
     for (q, attendu) in [
@@ -1255,7 +1255,7 @@ fn pivot_se_traduit_en_stats_et_en_chart() {
     );
 }
 
-/// Trois releves de deux machines, une minute entre chacun.
+/// Three readings from two machines, one minute between each.
 fn mesures() -> Faux {
     let mut b = faux();
     b.events.clear();
@@ -1292,12 +1292,12 @@ fn mstats_calcule_sur_les_mesures() {
         ("avg(cpu.idle) max(cpu.user) as m where index=m", &["25|5.000000"][..]),
         ("sum(_value) as s count(_value) as n where index=m metric_name=cpu.* by metric_name, host",
             &["cpu.idle|a|60.000000|3", "cpu.idle|b|90.000000|3", "cpu.user|a|6.000000|3", "cpu.user|b|9.000000|3"]),
-        // `rate` se sert de l'heure exacte, pas du debut de la tranche.
+        // `rate` uses the exact time, not the start of the slice.
         ("rate(cpu.idle) as r latest(cpu.idle) as l where index=m by host span=5m | eval r=round(r,4) | table _time host r l",
             &["1200|a|0.3226|40", "1200|b|0.3226|50"]),
         ("sum(cpu.*) as * where index=m span=1m | table _time idle user",
             &["1200|10.000000|1.000000", "1260|50.000000|5.000000", "1320|90.000000|9.000000"]),
-        // La casse compte, et `!=` garde les mesures sans le champ.
+        // Case counts, and `!=` keeps the measurements without the field.
         ("count(cpu.idle) as n where index=m Zone=nord", &["0"]),
         ("count(cpu.idle) as n where index=m Zone=No*", &["6"]),
         ("count(cpu.idle) as n where index=m Zone!=nord absent!=x", &["6"]),
@@ -1381,7 +1381,7 @@ fn access_combined_donne_les_champs_de_splunk() {
         &[],
     );
     let champs = "uri uri_domain uri_path uri_query root file version referer referer_domain useragent cookie other";
-    // Reponses de Splunk, un champ absent etant note « - ».
+    // Splunk's answers, an absent field being noted "-".
     for (suite, attendu) in [
         (
             r#""GET /a/b/c.html?x=1&y=2 HTTP/1.1" 200 12 "https://ex.com:8080/p" "UA" "ck=1; b=2" reste ici"#,
@@ -1425,7 +1425,7 @@ fn les_evenements_windows_donnent_les_champs_de_splunk() {
             .cloned()
             .unwrap_or_default()
     };
-    // Les valeurs relevees sur Splunk pour le meme texte.
+    // The values observed on Splunk for the same text.
     let classique = "08/25/2020 01:54:44 PM\nLogName=Security\nEventCode=4624\nEventType=0\n\
         ComputerName=pc.example\nSourceName=Microsoft Windows security auditing.\nType=Information\n\
         RecordNumber=12\nKeywords=Audit Success\nTaskCategory=Logon\nOpCode=Info\n\
@@ -1463,7 +1463,7 @@ fn les_evenements_windows_donnent_les_champs_de_splunk() {
         jouer("WinEventLog", bords, "a b_c_d x_y_z T K N"),
         "2|2|-|a: b|-|5"
     );
-    // Un nom accentue n'est pas nettoye, comme sur Splunk.
+    // An accented name is not cleaned, as on Splunk.
     let francais =
         "d\nLogName=x\nMessage=a\n\tID de s\u{e9}curit\u{e9} :\t1\n\tNom du compte :\tana";
     assert_eq!(

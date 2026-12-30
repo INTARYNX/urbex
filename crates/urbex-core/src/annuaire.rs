@@ -1,8 +1,8 @@
-//! Comptes d'un annuaire LDAP, avec les cles d'`authentication.conf` de
-//! Splunk : une stanza par strategie, `[roleMap_<strategie>]` pour ses roles.
+//! Accounts of an LDAP directory, with the keys of Splunk's
+//! `authentication.conf`: one stanza per strategy, `[roleMap_<strategy>]` for its roles.
 //!
-//! Le compte de service cherche l'utilisateur et ses groupes ; le mot de passe
-//! n'est verifie que par une liaison au nom trouve. Tout ici est bloquant.
+//! The service account looks up the user and their groups; the password is only
+//! checked by a bind to the name found. Everything here is blocking.
 
 use crate::config::{booleen, ConfFile, ConfTree};
 use crate::secrets;
@@ -15,12 +15,12 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const CONF: &str = "authentication.conf";
-/// Groupes parcourus au plus pour un compte, par `nestedGroups`.
+/// Groups walked at most for one account, by `nestedGroups`.
 const GROUPES_MAX: usize = 1000;
-/// Le nom complet d'une entree, qui n'est pas un attribut.
+/// The full name of an entry, which is not an attribute.
 const DN: &str = "dn";
 
-/// Une strategie : un annuaire, et ce qu'il faut y chercher.
+/// A strategy: a directory, and what to look for in it.
 #[derive(Debug, Clone)]
 pub struct Strategie {
     pub nom: String,
@@ -33,7 +33,7 @@ pub struct Strategie {
     attribut_nom: String,
     attribut_nom_complet: String,
     attribut_courriel: String,
-    /// Ce que les groupes citent d'un compte.
+    /// What the groups name of an account.
     attribut_cite: String,
     bases_des_groupes: Vec<String>,
     filtre_des_groupes: String,
@@ -48,7 +48,7 @@ pub struct Strategie {
     roles: BTreeMap<String, BTreeSet<String>>,
 }
 
-/// Un compte tel que l'annuaire le decrit.
+/// An account as the directory describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fiche {
     pub nom: String,
@@ -58,16 +58,16 @@ pub struct Fiche {
     pub roles: Vec<String>,
 }
 
-/// Reponse d'une strategie a une connexion.
+/// Answer of a strategy to a sign-in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Reconnu(Fiche),
-    /// Le compte existe, et n'entre pas : la recherche s'arrete la.
+    /// The account exists, and does not get in: the search stops there.
     Refuse(String),
     Inconnu,
 }
 
-/// Un groupe, et ses membres tels qu'il les cite.
+/// A group, and its members as it names them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Groupe {
     pub nom: String,
@@ -80,7 +80,7 @@ fn liste(v: &str) -> Vec<String> {
     l.filter(|x| !x.is_empty()).collect()
 }
 
-/// Un filtre entre parentheses, ou rien.
+/// A filter between parentheses, or nothing.
 fn entoure(v: &str) -> String {
     match v.trim() {
         "" => String::new(),
@@ -89,20 +89,20 @@ fn entoure(v: &str) -> String {
     }
 }
 
-/// Vrai si `authType` demande un annuaire.
+/// True if `authType` asks for a directory.
 pub fn est_ldap(conf: &ConfFile) -> bool {
     let genre = conf.valeur("authentication", "authType");
     genre.is_some_and(|g| g.trim().eq_ignore_ascii_case("LDAP"))
 }
 
-/// Noms de `authSettings`, dans l'ordre ou les strategies sont essayees.
+/// Names of `authSettings`, in the order the strategies are tried.
 pub fn noms(conf: &ConfFile) -> Vec<String> {
     let v = conf.valeur("authentication", "authSettings");
     let l = v.unwrap_or_default().split(',').map(str::trim);
     l.filter(|x| !x.is_empty()).map(str::to_string).collect()
 }
 
-/// Strategies en service. Une strategie illisible est ecartee, et dite.
+/// Strategies in service. An unreadable strategy is set aside, and reported.
 pub fn strategies(arbre: &ConfTree, etc: &Path) -> Vec<Strategie> {
     let conf = arbre.merged(CONF);
     if !est_ldap(&conf) {
@@ -132,7 +132,7 @@ impl Strategie {
             )),
             x => Ok(x),
         };
-        // Un nom d'attribut entre tel quel dans les filtres.
+        // An attribute name goes as is into the filters.
         let attribut = |cle: &str, x: String| -> Result<String> {
             let permis = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ';');
             match x.chars().all(permis) {
@@ -201,7 +201,7 @@ impl Strategie {
             x => secrets::dechiffrer(&secrets::secret(etc)?, &x).context("bindDNpassword")?,
         };
         let compte = v("bindDN");
-        // Un mot de passe vide ferait une liaison anonyme sans le dire.
+        // An empty password would make an anonymous bind without saying so.
         if !compte.is_empty() && secret.is_empty() {
             bail!("bindDN needs bindDNpassword.");
         }
@@ -240,7 +240,7 @@ impl Strategie {
         })
     }
 
-    /// Ouvre une connexion et s'y lie. `Ok(None)` : l'annuaire refuse ce compte.
+    /// Opens a connection and binds to it. `Ok(None)`: the directory refuses this account.
     fn ouvrir(&self, compte: &str, secret: &str) -> Result<Option<Session<'_>>> {
         let mut r = LdapConnSettings::new().set_conn_timeout(self.delai);
         if let Some(c) = &self.confiance {
@@ -257,7 +257,7 @@ impl Strategie {
             let r = c.with_timeout(self.delai).simple_bind(compte, secret)?;
             match r.rc {
                 0 => {}
-                // Compte ferme, mot de passe expire ou faux.
+                // Closed account, password expired or wrong.
                 19 | 32 | 48 | 49 | 50 | 53 => return Ok(None),
                 _ => drop(r.success()?),
             }
@@ -271,7 +271,7 @@ impl Strategie {
     }
 
     pub fn authentifier(&self, nom: &str, mot_de_passe: &str) -> Result<Verdict> {
-        // Une liaison sans mot de passe est anonyme : elle reussirait.
+        // A bind without password is anonymous: it would succeed.
         if nom.trim().is_empty() || mot_de_passe.is_empty() {
             return Ok(Verdict::Inconnu);
         }
@@ -297,7 +297,7 @@ impl Strategie {
         Ok(Verdict::Reconnu(f))
     }
 
-    /// Relit des comptes deja connus. `None` : le compte n'a plus de place ici.
+    /// Reads already known accounts again. `None`: the account no longer has a place here.
     pub fn relire(&self, noms: &[String]) -> Result<Vec<Option<Fiche>>> {
         let mut s = self.service()?;
         let mut out = Vec::new();
@@ -310,7 +310,7 @@ impl Strategie {
         Ok(out)
     }
 
-    /// Tous les groupes qui ont des membres.
+    /// All the groups that have members.
     pub fn groupes(&self) -> Result<Vec<Groupe>> {
         let mut s = self.service()?;
         let presents: String = [&self.attribut_groupe, &self.attribut_membre]
@@ -353,7 +353,7 @@ enum Trouve {
     Plusieurs,
 }
 
-/// Valeurs d'un attribut, dont l'annuaire choisit la casse du nom.
+/// Values of an attribute, whose name's case the directory chooses.
 fn valeurs(e: &SearchEntry, attribut: &str) -> Vec<String> {
     if attribut.eq_ignore_ascii_case(DN) {
         return vec![e.dn.clone()];
@@ -364,7 +364,7 @@ fn valeurs(e: &SearchEntry, attribut: &str) -> Vec<String> {
 }
 
 impl Session<'_> {
-    /// Entrees de plusieurs branches, chacune une seule fois.
+    /// Entries of several branches, each only once.
     fn chercher(
         &mut self,
         bases: &[String],
@@ -401,7 +401,7 @@ impl Session<'_> {
             }
             let fin = flux.result();
             match fin.rc {
-                // La limite de lignes atteinte : ce qui est lu compte.
+                // The row limit reached: what was read counts.
                 4 => tracing::warn!("annuaire {} : {} : sizelimit atteint", self.s.nom, dit()),
                 _ => drop(fin.success().with_context(dit)?),
             }
@@ -429,7 +429,7 @@ impl Session<'_> {
     fn fiche(&mut self, demande: &str, e: &SearchEntry) -> Result<Fiche> {
         let s = self.s;
         let un = |a: &str| valeurs(e, a).into_iter().next().unwrap_or_default();
-        // Le nom vient de l'annuaire, pas de ce qui a ete tape.
+        // The name comes from the directory, not from what was typed.
         let nom = valeurs(e, &s.attribut_nom)
             .into_iter()
             .find(|n| n.to_lowercase() == demande.to_lowercase())

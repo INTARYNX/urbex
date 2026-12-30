@@ -1,9 +1,9 @@
-//! Connexion par un fournisseur d'identite SAML 2.0, avec les cles
-//! d'`authentication.conf` de Splunk.
+//! Login through a SAML 2.0 identity provider, with the keys of Splunk's
+//! `authentication.conf`.
 //!
-//! Ce serveur envoie une demande, et n'accepte qu'une reponse signee, a son
-//! nom, encore valable, et a cette demande-la. Une reponse que personne n'a
-//! demandee est refusee, ce que Splunk permet.
+//! This server sends a request, and only accepts a response that is signed, in its
+//! name, still valid, and to that request. A response nobody asked for is refused,
+//! which Splunk allows.
 
 pub mod signature;
 
@@ -26,13 +26,13 @@ const REDIRECT: &str = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect";
 const SUCCES: &str = "urn:oasis:names:tc:SAML:2.0:status:Success";
 const PORTEUR: &str = "urn:oasis:names:tc:SAML:2.0:cm:bearer";
 
-/// Dossier des certificats du fournisseur, sous `etc`.
+/// Folder of the provider's certificates, under `etc`.
 pub const CERTIFICATS: &str = "auth/idpCerts";
-/// Stanza des roles, quel que soit le nom de celle des reglages.
+/// Stanza of the roles, whatever the name of that of the settings.
 pub const ROLES: &str = "roleMap_SAML";
 const ATTRIBUTS: &str = "authenticationResponseAttrMap_SAML";
 
-/// Ce que `authentication.conf` dit du fournisseur d'identite.
+/// What `authentication.conf` says about the identity provider.
 #[derive(Debug)]
 pub struct Fournisseur {
     pub nom: String,
@@ -40,11 +40,11 @@ pub struct Fournisseur {
     emetteur: String,
     adresse: String,
     redirection: bool,
-    /// Adresse du front, sans `/` final.
+    /// Address of the front, without a final `/`.
     pub public: String,
     ecart_ms: i64,
     attendu: Attendu,
-    /// La reponse entiere doit etre signee, pas seulement son assertion.
+    /// The whole response must be signed, not only its assertion.
     entiere: bool,
     signataire: Option<Signataire>,
     certificat: Option<Vec<u8>>,
@@ -59,28 +59,28 @@ pub struct Fournisseur {
     defaut: String,
 }
 
-/// Une demande a faire porter par le navigateur.
+/// A request to be carried by the browser.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Demande {
     pub adresse: String,
-    /// Champs d'un formulaire a poster ; vide : une simple redirection.
+    /// Fields of a form to post; empty: a mere redirection.
     pub champs: Vec<(String, String)>,
 }
 
-/// Une personne reconnue par le fournisseur.
+/// A person recognized by the provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Personne {
     pub nom: String,
     pub nom_complet: String,
     pub email: String,
     pub groupes: BTreeSet<String>,
-    /// Fin de session voulue par le fournisseur, en millisecondes.
+    /// End of session wanted by the provider, in milliseconds.
     pub fin: Option<i64>,
     /// Demande a laquelle il repond.
     pub demande: String,
 }
 
-/// Ce que disent les metadonnees d'un fournisseur.
+/// What the metadata of a provider say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Metadonnees {
     pub emetteur: String,
@@ -91,8 +91,8 @@ pub struct Metadonnees {
     pub certificats: Vec<Vec<u8>>,
 }
 
-/// Certificat qui signe les demandes si celui du serveur n'est pas en RSA,
-/// seul format que les fournisseurs acceptent tous. Cree au premier besoin.
+/// Certificate that signs the requests if that of the server is not in RSA, the
+/// only format all providers accept. Created at first need.
 const A_SIGNER: &str = "auth/saml.pem";
 
 pub fn est_saml(conf: &ConfFile) -> bool {
@@ -100,8 +100,8 @@ pub fn est_saml(conf: &ConfFile) -> bool {
     genre.is_some_and(|g| g.trim().eq_ignore_ascii_case("SAML"))
 }
 
-/// Le fournisseur en service. Des reglages illisibles sont dits, et la
-/// connexion par SAML fermee.
+/// The provider in service. Unreadable settings are reported, and SAML login
+/// closed.
 pub fn en_service(arbre: &ConfTree, etc: &Path) -> Option<Fournisseur> {
     let conf = arbre.merged(CONF);
     let nom = est_saml(&conf).then(|| noms(&conf).into_iter().next())??;
@@ -129,7 +129,7 @@ fn liste(v: &str, separateurs: &[char]) -> Vec<String> {
     l.filter(|x| !x.is_empty()).collect()
 }
 
-/// Les seules adresses vers lesquelles envoyer un navigateur.
+/// The only addresses a browser may be sent to.
 fn adresse_web(cle: &str, v: String) -> Result<String> {
     let suite = v.strip_prefix("https://").or(v.strip_prefix("http://"));
     let propre = |s: &str| !s.is_empty() && !s.contains(|c: char| c.is_whitespace() || c == '"');
@@ -139,7 +139,7 @@ fn adresse_web(cle: &str, v: String) -> Result<String> {
     }
 }
 
-/// Certificats d'un fichier, ou de tous ceux d'un dossier.
+/// Certificates of a file, or of all those of a folder.
 fn certificats(chemin: &Path) -> Result<Vec<Vec<u8>>> {
     let mut a_voir = vec![chemin.to_path_buf()];
     let mut out = Vec::new();
@@ -307,14 +307,14 @@ impl Fournisseur {
         })
     }
 
-    /// Adresse ou le fournisseur renvoie le navigateur.
+    /// Address the provider sends the browser back to.
     pub fn retour(&self) -> String {
         format!("{}/saml/acs", self.public)
     }
 
-    /// Demande de connexion `id`.
+    /// Login request `id`.
     pub fn demander(&self, id: &str, ms: i64) -> Result<Demande> {
-        // Ecrit d'emblee en forme canonique : la signature porte dessus.
+        // Written straight away in canonical form: the signature bears on it.
         let politique = match self.format_du_nom.as_str() {
             "" => "<samlp:NameIDPolicy AllowCreate=\"true\"></samlp:NameIDPolicy>".to_string(),
             f => format!(
@@ -358,12 +358,12 @@ impl Fournisseur {
         })
     }
 
-    /// Verifie une reponse, en base64. L'appelant verifie encore la demande.
+    /// Verifies a response, in base64. The caller still checks the request.
     pub fn recevoir(&self, reponse: &str, ms: i64) -> Result<Personne> {
         let compact: String = reponse.split_ascii_whitespace().collect();
         let xml = STANDARD.decode(compact).context("SAMLResponse")?;
         let xml = String::from_utf8(xml).context("SAMLResponse")?;
-        // Sans DTD, donc sans entites.
+        // Without DTD, hence without entities.
         let doc = Document::parse(&xml).context("SAMLResponse")?;
         let r = doc.root_element();
         if !r.has_tag_name((PROTOCOLE, "Response")) {
@@ -391,7 +391,7 @@ impl Fournisseur {
             (false, true) => bail!("the whole response must be signed"),
             (false, false) => bail!("the response is not signed"),
         }
-        // A partir d'ici, tout se lit dans l'assertion, signee dans les deux cas.
+        // From here on, everything is read in the assertion, signed in both cases.
         if texte(seul(a, ASSERTION, "Issuer")?)? != self.emetteur {
             bail!("the assertion comes from another issuer than issuerId");
         }
@@ -468,7 +468,7 @@ impl Fournisseur {
         Ok(p)
     }
 
-    /// Roles que donnent des groupes, parmi ceux qui existent.
+    /// Roles that groups give, among those that exist.
     pub fn roles<'a>(
         &self,
         groupes: impl IntoIterator<Item = &'a String>,
@@ -492,7 +492,7 @@ impl Fournisseur {
         out.into_iter().filter(|r| connu(r)).collect()
     }
 
-    /// Metadonnees de ce serveur, a donner au fournisseur.
+    /// Metadata of this server, to give to the provider.
     pub fn metadonnees(&self) -> String {
         let cle = self.certificat.as_ref().map(|c| {
             format!(
@@ -514,7 +514,7 @@ impl Fournisseur {
     }
 }
 
-/// Lit les metadonnees d'un fournisseur.
+/// Reads the metadata of a provider.
 pub fn lire_metadonnees(xml: &str) -> Result<Metadonnees> {
     let doc = Document::parse(xml.trim_start_matches('\u{feff}').trim())
         .context("These metadata are not valid XML")?;
@@ -578,7 +578,7 @@ fn coder(t: &str) -> String {
         .collect()
 }
 
-/// Un certificat en PEM.
+/// A certificate in PEM.
 pub fn pem(der: &[u8]) -> String {
     let b = STANDARD.encode(der);
     let l: Vec<&str> = (0..b.len())

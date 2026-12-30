@@ -1,6 +1,6 @@
-//! `predict` : lissages de Kalman a niveau local, a tendance locale et
-//! periodique. L'ordre des operations compte : la recherche du parametre mesure
-//! des ecarts de l'ordre de l'arrondi, et s'arrete ailleurs s'il change.
+//! `predict`: local level, local trend and periodic Kalman smoothing. The order of
+//! operations matters: the search for the parameter measures differences of the
+//! order of rounding, and stops elsewhere if it changes.
 
 use super::temps;
 use super::valeur::Val;
@@ -8,7 +8,7 @@ use super::{nu, Tab};
 use anyhow::{anyhow, bail, Result};
 use chrono::Datelike;
 
-/// Prevision et variance de chaque point.
+/// Forecast and variance of each point.
 type Courbe = Vec<(f64, f64)>;
 type Serie = [Option<f64>];
 
@@ -29,7 +29,7 @@ struct Reglages {
     tus: Vec<String>,
 }
 
-/// Mots separes par des blancs ou des virgules, hors guillemets.
+/// Words separated by blanks or commas, outside quotes.
 fn decouper(args: &str) -> Vec<String> {
     let mut cite = false;
     args.split(|c: char| {
@@ -41,7 +41,7 @@ fn decouper(args: &str) -> Vec<String> {
     .collect()
 }
 
-/// `upper80=nom` : ecart type de l'intervalle et prefixe de la colonne.
+/// `upper80=name`: standard deviation of the interval and prefix of the column.
 fn intervalle(taux: &str, prefixe: &str, sens: &str) -> Result<(f64, String)> {
     let taux = if taux.is_empty() { "95" } else { taux };
     match taux.parse::<f64>() {
@@ -51,11 +51,11 @@ fn intervalle(taux: &str, prefixe: &str, sens: &str) -> Result<(f64, String)> {
 }
 
 impl Reglages {
-    /// Les arguments forment des groupes « options, champs, options » : un champ
-    /// cite apres les options d'autres champs reprend les reglages par defaut.
+    /// The arguments form groups "options, fields, options": a field cited after the
+    /// options of other fields takes the default settings again.
     fn lire(args: &str) -> Result<Vec<Reglages>> {
         let mut groupes: Vec<Vec<String>> = vec![Vec::new()];
-        // Le groupe a un champ ; puis une option l'a suivi.
+        // The group has a field; then an option followed it.
         let (mut champ, mut option, mut nom) = (false, false, false);
         for m in decouper(args) {
             if m.contains('=') {
@@ -94,7 +94,7 @@ impl Reglages {
         let mut dernier: Option<usize> = None;
         while let Some(m) = mots.next() {
             let Some((k, v)) = m.split_once('=') else {
-                // Des options peuvent separer `as` de son champ.
+                // Options may separate `as` from its field.
                 if let Some(i) = dernier.filter(|_| m.eq_ignore_ascii_case("as")) {
                     let Some(nom) = mots.next_if(|m| !m.contains('=')) else {
                         bail!("missing new name after 'as'");
@@ -177,7 +177,7 @@ impl Reglages {
             (Some(p), "LLP") => periodique(y, total, p),
             (None, "LLP") => bail!("data is not periodic"),
             (Some(p), _) => {
-                // La tendance laisse son deuxieme point a la serie.
+                // The trend leaves its second point to the series.
                 let mut rempli = y.to_vec();
                 rempli[1] = Some(second(y));
                 Ok(melange(tendance(y, total), periodique(&rempli, total, p)?))
@@ -200,8 +200,8 @@ pub(super) fn predict(args: &str, mut tab: Tab) -> Result<Tab> {
     if let Some((_, d)) = demandes().find(|(_, d)| !presents.contains(&d.champ)) {
         bail!("Unknown field: {}", d.champ);
     }
-    // Splunk passe les valeurs en texte, ou une chaine vide ne se distingue pas
-    // d'une valeur absente.
+    // Splunk passes the values as text, where an empty string cannot be told from an
+    // absent value.
     for v in tab.lignes.iter_mut().flat_map(|l| l.values_mut()) {
         if !matches!(v, Val::Mv(_)) {
             *v = Some(v.texte())
@@ -232,7 +232,7 @@ pub(super) fn predict(args: &str, mut tab: Tab) -> Result<Tab> {
             for (prefixe, colonne) in [("lower", &bas), ("predicted", &nom), ("upper", &haut)] {
                 l.insert(format!("_{prefixe}{}", d.champ), Val::txt(colonne.clone()));
             }
-            // Une colonne existante du meme nom est remplacee.
+            // An existing column with the same name is replaced.
             for c in [&nom, &haut, &bas] {
                 l.remove(c);
             }
@@ -249,8 +249,8 @@ pub(super) fn predict(args: &str, mut tab: Tab) -> Result<Tab> {
     Ok(tab)
 }
 
-/// Rang de la premiere valeur et valeurs a partir d'elle. Ce qui n'est pas un
-/// nombre est saute, une valeur absente est gardee.
+/// Rank of the first value and values from it. What is not a number is skipped, an
+/// absent value is kept.
 fn serie(tab: &Tab, champ: &str) -> Result<(usize, Vec<Option<f64>>)> {
     let mut debut = tab.lignes.len();
     let mut y = Vec::new();
@@ -274,8 +274,8 @@ fn serie(tab: &Tab, champ: &str) -> Result<(usize, Vec<Option<f64>>)> {
     Ok((debut, y))
 }
 
-/// Ajoute les lignes a venir. Leur pas est celui de `timechart`, sinon l'ecart
-/// entre les deux premieres lignes.
+/// Adds the rows to come. Their step is that of `timechart`, otherwise the gap
+/// between the first two rows.
 fn prolonger(tab: &mut Tab, fin: usize) -> Result<()> {
     let dates: Option<Vec<f64>> = tab
         .lignes
@@ -304,8 +304,8 @@ fn prolonger(tab: &mut Tab, fin: usize) -> Result<()> {
     let mut t = dates[dates.len() - 1];
     while tab.lignes.len() < fin {
         t = match jours {
-            // Splunk compte un mois par tranche de 28 jours.
-            // Le 31 d'un mois plus court deborde sur le suivant.
+            // Splunk counts a month as a slice of 28 days.
+            // The 31st of a shorter month overflows into the next one.
             Some(j) if j >= 28 => {
                 let avant = temps::date(t).map_or(0, |d| i64::from(d.day0()));
                 let premier = temps::decaler_jours(t, -avant);
@@ -319,8 +319,8 @@ fn prolonger(tab: &mut Tab, fin: usize) -> Result<()> {
     Ok(())
 }
 
-/// Ecriture d'un nombre par Python : toujours une decimale, et un exposant
-/// sous 1e-4 ou des 1e16.
+/// Python's writing of a number: always one decimal, and an exponent below 1e-4 or
+/// from 1e16.
 fn decimal(v: f64) -> Val {
     let e = format!("{v:e}");
     let (m, x) = e.split_once('e').unwrap_or((&e, "0"));
@@ -335,13 +335,13 @@ fn decimal(v: f64) -> Val {
     })
 }
 
-/// Quantile de la loi normale, par la methode de Newton.
+/// Quantile of the normal law, by Newton's method.
 fn quantile(p: f64) -> f64 {
     let mut z = 0.0;
     for _ in 0..100 {
         let densite = (-z * z / 2.0f64).exp() / (2.0 * std::f64::consts::PI).sqrt();
-        // Loin du centre, la serie de la repartition perd ses decimales :
-        // la fraction continue de la queue prend le relais.
+        // Far from the centre, the series of the distribution function loses its decimals:
+        // the continued fraction of the tail takes over.
         let queue = if z < 2.0 {
             let (mut terme, mut somme) = (z, z);
             for k in 1..100 {
@@ -361,7 +361,7 @@ fn quantile(p: f64) -> f64 {
     z
 }
 
-/// Bruit, vraisemblance et courbe d'un passage du filtre.
+/// Noise, likelihood and curve of one pass of the filter.
 #[derive(Default)]
 struct Passage {
     carres: f64,
@@ -370,7 +370,7 @@ struct Passage {
 }
 
 impl Passage {
-    /// Vraisemblance concentree, pour `m` ecarts.
+    /// Concentrated likelihood, for `m` deviations.
     fn cout(&self, m: usize) -> f64 {
         if self.carres > 0.0 {
             m as f64 * self.carres.ln() + self.logs
@@ -422,13 +422,13 @@ fn niveau(y: &Serie, total: usize) -> Courbe {
     r.courbe.iter().map(|(a, h)| (*a, s * h)).collect()
 }
 
-/// Deuxieme point, a mi-chemin du suivant s'il est absent.
+/// Second point, halfway to the next one if it is absent.
 fn second(y: &Serie) -> f64 {
     let y0 = y[0].unwrap_or(0.0);
     y[1].unwrap_or_else(|| suivante(y, 1).map_or(y0, |(_, v)| (y0 + v) / 2.0))
 }
 
-/// Tendance locale (`LLT`), pour deux points au moins.
+/// Local trend (`LLT`), for two points at least.
 fn tendance(y: &Serie, total: usize) -> Courbe {
     let m = y.len() - 2;
     let y0 = y[0].unwrap_or(0.0);
@@ -478,8 +478,8 @@ fn tendance(y: &Serie, total: usize) -> Courbe {
     r.courbe.iter().map(|(a, h)| (*a, s * h)).collect()
 }
 
-/// Remplit en ligne droite les valeurs absentes a partir du rang `i > 0`,
-/// jusqu'a `suivante`, le rang et la valeur du point connu qui les suit.
+/// Fills in a straight line the absent values from rank `i > 0` up to `suivante`,
+/// the rank and value of the known point that follows them.
 fn combler(y: &mut Serie, i: usize, (fin, b): (usize, f64)) {
     let n = (fin - i + 1) as f64;
     let (a, b) = (y[i - 1].unwrap_or(0.0) / n, b / n);
@@ -495,7 +495,7 @@ fn suivante(y: &Serie, i: usize) -> Option<(usize, f64)> {
     (i..y.len()).find_map(|j| Some((j, y[j]?)))
 }
 
-/// Une prevision a niveau local par rang dans la periode (`LLP`).
+/// One local level forecast per rank in the period (`LLP`).
 fn periodique(y: &Serie, total: usize, periode: usize) -> Result<Courbe> {
     let mut y = y.to_vec();
     for i in 1..periode {
@@ -516,8 +516,8 @@ fn periodique(y: &Serie, total: usize, periode: usize) -> Result<Courbe> {
     Ok(out)
 }
 
-/// Periode de la serie : le plus haut des maximums locaux de
-/// l'autocorrelation, un maximum plus tardif devant depasser de 0,01.
+/// Period of the series: the highest of the local maxima of the autocorrelation, a
+/// later maximum having to exceed it by 0.01.
 fn periode(y: &Serie) -> Option<usize> {
     let mut y = y.to_vec();
     for i in 1..y.len() {
@@ -545,7 +545,7 @@ fn periode(y: &Serie) -> Option<usize> {
     periode
 }
 
-/// Moyenne de la tendance et de la periode, selon leurs variances (`LLP5`).
+/// Mean of the trend and of the period, according to their variances (`LLP5`).
 fn melange(tendance: Courbe, periodique: Courbe) -> Courbe {
     let mut pire = 0.0f64;
     tendance
@@ -563,8 +563,8 @@ fn melange(tendance: Courbe, periodique: Courbe) -> Courbe {
         .collect()
 }
 
-/// Minimum d'une fonction d'une variable, depuis 1 : quasi-Newton (BFGS) a
-/// derivee calculee par difference.
+/// Minimum of a function of one variable, from 1: quasi-Newton (BFGS) with a
+/// derivative computed by difference.
 fn minimiser(f: impl Fn(f64) -> f64) -> f64 {
     let pente = |x: f64, fx: f64| {
         let z = x + 1e-10 * x.abs().max(1.0);
@@ -601,10 +601,10 @@ fn minimiser(f: impl Fn(f64) -> f64) -> f64 {
     x
 }
 
-/// Plus petit pas utile de la recherche.
+/// Smallest useful step of the search.
 const PRECISION: f64 = 4.0 * f64::EPSILON;
 
-/// Recule depuis `x0 + p` jusqu'a une baisse suffisante, par interpolation.
+/// Backs off from `x0 + p` to a sufficient decrease, by interpolation.
 fn avancer(f: impl Fn(f64) -> f64, x0: f64, f0: f64, g: f64, p: f64) -> (f64, f64) {
     let p = p.clamp(-100.0, 100.0);
     let pente = g * p;

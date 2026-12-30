@@ -1,5 +1,5 @@
-//! `TRANSFORMS-` et `RULESET-` : routage, masquage et champs indexes, par
-//! expression reguliere ou par `INGEST_EVAL`.
+//! `TRANSFORMS-` and `RULESET-`: routing, masking and indexed fields, by regular
+//! expression or by `INGEST_EVAL`.
 
 use super::regles::{debut, expression, trouve};
 use crate::config::{booleen, ConfFile};
@@ -7,11 +7,11 @@ use crate::event::{Event, FieldValue};
 use crate::langage::{analyser, ligne_de_base, virgules, Val, E};
 use fancy_regex::{Captures, Regex};
 
-/// Un evenement pendant les transformations.
+/// An event during the transforms.
 #[derive(Debug, Clone)]
 pub(super) struct EnCours {
     pub e: Event,
-    /// `nullQueue` ; une transformation suivante peut le rappeler.
+    /// `nullQueue`; a following transform may call it back.
     pub ecarte: bool,
 }
 
@@ -25,7 +25,7 @@ pub(super) struct Transform {
 #[derive(Debug, Clone)]
 enum Action {
     Aucune,
-    /// `INGEST_EVAL` : champ, remplacement de sa valeur (`:=`), expression.
+    /// `INGEST_EVAL`: field, replacement of its value (`:=`), expression.
     Eval(Vec<(String, bool, E)>),
     Regex(Box<Motif>),
 }
@@ -43,7 +43,7 @@ struct Motif {
     clone: Option<String>,
 }
 
-/// Destination d'une transformation.
+/// Destination of a transform.
 #[derive(Debug, Clone, PartialEq)]
 enum Cible {
     File,
@@ -53,7 +53,7 @@ enum Cible {
     Sourcetype,
     Brut,
     Heure,
-    /// `_meta` ; vrai si les champs s'ajoutent (`WRITE_META`).
+    /// `_meta`; true if the fields are added (`WRITE_META`).
     Champs(bool),
 }
 
@@ -92,7 +92,7 @@ impl Cible {
         }
     }
 
-    /// Ecrit une valeur ; `host::` et les prefixes semblables sont retires.
+    /// Writes a value; `host::` and similar prefixes are removed.
     fn ecrire(&self, x: &mut EnCours, v: String) {
         let sans = |p: &str| v.strip_prefix(p).unwrap_or(&v).to_string();
         match self {
@@ -112,7 +112,7 @@ impl Cible {
     }
 }
 
-/// Ajoute une valeur a un champ indexe.
+/// Adds a value to an indexed field.
 pub(super) fn ajouter(e: &mut Event, nom: String, v: String) {
     let v = FieldValue::Str(v);
     match e.fields.get_mut(&nom) {
@@ -124,7 +124,7 @@ pub(super) fn ajouter(e: &mut Event, nom: String, v: String) {
     }
 }
 
-/// Remplace `$1` par le groupe 1, et `$0` par `avant`.
+/// Replaces `$1` by group 1, and `$0` by `avant`.
 fn rendre(format: &str, c: &Captures<'_, str>, avant: &str) -> String {
     let mut out = String::new();
     let mut r = format;
@@ -142,7 +142,7 @@ fn rendre(format: &str, c: &Captures<'_, str>, avant: &str) -> String {
     out + r
 }
 
-/// Paires `nom::valeur` d'un FORMAT ; les guillemets protegent les blancs.
+/// `name::value` pairs of a FORMAT; quotes protect blanks.
 fn paires(format: &str) -> Vec<(String, String)> {
     let mut mots = vec![String::new()];
     let mut dedans = false;
@@ -159,7 +159,7 @@ fn paires(format: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// `$pd:cle$`, `$field:nom$` et `$mv:nom$` deviennent des noms cites.
+/// `$pd:key$`, `$field:name$` and `$mv:name$` become quoted names.
 fn sans_dollars(s: &str) -> String {
     let mut out = String::new();
     let mut r = s;
@@ -184,10 +184,10 @@ fn sans_dollars(s: &str) -> String {
     out + r
 }
 
-/// Champs d'un evenement pour une expression.
+/// Fields of an event for an expression.
 fn ligne(x: &EnCours) -> crate::langage::Ligne {
     let mut l = ligne_de_base(&x.e, |_| true);
-    // Un champ repete vaut sa premiere valeur, et toutes sous `mv:`.
+    // A repeated field is worth its first value, and all of them under `mv:`.
     for (k, v) in &x.e.fields {
         if let FieldValue::Multi(m) = v {
             if let (Some(tout), Some(un)) = (l.remove(k), m.first()) {
@@ -220,7 +220,7 @@ fn valeurs(v: Val) -> Vec<String> {
 }
 
 impl Transform {
-    /// Les transformations d'une classe, separees par des virgules.
+    /// The transforms of a class, separated by commas.
     pub(super) fn classe(conf: &ConfFile, noms: &str) -> Vec<Transform> {
         noms.split(',')
             .map(str::trim)
@@ -251,7 +251,7 @@ impl Transform {
                         Some(g) => (g.trim(), true),
                         None => (gauche.as_str(), false),
                     };
-                    // Un type entre crochets, `n[int]`, ne change que le stockage.
+                    // A type between brackets, `n[int]`, only changes storage.
                     let champ = champ.split('[').next()?.trim_matches(['\'', '"']).trim();
                     l.push((champ.to_string(), remplace, expr(droite)?));
                 }
@@ -294,8 +294,8 @@ impl Transform {
         Some(Transform { action, arret })
     }
 
-    /// Applique la transformation ; vrai si la suite de sa classe est sautee.
-    /// Une copie demandee par `CLONE_SOURCETYPE` va dans `copies`.
+    /// Applies the transform; true if the rest of its class is skipped. A copy asked
+    /// for by `CLONE_SOURCETYPE` goes into `copies`.
     pub(super) fn appliquer(&self, x: &mut EnCours, copies: &mut Vec<EnCours>) -> bool {
         match &self.action {
             Action::Aucune => {}
@@ -372,7 +372,7 @@ impl Motif {
             }
             return;
         }
-        // Avec `DEST_KEY = _meta`, `$0` garde les champs deja la.
+        // With `DEST_KEY = _meta`, `$0` keeps the fields already there.
         if self.cible == Cible::Champs(false) && !trouves.is_empty() && !self.format.contains("$0")
         {
             x.e.fields.clear();

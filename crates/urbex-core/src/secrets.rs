@@ -1,7 +1,7 @@
-//! Mots de passe des `.conf`, chiffres par le secret du serveur.
+//! Passwords of the `.conf` files, encrypted with the server secret.
 //!
-//! Format `$7$` de Splunk : AES-256-GCM, cle tiree de `etc/auth/splunk.secret`.
-//! Un mot de passe ecrit en clair est chiffre au demarrage suivant.
+//! Splunk's `$7$` format: AES-256-GCM, key drawn from `etc/auth/splunk.secret`. A
+//! password written in clear text is encrypted at the next start.
 
 use crate::config::{ecrire_stanza, load_conf};
 use aes_gcm::aead::consts::U16;
@@ -25,7 +25,7 @@ fn hasard<const N: usize>() -> Result<[u8; N]> {
     Ok(o)
 }
 
-/// Secret du serveur ; tire au hasard s'il n'existe pas encore.
+/// Server secret; drawn at random if it does not exist yet.
 pub fn secret(etc: &Path) -> Result<String> {
     let fichier = etc.join("auth/splunk.secret");
     if !fichier.exists() {
@@ -38,7 +38,7 @@ pub fn secret(etc: &Path) -> Result<String> {
     Ok(texte.trim().to_string())
 }
 
-/// PBKDF2-HMAC-SHA256, un seul tour : le secret est deja long et aleatoire.
+/// PBKDF2-HMAC-SHA256, a single round: the secret is already long and random.
 fn chiffre(secret: &str) -> Result<Chiffre> {
     let mut m = <hmac::Hmac<sha2::Sha256> as Mac>::new_from_slice(secret.as_bytes())
         .map_err(|e| anyhow!("secret inutilisable : {e}"))?;
@@ -55,7 +55,7 @@ pub fn chiffrer(secret: &str, clair: &str) -> Result<String> {
     Ok(PREFIXE.to_string() + &STANDARD.encode([&nonce[..], &corps].concat()))
 }
 
-/// Rend le mot de passe en clair ; un texte sans prefixe l'est deja.
+/// Returns the password in clear text; a text without the prefix already is.
 pub fn dechiffrer(secret: &str, valeur: &str) -> Result<String> {
     let Some(b64) = valeur.strip_prefix(PREFIXE) else {
         return Ok(valeur.to_string());
@@ -72,7 +72,7 @@ pub fn dechiffrer(secret: &str, valeur: &str) -> Result<String> {
     String::from_utf8(clair).map_err(|_| faux())
 }
 
-/// Chiffre la cle `cle` encore en clair d'un fichier, stanza par stanza.
+/// Encrypts the key `cle` still in clear text in a file, stanza by stanza.
 pub fn proteger(secret: &str, fichier: &Path, cle: &str) -> Result<()> {
     if !fichier.exists() {
         return Ok(());

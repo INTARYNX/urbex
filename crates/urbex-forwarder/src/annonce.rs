@@ -1,6 +1,6 @@
-//! Le forwarder se fait connaitre : toutes les 30 s, il envoie dans `_internal`
-//! la ligne `group=tcpin_connections` que Splunk ecrit pour ses propres
-//! forwarders. Une meme recherche les montre tous, sur Splunk et sur urbex.
+//! The forwarder makes itself known: every 30 s, it sends into `_internal` the
+//! `group=tcpin_connections` line Splunk writes for its own forwarders. One same
+//! search shows them all, on Splunk and on urbex.
 
 use crate::{Envoi, EVENEMENTS};
 use anyhow::Result;
@@ -13,7 +13,7 @@ use urbex_core::time::{locale, now_millis};
 
 pub const PERIODE: Duration = Duration::from_secs(30);
 
-/// Le systeme, nomme comme par Splunk.
+/// The system, named as by Splunk.
 pub fn systeme() -> &'static str {
     match std::env::consts::OS {
         "linux" => "Linux",
@@ -33,7 +33,7 @@ impl Identite {
         Identite { nom, guid }
     }
 
-    /// `connectionType=http` : ce n'est pas le protocole de Splunk (`cooked`).
+    /// `connectionType=http`: this is not Splunk's protocol (`cooked`).
     fn ligne(&self, ms: i64, c: &HttpClient, ip: Option<IpAddr>, octets: u64) -> String {
         let os = systeme();
         let ip = ip.map_or("unknown".to_string(), |ip| ip.to_string());
@@ -54,7 +54,7 @@ impl Identite {
     }
 }
 
-/// L'adresse de cette machine vue du reseau de l'indexeur. Rien n'est envoye.
+/// The address of this machine seen from the indexer's network. Nothing is sent.
 fn adresse(c: &HttpClient) -> Option<IpAddr> {
     let ici = |locale: &str| {
         let s = UdpSocket::bind(locale).ok()?;
@@ -81,7 +81,7 @@ fn une_fois(envoi: &Envoi, qui: &Identite) -> Result<()> {
     Ok(())
 }
 
-/// Un refus ne gene pas l'envoi des donnees : il est dit une fois.
+/// A refusal does not disturb the sending of data: it is said once.
 pub fn annoncer(envoi: &Envoi, qui: &Identite) {
     let mut dit = false;
     loop {
@@ -94,7 +94,7 @@ pub fn annoncer(envoi: &Envoi, qui: &Identite) {
                 dit = true;
             }
             Ok(()) => dit = false,
-            // Une panne est deja signalee par l'envoi des donnees.
+            // A failure is already reported by the sending of data.
             Err(_) => {}
         }
         std::thread::sleep(PERIODE);

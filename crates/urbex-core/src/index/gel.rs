@@ -1,6 +1,6 @@
-//! `coldToFrozenScript` : un programme archive chaque bucket avant qu'il ne
-//! disparaisse. Le bucket reste cherchable tant que le programme n'a pas
-//! reussi ; sans succes, il n'est jamais supprime.
+//! `coldToFrozenScript`: a program archives each bucket before it disappears. The
+//! bucket stays searchable as long as the program has not succeeded; without
+//! success, it is never deleted.
 
 use super::*;
 use crate::entrees::scripts::{decouper, lanceur, permis};
@@ -8,13 +8,13 @@ use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Programmes lances ensemble : les buckets suivants attendent.
+/// Programs run together: the following buckets wait.
 const ENSEMBLE: usize = 3;
-/// Attente avant de reprendre un bucket dont l'archivage a echoue. Il laisse
-/// ainsi passer les autres.
+/// Wait before taking back a bucket whose archiving failed. It lets the others pass
+/// meanwhile.
 const REPRISE: Duration = Duration::from_secs(300);
 
-/// La valeur de `coldToFrozenScript`, et de quoi trouver ses programmes.
+/// The value of `coldToFrozenScript`, and what is needed to find its programs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScriptDeGel {
     pub commande: String,
@@ -22,7 +22,7 @@ pub struct ScriptDeGel {
     pub etc: PathBuf,
 }
 
-/// Archivage d'un bucket par un programme.
+/// Archiving of a bucket by a program.
 pub(super) enum Gel {
     EnCours(Child),
     /// Archive ; reste a supprimer.
@@ -31,8 +31,8 @@ pub(super) enum Gel {
 }
 
 impl ScriptDeGel {
-    /// `[<interprete>] <programme> [<arguments>]`, puis le bucket. Le programme
-    /// doit etre la ou les scripts sont permis, ou dans `$SPLUNK_HOME/bin`.
+    /// `[<interpreter>] <program> [<arguments>]`, then the bucket. The program must be
+    /// where scripts are allowed, or in `$SPLUNK_HOME/bin`.
     fn commande(&self, bucket: &Path) -> Result<Command> {
         let (home, etc) = (self.home.to_string_lossy(), self.etc.to_string_lossy());
         let mots: Vec<String> = decouper(&self.commande)
@@ -49,7 +49,7 @@ impl ScriptDeGel {
                 let programme = self.trouver(mots.get(1).ok_or(e)?)?;
                 let connu =
                     Path::new(premier).components().count() == 1 || Path::new(premier).is_file();
-                // urbex ne livre pas le Python de Splunk : celui du systeme sert.
+                // urbex does not ship Splunk's Python: the system's serves.
                 let python = programme.extension().is_some_and(|e| e == "py");
                 let c = if connu {
                     let mut c = Command::new(premier);
@@ -92,7 +92,7 @@ impl ScriptDeGel {
                 for l in lu.by_ref().take(1 << 20).lines().map_while(Result::ok) {
                     tracing::warn!("coldToFrozenScript : {l}");
                 }
-                // Une sortie d'erreur pleine bloquerait le programme.
+                // A full error output would block the program.
                 let _ = std::io::copy(&mut lu, &mut std::io::sink());
             });
         }
@@ -100,15 +100,15 @@ impl ScriptDeGel {
     }
 }
 
-/// Windows note un chemin reel `\\?\C:\...`, que tous ne lisent pas.
+/// Windows writes a real path `\\?\C:\...`, which not all read.
 fn sans_prefixe(p: &Path) -> PathBuf {
     let t = p.to_string_lossy();
     PathBuf::from(t.strip_prefix(r"\\?\").unwrap_or(&t))
 }
 
 impl IndexStore {
-    /// Confie un bucket au programme, s'il y a de la place. Il partira quand
-    /// `suivre_les_gels` verra le programme reussir.
+    /// Hands a bucket to the program, if there is room. It will go when
+    /// `suivre_les_gels` sees the program succeed.
     pub(super) fn confier(&self, script: &ScriptDeGel, name: &str, from: &Path) -> Result<()> {
         let mut gels = self.gels.lock().unwrap();
         match gels.get(from) {
@@ -133,15 +133,15 @@ impl IndexStore {
         }
     }
 
-    /// Vrai si un programme lit ce bucket, ou l'a deja archive : il ne doit
-    /// plus changer de place.
+    /// True if a program is reading this bucket, or already archived it: it must no
+    /// longer change place.
     pub(super) fn en_gel(&self, chemin: &Path) -> bool {
         let gels = self.gels.lock().unwrap();
         matches!(gels.get(chemin), Some(Gel::EnCours(_) | Gel::Fait))
     }
 
-    /// Supprime les buckets que leur programme a archives. Vrai si l'un d'eux
-    /// est parti : la suite peut etre confiee.
+    /// Removes the buckets their program archived. True if one of them went: the next
+    /// one can be handed over.
     pub fn suivre_les_gels(&self) -> bool {
         let mut faits = Vec::new();
         {

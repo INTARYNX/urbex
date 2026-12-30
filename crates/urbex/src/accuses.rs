@@ -1,8 +1,8 @@
-//! Accuses de reception de la collecte (`useACK`) : un envoi est confirme quand
-//! tous ses evenements sont sur le disque, dans l'index ou dans son journal.
+//! Acknowledgements of the collector (`useACK`): a sending is confirmed when all its
+//! events are on disk, in the index or in its journal.
 //!
-//! Un temoin suit les evenements de l'envoi dans le pipeline, qui garde l'ordre
-//! d'arrivee : quand il parvient a l'ecriture, eux y sont passes.
+//! A marker follows the events of the sending in the pipeline, which keeps the
+//! order of arrival: when it reaches the writing, they have gone through it.
 
 use anyhow::Result;
 use std::collections::{BTreeMap, HashMap};
@@ -12,17 +12,17 @@ use urbex_core::event::Event;
 use urbex_core::index::IndexStore;
 use urbex_core::ingest::{EventSink, Refuse};
 
-/// Envois sans reponse qu'un canal peut accumuler, et nombre de canaux : les
-/// valeurs de Splunk (`limits.conf`, [http_input]).
+/// Unanswered sendings a channel may accumulate, and number of channels: Splunk's
+/// values (`limits.conf`, [http_input]).
 const MAX_PAR_CANAL: usize = 1_000_000;
 const MAX_CANAUX: usize = 1_000_000;
 
-/// Jeton et canal : un client ne voit pas les envois d'un autre.
+/// Token and channel: a client does not see the sendings of another.
 pub type Cle = (String, String);
 
 struct Canal {
     suivant: u64,
-    /// Envois dont `true` n'a pas encore ete rendu ; vrai une fois ecrits.
+    /// Sendings whose `true` has not been returned yet; true once written.
     envois: BTreeMap<u64, bool>,
     vu: Instant,
 }
@@ -30,17 +30,17 @@ struct Canal {
 #[derive(Default)]
 struct Etat {
     canaux: HashMap<Cle, Canal>,
-    /// Temoins dans le pipeline.
+    /// Markers in the pipeline.
     en_route: HashMap<i64, (Cle, u64)>,
     dernier: i64,
-    /// Un evenement a ete abandonne depuis le dernier temoin.
+    /// An event has been given up since the last marker.
     perdu: bool,
 }
 
-/// Ecrit dans les index, et releve le passage des temoins.
+/// Writes into the indexes, and notes the passing of the markers.
 pub struct Accuses {
     store: Arc<IndexStore>,
-    /// Oubli des canaux muets (`ackIdleCleanup`, `maxIdleTime`).
+    /// Forgetting of silent channels (`ackIdleCleanup`, `maxIdleTime`).
     oubli: Option<Duration>,
     etat: Mutex<Etat>,
 }
@@ -54,8 +54,8 @@ impl Accuses {
         }
     }
 
-    /// Ouvre un envoi : son numero dans le canal, et le temoin a soumettre apres
-    /// ses evenements. `None` si le client n'interroge jamais ses accuses.
+    /// Opens a sending: its number in the channel, and the marker to submit after its
+    /// events. `None` if the client never queries its acknowledgements.
     pub fn ouvrir(&self, cle: &Cle) -> Option<(u64, i64)> {
         let mut e = self.etat.lock().unwrap();
         if let Some(duree) = self.oubli {
@@ -83,8 +83,8 @@ impl Accuses {
         Some((numero, id))
     }
 
-    /// Etat des envois demandes. Un envoi confirme est aussitot oublie, comme
-    /// chez Splunk : le redemander rend faux.
+    /// State of the sendings asked for. A confirmed sending is forgotten at once, as in
+    /// Splunk: asking again returns false.
     pub fn interroger(&self, cle: &Cle, numeros: &[u64]) -> BTreeMap<u64, bool> {
         let mut r: BTreeMap<u64, bool> = numeros.iter().map(|n| (*n, false)).collect();
         let ecrits: Vec<u64> = {
@@ -117,7 +117,7 @@ impl Accuses {
         let Some((cle, numero)) = e.en_route.remove(&id) else {
             return;
         };
-        // Un envoi ampute n'est jamais confirme : son emetteur le renverra.
+        // A truncated sending is never confirmed: its sender will send it again.
         if let Some(canal) = e.canaux.get_mut(&cle).filter(|_| !perdu) {
             canal.envois.entry(numero).and_modify(|ecrit| *ecrit = true);
         }
@@ -200,7 +200,7 @@ mod tests {
     fn un_evenement_abandonne_prive_l_envoi_d_accuse() {
         let a = ouvrir("abandon", None);
         let cle = ("j".to_string(), "c".to_string());
-        // Refuse, retente, puis abandonne.
+        // Refuses, retries, then gives up.
         let (_, t) = a.ouvrir(&cle).unwrap();
         let faux = [evenement("main", 1), evenement("../x", 1)];
         assert_eq!(a.write(&faux).unwrap_err().ecrits, 1);
@@ -211,7 +211,7 @@ mod tests {
         let (_, t) = a.ouvrir(&cle).unwrap();
         a.abandonner();
         a.temoin(t);
-        // L'envoi suivant n'en souffre pas.
+        // The next sending does not suffer from it.
         let (_, t) = a.ouvrir(&cle).unwrap();
         a.write(&[evenement("main", 2)]).unwrap();
         a.temoin(t);

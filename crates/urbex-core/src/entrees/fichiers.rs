@@ -1,9 +1,8 @@
-//! Surveillance de fichiers : `[monitor://]` et `[batch://]`.
+//! File monitoring: `[monitor://]` and `[batch://]`.
 //!
-//! La position lue dans chaque fichier est gardee sur disque, et n'avance
-//! qu'une fois l'envoi accepte : un arret ne perd rien. Un fichier se
-//! reconnait a l'empreinte de ses premiers octets, donc aussi renomme ou
-//! compresse par une rotation.
+//! The position read in each file is kept on disk, and only moves once the send is
+//! accepted: a stop loses nothing. A file is recognised by the fingerprint of its
+//! first bytes, hence also renamed or compressed by a rotation.
 
 use super::{sourcetype_du_nom, Arret, Commun, Donnees, Sortie, Stanza};
 use crate::connaissances::chemin as suit_motif;
@@ -16,23 +15,22 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-/// Octets de tete qui identifient un fichier, valeur par defaut
-/// d'`initCrcLength`.
+/// Head bytes that identify a file, default value of `initCrcLength`.
 const TETE: u64 = 256;
-/// Octets relus avant la position, pour voir qu'un fichier a ete reecrit.
+/// Bytes read again before the position, to see that a file was rewritten.
 const FIN: u64 = 256;
-/// Un evenement plus long part sans attendre sa fin.
+/// A longer event leaves without waiting for its end.
 const MAX: u64 = 8 * 1024 * 1024;
-/// Pause entre deux tours de surveillance.
+/// Pause between two monitoring turns.
 const TOUR: Duration = Duration::from_secs(1);
-/// Lignes du journal des positions avant de le condenser.
+/// Lines of the position journal before condensing it.
 const JOURNAL: usize = 10_000;
 
-/// Une entree `[monitor://<chemin>]` ou `[batch://<chemin>]`.
+/// An input `[monitor://<path>]` or `[batch://<path>]`.
 #[derive(Debug, Clone)]
 pub struct Moniteur {
     pub commun: Commun,
-    /// Fichier, repertoire, ou motif avec `*` et `...`.
+    /// File, directory, or pattern with `*` and `...`.
     pub chemin: String,
     whitelist: Option<fancy_regex::Regex>,
     blacklist: Option<fancy_regex::Regex>,
@@ -44,10 +42,10 @@ pub struct Moniteur {
     host_segment: Option<usize>,
     recursive: bool,
     follow_symlink: bool,
-    /// `time_before_close` : duree sans ecriture avant de prendre une
-    /// derniere ligne sans fin.
+    /// `time_before_close`: duration without a write before taking a last line without
+    /// an end.
     repos: Duration,
-    /// `[batch://]` : un fichier lu et livre est supprime.
+    /// `[batch://]`: a file read and delivered is deleted.
     detruire: bool,
 }
 
@@ -85,7 +83,7 @@ impl Moniteur {
             None => s.regex(ancienne),
         };
         let commun = Commun {
-            // Un lot de fichiers garde le nom de chacun.
+            // A batch of files keeps the name of each.
             source: commun.source.filter(|_| !detruire),
             ..commun
         };
@@ -118,7 +116,7 @@ impl Moniteur {
         })
     }
 
-    /// Partie du chemin avant le premier joker, a la limite d'un repertoire.
+    /// Part of the path before the first wildcard, at a directory boundary.
     pub(super) fn base(&self) -> &str {
         let joker = [self.chemin.find('*'), self.chemin.find("...")];
         match joker.into_iter().flatten().min() {
@@ -129,7 +127,7 @@ impl Moniteur {
         }
     }
 
-    /// Metadonnees d'un fichier.
+    /// Metadata of a file.
     fn meta(&self, fichier: &Path, analyse: &Analyse) -> EventMeta {
         let mut m = self.commun.meta(&fichier.to_string_lossy(), "");
         if m.sourcetype.is_empty() {
@@ -152,7 +150,7 @@ impl Moniteur {
     }
 }
 
-/// Le n-ieme segment d'un chemin ; la lettre d'un lecteur ne compte pas.
+/// The n-th segment of a path; a drive letter does not count.
 fn segment(chemin: &str, n: usize) -> Option<String> {
     chemin
         .split(['/', '\\'])
@@ -161,40 +159,40 @@ fn segment(chemin: &str, n: usize) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Ce qui a ete lu et livre d'un fichier.
+/// What has been read and delivered of a file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Position {
-    /// Octets lus, decompresses pour une archive.
+    /// Bytes read, decompressed for an archive.
     octets: u64,
-    /// Longueur et empreinte de la tete, pour suivre un fichier renomme.
+    /// Length and fingerprint of the head, to follow a renamed file.
     tete: u64,
     empreinte: u64,
-    /// Empreinte des derniers octets lus ; 0 si elle est inconnue.
+    /// Fingerprint of the last bytes read; 0 if unknown.
     #[serde(default)]
     fin: u64,
 }
 
-/// Une ligne du journal des positions ; sans position, elle est oubliee.
+/// A line of the position journal; without a position, it is forgotten.
 #[derive(Serialize, Deserialize)]
 struct Ecrit {
     fichier: PathBuf,
     position: Option<Position>,
 }
 
-/// Un morceau de fichier, en evenements entiers.
+/// A piece of a file, in whole events.
 #[derive(Debug)]
 pub struct Morceau {
     pub fichier: PathBuf,
     pub octets: Vec<u8>,
-    /// Debut d'`octets` a envoyer : le reste separe deux evenements.
+    /// Start of `octets` to send: the rest separates two events.
     texte: usize,
     pub modifie: Option<SystemTime>,
-    /// Vrai si le morceau commence le fichier.
+    /// True if the piece starts the file.
     debut: bool,
     position: Position,
 }
 
-/// Ce qui regle la lecture d'un fichier.
+/// What governs the reading of a file.
 struct Lecture<'a> {
     max: u64,
     sel: String,
@@ -204,11 +202,11 @@ struct Lecture<'a> {
     regles: &'a Regles,
 }
 
-/// Une archive en cours de lecture.
+/// An archive being read.
 struct Archive {
     flux: flate2::read::MultiGzDecoder<std::fs::File>,
     tampon: Vec<u8>,
-    /// Position du tampon dans le texte decompresse.
+    /// Position of the buffer in the decompressed text.
     debut: u64,
     finie: bool,
 }
@@ -217,16 +215,16 @@ pub struct Guetteur {
     instantane: PathBuf,
     journal: PathBuf,
     lignes: usize,
-    /// Lignes du journal qui attendent que leurs evenements soient a l'abri.
+    /// Journal lines waiting for their events to be safe.
     a_graver: Vec<u8>,
     positions: BTreeMap<PathBuf, Position>,
-    /// Fichiers lus en entier, avec leur taille et leur date d'alors : rien
-    /// n'est relu tant qu'elles ne changent pas.
+    /// Files read entirely, with their size and date of then: nothing is read again as
+    /// long as they do not change.
     finis: HashMap<PathBuf, (u64, SystemTime)>,
     archives: HashMap<PathBuf, Archive>,
 }
 
-/// FNV-1a : stable d'une version a l'autre.
+/// FNV-1a: stable from one version to another.
 fn empreinte(sel: &str, octets: &[u8]) -> u64 {
     let octets = octets.iter().chain(sel.as_bytes());
     octets.fold(0xcbf2_9ce4_8422_2325, |h, b| {
@@ -234,7 +232,7 @@ fn empreinte(sel: &str, octets: &[u8]) -> u64 {
     })
 }
 
-/// Lit `n` octets a partir de `de`, ou moins si le fichier est plus court.
+/// Reads `n` bytes from `de`, or fewer if the file is shorter.
 fn lire(fichier: &Path, de: u64, n: u64) -> std::io::Result<Vec<u8>> {
     let mut f = std::fs::File::open(fichier)?;
     f.seek(SeekFrom::Start(de))?;
@@ -249,7 +247,7 @@ fn est_archive(fichier: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("gz"))
 }
 
-/// Premiers octets d'un fichier, decompresses.
+/// First bytes of a file, decompressed.
 fn tete(fichier: &Path, n: u64) -> std::io::Result<Vec<u8>> {
     if !est_archive(fichier) {
         return lire(fichier, 0, n);
@@ -302,7 +300,7 @@ impl Guetteur {
                 .with_context(|| format!("{} est illisible", instantane.display()))?
         };
         for l in lu(&journal)?.split(|b| *b == b'\n') {
-            // Un arret brutal peut couper la derniere ligne.
+            // A brutal stop may cut the last line.
             if let Ok(e) = serde_json::from_slice::<Ecrit>(l) {
                 match e.position {
                     Some(p) => positions.insert(e.fichier, p),
@@ -323,7 +321,7 @@ impl Guetteur {
         Ok(g)
     }
 
-    /// Reecrit l'instantane et vide le journal.
+    /// Rewrites the snapshot and empties the journal.
     fn condenser(&mut self) -> Result<()> {
         if let Some(dir) = self.instantane.parent() {
             std::fs::create_dir_all(dir)?;
@@ -348,8 +346,8 @@ impl Guetteur {
         Ok(())
     }
 
-    /// Ecrit ces lignes du journal. `toutes` : aucune autre n'attend, l'etat en
-    /// memoire peut donc les remplacer.
+    /// Writes these journal lines. `toutes`: no other is waiting, the in-memory state
+    /// may therefore replace them.
     fn graver(&mut self, lignes: &[u8], toutes: bool) -> Result<()> {
         if toutes && self.lignes >= JOURNAL {
             self.condenser()?;
@@ -364,8 +362,8 @@ impl Guetteur {
         Ok(())
     }
 
-    /// Position d'un fichier : la sienne, ou celle du fichier qu'il etait
-    /// avant une rotation. `None` : fichier inconnu, ou reecrit.
+    /// Position of a file: its own, or that of the file it was before a rotation.
+    /// `None`: unknown file, or rewritten.
     fn position(&self, fichier: &Path, debut: &[u8], l: &Lecture) -> Option<Position> {
         let mut calculees: HashMap<u64, u64> = HashMap::new();
         let mut meme = |p: &Position| {
@@ -376,7 +374,7 @@ impl Guetteur {
                     .or_insert_with(|| empreinte(&l.sel, &debut[..n]))
                     == p.empreinte
         };
-        // Les derniers octets lus sont-ils toujours la ?
+        // Are the last bytes read still there?
         let suite = |p: &Position| {
             if est_archive(fichier) {
                 return true;
@@ -390,8 +388,8 @@ impl Guetteur {
                 return suite(p).then(|| p.clone());
             }
         }
-        // Une tete courte ne suffit pas a reconnaitre une copie : il faut que
-        // l'original ait quitte son nom.
+        // A short head is not enough to recognise a copy: the original must have left its
+        // name.
         let parti = |autre: &Path, p: &Position| {
             !tete(autre, p.tete).is_ok_and(|t| empreinte(&l.sel, &t) == p.empreinte)
         };
@@ -405,7 +403,7 @@ impl Guetteur {
             .cloned()
     }
 
-    /// Lignes nouvelles d'un fichier, `max` octets environ.
+    /// New lines of a file, `max` bytes or so.
     fn nouveau(&mut self, fichier: &Path, l: &Lecture) -> std::io::Result<Option<Morceau>> {
         let meta = std::fs::metadata(fichier)?;
         let modifie = meta.modified()?;
@@ -415,7 +413,7 @@ impl Guetteur {
         }
         let calme = modifie.elapsed().unwrap_or_default() >= l.repos;
         let archive = est_archive(fichier);
-        // Une archive ne se lit qu'une fois ecrite.
+        // An archive is only read once written.
         if archive && !calme {
             return Ok(None);
         }
@@ -463,7 +461,7 @@ impl Guetteur {
             }
             match l.regles.coupe(&octets, reste) {
                 Some(i) => break (octets, i),
-                // Un evenement plus long que le lot part entier.
+                // An event longer than the batch leaves whole.
                 None if reste => n *= 2,
                 None => return Ok(None),
             }
@@ -502,10 +500,10 @@ impl Guetteur {
         })
     }
 
-    /// Enregistre qu'un morceau a ete livre.
+    /// Records that a piece was delivered.
     fn livre(&mut self, m: Morceau) -> Result<()> {
-        // Le nom a change de fichier (rotation) : la position de l'ancien
-        // reste connue, pour le retrouver sous son nouveau nom.
+        // The name changed file (rotation): the position of the old one stays known, to
+        // find it again under its new name.
         let avant = m.position.octets - m.octets.len() as u64;
         if let Some(p) = self.positions.get(&m.fichier).filter(|p| p.octets != avant) {
             let ancien = format!("{}#{:016x}", m.fichier.display(), p.empreinte);
@@ -519,7 +517,7 @@ impl Guetteur {
         self.noter(m.fichier, Some(m.position))
     }
 
-    /// Le fichier est-il lu et livre en entier ?
+    /// Is the file read and delivered entirely?
     fn fini(&self, fichier: &Path, repos: Duration) -> bool {
         let Some(fini) = self.finis.get(fichier) else {
             return false;
@@ -545,12 +543,12 @@ fn parcourir(
     for e in entrees.flatten() {
         let Ok(t) = e.file_type() else { continue };
         let chemin = e.path();
-        // `[batch://]` supprime : il ne sort jamais du repertoire designe.
+        // `[batch://]` deletes: it never leaves the designated directory.
         if t.is_symlink() && (m.detruire || !m.follow_symlink) {
             continue;
         }
         if t.is_dir() || t.is_symlink() && chemin.is_dir() {
-            // Un lien vers un repertoire parent bouclerait sans fin.
+            // A link to a parent directory would loop endlessly.
             let neuf = !t.is_symlink() || chemin.canonicalize().is_ok_and(|c| vus.insert(c));
             if recursif && neuf {
                 parcourir(&chemin, m, recursif, vus, out);
@@ -561,7 +559,7 @@ fn parcourir(
     }
 }
 
-/// Fichiers designes par un moniteur.
+/// Files designated by a monitor.
 fn designes(m: &Moniteur) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut vus = HashSet::new();
@@ -572,7 +570,7 @@ fn designes(m: &Moniteur) -> Vec<PathBuf> {
     vus.extend(base.canonicalize());
     if m.base() != m.chemin {
         parcourir(base, m, true, &mut vus, &mut out);
-        // Un motif designe un fichier, ou un repertoire entier.
+        // A pattern designates a file, or a whole directory.
         let motif = m.chemin.replace('\\', "/");
         let motif = motif.trim_end_matches('/');
         let dessous = format!("{motif}/{}", if m.recursive { "..." } else { "*" });
@@ -595,7 +593,7 @@ fn designes(m: &Moniteur) -> Vec<PathBuf> {
     out
 }
 
-/// Refus propre a ces donnees : les autres fichiers continuent.
+/// Refusal specific to this data: the other files go on.
 #[derive(Debug)]
 pub struct Refus(pub String);
 
@@ -607,35 +605,35 @@ impl std::fmt::Display for Refus {
 
 impl std::error::Error for Refus {}
 
-/// Nombre de fichiers que designe chaque chemin surveille, au dernier tour.
+/// Number of files each monitored path designates, at the last turn.
 pub(super) type Comptes = Arc<Mutex<HashMap<String, usize>>>;
 
-/// La boucle de lecture de tous les moniteurs.
+/// The read loop of all monitors.
 pub struct Surveillance {
     moniteurs: Vec<Moniteur>,
     guetteur: Guetteur,
     analyse: Analyse,
     regles: HashMap<EventMeta, Arc<Regles>>,
-    /// Debut de l'attente d'un lot incomplet.
+    /// Start of the wait for an incomplete batch.
     attentes: HashMap<PathBuf, Instant>,
-    /// Lignes du journal des positions, chacune avec le jalon qu'elle attend.
+    /// Lines of the position journal, each with the mark it waits for.
     livrees: VecDeque<(Vec<u64>, Vec<u8>)>,
-    /// Fichiers finis, supprimes une fois ce jalon acquis.
+    /// Finished files, deleted once this mark is secured.
     a_supprimer: HashMap<PathBuf, Vec<u64>>,
-    /// `ignoreOlderThan` : ecartes jusqu'au prochain demarrage.
+    /// `ignoreOlderThan`: set aside until the next start.
     ignores: HashSet<PathBuf>,
-    /// Erreurs deja signalees, une fois par fichier.
+    /// Errors already reported, once per file.
     signales: HashSet<PathBuf>,
     pub(super) comptes: Comptes,
 }
 
-/// Ce qu'un tour a trouve.
+/// What a turn found.
 #[derive(Debug, PartialEq)]
 enum Tour {
     Calme,
-    /// Il reste sans doute a lire.
+    /// There is probably more to read.
     Plein,
-    /// La sortie ne repond pas.
+    /// The output does not answer.
     Panne,
 }
 
@@ -673,8 +671,8 @@ impl Surveillance {
         }
     }
 
-    /// Un tour : un lot par fichier. Les positions ne sont ecrites qu'une fois
-    /// les evenements a l'abri : un arret brutal les fait relire, sans perte.
+    /// A turn: one batch per file. Positions are only written once the events are safe:
+    /// a brutal stop makes them be read again, without loss.
     fn tour(&mut self, sortie: &dyn Sortie, arret: &Arret) -> Tour {
         let tour = self.lire_les_lots(sortie, arret);
         if !self.guetteur.a_graver.is_empty() {
@@ -690,9 +688,9 @@ impl Surveillance {
         }
     }
 
-    /// Grave les positions dont le contenu est a l'abri.
+    /// Engraves the positions whose content is safe.
     fn graver_l_acquis(&mut self, sortie: &dyn Sortie) -> Result<()> {
-        // Une fois le dernier jalon acquis, les autres le sont.
+        // Once the last mark is secured, the others are.
         let mut n = match self.livrees.back() {
             None => return Ok(()),
             Some((j, _)) if sortie.acquis(j)? => self.livrees.len(),
@@ -760,7 +758,7 @@ impl Surveillance {
         }
     }
 
-    /// Lit et livre un lot d'un fichier. Vrai s'il en reste sans doute.
+    /// Reads and delivers a batch of a file. True if there is probably more.
     fn fichier(&mut self, m: &Moniteur, fichier: &Path, sortie: &dyn Sortie) -> Result<bool> {
         if let Some(max) = m.ignore_older_than {
             let age = std::fs::metadata(fichier)?.modified()?.elapsed();
@@ -807,7 +805,7 @@ impl Surveillance {
             return Ok(false);
         };
         self.a_supprimer.remove(fichier);
-        // Un lot incomplet attend la suite, au plus `batchTimeout`.
+        // An incomplete batch waits for what follows, at most `batchTimeout`.
         let complet = morceau.octets.len() * 2 >= sortie.taille_lot();
         let depuis = *self
             .attentes
@@ -818,7 +816,7 @@ impl Surveillance {
         }
         let mut texte = regles.decoder(&morceau.octets[..morceau.texte], morceau.debut);
         if !morceau.debut {
-            // L'indexeur a besoin des noms de colonnes dans chaque envoi.
+            // The indexer needs the column names in each send.
             let debut = tete(fichier, 65_536)?;
             if let Some(noms) = regles.entete(&regles.decoder(&debut, true)) {
                 texte = noms + &texte;
@@ -872,7 +870,7 @@ mod tests {
         e.finish().unwrap();
     }
 
-    /// Un repertoire surveille et ce qui en a ete livre.
+    /// A monitored directory and what was delivered from it.
     struct Essai {
         dir: PathBuf,
         stanza: String,
@@ -883,7 +881,7 @@ mod tests {
     }
 
     impl Essai {
-        /// `stanza` : `DIR` y est remplace par le repertoire `log`.
+        /// `stanza`: `DIR` is replaced there with the `log` directory.
         fn new(nom: &str, stanza: &str, props: &str) -> Essai {
             let dir = dossier(nom);
             std::fs::create_dir_all(dir.join("log")).unwrap();
@@ -921,7 +919,7 @@ mod tests {
             ajouter(&self.log(nom), t.as_bytes());
         }
 
-        /// Lit tout, et rend les textes livres.
+        /// Reads everything, and returns the texts delivered.
         fn lus(&mut self) -> Vec<String> {
             for _ in 0..4 {
                 while self.s.tour(&self.sortie, &self.arret) == Tour::Plein {}
@@ -944,12 +942,12 @@ mod tests {
         assert_eq!(e.lus(), ["un\n\\xE9\n"]);
         assert!(e.lus().is_empty());
         e.ajouter("a.log", "ois\n");
-        // La position survit a un redemarrage.
+        // The position survives a restart.
         e.redemarrer();
         assert_eq!(e.lus(), ["trois\n"]);
         e.redemarrer();
         assert!(e.lus().is_empty());
-        // Une derniere ligne sans fin part quand le fichier ne bouge plus.
+        // A last line without end leaves when the file no longer moves.
         e.ajouter("a.log", "fin");
         assert!(e.lus().is_empty());
         vieillir(&e.log("a.log"), 10);
@@ -992,14 +990,14 @@ mod tests {
         let mut e = Essai::new("rotation", "[monitor://DIR/a.log*]\n", "");
         e.ajouter("a.log", "un\ndeux\n");
         assert_eq!(e.lus(), ["un\ndeux\n"]);
-        // Des lignes ecrites juste avant la rotation ne sont pas perdues.
+        // Lines written just before the rotation are not lost.
         e.ajouter("a.log", "trois\n");
         std::fs::rename(e.log("a.log"), e.log("a.log.1")).unwrap();
         e.ajouter("a.log", "neuf\n");
         let mut lus = e.lus();
         lus.sort();
         assert_eq!(lus, ["neuf\n", "trois\n"]);
-        // Une seconde rotation, l'ancien fichier compresse.
+        // A second rotation, the old file compressed.
         compresser(&e.log("a.log.2.gz"), b"un\ndeux\ntrois\n");
         vieillir(&e.log("a.log.2.gz"), 10);
         std::fs::remove_file(e.log("a.log.1")).unwrap();
@@ -1013,7 +1011,7 @@ mod tests {
         let mut e = Essai::new("tronque", "[monitor://DIR]\n", "");
         e.ajouter("a.log", "un\ndeux\n");
         assert_eq!(e.lus(), ["un\ndeux\n"]);
-        // Comme `copytruncate`.
+        // Like `copytruncate`.
         std::fs::write(e.log("a.log"), "").unwrap();
         assert!(e.lus().is_empty());
         e.ajouter("a.log", "x\n");
@@ -1031,11 +1029,11 @@ mod tests {
             e.ajouter("b.log", &format!("{entete}bbb\n"));
             e.lus().len()
         };
-        // La tete seule les confond, mais pas la fin deja lue.
+        // The head alone confuses them, but not the end already read.
         assert_eq!(lire("crc", ""), 2);
         assert_eq!(lire("crc-sel", "crcSalt = <SOURCE>"), 2);
         assert_eq!(lire("crc-long", "initCrcLength = 1024"), 2);
-        // Une copie exacte n'est lue qu'une fois, sauf avec `crcSalt`.
+        // An exact copy is only read once, except with `crcSalt`.
         let copie = |nom: &str, reglage: &str| {
             let mut e = Essai::new(nom, &format!("[monitor://DIR]\n{reglage}\n"), "");
             e.ajouter("a.log", &entete);
@@ -1060,9 +1058,9 @@ mod tests {
             "2026-12-26 10:00:01 deux\n",
         );
         e.ajouter("a.log", &format!("{un}{deux}"));
-        // Le separateur n'est pas envoye.
+        // The separator is not sent.
         assert_eq!(e.lus(), [un.trim_end(), deux]);
-        // La derniere pile d'appels attend sa suite.
+        // The last call stack waits for what follows it.
         let props = "[default]\nLINE_BREAKER = (;)\nSHOULD_LINEMERGE = 0\n";
         let mut e = Essai::new("borne-separateur", "[monitor://DIR]\n", props);
         e.ajouter("a.log", "a;b;c");
@@ -1106,7 +1104,7 @@ mod tests {
         assert_eq!(noms("", "recursive = false"), ["a.gz", "a.log"]);
         assert_eq!(noms("", "blacklist = gz$|\\by\\b"), ["a.log", "b.log"]);
         assert_eq!(noms("", "whitelist = \\.log$"), ["a.log", "b.log", "c.log"]);
-        // La liste noire l'emporte.
+        // The blacklist wins.
         assert_eq!(
             noms("", "whitelist = \\.log$\nblacklist = b\\.log"),
             ["a.log", "c.log"]
@@ -1120,7 +1118,7 @@ mod tests {
         vieillir(&e.log("vieux.log"), 100_000);
         e.ajouter("neuf.log", "neuf\n");
         assert_eq!(e.lus(), ["neuf\n"]);
-        // Il reste ecarte jusqu'au redemarrage, meme modifie.
+        // It stays set aside until restart, even modified.
         e.ajouter("vieux.log", "suite\n");
         assert!(e.lus().is_empty());
         e.redemarrer();
@@ -1147,7 +1145,7 @@ mod tests {
             un("host-regex", "host_regex = (web\\d+)", ""),
             paire("web01", "web01-acces")
         );
-        // Le segment l'emporte sur l'expression.
+        // The segment wins over the expression.
         let segments = dossier("host-segment").join("log");
         let n = segments
             .to_string_lossy()
@@ -1179,13 +1177,13 @@ mod tests {
         );
         e.sortie.lot = 10;
         compresser(&e.log("a.log.gz"), b"aaaa\nbbbb\ncccc\nfin");
-        // Une archive ne se lit qu'une fois ecrite.
+        // An archive is only read once written.
         assert!(e.lus().is_empty());
         vieillir(&e.log("a.log.gz"), 10);
         assert_eq!(e.lus().concat(), "aaaa\nbbbb\ncccc\nfin");
         e.redemarrer();
         assert!(e.lus().is_empty());
-        // Un contenu casse est signale, sans bloquer les autres fichiers.
+        // Broken content is reported, without blocking the other files.
         std::fs::write(e.log("0.gz"), "pas une archive").unwrap();
         vieillir(&e.log("0.gz"), 10);
         e.ajouter("b.log", "suite\n");
@@ -1238,16 +1236,16 @@ mod tests {
         let mut e = Essai::new("batch", stanza, "");
         e.ajouter("a.log", "un\n");
         e.ajouter("garde.txt", "x\n");
-        // Un fichier encore ecrit reste la, meme lu.
+        // A file still being written stays there, even read.
         assert_eq!(e.lus(), ["un\n"]);
         assert!(e.log("a.log").exists());
         e.ajouter("a.log", "deux");
         vieillir(&e.log("a.log"), 10);
-        // Une sortie en panne ne perd rien.
+        // A failing output loses nothing.
         e.sortie.refus = 1.into();
         assert_eq!(e.s.tour(&e.sortie, &e.arret), Tour::Panne);
         assert!(e.log("a.log").exists());
-        // Ni un index qui n'a rien enregistre.
+        // Nor an index that saved nothing.
         e.sortie.fragile = true;
         assert_eq!(e.s.tour(&e.sortie, &e.arret), Tour::Panne);
         assert_eq!(e.s.tour(&e.sortie, &e.arret), Tour::Panne);
@@ -1256,15 +1254,15 @@ mod tests {
         assert_eq!(e.lus(), ["deux"]);
         assert!(!e.log("a.log").exists());
         assert!(e.log("garde.txt").exists());
-        // Un nouveau fichier de meme contenu est lu a son tour.
+        // A new file with the same content is read in its turn.
         e.ajouter("a.log", "un\n");
         vieillir(&e.log("a.log"), 10);
         assert_eq!(e.lus(), ["un\n"]);
         assert!(!e.log("a.log").exists());
-        // Sans `move_policy`, l'entree est refusee : rien n'est supprime.
+        // Without `move_policy`, the input is refused: nothing is deleted.
         let c = lire_conf(&e.dir.join("etc"), "[batch:///x]\n");
         assert!(c.moniteurs.is_empty());
-        // Et `[monitor://]` ne supprime jamais.
+        // And `[monitor://]` never deletes.
         let mut e = Essai::new("pas-batch", "[monitor://DIR]\nmove_policy = sinkhole\n", "");
         e.ajouter("a.log", "un\n");
         vieillir(&e.log("a.log"), 10);

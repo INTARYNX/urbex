@@ -1,4 +1,4 @@
-//! Expressions de `eval` et `where` : analyse, controle de types et calcul.
+//! Expressions of `eval` and `where`: parsing, type checking and computation.
 
 use super::json::J;
 use super::recherche;
@@ -53,8 +53,8 @@ fn lexer(s: &str) -> Result<Vec<L>> {
                 if x == ch {
                     break;
                 }
-                // Seuls le guillemet et la barre s'echappent : « \d » reste
-                // tel quel pour les expressions regulieres.
+                // Only the quote and the backslash are escaped: "\d" stays as it is for regular
+                // expressions.
                 match c.get(i) {
                     Some(&(_, n)) if x == '\\' && (n == ch || n == '\\') => {
                         t.push(n);
@@ -264,7 +264,7 @@ impl A {
     }
 }
 
-/// Analyse une expression complete et controle ses types.
+/// Parses a complete expression and checks its types.
 pub fn analyser(s: &str) -> Result<E> {
     let mut a = A { l: lexer(s)?, i: 0 };
     let e = a.ou()?;
@@ -284,7 +284,7 @@ pub enum T {
     Tout,
 }
 
-/// Type connu a l'analyse ; les erreurs de type sont celles de Splunk.
+/// Type known at parsing; type errors are those of Splunk.
 pub fn typer(e: &E) -> Result<T> {
     Ok(match e {
         E::Lit(Val::Num(_)) => T::Nb,
@@ -410,7 +410,7 @@ fn arguments_valides(f: &str, args: &[E], t: &[T]) -> bool {
         "strptime" => n == 2 && tx(1),
         "relative_time" => n == 2 && nb(0) && tx(1),
         "tonumber" => {
-            // Un texte constant qui n'est pas un nombre est refuse d'emblee.
+            // A constant text that is not a number is refused outright.
             (1..=2).contains(&n)
                 && nb(1)
                 && match (&args[0], args.get(1)) {
@@ -439,7 +439,7 @@ fn arguments_valides(f: &str, args: &[E], t: &[T]) -> bool {
     }
 }
 
-/// `pi()` n'a que onze decimales chez Splunk.
+/// `pi()` only has eleven decimals in Splunk.
 #[allow(clippy::approx_constant)]
 const PI_DE_SPLUNK: f64 = 3.14159265358;
 
@@ -456,7 +456,7 @@ fn fonction_connue(f: &str) -> bool {
     FONCTIONS.contains(&format!(" {f} "))
 }
 
-/// Expression reguliere (syntaxe PCRE), compilee une seule fois.
+/// Regular expression (PCRE syntax), compiled only once.
 pub fn regex(motif: &str) -> Result<Rc<fancy_regex::Regex>> {
     thread_local! {
         static CACHE: RefCell<HashMap<String, Rc<fancy_regex::Regex>>> = RefCell::new(HashMap::new());
@@ -467,14 +467,14 @@ pub fn regex(motif: &str) -> Result<Rc<fancy_regex::Regex>> {
         }
         let r = fancy_regex::Regex::new(motif)
             .map_err(|e| anyhow::anyhow!("The regex '{motif}' is invalid. {e}"))?;
-        // Un clone d'expression perdrait sa memoire de travail.
+        // A clone of an expression would lose its working memory.
         let r = Rc::new(r);
         c.borrow_mut().insert(motif.to_string(), r.clone());
         Ok(r)
     })
 }
 
-/// `\1` d'un remplacement devient `${1}`.
+/// `\1` of a replacement becomes `${1}`.
 pub fn remplacement(s: &str) -> String {
     let mut out = String::new();
     let mut it = s.chars().peekable();
@@ -492,7 +492,7 @@ pub fn remplacement(s: &str) -> String {
 }
 
 impl E {
-    /// Ajoute a `lus` les champs lus. Faux si l'expression peut tous les lire.
+    /// Adds to `lus` the fields read. False if the expression may read them all.
     pub fn lus(&self, lus: &mut HashSet<String>) -> bool {
         let mut tous = |l: &[E]| l.iter().all(|e| e.lus(lus));
         match self {
@@ -508,7 +508,7 @@ impl E {
         }
     }
 
-    /// Valeur de verite : une valeur nulle est fausse.
+    /// Truth value: a null value is false.
     pub fn vrai(&self, l: &Ligne) -> bool {
         matches!(self.calc(l), Val::Bool(true))
     }
@@ -567,7 +567,7 @@ impl E {
 
 fn arith(o: &str, a: Val, b: Val) -> Val {
     let (x, y) = match (&a, &b) {
-        // Un texte qui n'est pas un nombre se concatene avec « + ».
+        // A text that is not a number concatenates with "+".
         (Val::Txt(x), Val::Txt(y)) if o == "+" => return Val::Txt(format!("{x}{y}")),
         (Val::Num(x), Val::Num(y)) => (x, y),
         _ => return Val::Nul,
@@ -593,7 +593,7 @@ fn arith(o: &str, a: Val, b: Val) -> Val {
     })
 }
 
-/// Compare deux valeurs ; `None` si l'une est nulle ou d'un autre type.
+/// Compares two values; `None` if one is null or of another type.
 fn cmp(o: &str, a: &Val, b: &Val) -> Option<bool> {
     if let Val::Mv(l) = a {
         let egal = l
@@ -623,8 +623,8 @@ fn cmp(o: &str, a: &Val, b: &Val) -> Option<bool> {
         (Val::Num(x), Val::Num(y)) => x.v.partial_cmp(&y.v)?,
         (Val::Bool(x), Val::Bool(y)) => x.cmp(y),
         (Val::Txt(x), Val::Txt(y)) => x.cmp(y),
-        // Champ numerique contre texte : comparaison de textes. Champ
-        // textuel contre nombre : sans reponse.
+        // Numeric field against text: comparison of texts. Textual field against number:
+        // no answer.
         (Val::Num(x), Val::Txt(y)) if x.txt.is_some() || Nb::lire(y).is_some() => x.texte().cmp(y),
         (Val::Txt(x), Val::Num(y)) if y.txt.is_some() || Nb::lire(x).is_some() => x.cmp(&y.texte()),
         _ => return None,
@@ -719,7 +719,7 @@ fn val_de(j: &J) -> Val {
     }
 }
 
-/// `printf` du C, limite aux conversions de Splunk.
+/// C's `printf`, limited to Splunk's conversions.
 fn printf(format: &str, args: &[Val]) -> Option<String> {
     let mut out = String::new();
     let mut a = args.iter();
@@ -818,7 +818,7 @@ fn hexa(octets: &[u8]) -> String {
     octets.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Complete un message pour MD5 et SHA-1.
+/// Pads a message for MD5 and SHA-1.
 fn completer(m: &[u8], gros: bool) -> Vec<u8> {
     let mut v = m.to_vec();
     let bits = (m.len() as u64) * 8;
@@ -918,7 +918,7 @@ fn texte_ou_nul(v: Val, f: impl Fn(&str) -> String) -> Val {
 }
 
 fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
-    // Fonctions qui ne calculent pas tous leurs arguments.
+    // Functions that do not compute all their arguments.
     match f {
         "if" => return args[if args[0].vrai(l) { 1 } else { 2 }].calc(l),
         "case" => {
@@ -981,7 +981,7 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
     let nul = Val::Nul;
     let a = v.first().unwrap_or(&nul);
     let n = |i: usize| v.get(i).and_then(Val::f64);
-    // Fonction numerique dont le resultat garde les chiffres de l'argument.
+    // Numeric function whose result keeps the digits of the argument.
     let sig = |g: &dyn Fn(f64) -> f64| match a.nombre() {
         Some(x) if g(x.v).is_finite() => Val::Num(Nb::significatif(g(x.v), x.chiffres())),
         _ => Val::Nul,
@@ -1029,7 +1029,7 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
         "isnotnull" => Val::Bool(!a.est_nul()),
         "isnum" => Val::Bool(matches!(a, Val::Num(_))),
         "isint" => Val::Bool(matches!(a, Val::Num(x) if x.v.fract() == 0.0)),
-        // Un champ numerique est aussi un texte.
+        // A numeric field is also a text.
         "isstr" => Val::Bool(match a {
             Val::Txt(_) => true,
             Val::Num(_) => matches!(args[0], E::Champ(_)),
@@ -1066,7 +1066,7 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
             _ => Val::Nul,
         },
         "sigfig" => a.nombre().map_or(Val::Nul, |x| {
-            // Arrondi aux chiffres significatifs, zeros compris (1110).
+            // Rounding to significant digits, zeros included (1110).
             match x.dec {
                 Some(d) if d < 0 => Val::nb(arrondir(x.v, d)),
                 _ => Val::Num(x),
@@ -1128,7 +1128,7 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
                     x => liste.push(x.clone()),
                 }
             }
-            // Un texte constant l'emporte sur tout nombre, meme "5".
+            // A constant text wins over any number, even "5".
             liste.sort_by(|x, y| match (x, y) {
                 (Val::Num(a), Val::Num(b)) => a.v.total_cmp(&b.v),
                 (Val::Num(_), _) => std::cmp::Ordering::Less,
@@ -1245,7 +1245,7 @@ fn appel(f: &str, args: &[E], l: &Ligne) -> Val {
             (a, None) => Val::Txt(a.texte()),
         },
         "tonumber" => match n(1).unwrap_or(10.0) as u32 {
-            // `09` devient `9`, `1.50` garde ses decimales.
+            // `09` becomes `9`, `1.50` keeps its decimals.
             10 => a.nombre().map_or(Val::Nul, |x| {
                 Val::Num(if x.dec.is_none() { Nb::exact(x.v) } else { x })
             }),

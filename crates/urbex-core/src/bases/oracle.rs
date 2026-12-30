@@ -1,5 +1,5 @@
-//! Oracle, par son pilote tout en Rust. Une requete de l'utilisateur se joue dans
-//! une transaction en lecture seule ; ce qu'ecrit urbex passe par des variables.
+//! Oracle, through its all-Rust driver. A user's query runs in a read-only
+//! transaction; what urbex writes goes through variables.
 
 use super::dialecte::{jour, like, nombre, Dialecte, Mesure};
 use super::objets::Sortie;
@@ -14,11 +14,11 @@ use oracledb::{
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Lignes echangees d'un coup avec le serveur.
+/// Rows exchanged at once with the server.
 const LOT: usize = 1_000;
-/// Octets d'un texte ecrit dans une requete.
+/// Bytes of a text written in a query.
 const TEXTE: usize = 4_000;
-/// Ecriture des dates, dans les deux sens.
+/// Writing of dates, in both directions.
 const FORME: &str = "YYYY-MM-DD HH24:MI:SS.FF";
 
 pub struct Oracle {
@@ -27,18 +27,18 @@ pub struct Oracle {
 
 fn dire(e: oracledb::Error) -> anyhow::Error {
     let mut t = e.to_string();
-    // `stream operation failed` ne dit rien sans sa cause.
+    // `stream operation failed` says nothing without its cause.
     if let Some(cause) = std::error::Error::source(&e).map(ToString::to_string) {
         if !t.contains(&cause) {
             t += &format!(": {cause}");
         }
     }
-    // Le serveur ajoute l'adresse de sa documentation.
+    // The server adds the address of its documentation.
     let l = t.lines().filter(|l| !l.trim_start().starts_with("Help:"));
     anyhow!("{}", l.collect::<Vec<_>>().join("\n").trim_end())
 }
 
-/// Le dossier que veut le pilote pour une autorite. Il n'y a que des certificats.
+/// The folder the driver wants for an authority. It holds only certificates.
 struct Portefeuille(PathBuf);
 
 impl Portefeuille {
@@ -70,13 +70,13 @@ impl Drop for Portefeuille {
     }
 }
 
-/// Ce qui designe la base, pour le pilote. `cle` : `SID` ou `SERVICE_NAME`.
+/// What designates the database, for the driver. `cle`: `SID` or `SERVICE_NAME`.
 fn adresse(c: &Connexion, cle: &str) -> Result<String> {
     let propre = |v: &str| {
         let permis = |c: char| c.is_alphanumeric() || "._-:$#".contains(c);
         !v.is_empty() && v.chars().all(permis)
     };
-    // Le pilote ne supporte pas un nom que TLS refuse.
+    // The driver does not survive a name TLS refuses.
     let nomme = !c.ssl || rustls::pki_types::ServerName::try_from(c.hote.as_str()).is_ok();
     if !propre(&c.hote) || !nomme {
         bail!("'{}' is not a valid host name.", c.hote);
@@ -93,7 +93,7 @@ fn adresse(c: &Connexion, cle: &str) -> Result<String> {
     ))
 }
 
-/// La requete sans ses textes, ses noms entre guillemets ni ses commentaires.
+/// The query without its texts, quoted names or comments.
 fn mots(sql: &str) -> String {
     let mut out = String::new();
     let mut r = sql;
@@ -119,8 +119,8 @@ fn mots(sql: &str) -> String {
     out
 }
 
-/// Vrai si la requete porte son propre PL/SQL, qui pourrait ecrire dans une
-/// transaction a lui.
+/// True if the query carries its own PL/SQL, which could write in a transaction
+/// of its own.
 fn porte_du_plsql(sql: &str) -> bool {
     let mots = mots(sql).to_lowercase();
     let mots: Vec<&str> = mots.split_whitespace().collect();
@@ -173,7 +173,7 @@ fn colonne(m: &Metadata) -> Result<Colonne> {
         );
     };
     Ok(Colonne {
-        // Un DATE s'arrete a la seconde.
+        // A DATE stops at the second.
         echelle: u32::from(classe == Classe::Instant && !date),
         situee,
         bourree,
@@ -182,7 +182,7 @@ fn colonne(m: &Metadata) -> Result<Colonne> {
     })
 }
 
-/// `2026-01-05 10:00:00.5`, sans zero final ; `+00` si l'instant est en UTC.
+/// `2026-01-05 10:00:00.5`, without a final zero; `+00` if the instant is in UTC.
 fn date(t: &OracleTimestamp) -> String {
     let mut out = format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
@@ -202,7 +202,7 @@ fn date(t: &OracleTimestamp) -> String {
     out
 }
 
-/// `1 2:3:4.5` et `1-2`, comme le pilote JDBC.
+/// `1 2:3:4.5` and `1-2`, like the JDBC driver.
 fn jours(i: &OracleIntervalDS) -> String {
     let negatif = i.days() < 0
         || [i.hours(), i.minutes(), i.seconds()].iter().any(|v| *v < 0)
@@ -265,7 +265,7 @@ fn json(v: &JsonValue) -> serde_json::Value {
     }
 }
 
-/// Texte d'une valeur, tel qu'urbex la garde.
+/// Text of a value, as urbex keeps it.
 fn texte(r: &Row, i: usize) -> Result<Option<String>> {
     let genre = r.columns()[i].db_type();
     macro_rules! lu {
@@ -301,7 +301,7 @@ fn texte(r: &Row, i: usize) -> Result<Option<String>> {
     } else {
         lu!(String, |v| v)
     };
-    // Un CLOB vide n'est pas nul, les autres textes vides le sont.
+    // An empty CLOB is not null, other empty texts are.
     Ok(v.filter(|v| !v.is_empty()))
 }
 
@@ -331,8 +331,8 @@ impl Oracle {
         };
         adresse(c, "SID")?;
         let c = match c.genre.as_str() {
-            // Comme `jdbc:oracle:thin:@hote:port:SID` ; une base rattachee n'a
-            // qu'un nom de service.
+            // Like `jdbc:oracle:thin:@host:port:SID`; an attached database only has a
+            // service name.
             "oracle" => joindre("SID").or_else(|e| match joindre("SERVICE_NAME") {
                 Ok(c) => Ok(c),
                 Err(autre) if e.to_string().contains("12505") => Err(autre),
@@ -341,7 +341,7 @@ impl Oracle {
             _ => joindre("SERVICE_NAME"),
         }?;
         let mut o = Oracle { c };
-        // Un nombre et une date ecrits ne dependent pas de la langue du compte.
+        // A written number and date do not depend on the account's language.
         o.jouer(&format!(
             "ALTER SESSION SET NLS_LANGUAGE = 'AMERICAN' NLS_TERRITORY = 'AMERICA' \
              NLS_NUMERIC_CHARACTERS = '.,' NLS_COMP = 'BINARY' NLS_SORT = 'BINARY' \
@@ -357,18 +357,18 @@ impl Oracle {
         self.c.execute(sql, &[]).map(|_| ()).map_err(dire)
     }
 
-    /// Prepare une requete, sans rien envoyer au serveur.
+    /// Prepares a query, without sending anything to the server.
     fn preparer(&self, sql: &str, lot: usize) -> Result<Statement> {
         if porte_du_plsql(sql) {
             bail!("PL/SQL is not allowed in the query.");
         }
         let q = self.c.statement(sql).map_err(dire)?;
-        // Le pilote (26.0.0-beta.7) joue mal une requete decrite puis reprise de
-        // son cache, si elle rend un CLOB : ORA-01002.
+        // The driver (26.0.0-beta.7) runs badly a query described then taken again from
+        // its cache, if it returns a CLOB: ORA-01002.
         let q = q.exclude_from_cache();
         let q = q.fetch_array_size(lot as u32).prefetch_rows(lot as u32);
         let q = q.build().map_err(dire)?;
-        // Le serveur execute certaines instructions des leur analyse.
+        // The server runs some statements as soon as it parses them.
         if !q.is_query() {
             bail!("Only one SELECT statement is allowed.");
         }
@@ -386,11 +386,11 @@ impl Oracle {
         Ok(out)
     }
 
-    /// Joue une suite d'ecritures : tout, ou rien.
+    /// Runs a series of writes: all, or nothing.
     fn valider(&mut self, faire: impl FnOnce(&mut Oracle) -> Result<()>) -> Result<()> {
         let r = faire(self).and_then(|_| self.c.commit().map_err(dire));
         if r.is_err() {
-            // Liaison rompue : le serveur annule de lui-meme.
+            // Broken link: the server rolls back by itself.
             let _ = self.c.rollback();
         }
         r
@@ -415,7 +415,7 @@ impl Base for Oracle {
             let out = self.parcourir(sql, max);
             let fin = self.c.rollback().map_err(dire);
             match out {
-                // La table vient d'etre creee ou changee, a l'instant.
+                // The table has just been created or changed, this instant.
                 Err(e) if essais < 5 && e.to_string().contains("ORA-01466") => {
                     essais += 1;
                     std::thread::sleep(Duration::from_secs(1));
@@ -446,7 +446,7 @@ impl Base for Oracle {
     }
 }
 
-/// Le texte qui ecrit une ligne, et la colonne de chacune de ses variables.
+/// The text that writes a row, and the column of each of its variables.
 fn inscription(s: &Sortie, colonnes: &[Colonne]) -> (String, Vec<usize>) {
     let table = &s.table;
     let noms: Vec<String> = s.colonnes.iter().map(|c| Langue.nom(&c.1)).collect();
@@ -472,7 +472,7 @@ fn inscription(s: &Sortie, colonnes: &[Colonne]) -> (String, Vec<usize>) {
     let Some(k) = s.cle.as_ref().and_then(rang) else {
         return (ajout, (0..noms.len()).collect());
     };
-    // Une cle de type CHAR se compare sans ses espaces de fin.
+    // A key of type CHAR is compared without its trailing spaces.
     let cle = match (colonnes[k].bourree, colonnes[k].nationale) {
         (true, true) => format!("CAST({} AS NCHAR(1000))", toutes[k]),
         (true, false) => format!("CAST({} AS CHAR(2000))", toutes[k]),
@@ -480,7 +480,7 @@ fn inscription(s: &Sortie, colonnes: &[Colonne]) -> (String, Vec<usize>) {
     };
     let meme = format!("{} = {cle}", noms[k]);
     let mut ordre: Vec<usize> = (0..noms.len()).filter(|i| *i != k).collect();
-    // Sans supposer d'index unique : remplacer, puis ajouter si la cle manque.
+    // Without assuming a unique index: replace, then add if the key is missing.
     let remplacer = match ordre.is_empty() {
         true => format!(
             "DECLARE n NUMBER; BEGIN SELECT COUNT(*) INTO n FROM {table} WHERE {meme}; IF n = 0"
@@ -498,12 +498,12 @@ fn inscription(s: &Sortie, colonnes: &[Colonne]) -> (String, Vec<usize>) {
     (format!("{remplacer} THEN {ajout}; END IF; END;"), ordre)
 }
 
-/// Un texte vide y est nul. Une comparaison d'une colonne CHAR ignore les espaces
-/// de fin : urbex la convertit d'abord.
+/// An empty text is null there. A comparison of a CHAR column ignores trailing
+/// spaces: urbex converts it first.
 pub struct Langue;
 
 impl Langue {
-    /// Colonne de texte, telle qu'urbex la lit.
+    /// Text column, as urbex reads it.
     fn texte(&self, c: &Colonne) -> Option<String> {
         let nom = self.nom(&c.nom);
         match (c.classe, c.bourree, c.nationale) {
@@ -514,8 +514,8 @@ impl Langue {
         }
     }
 
-    /// Une heure n'a la meme place dans les deux ordres, celui des textes et celui
-    /// du temps, que pour `>=` et `<` a un jour entier.
+    /// A time only has the same place in both orders, that of texts and that of time,
+    /// for `>=` and `<` a whole day.
     fn date(&self, c: &Colonne, op: &str, v: &str) -> Option<String> {
         jour(v).filter(|_| matches!(op, ">=" | "<"))?;
         Some(format!("{} {op} DATE '{v}'", self.nom(&c.nom)))
@@ -532,14 +532,14 @@ impl Langue {
         })
     }
 
-    /// Vrai si le flottant est un nombre fini ; les autres types le sont toujours.
+    /// True if the float is a finite number; the other types always are.
     fn fini(&self, c: &Colonne) -> Option<String> {
         let nom = self.nom(&c.nom);
         matches!(c.classe, Classe::Double | Classe::Simple)
             .then(|| format!("{nom} IS NOT NAN AND {nom} IS NOT INFINITE"))
     }
 
-    /// Nombre de decimales ecrites.
+    /// Number of decimals written.
     fn decimales(&self, nom: &str) -> String {
         let t = format!("TO_CHAR({nom}, 'TM9')");
         format!("CASE WHEN INSTR({t}, '.') > 0 THEN LENGTH({t}) - INSTR({t}, '.') ELSE 0 END")
@@ -548,11 +548,11 @@ impl Langue {
 
 impl Dialecte for Langue {
     fn nom(&self, s: &str) -> String {
-        // Un guillemet n'est permis dans aucun nom.
+        // A quote is not allowed in any name.
         format!("\"{}\"", s.replace(['"', '\0'], ""))
     }
 
-    /// En majuscules, comme Oracle, sauf entre guillemets.
+    /// In upper case, like Oracle, except between quotes.
     fn table(&self, s: &str) -> String {
         match s.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
             Some(exact) => self.nom(exact),
@@ -578,8 +578,8 @@ impl Dialecte for Langue {
         l.join(" || ")
     }
 
-    /// Un instant tel qu'urbex le rend reste un instant : Oracle ne lirait pas le
-    /// fuseau de ce texte pour toutes ses colonnes.
+    /// An instant as urbex returns it stays an instant: Oracle would not read the
+    /// time zone of this text for all its columns.
     fn parametre(&self, v: &str) -> String {
         let lu = v.strip_suffix(":00").unwrap_or(v).strip_suffix("+00");
         let lu = lu.filter(|t| NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S%.f").is_ok());
@@ -593,8 +593,8 @@ impl Dialecte for Langue {
         "SELECT 1 AS n FROM dual"
     }
 
-    /// Comparer un DATE a un DATE laisse servir son index. Il s'arrete a la
-    /// seconde : `>=` et `<` valent autant sur la seconde suivante.
+    /// Comparing a DATE with a DATE lets its index serve. It stops at the second:
+    /// `>=` and `<` hold as well on the next second.
     fn moment(&self, c: &Colonne, t: &str) -> String {
         if c.situee {
             return format!("TIMESTAMP '{t} +00:00'");
@@ -618,7 +618,7 @@ impl Dialecte for Langue {
         match c.classe {
             Classe::Texte => self.texte(c),
             Classe::Entier => Some(format!("TO_CHAR({nom})")),
-            // La base n'ecrit pas le zero de `0.5`.
+            // The database does not write the zero of `0.5`.
             Classe::Decimal => Some(format!(
                 "REGEXP_REPLACE(TO_CHAR({nom}, 'TM9'), '^(-?)\\.', '\\10.')"
             )),
@@ -645,7 +645,7 @@ impl Dialecte for Langue {
     fn nombre(&self, c: &Colonne, op: &str, n: &Nb, strict: bool) -> Option<String> {
         let nom = self.nom(&c.nom);
         match c.classe {
-            // NaN y est plus grand que tout nombre.
+            // NaN is greater than any number there.
             Classe::Double => {
                 let t = format!("{nom} {op} {:e}d", n.v);
                 Some(match self.fini(c).filter(|_| strict && op != "=") {
@@ -699,7 +699,7 @@ impl Dialecte for Langue {
         match c.classe {
             Classe::Autre | Classe::Convertie => None,
             Classe::Texte => self.texte(c),
-            // Le meme instant peut etre garde dans deux fuseaux.
+            // The same instant may be kept in two time zones.
             Classe::Instant if c.situee => {
                 Some(format!("FROM_TZ(SYS_EXTRACT_UTC({nom}), '+00:00')"))
             }
@@ -716,7 +716,7 @@ impl Dialecte for Langue {
         if c.classe == Classe::Autre {
             return None;
         }
-        // NaN et l'infini sont des textes pour urbex : ils ne comptent pas.
+        // NaN and infinity are texts for urbex: they do not count.
         let v = match self.fini(c) {
             Some(f) => format!("CASE WHEN {f} THEN {nom} END"),
             None => nom.clone(),
@@ -728,7 +728,7 @@ impl Dialecte for Langue {
             Mesure::Max if c.classe == Classe::Instant => format!("MAX({nom})"),
             _ if !c.classe.numerique() => return None,
             Mesure::Nombres => format!("COUNT({v})"),
-            // Un flottant n'a pas de nombre de decimales connu de la base.
+            // A float has no number of decimals known to the database.
             Mesure::Decimales => match c.classe {
                 Classe::Entier => "0".into(),
                 Classe::Decimal => format!("MAX({})", self.decimales(&nom)),
@@ -759,7 +759,7 @@ impl Dialecte for Langue {
     fn epoque(&self, c: &Colonne, decalage: i32) -> Option<String> {
         let nom = self.nom(&c.nom);
         let (secondes, decalage) = match c.classe {
-            // En flottant, comme urbex : l'arrondi est le meme.
+            // In floating point, like urbex: the rounding is the same.
             _ if c.classe.numerique() => (format!("TO_BINARY_DOUBLE({nom})"), 0),
             Classe::Instant | Classe::Convertie => {
                 let (t, d) = match c.situee {
@@ -799,8 +799,7 @@ impl Dialecte for Langue {
         " q"
     }
 
-    /// Une requete seule n'est pas toujours une source : noms trop longs, `FOR
-    /// UPDATE`.
+    /// A query alone is not always a source: names too long, `FOR UPDATE`.
     fn sources(&self, sql: &str) -> Vec<String> {
         vec![sql.to_string()]
     }

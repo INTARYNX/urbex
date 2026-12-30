@@ -1,6 +1,6 @@
-//! Objets des comptes et des applications, dans les fichiers de Splunk :
-//! `savedsearches.conf` et `macros.conf`, sous
-//! `etc/users/<compte>/<application>/local` ou `etc/apps/<application>`.
+//! Objects of accounts and applications, in Splunk's files: `savedsearches.conf`
+//! and `macros.conf`, under `etc/users/<account>/<application>/local` or
+//! `etc/apps/<application>`.
 
 use crate::api::AppState;
 use crate::noeud::Grappe;
@@ -25,10 +25,10 @@ use urbex_core::time::Fuseau;
 pub const RECHERCHES: &str = "savedsearches.conf";
 pub const MACROS: &str = "macros.conf";
 
-/// Proprietaire des objets partages d'une application.
+/// Owner of the shared objects of an application.
 pub const PERSONNE: &str = "nobody";
 
-/// Parametres que l'API nomme autrement que `savedsearches.conf`.
+/// Parameters the API names differently from `savedsearches.conf`.
 pub const RENOMS: &[(&str, &str)] = &[
     ("is_scheduled", "enableSched"),
     ("alert_type", "counttype"),
@@ -36,8 +36,8 @@ pub const RENOMS: &[(&str, &str)] = &[
     ("alert_threshold", "quantity"),
 ];
 
-/// Une stanza de `.conf` : recherche sauvegardee, avec ses parametres sous leur
-/// nom d'API, ou macro.
+/// A `.conf` stanza: saved search, with its parameters under their API names, or
+/// macro.
 #[derive(Debug, Clone)]
 pub struct Recherche {
     pub proprietaire: String,
@@ -81,7 +81,7 @@ impl Recherche {
     }
 }
 
-/// Un nom qui devient un nom de fichier ou de repertoire.
+/// A name that becomes a file or directory name.
 pub fn nom_de_fichier(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 200
@@ -90,7 +90,7 @@ pub fn nom_de_fichier(s: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '@'))
 }
 
-/// Un repertoire de configuration : proprietaire, application, chemin.
+/// A configuration directory: owner, application, path.
 pub struct Couche {
     pub proprietaire: String,
     pub app: String,
@@ -125,12 +125,12 @@ impl Objets {
         &self.etc
     }
 
-    /// Repertoire d'une application.
+    /// Directory of an application.
     pub fn dossier(&self, app: &str) -> PathBuf {
         self.etc.join("apps").join(app)
     }
 
-    /// `user-prefs.conf` : celui du compte, puis ceux de tous.
+    /// `user-prefs.conf`: that of the account, then those of all.
     fn preferences(&self, compte: &str) -> Vec<PathBuf> {
         let moi = nom_de_fichier(compte).then(|| self.preferences_de(compte));
         let commun = [
@@ -159,12 +159,12 @@ impl Objets {
             .unwrap_or_default()
     }
 
-    /// `tz` d'un compte ; vide, il suit l'heure du serveur.
+    /// `tz` of an account; empty, it follows the time of the server.
     pub fn tz(&self, compte: &str) -> String {
         self.preference(compte, "tz")
     }
 
-    /// Application presente et active.
+    /// Application present and active.
     pub fn installee(&self, app: &str) -> bool {
         app == "search"
             || (nom_de_fichier(app)
@@ -172,7 +172,7 @@ impl Objets {
                 && application_active(&self.dossier(app)))
     }
 
-    /// Application ouverte a la connexion (`default_namespace`).
+    /// Application opened at login (`default_namespace`).
     pub fn accueil(&self, compte: &str) -> String {
         let app = self.preference(compte, "default_namespace");
         match self.installee(&app) {
@@ -181,7 +181,7 @@ impl Objets {
         }
     }
 
-    /// Fuseau des recherches d'un compte ; `None` : celui du serveur.
+    /// Time zone of an account's searches; `None`: that of the server.
     pub fn fuseau(&self, compte: &str) -> Option<Fuseau> {
         let tz = self.tz(compte);
         if tz.is_empty() {
@@ -194,7 +194,7 @@ impl Objets {
         f
     }
 
-    /// Note une preference d'un compte dans son `user-prefs.conf`.
+    /// Records a preference of an account in its `user-prefs.conf`.
     pub fn changer_preference(&self, compte: &str, cle: &str, v: &str) -> anyhow::Result<()> {
         anyhow::ensure!(nom_de_fichier(compte), "invalid user name");
         let _verrou = self.ecriture.lock().unwrap();
@@ -212,7 +212,7 @@ impl Objets {
         ecrire_stanza(&f, "general", Some(&cles))
     }
 
-    /// Repertoires d'un compte, puis ceux des applications.
+    /// Directories of an account, then those of the applications.
     fn couches(&self, comptes: &[String], app: Option<&str>) -> Vec<Couche> {
         let garde = |a: &String| {
             app.is_none_or(|x| x == a) && application_active(&self.etc.join("apps").join(a))
@@ -241,8 +241,8 @@ impl Objets {
         out
     }
 
-    /// Stanza d'un `.conf` vue par un compte : la sienne, puis celle d'une
-    /// application, puis celle du systeme.
+    /// Stanza of a `.conf` seen by an account: its own, then that of an application,
+    /// then that of the system.
     pub fn chercher(&self, fichier: &str, compte: Option<&str>, nom: &str) -> Option<Cles> {
         let comptes: Vec<String> = compte.map(str::to_string).into_iter().collect();
         let mut couches = self.couches(&comptes, None);
@@ -255,8 +255,8 @@ impl Objets {
         l.into_iter().find(|r| r.nom == nom).map(|r| r.params)
     }
 
-    /// Chemins d'un `.conf` du systeme et des applications, le plus fort
-    /// d'abord ; a rang egal, l'application `app` passe devant.
+    /// Paths of a `.conf` of the system and of the applications, the strongest first; at
+    /// equal rank, the application `app` comes first.
     fn systeme(&self, fichier: &str, app: &str) -> Vec<(Option<PathBuf>, PathBuf)> {
         let base = self.etc.join("apps");
         let mut apps = applications(&self.etc);
@@ -274,8 +274,8 @@ impl Objets {
         out
     }
 
-    /// Stanza d'un `.conf` du systeme et des applications, completee par
-    /// `[default]`, et le repertoire de l'application qui la declare.
+    /// Stanza of a `.conf` of the system and applications, completed by `[default]`, and
+    /// the directory of the application that declares it.
     pub fn stanza(&self, fichier: &str, app: &str, nom: &str) -> Option<(Cles, Option<PathBuf>)> {
         let mut confs = Vec::new();
         for (dir, f) in self.systeme(fichier, app) {
@@ -294,8 +294,8 @@ impl Objets {
                 };
                 if stanza == nom {
                     trouvee = true;
-                    // `local` peut regler une action qu'une autre application
-                    // declare : `default` en dit l'origine.
+                    // `local` may set an action another application declares: `default` tells its
+                    // origin.
                     dossier = dir.clone().or(dossier);
                 }
                 for (k, v) in s {
@@ -306,7 +306,7 @@ impl Objets {
         trouvee.then_some((cles, dossier))
     }
 
-    /// Noms des stanzas d'un `.conf` du systeme et des applications.
+    /// Names of the stanzas of a `.conf` of the system and applications.
     pub fn noms_de_stanzas(&self, fichier: &str, app: &str) -> BTreeSet<String> {
         let l = self.systeme(fichier, app).into_iter();
         let l = l.filter_map(|(_, f)| load_conf(&f).ok());
@@ -318,7 +318,7 @@ impl Objets {
         self.lire_stanzas(RECHERCHES, couches, cache)
     }
 
-    /// `cache` : l'objet d'un compte masque celui de l'application.
+    /// `cache`: the object of an account hides that of the application.
     fn lire_stanzas(&self, nom: &str, couches: Vec<Couche>, cache: bool) -> Vec<Recherche> {
         let renoms = if nom == RECHERCHES { RENOMS } else { &[] };
         let conf_nom = nom;
@@ -345,8 +345,8 @@ impl Objets {
                     r.nom == nom && r.app == c.app && (r.proprietaire == c.proprietaire || cache)
                 });
                 match deja {
-                    // `local` l'emporte sur `default` ; l'objet d'un compte
-                    // masque celui de l'application.
+                    // `local` takes precedence over `default`; the object of an account hides that of
+                    // the application.
                     Some(r) if r.proprietaire == c.proprietaire => {
                         params.append(&mut r.params);
                         r.params = params;
@@ -364,13 +364,13 @@ impl Objets {
         out
     }
 
-    /// Toutes les recherches sauvegardees, pour le planificateur.
+    /// All the saved searches, for the scheduler.
     pub fn toutes(&self) -> Vec<Recherche> {
         let comptes = sous_dossiers(&self.etc.join("users"));
         self.lire_recherches(self.couches(&comptes, None), false)
     }
 
-    /// Couches visibles d'un appel.
+    /// Visible layers of a call.
     fn visibles(&self, a: &Appel) -> Result<Vec<Couche>, Response> {
         self.visibles_de(a, a.espace.app.as_deref())
     }
@@ -388,7 +388,7 @@ impl Objets {
         Ok(self.couches(&comptes, app))
     }
 
-    /// Repertoire ou un appel ecrit ses objets.
+    /// Directory where a call writes its objects.
     pub fn cible(&self, a: &Appel) -> Result<Couche, Response> {
         let moi = a.id.username.clone();
         let compte = a.espace.compte.clone().unwrap_or_else(|| moi.clone());
@@ -475,7 +475,7 @@ async fn lire(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse
     Ok(a.objet(StatusCode::OK, "/services/saved/searches", r.entree()))
 }
 
-/// Vrai si le texte contient une variable `$nom$`, que `savedsearch` remplit.
+/// True if the text contains a `$name$` variable, which `savedsearch` fills.
 fn a_variables(texte: &str) -> bool {
     let nom = |s: &&str| {
         !s.is_empty()
@@ -486,7 +486,7 @@ fn a_variables(texte: &str) -> bool {
     l.len() > 2 && l[1..l.len() - 1].iter().any(nom)
 }
 
-/// Refuse ce qui ne pourrait jamais s'executer.
+/// Refuses what could never run.
 fn valider(app: &Arc<AppState>, a: &Appel, r: &Recherche) -> Result<(), Response> {
     let refus = |texte: String| a.erreur(StatusCode::BAD_REQUEST, &texte);
     if r.param("search").is_empty() {
@@ -495,7 +495,7 @@ fn valider(app: &Arc<AppState>, a: &Appel, r: &Recherche) -> Result<(), Response
         ));
     }
     let grappe = Grappe::du_serveur(app, Some(a.id.clone()));
-    // Une recherche a variables `$x$` ne se lit qu'une fois remplie.
+    // A search with `$x$` variables is only read once filled.
     if !a_variables(r.param("search")) {
         moteur::verifier(&grappe, &moteur::completer(r.param("search")))
             .map_err(|e| refus(e.to_string()))?;
@@ -518,7 +518,7 @@ fn valider(app: &Arc<AppState>, a: &Appel, r: &Recherche) -> Result<(), Response
     Ok(())
 }
 
-/// Reporte les parametres recus, puis ecrit la recherche dans son `.conf`.
+/// Carries over the received parameters, then writes the search into its `.conf`.
 fn ecrire(app: &Arc<AppState>, a: &Appel, mut r: Recherche, code: StatusCode) -> Reponse {
     for (k, v) in &a.params {
         if matches!(k.as_str(), "name" | "output_mode") {
@@ -600,7 +600,7 @@ async fn supprimer(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Re
     Ok(a.liste("/services/saved/searches", Vec::new()))
 }
 
-/// Retire une stanza du `.conf` ou l'appel ecrit.
+/// Removes a stanza from the `.conf` where the call writes.
 fn retirer(app: &AppState, a: &Appel, fichier: &str, nom: &str) -> Result<(), Response> {
     let fichier = app.objets.cible(a)?.dir.join(fichier);
     let conf = load_conf(&fichier).unwrap_or_default();
@@ -615,7 +615,7 @@ fn retirer(app: &AppState, a: &Appel, fichier: &str, nom: &str) -> Result<(), Re
 
 const CHEMIN_MACROS: &str = "/services/data/macros";
 
-/// Cles de `macros.conf`.
+/// Keys of `macros.conf`.
 const CLES_MACRO: &[&str] = &[
     "args",
     "definition",
@@ -680,7 +680,7 @@ fn ecrire_macro(app: &AppState, a: &Appel, mut m: Recherche, code: StatusCode) -
             "The following required arguments are missing: definition.".into(),
         ));
     }
-    // `nom(2)` : deux arguments.
+    // `name(2)`: two arguments.
     let attendus = m
         .nom
         .split_once('(')
@@ -703,7 +703,7 @@ fn ecrire_macro(app: &AppState, a: &Appel, mut m: Recherche, code: StatusCode) -
     Ok(a.objet(code, CHEMIN_MACROS, entree_macro(&m)))
 }
 
-/// `nom` ou `nom(2)`.
+/// `name` or `name(2)`.
 fn nom_de_macro(nom: &str) -> bool {
     let (base, arite) = match nom.split_once('(') {
         Some((b, n)) => (b, n.strip_suffix(')')),
@@ -754,7 +754,7 @@ async fn supprimer_macro(State(app): App, AxPath(nom): AxPath<String>, a: Appel)
     Ok(a.liste(CHEMIN_MACROS, Vec::new()))
 }
 
-/// Lance la recherche, sans ses actions, et rend le sid.
+/// Launches the search, without its actions, and returns the sid.
 async fn lancer(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
     a.exiger(&app, "search")?;
     let r = trouver(&app, &a, &nom)?;
@@ -811,7 +811,7 @@ mod tests {
             (de("b").param("search"), de("b").proprietaire.as_str()),
             ("prive", "bob")
         );
-        // Le planificateur voit les deux « b ».
+        // The scheduler sees both "b".
         assert_eq!(o.toutes().len(), 3);
     }
 

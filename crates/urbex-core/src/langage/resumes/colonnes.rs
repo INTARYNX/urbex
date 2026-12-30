@@ -1,8 +1,8 @@
-//! Fichier d'un resume : les champs d'un data model, une colonne par champ.
+//! File of a summary: the fields of a data model, one column per field.
 //!
-//! Une colonne est un dictionnaire de valeurs, puis un numero par evenement ; 0
-//! dit que le champ manque. `_time` est en millisecondes. Chaque partie est
-//! compressee et controlee : une lecture ne touche que les champs utiles.
+//! A column is a dictionary of values, then a number per event; 0 says the field is
+//! missing. `_time` is in milliseconds. Each part is compressed and checked: a
+//! reading only touches the useful fields.
 
 use super::super::valeur::{Ligne, Nb, Val};
 use crate::cluster::hash64;
@@ -15,7 +15,7 @@ use std::path::Path;
 
 const SIGNATURE: &[u8; 6] = b"URES1\n";
 
-/// Champs que chaque evenement porte ici autrement que par une colonne.
+/// Fields each event carries here otherwise than by a column.
 const HORS_COLONNES: [&str; 2] = ["_time", "_raw"];
 
 #[derive(Serialize, Deserialize)]
@@ -35,7 +35,7 @@ struct EnTete {
     colonnes: Vec<Partie>,
 }
 
-/// Dictionnaire en cours de constitution, et numeros des evenements.
+/// Dictionary being built, and numbers of the events.
 #[derive(Default)]
 struct EnCours {
     rangs: HashMap<Vec<u8>, u32>,
@@ -60,7 +60,7 @@ impl EnCours {
     }
 }
 
-/// Colonnes d'un resume qui se construit.
+/// Columns of a summary under construction.
 #[derive(Default)]
 pub struct Colonnes {
     temps: Vec<i64>,
@@ -85,7 +85,7 @@ impl Colonnes {
         }
     }
 
-    /// Ajoute les evenements d'un resume deja ecrit.
+    /// Adds the events of an already written summary.
     pub fn absorber(&mut self, f: &mut Fichier) -> Result<()> {
         let debut = self.temps.len();
         self.temps.extend(f.temps()?);
@@ -145,11 +145,11 @@ impl Colonnes {
     }
 }
 
-/// Un resume ouvert en lecture.
+/// A summary open for reading.
 pub struct Fichier {
     fichier: File,
     en_tete: EnTete,
-    /// Ou commencent les parties.
+    /// Where the parts start.
     corps: u64,
 }
 
@@ -197,15 +197,14 @@ impl Fichier {
         Ok(lz4_flex::decompress_size_prepended(&c)?)
     }
 
-    /// Date de chaque evenement.
+    /// Date of each event.
     pub fn temps(&mut self) -> Result<Vec<i64>> {
         let brut = self.partie(None)?;
         let t = brut.as_chunks().0.iter();
         Ok(t.map(|t| i64::from_le_bytes(*t)).collect())
     }
 
-    /// Valeurs d'un champ, et numero de celle de chaque evenement ; `None` si
-    /// aucun evenement ne l'a.
+    /// Values of a field, and number of that of each event; `None` if no event has it.
     pub fn colonne(&mut self, nom: &str) -> Result<Option<(Vec<Val>, Vec<u32>)>> {
         let Some(i) = self.en_tete.colonnes.iter().position(|c| c.nom == nom) else {
             return Ok(None);
@@ -231,7 +230,7 @@ impl Fichier {
     }
 }
 
-// Une valeur garde son genre et ses decimales : `1.50` ne devient pas `1.5`.
+// A value keeps its kind and its decimals: `1.50` does not become `1.5`.
 
 pub(super) fn ecrire(v: &Val) -> Vec<u8> {
     let texte = |o: &mut Vec<u8>, s: &str| {
@@ -362,7 +361,7 @@ mod tests {
         assert!(f.colonne("c").unwrap().is_none());
         assert!(f.colonne("_raw").unwrap().is_none());
 
-        // Deux resumes reunis valent celui du tout.
+        // Two joined summaries are worth that of the whole.
         let mut c = Colonnes::default();
         c.absorber(&mut f).unwrap();
         c.ajouter(&l[1]);

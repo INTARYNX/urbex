@@ -1,18 +1,18 @@
-//! Journal d'audit : des evenements de l'index `_audit`, sourcetype
-//! `audittrail`, dans la forme de Splunk.
+//! Audit log: events of the `_audit` index, sourcetype `audittrail`, in
+//! Splunk's form.
 
 use crate::event::Event;
 
 pub const INDEX: &str = "_audit";
 
-/// Une action a tracer.
+/// An action to record.
 #[derive(Debug, Clone)]
 pub struct AuditEvent {
     champs: Vec<(String, String)>,
 }
 
 impl AuditEvent {
-    /// `info` est l'issue : `granted`, `denied`, `succeeded`, `failed`...
+    /// `info` is the outcome: `granted`, `denied`, `succeeded`, `failed`...
     pub fn new(user: &str, action: &str, info: &str) -> AuditEvent {
         AuditEvent { champs: Vec::new() }
             .avec("user", user)

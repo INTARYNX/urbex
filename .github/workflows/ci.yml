@@ -34,8 +34,8 @@ jobs:
       - name: Tests
         run: cargo test --workspace
 
-  # Chaque recherche est jouee par la base, puis calculee par urbex : les deux
-  # reponses doivent etre les memes. Un serveur injoignable fait echouer le test.
+  # Each search is run by the database, then computed by urbex: both answers must
+  # be the same. An unreachable server makes the test fail.
   bases:
     name: ${{ matrix.base }}
     runs-on: ubuntu-latest
@@ -131,7 +131,7 @@ jobs:
       - name: Attendre ${{ matrix.base }}
         run: timeout 180 sh -c 'until ${{ matrix.pret }}; do sleep 1; done'
 
-      # Un test renomme ne serait pas joue : on exige qu'il y en ait un.
+      # A renamed test would not be run: we require that there is one.
       - name: Comparer
         shell: bash
         run: |

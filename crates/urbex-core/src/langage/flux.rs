@@ -1,7 +1,6 @@
-//! Lecture au fil de l'eau : les evenements arrivent par pages, du plus recent au
-//! plus ancien, et chaque page est traitee en parallele. Les commandes qui
-//! suivent la recherche sont appliquees a mesure tant qu'elles le permettent ;
-//! seul leur resultat reste en memoire.
+//! Streaming read: events arrive in pages, from the most recent to the oldest, and
+//! each page is processed in parallel. The commands that follow the search are
+//! applied as it goes as long as they allow it; only their result stays in memory.
 
 use super::agregats::{Plan, Reduit};
 use super::bases::{est_federee, faire_foi, Distante, Lieu};
@@ -17,25 +16,25 @@ use crate::parallele::sur_les_lots;
 use anyhow::{bail, Result};
 use std::sync::atomic::Ordering;
 
-/// Taille d'une page : de quoi occuper tous les coeurs, sans tout charger.
-/// Les tests la reduisent pour en traverser plusieurs.
+/// Size of a page: enough to keep all cores busy, without loading everything. Tests
+/// reduce it to go through several.
 const PAGE: usize = if cfg!(test) { 7 } else { 200_000 };
 
-/// En dessous, un lot ne vaut pas un fil d'execution.
+/// Below this, a batch is not worth a thread.
 const LOT: usize = if cfg!(test) { 3 } else { 500 };
 
-/// Ce qu'une premiere lecture a appris des donnees.
+/// What a first reading learned about the data.
 #[derive(Default)]
 pub struct Connu {
-    /// Etendue du champ demande ; `Some(None)` s'il n'a aucun nombre.
+    /// Extent of the field asked for; `Some(None)` if it has no number.
     pub etendue: Option<Option<(f64, f64)>>,
     pub colonnes: Option<Vec<String>>,
 }
 
 type Finir<'a> = Box<dyn FnOnce(Reduit) -> Result<Tab> + 'a>;
 
-/// Commande prete a se calculer par morceaux, ou ce qu'il lui faut d'abord
-/// savoir des donnees.
+/// Command ready to be computed in pieces, or what it first needs to know about the
+/// data.
 pub enum Prepare<'a> {
     Pret(Plan, Finir<'a>),
     Etendue(String),
@@ -48,8 +47,8 @@ impl<'a> Prepare<'a> {
     }
 }
 
-/// Prepare une commande, relit les donnees autant de fois qu'il le faut, puis
-/// construit son resultat. `passe` calcule un plan sur toutes les lignes.
+/// Prepares a command, rereads the data as many times as needed, then builds its
+/// result. `passe` computes a plan on all the rows.
 pub fn reduire_avec<'a>(
     preparer: impl Fn(&Connu) -> Result<(Prepare<'a>, Option<Intervalle>)>,
     mut passe: impl FnMut(&Plan, Option<&Intervalle>) -> Result<Reduit>,
@@ -73,10 +72,10 @@ pub fn reduire_avec<'a>(
 
 #[derive(Clone, Copy)]
 pub struct Lecture {
-    /// Ignore le filtre du role.
+    /// Ignores the role's filter.
     pub sans_filtre: bool,
     pub genre: Genre,
-    /// Taille de la premiere page ; les suivantes grandissent.
+    /// Size of the first page; the following ones grow.
     pub page: usize,
 }
 
@@ -90,14 +89,14 @@ impl Default for Lecture {
     }
 }
 
-/// Comment reduire les lignes gardees, quand la commande suivante le permet.
+/// How to reduce the rows kept, when the following command allows it.
 enum Tri<'a> {
-    /// La commande, appliquee a des morceaux puis au tout, donne le meme
-    /// resultat qu'une seule fois sur le tout.
+    /// The command, applied to pieces then to the whole, gives the same result as only
+    /// once on the whole.
     Commande(&'a str, &'a str),
-    /// Les `n` premieres lignes suffisent.
+    /// The first `n` rows are enough.
     Debut(usize),
-    /// Les `n` dernieres.
+    /// The last `n`.
     Fin(usize),
     Rien,
 }
@@ -154,13 +153,13 @@ impl<'a> Tri<'a> {
     }
 }
 
-/// Vrai si la commande traite chaque ligne sans regarder les autres.
+/// True if the command processes each row without looking at the others.
 fn ligne_a_ligne(nom: &str, args: &str) -> bool {
     match nom {
         "search" | "where" | "eval" | "regex" | "rex" | "spath" | "extract" | "kv" | "xmlkv"
         | "strcat" | "makemv" | "mvexpand" | "rangemap" | "highlight" | "iconify" | "abstract"
         | "lookup" | "tags" | "iplocation" => true,
-        // Un joker se developpe d'apres les champs de toutes les lignes.
+        // A wildcard expands according to the fields of all the rows.
         "fields" | "table" | "rename" | "convert" | "replace" => !args.contains('*'),
         "fillnull" => !Options::lire(args, &["value"]).reste.is_empty(),
         "bin" | "bucket" | "discretize" => mots(args).iter().any(|m| m.starts_with("span=")),
@@ -169,25 +168,25 @@ fn ligne_a_ligne(nom: &str, args: &str) -> bool {
 }
 
 impl Moteur<'_> {
-    /// Prepare la recherche de tete, et regle la periode qu'elle impose.
+    /// Prepares the leading search, and sets the time range it imposes.
     pub(super) fn tete(&mut self, args: &str) -> Result<Recherche> {
         let mut r = recherche::analyser(&self.substituer(args)?)
             .map_err(|e| anyhow::anyhow!("Error in 'search' command: {e}"))?;
         r.r = r.r.avec_index(&self.backend.index_defaut());
         if let Some(c) = self.backend.context() {
-            // Un autre Splunk juge les tags avec les siens.
+            // Another Splunk judges tags with its own.
             if !self.chez_un_splunk(&r.r) {
                 r.r = r.r.avec_tags(&c.connaissances().tags);
             }
         }
-        // Les bornes ecrites dans la recherche priment sur la periode.
+        // Bounds written in the search take precedence over the time range.
         self.periode.earliest = r.earliest.or(self.periode.earliest);
         self.periode.latest = r.latest.or(self.periode.latest);
         Ok(r)
     }
 
-    /// Execute la recherche de tete et les commandes qui peuvent la suivre au
-    /// fil de la lecture. Rend le resultat et le nombre de commandes faites.
+    /// Runs the leading search and the commands that can follow it as it is read.
+    /// Returns the result and the number of commands done.
     pub(super) fn au_fil(&mut self, commandes: &[(String, String)]) -> Result<(Tab, usize)> {
         let r = self.tete(&commandes[0].1)?;
         if self.chez_un_splunk(&r.r) {
@@ -275,8 +274,8 @@ impl Moteur<'_> {
             }
         }
 
-        // Les lignes restent en memoire : la commande suivante en limite le
-        // nombre si elle le peut, et passera une derniere fois sur le tout.
+        // Rows stay in memory: the following command limits their number if it can, and
+        // will make a last pass on the whole.
         let tri = Tri::de(suivante);
         let page = match tri {
             Tri::Debut(n) => n.clamp(100.min(PAGE), PAGE),
@@ -298,7 +297,7 @@ impl Moteur<'_> {
         Ok((tab, faites))
     }
 
-    /// Lignes d'une recherche, dans la limite de la memoire.
+    /// Rows of a search, within the memory limit.
     pub(super) fn lire(&self, r: &Recherche, lecture: Lecture) -> Result<Vec<Ligne>> {
         let traiter = |_: &mut Moteur, l| Ok(Tab::de(Vec::new(), l));
         Ok(self.garder(r, lecture, None, &Tri::Rien, traiter)?.lignes)
@@ -349,7 +348,7 @@ impl Moteur<'_> {
         Ok(tab)
     }
 
-    /// Prepare une commande qui se calcule par morceaux.
+    /// Prepares a command that is computed in pieces.
     pub(super) fn preparer<'a>(
         &'a self,
         nom: &str,
@@ -369,7 +368,7 @@ impl Moteur<'_> {
         }
     }
 
-    /// La meme commande, sur des lignes deja en memoire.
+    /// The same command, on rows already in memory.
     pub(super) fn reduire(&self, nom: &str, args: &str, tab: &Tab) -> Result<Tab> {
         reduire_avec(
             |connu| Ok((self.preparer(nom, args, connu)?, None)),
@@ -383,8 +382,8 @@ impl Moteur<'_> {
         )
     }
 
-    /// Calcule un regroupement sur toute une recherche. `ajuster` retouche
-    /// les lignes avant le calcul, et ne lit que leurs metadonnees.
+    /// Computes a grouping over a whole search. `ajuster` touches up the rows before
+    /// the computation, and only reads their metadata.
     pub(super) fn reduire_la_lecture<'a>(
         &self,
         r: &Recherche,
@@ -419,7 +418,7 @@ impl Moteur<'_> {
         c.map_or_else(Default::default, |c| produits(&c.connaissances()))
     }
 
-    /// Joint a la recherche le filtre des roles du compte.
+    /// Adds to the search the filter of the account's roles.
     pub(super) fn avec_filtre(&self, r: &Recherche) -> Result<Recherche> {
         let Some(filtre) = self.backend.filtre() else {
             return Ok(r.clone());
@@ -439,9 +438,9 @@ impl Moteur<'_> {
         })
     }
 
-    /// Lit une recherche page par page. `traiter` recoit les lignes acceptees
-    /// d'un lot, en parallele ; `recevoir` ses resultats, dans l'ordre, et
-    /// rend faux pour s'arreter la. Rend le nombre d'evenements acceptes.
+    /// Reads a search page by page. `traiter` receives the accepted rows of a batch, in
+    /// parallel; `recevoir` its results, in order, and returns false to stop there.
+    /// Returns the number of accepted events.
     pub(super) fn parcourir<T: Send>(
         &self,
         r: &Recherche,
@@ -455,7 +454,7 @@ impl Moteur<'_> {
         } else {
             self.avec_filtre(r)?
         };
-        // Une mesure n'est ni enrichie, ni lue par ses seules metadonnees.
+        // A metric point is neither enriched, nor read by its metadata alone.
         let mesures = lecture.genre == Genre::Metriques;
         let utiles = utiles.filter(|_| !mesures).map(|mut l| {
             r.r.lus(&mut l);
@@ -479,7 +478,7 @@ impl Moteur<'_> {
             ..Default::default()
         };
         let produits = self.produits();
-        // Une mesure n'a pas de texte : seuls l'index et l'heure la bornent.
+        // A metric point has no text: only the index and the time bound it.
         let indexables = if mesures { &R::Tout } else { &r.r };
         req.mots = indexables.mots(&|c| {
             const AJOUTES: &[&str] = &["linecount", "splunk_server", "eventtype", "tag"];
@@ -487,8 +486,8 @@ impl Moteur<'_> {
                 || AJOUTES.contains(&c)
                 || c.starts_with('_')
                 || c.starts_with("tag::");
-            // La ou une regle produit ce champ, sa valeur peut ne pas etre un
-            // mot du texte : ces evenements sont tous lus.
+            // Where a rule produces this field, its value may not be a word of the text: these
+            // events are all read.
             let ici = produits.par_champ.get(c).into_iter().flatten();
             (!ajoute).then(|| produits.partout.iter().chain(ici).cloned().collect())
         });
@@ -526,12 +525,12 @@ impl Moteur<'_> {
                 Some(d) => self.lire_la_source(&mut **d, req.earliest, req.latest)?,
                 None => self.backend.search(&req)?,
             };
-            // Une regle peut tirer ces champs du texte.
+            // A rule may draw these fields from the text.
             if distant.is_none() && req.leger && !prets.sans_texte(&events) {
                 req.leger = false;
                 events = self.backend.search(&req)?;
             }
-            // La base elle-meme ne passe pas d'un fil a l'autre.
+            // The database itself does not pass from one thread to another.
             let table = distant.as_ref().map(|d| (d.colonnes(), d.datee()));
             let lots = sur_les_lots(&events, LOT, |lot| -> Result<(usize, T)> {
                 let mut m = Moteur { ..*self };
@@ -558,7 +557,7 @@ impl Moteur<'_> {
                     return Ok(lus);
                 }
             }
-            // Une table se lit en une fois.
+            // A table is read in one go.
             let dernier = events
                 .last()
                 .filter(|_| distant.is_none() && events.len() >= req.limit);

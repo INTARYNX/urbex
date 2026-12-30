@@ -1,12 +1,12 @@
-//! File d'attente sur disque d'une entree (`persistentQueueSize`).
+//! On-disk queue of an input (`persistentQueueSize`).
 //!
-//! L'entree y ecrit ses donnees comme dans une sortie ; un fil les livre a la
-//! vraie sortie. Tout passe par le disque, meme sans panne : un arret brutal
-//! peut faire livrer deux fois la derniere seconde, jamais en perdre.
+//! The input writes its data there as into an output; a thread delivers it to the
+//! real output. Everything goes through the disk, even without an outage: a brutal
+//! stop may get the last second delivered twice, never lose any.
 //!
-//! Un repertoire par entree. Des segments numerotes, `00000001.q`, faits
-//! d'enregistrements : taille, CRC, puis les donnees en JSON. `position.json`
-//! dit jusqu'ou ils ont ete livres ; un segment livre est supprime.
+//! One directory per input. Numbered segments, `00000001.q`, made of records:
+//! size, CRC, then the data as JSON. `position.json` says how far they were
+//! delivered; a delivered segment is deleted.
 
 use super::{livrer, Arret, Donnees, Sortie};
 use crate::ingest::EventMeta;
@@ -20,16 +20,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const ENTETE: u64 = 8;
-/// Pas des attentes, pour voir une demande d'arret.
+/// Step of the waits, to see a stop request.
 const PAS: Duration = Duration::from_millis(200);
-/// Ecart entre deux notes de la position.
+/// Gap between two notes of the position.
 const NOTE: Duration = Duration::from_secs(1);
 
-/// Reglage d'une entree.
+/// Setting of an input.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reglage {
     pub taille: u64,
-    /// Repertoire, sous celui des donnees.
+    /// Directory, under that of the data.
     pub dossier: PathBuf,
 }
 
@@ -53,9 +53,9 @@ struct Position {
 }
 
 struct Etat {
-    /// Taille de chaque segment encore present.
+    /// Size of each segment still present.
     segments: BTreeMap<u64, u64>,
-    /// Segment en cours d'ecriture, le dernier.
+    /// Segment being written, the last one.
     ecriture: File,
     lu: Position,
 }
@@ -67,7 +67,7 @@ impl Etat {
             .map_or((0, 0), |(n, t)| (*n, *t))
     }
 
-    /// Vrai si tout ce qui est ecrit a ete livre.
+    /// True if everything written was delivered.
     fn vide(&self) -> bool {
         let (n, t) = self.dernier();
         self.lu.segment == n && self.lu.octet >= t
@@ -107,13 +107,13 @@ impl FileDisque {
         let note: Position = note
             .and_then(|t| serde_json::from_slice(&t).ok())
             .unwrap_or_default();
-        // Livre avant l'arret, mais pas encore supprime.
+        // Delivered before the stop, but not deleted yet.
         let restants = segments.split_off(&note.segment);
         for n in segments.keys() {
             std::fs::remove_file(chemin(&dossier, *n))?;
         }
         let mut segments: BTreeMap<u64, u64> = restants;
-        // Toujours un nouveau segment : la fin du precedent peut etre coupee.
+        // Always a new segment: the end of the previous one may be cut.
         let n = segments
             .last_key_value()
             .map_or(note.segment, |(n, _)| *n)
@@ -142,7 +142,7 @@ impl FileDisque {
         })
     }
 
-    /// Ajoute des donnees, en attendant la place. Echoue si l'arret vient avant.
+    /// Adds data, waiting for room. Fails if the stop comes first.
     fn ajouter(&self, d: &Donnees, arret: &Arret) -> Result<()> {
         let corps = serde_json::to_vec(&Enregistre {
             index: d.meta.index.clone(),
@@ -159,7 +159,7 @@ impl FileDisque {
         let n = octets.len() as u64;
         let mut e = self.etat.lock().unwrap();
         let mut avis = false;
-        // Plus gros que la file, un lot y entre seul.
+        // Bigger than the queue, a batch enters it alone.
         while !e.vide() && e.segments.values().sum::<u64>() + n > self.max {
             if arret.demande() {
                 bail!("file d'attente pleine");
@@ -177,7 +177,7 @@ impl FileDisque {
             taille = 0;
         }
         if let Err(x) = e.ecriture.write_all(&octets) {
-            // Disque plein : rien ne reste d'un enregistrement coupe.
+            // Full disk: nothing remains of a cut record.
             e.ecriture.set_len(taille)?;
             e.ecriture.seek(SeekFrom::Start(taille))?;
             return Err(x).context("file d'attente");
@@ -187,8 +187,8 @@ impl FileDisque {
         Ok(())
     }
 
-    /// L'enregistrement a cette position et la suivante ; rien s'il n'y en a
-    /// pas encore. Un segment abime est abandonne a l'endroit du defaut.
+    /// The record at this position and the next; nothing if there is none yet. A
+    /// damaged segment is abandoned at the place of the fault.
     fn lire(&self, ouvert: &mut Option<(u64, File)>, p: &mut Position) -> Option<(Donnees, u64)> {
         loop {
             let (taille, suivant) = {
@@ -205,7 +205,7 @@ impl FileDisque {
                         p.segment
                     ),
                 }
-                // Le segment en cours n'est jamais coupe : rien a attendre.
+                // The current segment is never cut: nothing to wait for.
                 p.octet = taille;
             }
             *p = Position {
@@ -249,7 +249,7 @@ impl FileDisque {
         Ok((d, p.octet + ENTETE + long))
     }
 
-    /// Note la position livree et rend la place des segments finis.
+    /// Notes the delivered position and gives back the room of finished segments.
     fn noter(&self, p: Position) -> Result<()> {
         let temporaire = self.dossier.join("position.tmp");
         std::fs::write(&temporaire, serde_json::to_vec(&p)?)?;
@@ -265,11 +265,11 @@ impl FileDisque {
         Ok(())
     }
 
-    /// Livre la file jusqu'a l'arret.
+    /// Delivers the queue until stop.
     fn vider(&self, sortie: &dyn Sortie, arret: &Arret) {
         let mut ouvert = None;
         let mut note = self.etat.lock().unwrap().lu;
-        // `livre` suit `p`, mais seulement une fois la livraison reussie.
+        // `livre` follows `p`, but only once delivery succeeded.
         let (mut p, mut livre) = (note, note);
         let (mut depuis, mut echec) = (Instant::now(), false);
         let noter = |livre: Position| {
@@ -285,7 +285,7 @@ impl FileDisque {
             let rien = lu.is_none();
             if let Some((mut d, fin)) = lu {
                 p.octet = fin;
-                // Les petits lots d'un meme emetteur partent ensemble.
+                // The small batches of one sender leave together.
                 while d.texte.len() < sortie.taille_lot() && d.evenements.is_empty() {
                     match self.lire(&mut ouvert, &mut p) {
                         Some((x, fin))
@@ -330,7 +330,7 @@ impl FileDisque {
     }
 }
 
-/// La sortie que voit l'entree.
+/// The output the input sees.
 struct Attente {
     file: Arc<FileDisque>,
     arret: Arret,
@@ -351,7 +351,7 @@ impl Sortie for Attente {
     }
 }
 
-/// Met une file sur disque devant une sortie, si l'entree en demande une.
+/// Puts an on-disk queue in front of an output, if the input asks for one.
 pub(super) fn devant(
     reglage: Option<&Reglage>,
     sortie: &Arc<dyn Sortie>,
@@ -393,13 +393,13 @@ mod tests {
         }
     }
 
-    /// Livre la file a `sortie` jusqu'a ce qu'elle ait recu `texte`.
+    /// Delivers the queue to `sortie` until it has received `texte`.
     fn vider(f: &FileDisque, sortie: &Recus, texte: &str) {
         let arret = Arret::default();
         std::thread::scope(|s| {
             s.spawn(|| f.vider(sortie, &arret));
             sortie.attendre(texte);
-            // La position se note des que la file est vide.
+            // The position is noted as soon as the queue is empty.
             while !f.etat.lock().unwrap().vide() {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -428,12 +428,12 @@ mod tests {
         let s = Recus::default();
         s.refus.store(1, Ordering::SeqCst);
         vider(&f, &s, "1\n2\n3\n4\n");
-        // Les lots d'un meme emetteur sont reunis.
+        // The batches of one sender are joined.
         let recus = s.recus.into_inner().unwrap();
         let hosts: Vec<_> = recus.iter().map(|d| d.meta.host.as_str()).collect();
         assert_eq!(hosts, ["a", "b"]);
         drop(f);
-        // Rien n'est relivre apres un redemarrage.
+        // Nothing is delivered again after a restart.
         let f = FileDisque::ouvrir(d.clone(), 1 << 20).unwrap();
         f.ajouter(&donnees("a", "5\n"), &arret).unwrap();
         vider(&f, &Recus::default(), "5\n");
@@ -470,7 +470,7 @@ mod tests {
             n += 1;
         }
         assert!((10..15).contains(&n), "{n}");
-        // Un ecrivain en attente repart quand la livraison avance.
+        // A waiting writer starts again when delivery moves forward.
         let arret = Arret::default();
         let tout: String = (0..n + 30).map(|i| lot(i).texte).collect();
         std::thread::scope(|s| {
@@ -478,7 +478,7 @@ mod tests {
             vider(&f, &Recus::default(), &tout);
         });
         assert_eq!(segments(&d), 1);
-        // Plus gros que la file : il y entre seul.
+        // Bigger than the queue: it enters alone.
         f.ajouter(&donnees("a", &"x".repeat(400_000)), &arret)
             .unwrap();
     }

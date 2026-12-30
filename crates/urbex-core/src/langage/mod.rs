@@ -1,5 +1,5 @@
-//! Moteur UPL, cale sur le comportement observe de Splunk. Le corpus `compat/` compare les reponses a celles d'un
-//! vrai Splunk.
+//! UPL engine, modelled on the observed behaviour of Splunk. The `compat/` corpus
+//! compares the answers with those of a real Splunk.
 
 mod agregats;
 mod anomalies;
@@ -39,39 +39,39 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 pub use valeur::Nb;
 pub use valeur::{Ligne, Val};
 
-/// Lignes en cours de traitement et ordre de leurs colonnes.
+/// Rows being processed and the order of their columns.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Tab {
-    /// Colonnes dont l'ordre est fixe ; les autres suivent, triees.
+    /// Columns whose order is fixed; the others follow, sorted.
     cols: Vec<String>,
     lignes: Vec<Ligne>,
-    /// Expressions de `fieldformat`, appliquees a l'affichage.
+    /// Expressions of `fieldformat`, applied at display.
     formats: Vec<(String, expr::E)>,
-    /// Separateur d'un champ a plusieurs valeurs, pour `nomv`.
+    /// Separator of a multivalue field, for `nomv`.
     delims: HashMap<String, String>,
 }
 
-/// Resultat d'une recherche.
+/// Result of a search.
 #[derive(Debug, Clone, Default)]
 pub struct Resultat {
     pub champs: Vec<String>,
     pub lignes: Vec<Ligne>,
-    /// Vrai si la recherche produit un tableau et non des evenements.
+    /// True if the search produces a table and not events.
     pub transformante: bool,
-    /// Nombre d'evenements lus dans les index.
+    /// Number of events read from the indexes.
     pub evenements: usize,
-    /// Vrai si une commande a manque des evenements : le resultat est partiel.
+    /// True if a command missed some events: the result is partial.
     pub tronque: bool,
-    /// Messages pour l'utilisateur, par exemple un indexeur injoignable.
+    /// Messages for the user, for example an unreachable indexer.
     pub avis: Vec<String>,
-    /// Informations, par exemple le SQL envoye a une base.
+    /// Information, for example the SQL sent to a database.
     pub infos: Vec<String>,
-    /// Fuseau du compte qui a cherche : ses dates s'affichent ainsi.
+    /// Time zone of the account that searched: its dates are displayed that way.
     pub fuseau: Option<Fuseau>,
 }
 
 impl Resultat {
-    /// Une ligne en objet JSON, sans ses champs nuls.
+    /// A row as a JSON object, without its null fields.
     pub fn objet(&self, l: &Ligne) -> serde_json::Value {
         l.keys()
             .map(|c| (c.clone(), self.json(l, c)))
@@ -79,7 +79,7 @@ impl Resultat {
             .into()
     }
 
-    /// Valeur affichee : `_time` est une date ISO 8601.
+    /// Displayed value: `_time` is an ISO 8601 date.
     pub fn json(&self, l: &Ligne, champ: &str) -> serde_json::Value {
         match (champ, l.get(champ)) {
             (_, None) => serde_json::Value::Null,
@@ -91,18 +91,18 @@ impl Resultat {
         }
     }
 
-    /// `_time` dans un export : `2026-10-26 08:33:20.000 CET`.
+    /// `_time` in an export: `2026-10-26 08:33:20.000 CET`.
     pub fn date_d_export(&self, l: &Ligne) -> Option<String> {
         let t = l.get("_time")?.f64()?;
         au_fuseau(self.fuseau, || temps::strftime(t, "%F %T.%3N %Z"))
     }
 }
 
-/// Nombre maximal d'evenements gardes en memoire. `stats`, `chart` et les
-/// commandes qui se calculent au fil de la lecture n'y sont pas soumises.
+/// Maximum number of events kept in memory. `stats`, `chart` and the commands that
+/// are computed while reading are not subject to it.
 pub const MAX_EVENEMENTS: usize = 500_000;
 
-/// Bornes et limites d'une recherche.
+/// Bounds and limits of a search.
 #[derive(Debug, Clone, Copy)]
 pub struct Periode {
     /// Secondes depuis 1970.
@@ -115,13 +115,12 @@ impl Periode {
         (self.earliest, self.latest)
     }
 
-    /// Lit des bornes `-24h`, `now`, `1797724800.250`. « 0 » ou vide :
-    /// aucune borne.
+    /// Reads bounds `-24h`, `now`, `1797724800.250`. "0" or empty: no bound.
     pub fn lire(earliest: &str, latest: &str) -> Periode {
         Periode::a_l_instant(earliest, latest, temps::maintenant())
     }
 
-    /// Comme `lire`, « now » etant l'instant `t`.
+    /// Like `lire`, "now" being the instant `t`.
     pub fn a_l_instant(earliest: &str, latest: &str, t: f64) -> Periode {
         Periode {
             earliest: temps::borne(earliest, t).filter(|t| *t > 0.0),
@@ -130,7 +129,7 @@ impl Periode {
     }
 }
 
-/// Compteurs partages avec les sous-recherches.
+/// Counters shared with the subsearches.
 #[derive(Default)]
 struct Bilan {
     lus: AtomicUsize,
@@ -143,7 +142,7 @@ pub(crate) struct Moteur<'a> {
     periode: Periode,
     limite: usize,
     niveau: usize,
-    /// Evenements du magasin a lire.
+    /// Events of the store to read.
     part: &'a Part,
 }
 
@@ -179,7 +178,7 @@ const TRANSFORMANTES: &[&str] = &[
     "loadjob",
 ];
 
-/// Vrai si la recherche produit un tableau.
+/// True if the search produces a table.
 pub fn est_transformante(backend: &dyn Backend, requete: &str) -> bool {
     macros::resoudre(backend, requete, true).is_ok_and(|(c, _)| {
         c.iter().any(|(n, args)| {
@@ -190,8 +189,8 @@ pub fn est_transformante(backend: &dyn Backend, requete: &str) -> bool {
     })
 }
 
-/// Ajoute « search » a une requete qui l'omet : c'est le role de l'interface, de
-/// la ligne de commande et des recherches sauvegardees, pas de l'API.
+/// Adds "search" to a query that omits it: that is the role of the interface, of
+/// the command line and of saved searches, not of the API.
 pub fn completer(requete: &str) -> String {
     let t = requete.trim();
     if t.starts_with('|') || t.to_ascii_lowercase().starts_with("search ") {
@@ -201,7 +200,7 @@ pub fn completer(requete: &str) -> String {
     }
 }
 
-/// Verifie ce qui peut l'etre sans executer : commandes et expressions.
+/// Checks what can be checked without running: commands and expressions.
 pub fn verifier(backend: &dyn Backend, requete: &str) -> Result<()> {
     let (commandes, _) = macros::resoudre(backend, requete, true)?;
     for (i, (nom, args)) in commandes.into_iter().enumerate() {
@@ -223,7 +222,7 @@ pub fn verifier(backend: &dyn Backend, requete: &str) -> Result<()> {
     Ok(())
 }
 
-/// Execute une recherche complete.
+/// Runs a complete search.
 pub fn executer(
     backend: &dyn Backend,
     requete: &str,
@@ -247,7 +246,7 @@ pub fn executer(
     Ok(r)
 }
 
-/// Applique les formats et fixe la liste des colonnes.
+/// Applies the formats and fixes the list of columns.
 fn finir(tab: Tab) -> Resultat {
     let mut lignes = tab.lignes;
     for l in &mut lignes {
@@ -278,7 +277,7 @@ fn finir(tab: Tab) -> Resultat {
 }
 
 impl Tab {
-    /// Toutes les colonnes, dans l'ordre d'affichage.
+    /// All the columns, in display order.
     fn colonnes(&self) -> Vec<String> {
         let mut vus: HashSet<&String> = self.cols.iter().collect();
         let mut autres = Vec::new();
@@ -295,9 +294,9 @@ impl Tab {
         out
     }
 
-    /// Effet du passage par un script, que Splunk emploie pour certaines commandes :
-    /// l'ordre des colonnes est fixe, les textes perdent leurs blancs de bord, un
-    /// texte vide devient nul et plusieurs valeurs n'en font plus qu'une.
+    /// Effect of going through a script, which Splunk uses for some commands: the order
+    /// of columns is fixed, texts lose their edge blanks, an empty text becomes null
+    /// and several values make only one.
     fn par_script(&mut self) {
         self.cols = self.colonnes();
         for l in &mut self.lignes {
@@ -343,7 +342,7 @@ impl Moteur<'_> {
         Ok(tab)
     }
 
-    /// Execute une sous-recherche, sur sa propre periode.
+    /// Runs a subsearch, on its own time range.
     fn sous(&self, requete: &str) -> Result<Tab> {
         let mut m = Moteur {
             niveau: self.niveau + 1,
@@ -352,7 +351,7 @@ impl Moteur<'_> {
         m.pipeline(requete, None)
     }
 
-    /// Remplace chaque `[sous-recherche]` par le texte qu'elle rend.
+    /// Replaces each `[subsearch]` by the text it returns.
     fn substituer(&self, args: &str) -> Result<String> {
         let mut out = String::new();
         let mut i = 0;
@@ -374,7 +373,7 @@ impl Moteur<'_> {
     }
 }
 
-/// Refait un evenement d'une ligne, pour les ressources qui en attendent un.
+/// Rebuilds an event from a row, for the endpoints that expect one.
 pub(crate) fn evenement(l: &Ligne) -> Event {
     let texte = |c: &str| l.get(c).map(Val::texte).unwrap_or_default();
     const META: &[&str] = &["_time", "_raw", "host", "source", "sourcetype", "index"];
@@ -400,7 +399,7 @@ pub(crate) fn evenement(l: &Ligne) -> Event {
     }
 }
 
-/// Valeur de `_time`, avec les seules decimales de sa milliseconde.
+/// Value of `_time`, with only the decimals of its millisecond.
 fn heure(ms: i64) -> Val {
     let t = ms as f64 / 1000.0;
     let dec = [(1000, 0), (100, 1), (10, 2)]
@@ -414,13 +413,13 @@ fn heure(ms: i64) -> Val {
     })
 }
 
-/// `_time` d'un resultat, ecrit `2026-12-20T10:00:00.000+00:00`.
+/// `_time` of a result, written `2026-12-20T10:00:00.000+00:00`.
 pub(crate) fn heure_iso(s: &str) -> Option<Val> {
     let d = chrono::DateTime::parse_from_rfc3339(s).ok()?;
     Some(heure(d.timestamp_millis()))
 }
 
-/// Champs indexes et metadonnees d'un evenement.
+/// Indexed fields and metadata of an event.
 pub(crate) fn ligne_de_base(e: &Event, garde: impl Fn(&str) -> bool) -> Ligne {
     let mut l = Ligne::new();
     for (k, v) in e.fields.iter().filter(|(k, _)| garde(k)) {
@@ -453,7 +452,7 @@ pub(crate) fn ligne_de_base(e: &Event, garde: impl Fn(&str) -> bool) -> Ligne {
     l
 }
 
-/// Extraction automatique : objet JSON, sinon paires `cle=valeur`.
+/// Automatic extraction: JSON object, otherwise `key=value` pairs.
 pub(crate) fn extraire(raw: &str) -> BTreeMap<String, Val> {
     let mut out: BTreeMap<String, Val> = BTreeMap::new();
     let t = raw.trim();
@@ -468,7 +467,7 @@ pub(crate) fn extraire(raw: &str) -> BTreeMap<String, Val> {
     out
 }
 
-/// Rassemble les valeurs d'un meme champ.
+/// Gathers the values of the same field.
 pub(crate) fn regrouper(l: Vec<(String, String)>) -> BTreeMap<String, Val> {
     let mut m: BTreeMap<String, Vec<String>> = BTreeMap::new();
     l.into_iter()
@@ -476,7 +475,7 @@ pub(crate) fn regrouper(l: Vec<(String, String)>) -> BTreeMap<String, Val> {
     m.into_iter().map(|(k, v)| (k, Val::liste(v))).collect()
 }
 
-/// La parenthese fermante de `c`.
+/// The closing parenthesis of `c`.
 fn fermante(c: char) -> Option<char> {
     Some(match c {
         '[' => ']',
@@ -487,7 +486,7 @@ fn fermante(c: char) -> Option<char> {
     })
 }
 
-/// Fin du bloc qui s'ouvre au debut de `s`, fermante comprise.
+/// End of the block that opens at the start of `s`, closing included.
 fn bloc(s: &str) -> Option<usize> {
     let ouvre = s.chars().next()?;
     let ferme = fermante(ouvre)?;
@@ -505,9 +504,9 @@ fn bloc(s: &str) -> Option<usize> {
     None
 }
 
-/// Valeur sans guillemets au debut de `s` : sa fin, et l'endroit ou reprendre
-/// la lecture. Un bloc `[...]` y est pris entier, puis relu pour ses propres
-/// paires ; `ferme` est la fermante du bloc qui contient la paire.
+/// Value without quotes at the start of `s`: its end, and where to resume reading.
+/// A `[...]` block is taken whole there, then read again for its own pairs; `ferme`
+/// is the closing character of the block that holds the pair.
 fn valeur_nue(s: &str, est_fin: impl Fn(char) -> bool, ferme: Option<char>) -> (usize, usize) {
     let (mut i, mut reprise) = (0, None);
     while let Some(c) = s[i..].chars().next() {
@@ -527,8 +526,8 @@ fn valeur_nue(s: &str, est_fin: impl Fn(char) -> bool, ferme: Option<char>) -> (
     (i, reprise.unwrap_or(i))
 }
 
-/// Paires cle/valeur d'un texte. Sans separateurs donnes, une valeur
-/// s'arrete a un blanc, a `,;&|` ou a la fin du bloc `[...]` qui la contient.
+/// Key/value pairs of a text. Without given separators, a value stops at a blank,
+/// at `,;&|` or at the end of the `[...]` block that contains it.
 pub(crate) fn paires(raw: &str, entre: Option<&str>, egal: Option<&str>) -> Vec<(String, String)> {
     let egal = egal.unwrap_or("=");
     let est_fin = |c: char| match entre {
@@ -593,7 +592,7 @@ pub(crate) fn paires(raw: &str, entre: Option<&str>, egal: Option<&str>) -> Vec<
     out
 }
 
-/// Positions des `[...]` de premier niveau, hors guillemets.
+/// Positions of the top-level `[...]`, outside quotes.
 pub(crate) fn crochets(s: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let (mut n, mut debut) = (0usize, 0);
@@ -615,8 +614,7 @@ pub(crate) fn crochets(s: &str) -> Vec<(usize, usize)> {
     out
 }
 
-/// Parcourt les caracteres hors guillemets. Rend faux si un guillemet reste
-/// ouvert.
+/// Walks the characters outside quotes. Returns false if a quote stays open.
 fn balayer(s: &str, mut f: impl FnMut(usize, char)) -> bool {
     let (mut cite, mut echap) = (false, false);
     for (i, c) in s.char_indices() {
@@ -634,13 +632,13 @@ fn balayer(s: &str, mut f: impl FnMut(usize, char)) -> bool {
     !cite
 }
 
-/// Remplace par un blanc les commentaires ```...```, hors guillemets.
+/// Replaces with a blank the ```...``` comments, outside quotes.
 fn sans_commentaires(s: &str) -> Result<String> {
     let mut out = String::new();
     let mut r = s;
     loop {
-        // Un guillemet ouvert dans un commentaire ne compte pas : chaque
-        // commentaire est retire avant de lire la suite.
+        // A quote opened in a comment does not count: each comment is removed before
+        // reading on.
         let mut debut = None;
         balayer(r, |i, _| {
             if debut.is_none() && r[i..].starts_with("```") {
@@ -659,7 +657,7 @@ fn sans_commentaires(s: &str) -> Result<String> {
     }
 }
 
-/// Decoupe une recherche en commandes : (nom, arguments).
+/// Splits a search into commands: (name, arguments).
 pub(crate) fn decouper(requete: &str) -> Result<Vec<(String, String)>> {
     let q = sans_commentaires(requete)?;
     let q = q.trim();
@@ -698,8 +696,8 @@ pub(crate) fn decouper(requete: &str) -> Result<Vec<(String, String)>> {
     Ok(out)
 }
 
-/// Mots separes par des blancs ou des virgules, hors guillemets, parentheses
-/// et crochets. Les blancs autour de `=` sont retires.
+/// Words separated by blanks or commas, outside quotes, parentheses and brackets.
+/// The blanks around `=` are removed.
 pub(crate) fn mots(s: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut mot = String::new();
@@ -743,7 +741,7 @@ pub(crate) fn mots(s: &str) -> Vec<String> {
     out
 }
 
-/// Retire les guillemets d'un mot.
+/// Removes the quotes of a word.
 pub(crate) fn nu(s: &str) -> String {
     match s.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
         Some(x) => x.replace("\\\"", "\"").replace("\\\\", "\\"),
@@ -751,7 +749,7 @@ pub(crate) fn nu(s: &str) -> String {
     }
 }
 
-/// Options `nom=valeur` d'une commande, separees du reste de ses arguments.
+/// `name=value` options of a command, separated from the rest of its arguments.
 pub(crate) struct Options {
     o: HashMap<String, String>,
     pub reste: Vec<String>,
@@ -799,7 +797,7 @@ impl Options {
     }
 }
 
-/// Refuse un `srchFilter` qui ferait echouer toutes les recherches d'un role.
+/// Refuses a `srchFilter` that would make all the searches of a role fail.
 pub fn verifier_filtre(filtre: &str) -> Result<()> {
     let r = recherche::analyser(filtre)?;
     if r.earliest.is_some() || r.latest.is_some() {

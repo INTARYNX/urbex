@@ -1,7 +1,7 @@
-//! API de recherche de Splunk : `/services/search/jobs` et sa version v2,
-//! servies par les memes fonctions.
+//! Splunk's search API: `/services/search/jobs` and its v2 version, served by the
+//! same functions.
 //!
-//! `output_mode` choisit la forme ; sans lui c'est du XML, comme chez Splunk.
+//! `output_mode` chooses the form; without it, it is XML, as in Splunk.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -24,7 +24,7 @@ use crate::noeud::Grappe;
 use crate::rendu::{messages, Rendu};
 use crate::rest::{message, mode, Appel, Entree, Params, Reponse};
 
-/// Nombre d'evenements examines pour le resume des champs.
+/// Number of events examined for the summary of fields.
 const MAX_RESUME: usize = 50_000;
 
 type App = State<Arc<AppState>>;
@@ -72,7 +72,7 @@ fn rendre(rendu: &Rendu, export: bool, params: &Params) -> Response {
     ([(CONTENT_TYPE, genre)], corps).into_response()
 }
 
-/// `offset` et `count` ; `count=0` signifie « tout », comme chez Splunk.
+/// `offset` and `count`; `count=0` means "everything", as in Splunk.
 fn tranche(params: &Params, defaut: usize) -> (usize, usize) {
     let lire = |nom: &str| params.get(nom).and_then(|v| v.parse::<usize>().ok());
     let count = match lire("count").unwrap_or(defaut) {
@@ -84,8 +84,8 @@ fn tranche(params: &Params, defaut: usize) -> (usize, usize) {
 
 // ------------------------------------------------------------- execution
 
-/// Execute une recherche hors du fil asynchrone, avec les droits du compte ;
-/// sans compte, sans restriction.
+/// Runs a search outside the asynchronous thread, with the account's rights;
+/// without an account, without restriction.
 async fn executer(
     app: &Arc<AppState>,
     id: Option<Identity>,
@@ -93,7 +93,7 @@ async fn executer(
 ) -> Result<Resultat, String> {
     let lire = |nom: &str| params.get(nom).cloned().unwrap_or_default();
     let (requete, de, a) = (lire("search"), lire("earliest_time"), lire("latest_time"));
-    // Une recherche peut demander le sien, comme sur Splunk.
+    // A search may ask for its own, as on Splunk.
     let demande = params.get("tz").and_then(|v| Fuseau::d_une_recherche(v));
     let fuseau = demande.or_else(|| app.objets.fuseau(&id.as_ref()?.username));
     let grappe = Grappe::du_serveur(app, id);
@@ -112,7 +112,7 @@ async fn executer(
         .map_err(|e| format!("recherche interrompue : {e}"))?
 }
 
-/// Execute la recherche d'un compte et trace son issue.
+/// Runs the search of an account and records its outcome.
 async fn executer_pour(
     app: &Arc<AppState>,
     id: Option<Identity>,
@@ -162,7 +162,7 @@ fn creer(
     job.sid.clone()
 }
 
-/// Cree un job et lance sa recherche.
+/// Creates a job and launches its search.
 pub fn lancer(app: &Arc<AppState>, id: &Identity, params: Params) -> (String, JoinHandle<()>) {
     let compte = id.username.clone();
     let sid = creer(app, Some(id), &compte, &params, None);
@@ -172,8 +172,8 @@ pub fn lancer(app: &Arc<AppState>, id: &Identity, params: Params) -> (String, Jo
     (sid, tache)
 }
 
-/// Execute une recherche planifiee ; son job reste consultable.
-/// `origine` : compte, application et nom de la recherche.
+/// Runs a scheduled search; its job remains available. `origine`: account,
+/// application and name of the search.
 pub async fn executer_job(
     app: &Arc<AppState>,
     id: Option<Identity>,
@@ -194,7 +194,7 @@ pub async fn executer_job(
     (sid, issue)
 }
 
-/// Verifie le droit de chercher, puis la requete.
+/// Checks the right to search, then the query.
 fn recevoir(app: &Arc<AppState>, a: &Appel, params: &Params) -> Result<(), Response> {
     a.exiger(app, "search")?;
     let requete = params.get("search").map_or("", String::as_str);
@@ -241,8 +241,8 @@ pub fn sid_xml(sid: &str) -> Response {
         .into_response()
 }
 
-/// Recherche sans job. Splunk envoie les lignes au fil de l'eau ; urbex
-/// repond quand la recherche est finie.
+/// Search without a job. Splunk sends the rows as they come; urbex answers when the
+/// search is finished.
 async fn exporter(State(app): App, a: Appel) -> Reponse {
     recevoir(&app, &a, &a.params)?;
     let r = executer_pour(
@@ -304,8 +304,7 @@ fn entree(job: &Job) -> Entree {
     }
 }
 
-/// Le job, s'il est visible du compte : le sien, ou tous pour un
-/// administrateur.
+/// The job, if the account can see it: its own, or all for an administrator.
 fn job(app: &AppState, a: &Appel, sid: &str) -> Result<Arc<Job>, Response> {
     a.exiger(app, "search")?;
     app.jobs
@@ -342,7 +341,7 @@ async fn supprimer(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Re
 }
 
 async fn controler(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Reponse {
-    // La lecture suffit a prolonger la vie du job.
+    // Reading is enough to extend the life of the job.
     job(&app, &a, &sid)?;
     let fait = |texte: &str| message(StatusCode::OK, "INFO", texte, &a.params);
     Ok(match a.param("action") {
@@ -364,13 +363,13 @@ async fn controler(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Re
     })
 }
 
-/// Resultat d'un job termine, ou la reponse a rendre a la place.
+/// Result of a finished job, or the response to return instead.
 fn termine(app: &AppState, a: &Appel, sid: &str) -> Result<Arc<Resultat>, Response> {
     let job = job(app, a, sid)?;
     match (&job.resultat, &job.error) {
         (Some(r), _) => Ok(r.clone()),
         (None, Some(e)) => Err(refus(e, &a.params)),
-        // Splunk repond 204 tant que la recherche tourne.
+        // Splunk answers 204 as long as the search runs.
         _ if job.state == JobState::Running => Err(StatusCode::NO_CONTENT.into_response()),
         _ => Ok(Arc::default()),
     }
@@ -379,7 +378,7 @@ fn termine(app: &AppState, a: &Appel, sid: &str) -> Result<Arc<Resultat>, Respon
 async fn evenements(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Reponse {
     let r = termine(&app, &a, &sid)?;
     let (mut debut, mut nombre) = tranche(&a.params, 100);
-    // Une recherche statistique ne garde pas ses evenements.
+    // A statistical search does not keep its events.
     let vide = Resultat::default();
     let r = if r.transformante {
         (debut, nombre) = (0, 0);
@@ -404,8 +403,8 @@ async fn resultats(State(app): App, uri: Uri, AxPath(sid): AxPath<String>, a: Ap
     Ok(rendre(&Rendu::tranche(&r, debut, nombre), false, &a.params))
 }
 
-/// Applique d'autres commandes aux resultats d'un job, sans le relancer : les
-/// tableaux de bord tirent ainsi plusieurs panneaux d'une seule recherche.
+/// Applies other commands to the results of a job, without rerunning it: dashboards
+/// thus draw several panels from a single search.
 async fn post_traiter(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Reponse {
     let mut r = termine(&app, &a, &sid)?;
     let suite = a.param("search").trim().trim_start_matches('|').trim();
@@ -420,7 +419,7 @@ async fn post_traiter(State(app): App, AxPath(sid): AxPath<String>, a: Appel) ->
     Ok(rendre(&Rendu::tranche(&r, debut, nombre), false, &a.params))
 }
 
-/// Champs observes : effectif, valeurs distinctes et plus frequentes.
+/// Observed fields: count, distinct and most frequent values.
 async fn resume(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Reponse {
     let r = termine(&app, &a, &sid)?;
     let tete = a

@@ -1,7 +1,7 @@
-//! Data models : lecture, ecriture et acceleration, par les routes de Splunk.
+//! Data models: reading, writing and acceleration, through Splunk's routes.
 //!
-//! Un modele est un fichier `data/models/<nom>.json` d'une application, et une
-//! stanza de `datamodels.conf`. urbex ne connait que les modeles partages.
+//! A model is a `data/models/<name>.json` file of an application, and a stanza of
+//! `datamodels.conf`. urbex only knows shared models.
 
 use crate::api::{un, AppState};
 use crate::objets::{panne, PERSONNE};
@@ -29,7 +29,7 @@ pub fn router() -> Router<Arc<AppState>> {
     )
 }
 
-/// Repertoire de l'application d'un modele.
+/// Directory of the application of a model.
 fn dossier(app: &AppState, de: &str) -> PathBuf {
     match de {
         "system" => app.objets.etc().join("system"),
@@ -65,7 +65,7 @@ fn entree(app: &AppState, a: &Appel, m: &Modele) -> Entree {
                     "can_list": true,
                     "can_write": ecrit,
                     "modifiable": ecrit,
-                    // Celui que livre l'application reste.
+                    // The one the application ships remains.
                     "removable": ecrit && present("local") && !present("default"),
                     "perms": null,
                 },
@@ -91,11 +91,11 @@ fn refus(a: &Appel, texte: impl AsRef<str>) -> Response {
     a.erreur(StatusCode::BAD_REQUEST, texte.as_ref())
 }
 
-/// Une demande d'ecriture, verifiee : rien n'est encore change.
+/// A write request, checked: nothing is changed yet.
 struct Demande {
-    /// Le texte a ecrire et le modele qu'il decrit.
+    /// The text to write and the model it describes.
     texte: Option<(String, Modele)>,
-    /// Acceleration, et debut de ce qui est resume.
+    /// Acceleration, and start of what is summarized.
     acceleration: Option<(bool, String)>,
 }
 
@@ -133,8 +133,8 @@ fn demande(a: &Appel, nom: &str) -> Result<Demande, Response> {
     })
 }
 
-/// Change des fichiers du `local` d'une application, puis relit la
-/// configuration ; en cas d'echec, ils reviennent comme avant.
+/// Changes files of the `local` of an application, then rereads the configuration;
+/// on failure, they come back as before.
 fn changer(
     app: &AppState,
     a: &Appel,
@@ -176,7 +176,7 @@ fn ecrire(app: &AppState, a: &Appel, de: &str, nom: &str, d: &Demande) -> Result
     changer(app, a, de, nom, |modele, conf| {
         if let Some((texte, _)) = &d.texte {
             std::fs::create_dir_all(modele.parent().unwrap())?;
-            // Un fichier coupe ferait disparaitre le modele.
+            // A cut file would make the model disappear.
             let tmp = modele.with_extension("tmp");
             std::fs::write(&tmp, texte)?;
             std::fs::rename(&tmp, modele)?;
@@ -195,7 +195,7 @@ fn ecrire(app: &AppState, a: &Appel, de: &str, nom: &str, d: &Demande) -> Result
     })
 }
 
-/// Reponse d'une verification sans ecriture (`provisional=true`).
+/// Response of a verification without writing (`provisional=true`).
 fn provisoire(app: &AppState, a: &Appel, code: StatusCode, d: &Demande) -> Option<Response> {
     if !datamodel::vrai(&a.param("provisional").into()) {
         return None;
@@ -248,7 +248,7 @@ fn rendre(app: &AppState, a: &Appel, code: StatusCode, nom: &str) -> Reponse {
     Ok(a.objet(code, CHEMIN, entree(app, a, m)))
 }
 
-/// Application d'un modele que l'appelant peut changer.
+/// Application of a model the caller can change.
 fn modifiable(app: &AppState, a: &Appel, nom: &str) -> Result<String, Response> {
     let c = app.contexte.connaissances();
     let m = c.modeles.0.get(nom).ok_or_else(|| a.inconnu(nom))?;

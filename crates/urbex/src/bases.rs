@@ -1,9 +1,9 @@
-//! Bases externes par l'API : `db_connections.conf`, `identities.conf` et
-//! `db_inputs.conf`, sous les routes `configs/conf-<fichier>` de Splunk. Un
-//! changement vaut tout de suite, sans redemarrage.
+//! External databases through the API: `db_connections.conf`, `identities.conf` and
+//! `db_inputs.conf`, under Splunk's `configs/conf-<file>` routes. A change applies
+//! at once, without restarting.
 //!
-//! L'etat d'une connexion et d'une entree est sous `db_connect/dbxproxy`,
-//! le chemin de DB Connect ; la forme de la reponse est celle d'urbex.
+//! The state of a connection and of an input is under `db_connect/dbxproxy`, DB
+//! Connect's path; the form of the response is urbex's own.
 
 use crate::api::AppState;
 use crate::objets::{interdit, nom_de_fichier, panne, PERSONNE};
@@ -24,9 +24,9 @@ use urbex_core::secrets;
 
 type App = State<Arc<AppState>>;
 
-/// Application des objets crees ici.
+/// Application of the objects created here.
 const APPLICATION: &str = "apps/splunk_app_db_connect";
-/// Un mot de passe ne sort jamais du serveur, meme chiffre.
+/// A password never leaves the server, even encrypted.
 const MASQUE: &str = "********";
 
 const CONNEXIONS: &str = "db_connections";
@@ -129,7 +129,7 @@ fn lister(app: &AppState, a: &Appel, genre: &str) -> Reponse {
     Ok(a.liste(&chemin(genre), l))
 }
 
-/// Refuse un objet absent, ou que le compte ne peut pas lire.
+/// Refuses an object that is absent, or that the account cannot read.
 fn exiger(bases: &Bases, a: &Appel, g: &str, conf: &ConfFile, nom: &str) -> Result<(), Response> {
     let connu = conf.noms().any(|n| n == nom);
     if connu && bases.permis(g, nom, Some(&a.id.tous_les_roles)) {
@@ -155,7 +155,7 @@ fn auditer(app: &AppState, a: &Appel, genre: &str, action: &str, nom: &str) {
     app.audit(e.avec("object", nom));
 }
 
-/// Relit la configuration : recherches et entrees suivent aussitot.
+/// Rereads the configuration: searches and inputs follow at once.
 fn recharger(app: &AppState, a: &Appel) -> Result<(), Response> {
     let arbre = arbre(app, a)?;
     let mut bases =
@@ -171,7 +171,7 @@ fn recharger(app: &AppState, a: &Appel) -> Result<(), Response> {
     Ok(())
 }
 
-/// Cree un objet, ou en change les cles recues.
+/// Creates an object, or changes the received keys.
 fn ecrire(app: &AppState, a: &Appel, genre: &str, nom: &str, creer: bool) -> Reponse {
     let refus = |t: &str| a.erreur(StatusCode::BAD_REQUEST, t);
     let _verrou = app.objets.ecriture.lock().unwrap();
@@ -213,7 +213,7 @@ fn ecrire(app: &AppState, a: &Appel, genre: &str, nom: &str, creer: bool) -> Rep
             if v.is_empty() || v == MASQUE {
                 continue;
             }
-            // Jamais en clair sur le disque.
+            // Never in clear text on disk.
             v = secrets::secret(app.objets.etc())
                 .and_then(|s| secrets::chiffrer(&s, &v))
                 .map_err(|e| panne(a, format!("{e:#}")))?;
@@ -238,7 +238,7 @@ fn ecrire(app: &AppState, a: &Appel, genre: &str, nom: &str, creer: bool) -> Rep
     ecrites.extend(cles);
     ecrire_stanza(&local, nom, Some(&ecrites)).map_err(|e| panne(a, e))?;
 
-    // La position d'une autre base ou d'une autre colonne ne veut rien dire.
+    // The position of another database or another column means nothing.
     let depart = [
         "connection",
         "mode",
@@ -265,8 +265,8 @@ fn stanza(conf: &ConfFile, nom: &str) -> BTreeMap<String, String> {
     l.map(|(k, v)| (k.clone(), v.clone())).collect()
 }
 
-/// Refuse ce qui ne pourrait jamais marcher, et ce que le compte n'a pas le
-/// droit de nommer : une entree tourne avec les droits du systeme.
+/// Refuses what could never work, and what the account has no right to name: an
+/// input runs with the rights of the system.
 fn valider(
     app: &AppState,
     a: &Appel,
@@ -336,7 +336,7 @@ fn supprimer(app: &AppState, a: &Appel, genre: &str, nom: &str) -> Reponse {
         return Err(interdit(a));
     }
     let conflit = |t: String| a.erreur(StatusCode::CONFLICT, &t);
-    // Ce qui s'en sert cesserait de marcher.
+    // What uses it would stop working.
     let usages: &[(&str, &str)] = match genre {
         IDENTITES => &[(CONNEXIONS, "identity")],
         CONNEXIONS => &[
@@ -373,7 +373,7 @@ fn supprimer(app: &AppState, a: &Appel, genre: &str, nom: &str) -> Reponse {
     Ok(a.liste(&chemin(genre), Vec::new()))
 }
 
-/// Ouvre la connexion, et y joue une requete sans table.
+/// Opens the connection, and plays a query without a table on it.
 async fn essayer(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
     let bases = app.contexte.bases();
     let roles = a.id.tous_les_roles.clone();

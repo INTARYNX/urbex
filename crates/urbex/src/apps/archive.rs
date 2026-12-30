@@ -1,6 +1,5 @@
-//! Lecture d'une archive d'application : `.tgz`, `.spl`, `.tar` ou `.zip`.
-//! Elle vient d'ailleurs : rien n'en sort du dossier d'accueil, et sa taille
-//! est bornee.
+//! Reading of an application archive: `.tgz`, `.spl`, `.tar` or `.zip`. It comes
+//! from elsewhere: nothing leaves the destination folder, and its size is bounded.
 
 use anyhow::{bail, Context, Result};
 use std::fs::File;
@@ -8,7 +7,7 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 pub use urbex_core::deploiement::paquet::nom_permis;
 
-/// Bornes d'une archive deballee.
+/// Bounds of an unpacked archive.
 pub struct Bornes {
     pub octets: u64,
     pub fichiers: usize,
@@ -25,10 +24,10 @@ struct Deballage<'a> {
     app: Option<String>,
 }
 
-/// Deballe une archive et rend le nom de son application : celui de son
-/// unique dossier.
+/// Unpacks an archive and returns the name of its application: that of its single
+/// folder.
 pub fn deballer(octets: &[u8], vers: &Path, bornes: Bornes) -> Result<String> {
-    // Les en-tetes d'une archive comptent aussi, avec un peu de marge.
+    // The headers of an archive count too, with a little margin.
     let lisible = bornes.octets + bornes.fichiers as u64 * 2048;
     let mut d = Deballage {
         vers,
@@ -73,7 +72,7 @@ impl Deballage<'_> {
             zip::ZipArchive::new(Cursor::new(octets)).context("The archive cannot be read")?;
         for i in 0..archive.len() {
             let mut e = archive.by_index(i).context("The archive cannot be read")?;
-            // Des outils de Windows separent par `\`.
+            // Windows tools separate with `\`.
             let chemin = e.name()?.replace('\\', "/");
             if e.is_symlink() {
                 bail!("The archive holds a link or a special file: '{chemin}'.");
@@ -97,7 +96,7 @@ impl Deballage<'_> {
             .into_iter()
             .filter(|p| !p.is_empty() && *p != ".")
             .collect();
-        // Fichiers caches et restes de macOS : aucun ne sert a une app.
+        // Hidden files and macOS leftovers: none is useful to an app.
         let Some(app) = parts.first() else {
             return Ok(());
         };
@@ -143,7 +142,7 @@ mod tests {
         d
     }
 
-    /// Une entree tar au nom brut : la bibliotheque refuse d'ecrire `..`.
+    /// A tar entry with a raw name: the library refuses to write `..`.
     fn tar(entrees: &[(&str, u8, &str)]) -> Vec<u8> {
         let mut out = Vec::new();
         for (nom, genre, texte) in entrees {
@@ -234,7 +233,7 @@ mod tests {
             let d = dossier(&format!("piege-{cas}"));
             let e = deballer(&octets, &d.join("ici"), bornes()).unwrap_err();
             assert!(e.to_string().contains(raison), "{cas} : {e}");
-            // Rien n'est ecrit a cote du dossier d'accueil.
+            // Nothing is written beside the destination folder.
             let l = std::fs::read_dir(&d).unwrap().flatten();
             assert!(l.into_iter().all(|e| e.file_name() == "ici"), "{cas}");
         }

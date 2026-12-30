@@ -1,6 +1,6 @@
-//! Calculs confies a MongoDB. Il ne juge que ce qui est sur : il regroupe les
-//! autres valeurs telles quelles, et urbex les lit, les juge et les compte avec
-//! ses regles, chacune valant pour tous les documents qui la portent.
+//! Computations entrusted to MongoDB. It only judges what is sure: it groups the
+//! other values as they are, and urbex reads them, judges them and counts them with
+//! its rules, each counting for all the documents that carry it.
 
 use super::{motif, Datation, Rangement};
 use crate::bases::mongodb::{document_en_json, en_json};
@@ -16,44 +16,44 @@ use anyhow::Result;
 use mongodb::bson::{doc, Bson, Document};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-/// Au-dela, un entier ne tient plus dans un flottant.
+/// Beyond, an integer no longer fits in a float.
 const GRAND: f64 = 9e15;
-/// Decimales qu'un nombre peut avoir pour etre additionne par la source.
+/// Decimals a number may have to be added by the source.
 const DECIMALES: i32 = 20;
 const TROP_DE_DECIMALES: i32 = 99;
-/// Partage la partie decimale en deux, dont les sommes restent exactes.
+/// Splits the decimal part in two, whose sums remain exact.
 const COUPE: f64 = 67_108_864.0;
 
-/// D'ou une ligne tient un champ.
+/// Where a row takes a field from.
 #[derive(Clone)]
 enum Origine {
     Constante(String),
-    /// Un champ des documents.
+    /// A field of the documents.
     Lue(String),
-    /// Sa premiere valeur, ou celle-ci s'il n'en a pas.
+    /// Its first value, or this one if it has none.
     Premiere(String, String),
-    /// Le champ de `_raw` : sans lui, le texte est le document entier.
+    /// The field of `_raw`: without it, the text is the whole document.
     Texte(String),
 }
 
-/// Des champs lus tels quels, dans l'ordre de leurs cles.
+/// Fields read as they are, in the order of their keys.
 type Champs = Vec<(String, Origine)>;
 
-/// Un champ dont la source fait les comptes, ou aussi les sommes.
+/// A field the source counts, or also sums.
 #[derive(Clone, PartialEq)]
 struct Mesure {
     chemin: String,
     nombres: bool,
 }
 
-/// Comment un agregat se nourrit d'un groupe.
+/// How an aggregate feeds on a group.
 enum Emploi {
-    /// De sa ligne, qui en vaut plusieurs.
+    /// From its row, which counts for several.
     Ligne,
     Mesure(usize),
 }
 
-/// Ce qu'une requete calcule : des agregats du plan, par leur rang.
+/// What a query computes: aggregates of the plan, by their rank.
 #[derive(Default)]
 struct Partie {
     champs: Champs,
@@ -69,15 +69,15 @@ fn genre_parmi(x: &str, genres: &[&str]) -> Document {
     doc! { "$in": [{ "$type": x }, genres.to_vec()] }
 }
 
-/// Un nombre que la source compare et ecrit comme urbex. `NaN` est plus petit
-/// que tous les autres.
+/// A number the source compares and writes like urbex. `NaN` is smaller than all
+/// others.
 fn nombre_sur(x: &str) -> Document {
     doc! { "$and": [
         genre_parmi(x, &["int", "long", "double"]), { "$gt": [x, -GRAND] }, { "$lt": [x, GRAND] },
     ] }
 }
 
-/// Une valeur seule, et presente.
+/// A single value, and present.
 fn valeur_seule(x: &str) -> Document {
     const SANS: [&str; 8] = [
         "missing",
@@ -92,7 +92,7 @@ fn valeur_seule(x: &str) -> Document {
     doc! { "$and": [{ "$not": [genre_parmi(x, &SANS)] }, { "$ne": [x, ""] }] }
 }
 
-/// Un texte qui remplit une condition.
+/// A text that satisfies a condition.
 fn texte_et(x: &str, condition: Document) -> Bson {
     let present = doc! { "$and": [{ "$ne": [x, ""] }, condition] };
     doc! { "$cond": [genre_parmi(x, &["string"]), present, false] }.into()
@@ -104,8 +104,8 @@ fn suit(x: &str, expression: String, options: &str) -> Document {
     } }
 }
 
-/// Une valeur telle quelle. Deux valeurs que la source dit egales et qui
-/// s'ecrivent autrement, `200` et le decimal `200.0`, restent separees.
+/// A value as it is. Two values the source calls equal and that are written
+/// differently, `200` and the decimal `200.0`, stay separate.
 fn brute(x: &str) -> Document {
     let seule = |x: &str, tableau: Document, rien: Bson| {
         doc! { "$switch": {
@@ -129,7 +129,7 @@ fn brute(x: &str) -> Document {
     seule(x, tableau, "$$REMOVE".into())
 }
 
-/// Nombre de decimales de `x`, celles de son ecriture la plus courte.
+/// Number of decimals of `x`, those of its shortest writing.
 fn decimales(x: &str) -> Bson {
     fn entre(x: &str, bas: i32, haut: i32) -> Bson {
         if bas == haut {
@@ -154,7 +154,7 @@ fn decimales(x: &str) -> Bson {
     .into()
 }
 
-/// Les textes d'une valeur rendue par [`brute`] ; faux si elle est douteuse.
+/// The texts of a value returned by [`brute`]; false if it is doubtful.
 fn relire(v: &Bson, out: &mut Vec<String>) -> bool {
     match v {
         Bson::Document(d) if d.contains_key("doute") => false,
@@ -172,7 +172,7 @@ fn relire(v: &Bson, out: &mut Vec<String>) -> bool {
     }
 }
 
-/// Vrai si ce groupe porte un document entier.
+/// True if this group carries a whole document.
 fn entier(g: &Document) -> bool {
     let porte = |v: &Bson| {
         let mut lus = v.as_document().into_iter().flat_map(Document::values);
@@ -190,7 +190,7 @@ fn f64_de(d: &Document, cle: &str) -> f64 {
     }
 }
 
-/// Motif d'un texte entier, sans la casse, que la source juge comme urbex.
+/// Pattern of a whole text, without case, that the source judges like urbex.
 fn exact(texte: &str, casse: bool, joker: &str) -> Option<String> {
     let mut out = String::new();
     for c in texte.chars() {
@@ -210,8 +210,8 @@ fn exact(texte: &str, casse: bool, joker: &str) -> Option<String> {
     Some(out)
 }
 
-/// Des expressions vraies des seuls documents qui remplissent surement une
-/// condition, et de ceux qui ne la remplissent surement pas.
+/// Expressions true only of the documents that surely satisfy a condition, and of
+/// those that surely do not.
 #[derive(Default)]
 struct Verdict {
     oui: Option<Bson>,
@@ -280,7 +280,7 @@ fn verdict_de_champ(x: &str, op: &str, val: &str) -> Verdict {
 }
 
 impl Rangement {
-    /// D'ou vient ce champ ; `None` si seul l'evenement le dit.
+    /// Where this field comes from; `None` if only the event tells.
     fn origine(&self, nom: &str) -> Option<Origine> {
         let lisible = |c: &str| !self.detournes.contains(c) && !c.split('.').any(str::is_empty);
         if nom == "index" {
@@ -366,7 +366,7 @@ impl Rangement {
                     return Verdict::default();
                 }
                 let x = chemin(&self.source.texte);
-                // Une lettre accentuee prolonge un mot : la source l'ignore.
+                // An accented letter extends a word: the source ignores it.
                 let voisin = r"[0-9A-Za-z]|[^\x00-\x7f]";
                 let bord = |c: Option<char>, sens: &str| match c {
                     Some(c) if c.is_alphanumeric() => format!("(?{sens}{voisin})"),
@@ -386,7 +386,7 @@ impl Rangement {
         }
     }
 
-    /// Les requetes d'un plan ; `None` s'il demande plus que des groupes.
+    /// The queries of a plan; `None` if it asks for more than groups.
     fn parties(&self, plan: &Plan) -> Option<(Vec<Partie>, Option<i64>)> {
         let mut par = BTreeSet::new();
         let mut pas: Option<&Pas> = None;
@@ -416,8 +416,8 @@ impl Rangement {
             champs: cles,
             ..Default::default()
         }];
-        // Les champs qu'une requete lit en plus des cles : chaque ensemble a la
-        // sienne, sinon leurs valeurs se combineraient.
+        // The fields a query reads besides the keys: each set has its own, otherwise their
+        // values would combine.
         let mut ajoutes = vec![BTreeSet::new()];
         for (i, a) in plan.aggs.iter().enumerate() {
             let mut lus = HashSet::new();
@@ -481,15 +481,15 @@ impl Rangement {
             };
             parties[place].aggs.push((i, Emploi::Ligne));
         }
-        // La premiere compte les lignes : elle ne part pour rien d'autre que si
-        // aucune autre ne peut le faire.
+        // The first one counts the rows: it is only sent for something else if no other
+        // can do it.
         if parties.len() > 1 && parties[0].aggs.is_empty() {
             parties.remove(0);
         }
         Some((parties, largeur))
     }
 
-    /// L'instant d'un document, en millisecondes.
+    /// The instant of a document, in milliseconds.
     fn instant(&self, d: Datation) -> Document {
         let x = chemin(&self.source.date);
         match d {
@@ -505,7 +505,7 @@ impl Rangement {
         }
     }
 
-    /// Les etapes de la requete d'une partie.
+    /// The stages of the query of a part.
     fn etapes(
         &self,
         partie: &Partie,
@@ -519,7 +519,7 @@ impl Rangement {
             Origine::Lue(c) | Origine::Premiere(c, _) => Some(Bson::from(brute(&chemin(c)))),
             Origine::Texte(c) => {
                 let x = chemin(c);
-                // Son texte est alors le document entier.
+                // Its text is then the whole document.
                 let entier = doc! { "doc": "$$ROOT" };
                 Some(doc! { "$cond": [valeur_seule(&x), brute(&x), entier] }.into())
             }
@@ -528,7 +528,7 @@ impl Rangement {
         let mut exclus: Vec<Bson> = conditions.iter().filter_map(|c| c.1.non.clone()).collect();
         if let Some(d) = self.datation {
             let x = chemin(&self.source.date);
-            // Un tableau de dates n'en est pas une.
+            // An array of dates is not one.
             let datee = match d {
                 Datation::Date => genre_parmi(&x, &["date"]),
                 Datation::Nombre => doc! { "$and": [
@@ -557,7 +557,7 @@ impl Rangement {
                     lus.insert(format!("f{j}"), v);
                 }
             }
-            // `ici` : le document reste a juger, meme sans aucun de ces champs.
+            // `ici`: the document remains to be judged, even without any of these fields.
             lus.insert("ici", true);
             let lus = match &v.oui {
                 Some(oui) => doc! { "$cond": [oui.clone(), "$$REMOVE", lus] },
@@ -615,13 +615,13 @@ impl Rangement {
             mesures.insert(&d, doc! { "$max": chemin(&d) });
         }
         if let Some(ms) = largeur {
-            // Avant 1970, le reste est negatif.
+            // Before 1970, the remainder is negative.
             let reste = doc! { "$mod": [{ "$add": [{ "$mod": ["$t", ms] }, ms] }, ms] };
             cles.insert("t", doc! { "$subtract": ["$t", reste] });
         }
         etapes.push(doc! { "$project": projet });
         if self.datation == Some(Datation::Nombre) {
-            // La periode se juge a la milliseconde, comme dans urbex.
+            // The time range is judged to the millisecond, as in urbex.
             let mut bornes = doc! { "$ne": Bson::Null };
             for (op, ms) in [("$gte", periode.0), ("$lte", periode.1)] {
                 if let Some(ms) = ms {
@@ -645,7 +645,7 @@ impl Rangement {
         etapes
     }
 
-    /// Verse un groupe dans `total` ; `None` si urbex doit lire les documents.
+    /// Pours a group into `total`; `None` if urbex has to read the documents.
     fn verser(
         &self,
         plan: &Plan,
@@ -739,8 +739,8 @@ impl Rangement {
         Some(())
     }
 
-    /// Le calcul fait par la source ; `None` si urbex doit lire les documents.
-    /// La periode exclut `fin`.
+    /// The computation done by the source; `None` if urbex has to read the documents.
+    /// The time range excludes `fin`.
     pub(super) fn calcul(
         &self,
         plan: &Plan,
@@ -773,7 +773,7 @@ impl Rangement {
             .iter()
             .zip(conditions.iter().map(|c| &c.0))
             .collect();
-        // Au-dela, regrouper n'economise plus rien.
+        // Beyond, grouping saves nothing any more.
         let max = limite.saturating_mul(10);
         let mut total = Reduit::default();
         let mut envois = Vec::new();
@@ -805,7 +805,7 @@ impl Rangement {
     }
 }
 
-/// Ce que la source a compte et additionne d'une mesure.
+/// What the source counted and summed of a measure.
 fn resume_de(g: &Document, i: usize) -> Resume {
     let lire = |nom: &str| f64_de(g, &format!("{nom}{i}"));
     let borne = |nom: &str| {

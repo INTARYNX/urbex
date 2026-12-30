@@ -1,33 +1,33 @@
-//! Vie des buckets : choix du bucket hot, roulement, passage en cold, gel.
+//! Life of buckets: choice of the hot bucket, rolling, going cold, freezing.
 //!
-//! Un deplacement ne laisse jamais croire a un bucket entier : une copie se
-//! prepare sous un nom en `tmp_`, que la lecture ignore, et l'original ne part
-//! qu'une fois la copie sur le disque.
+//! A move never lets a bucket be believed whole: a copy is prepared under a `tmp_`
+//! name, which reading ignores, and the original only goes once the copy is on
+//! disk.
 
 use super::*;
 use std::fs::File;
 
-/// Debut du nom d'un repertoire en preparation ou en cours de suppression.
+/// Start of the name of a directory being prepared or removed.
 const TMP: &str = "tmp_";
 
-/// Debut du nom d'un bucket hot aux dates hors des bornes.
+/// Start of the name of a hot bucket with out-of-bounds dates.
 const QUARANTAINE: &str = "hot_quar_";
 
 const JOUR_MS: i64 = 86_400_000;
 
-/// Un bucket hot cede sa place a de nouvelles dates a partir de cette taille,
+/// A hot bucket gives way to new dates from this size on,
 const TAILLE_A_ROULER: u64 = 10 * 1024 * 1024;
-/// ou quand ce nombre d'evenements est alle ailleurs. Sinon des dates melangees
-/// feraient une foule de petits buckets.
+/// or when this number of events has gone elsewhere. Otherwise mixed dates would
+/// make a crowd of small buckets.
 const DELAISSE: u64 = 10_000;
 
-/// Bucket que vise une recherche.
+/// Bucket a search targets.
 pub(super) struct Vise {
     pub index: String,
     pub cle: u64,
     chemin: PathBuf,
     pub fin: i64,
-    /// Rangs d'arrivee a lire, le second exclu.
+    /// Arrival ranks to read, the second excluded.
     pub rangs: (u64, u64),
 }
 
@@ -36,8 +36,8 @@ impl Bucket {
         self.kind == BucketKind::Hot && self.id.starts_with(QUARANTAINE)
     }
 
-    /// Date qui decide du gel : le dernier evenement, mais pas apres la
-    /// derniere ecriture. Une date future ne retient pas le bucket.
+    /// Date that decides freezing: the last event, but not after the last write. A
+    /// future date does not hold the bucket back.
     fn date_de_gel(&self) -> i64 {
         self.end_ms.min(self.ecrit_ms)
     }
@@ -49,11 +49,11 @@ impl Bucket {
 
 #[cfg(test)]
 thread_local! {
-    /// Fait echouer les renommages entre repertoires, comme entre deux disques.
+    /// Makes renames between directories fail, as between two disks.
     static AUTRE_DISQUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Renomme un repertoire ; faux s'il faut le copier.
+/// Renames a directory; false if it must be copied.
 fn renommer(de: &Path, vers: &Path) -> bool {
     #[cfg(test)]
     if AUTRE_DISQUE.get() && de.parent() != vers.parent() {
@@ -84,8 +84,8 @@ fn vider(dir: &Path) -> Result<()> {
     }
 }
 
-/// Supprime un bucket. Il change d'abord de nom : une suppression coupee ne
-/// laisse pas un bucket a moitie vide.
+/// Removes a bucket. It first changes name: a cut removal does not leave a half
+/// empty bucket.
 pub(super) fn enlever(dir: &Path) -> Result<()> {
     if !dir.exists() {
         return Ok(());
@@ -98,7 +98,7 @@ pub(super) fn enlever(dir: &Path) -> Result<()> {
     vider(&tmp)
 }
 
-/// Un nouveau nom doit survivre a une panne de courant.
+/// A new name must survive a power cut.
 fn synchroniser_dossier(_dir: Option<&Path>) -> Result<()> {
     #[cfg(unix)]
     if let Some(d) = _dir {
@@ -107,7 +107,7 @@ fn synchroniser_dossier(_dir: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// Copie un bucket : `vers` n'existe qu'une fois complet et sur le disque.
+/// Copies a bucket: `vers` only exists once complete and on disk.
 fn copier(de: &Path, vers: &Path) -> Result<()> {
     let tmp = provisoire(vers);
     vider(&tmp)?;
@@ -115,7 +115,7 @@ fn copier(de: &Path, vers: &Path) -> Result<()> {
         std::fs::create_dir_all(&tmp)?;
         for f in std::fs::read_dir(de)? {
             let f = f?;
-            // Un resume se refait : le copier pourrait manquer celui qu'on remplace.
+            // A summary is made again: copying it could miss the one that replaces it.
             let nom = f.file_name().to_string_lossy().to_string();
             if verrou(&nom) || resumes::est_un_resume(&nom) {
                 continue;
@@ -123,7 +123,7 @@ fn copier(de: &Path, vers: &Path) -> Result<()> {
             let mut source = File::open(f.path())?;
             let mut cible = File::create(tmp.join(f.file_name()))?;
             std::io::copy(&mut source, &mut cible)?;
-            // La date de derniere ecriture compte pour la retention.
+            // The date of the last write counts for retention.
             let date = source.metadata()?.modified()?;
             cible.set_modified(date)?;
             cible.sync_all()?;
@@ -141,7 +141,7 @@ fn copier(de: &Path, vers: &Path) -> Result<()> {
         .with_context(|| format!("copie de {} vers {}", de.display(), vers.display()))
 }
 
-/// Fichiers de verrou de tantivy : ils ne portent aucune donnee.
+/// Lock files of tantivy: they carry no data.
 fn verrou(nom: &str) -> bool {
     nom.ends_with(".lock")
 }
@@ -158,7 +158,7 @@ fn fichiers(dir: &Path) -> Option<BTreeMap<String, u64>> {
     Some(l)
 }
 
-/// Deux chemins peuvent mener au meme repertoire. Dans le doute, oui.
+/// Two paths may lead to the same directory. In doubt, yes.
 fn meme_dossier(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
@@ -166,8 +166,8 @@ fn meme_dossier(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// `copie` n'a-t-elle rien que `original` n'ait, au vu des noms et des tailles ?
-/// Les fichiers d'un index ont des noms uniques et ne changent plus.
+/// Does `copie` have nothing `original` does not, judging by names and sizes? The
+/// files of an index have unique names and no longer change.
 fn contenue(copie: &Path, original: &Path) -> bool {
     if meme_dossier(copie, original) {
         return false;
@@ -178,13 +178,14 @@ fn contenue(copie: &Path, original: &Path) -> bool {
     a.iter().all(|(nom, n)| b.get(nom).is_some_and(|m| n <= m))
 }
 
-/// Peut-on effacer `copie` sans rien perdre ? L'original est relu en entier.
+/// Can `copie` be erased without losing anything? The original is read entirely
+/// again.
 fn superflue(copie: &Path, original: &Path) -> bool {
     contenue(copie, original) && degat(original).is_none()
 }
 
-/// Place libre pour un bucket dans `dir`. Le reste d'une copie interrompue
-/// s'efface ; un autre bucket du meme nom est garde.
+/// Free room for a bucket in `dir`. What remains of an interrupted copy is erased;
+/// another bucket of the same name is kept.
 fn destination(from: &Path, dir: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let nom = from.file_name().unwrap_or_default().to_string_lossy();
@@ -197,7 +198,7 @@ fn destination(from: &Path, dir: &Path) -> Result<PathBuf> {
     noms.find(|p| !p.exists()).context("aucun nom libre")
 }
 
-/// Sous-repertoires d'un repertoire et leurs noms, dans l'ordre.
+/// Subdirectories of a directory and their names, in order.
 fn dossiers(dir: &Path) -> Vec<(String, PathBuf)> {
     let entrees = std::fs::read_dir(dir).into_iter().flatten().flatten();
     let mut l: Vec<_> = entrees
@@ -209,10 +210,10 @@ fn dossiers(dir: &Path) -> Vec<(String, PathBuf)> {
 }
 
 impl IndexStore {
-    /// Relit l'arborescence et reconstruit la liste des buckets. Un bucket
-    /// illisible est signale et n'empeche pas d'ouvrir les autres.
+    /// Reads the tree again and rebuilds the list of buckets. An unreadable bucket is
+    /// reported and does not prevent opening the others.
     pub fn reload(&self) -> Result<()> {
-        // Les index declares, puis ceux que l'API ou une ecriture a crees.
+        // The declared indexes, then those the API or a write created.
         let mut noms: Vec<String> = self.per_index.keys().cloned().collect();
         for (nom, chemin) in dossiers(&self.root) {
             if chemin.join("db").is_dir() && !self.per_index.contains_key(&nom) {
@@ -246,7 +247,7 @@ impl IndexStore {
         Ok(())
     }
 
-    /// Ouvre le bucket d'un repertoire ; rien si ce n'en est pas un.
+    /// Opens the bucket of a directory; nothing if it is not one.
     fn charger(
         &self,
         index: &str,
@@ -264,7 +265,7 @@ impl IndexStore {
             genre
         };
         let id = identifiant(nom);
-        // Une copie attend que le manager la dise primaire.
+        // A copy waits for the manager to say it is primary.
         if nom.starts_with("rb_") {
             let cle = (index.to_string(), id.clone());
             self.secondaires.lock().unwrap().insert(cle);
@@ -283,7 +284,7 @@ impl IndexStore {
         }
     }
 
-    /// Avis sur les buckets que la recherche n'a pas pu lire.
+    /// Notice about the buckets the search could not read.
     pub fn avis(&self, req: &SearchRequest) -> Vec<String> {
         let vise = index_vises(req);
         let l = self.illisibles.lock().unwrap();
@@ -298,8 +299,8 @@ impl IndexStore {
             .collect()
     }
 
-    /// Cree un bucket hot s'il n'y en a aucun. L'index existe alors meme sans
-    /// evenement.
+    /// Creates a hot bucket if there is none. The index then exists even without an
+    /// event.
     pub fn ensure_index(&self, name: &str) -> Result<()> {
         let mut state = self.state.lock().unwrap();
         let buckets = state.entry(name.to_string()).or_default();
@@ -311,8 +312,8 @@ impl IndexStore {
 
     fn creer_hot(&self, name: &str, buckets: &mut Vec<Bucket>, debut: &str) -> Result<usize> {
         let c = self.config_for(name);
-        // Le numero ne ressert jamais : il entre dans le nom du bucket. Le
-        // disque peut porter des buckets illisibles.
+        // The number is never used again: it goes into the bucket name. The disk may carry
+        // unreadable buckets.
         let sur_disque = [&c.home_path, &c.cold_path, &c.thawed_path]
             .into_iter()
             .flat_map(|d| dossiers(d))
@@ -321,19 +322,18 @@ impl IndexStore {
         let n = sur_disque.chain(connus).max().unwrap_or(0) + 1;
         let id = format!("{debut}{n}");
         let path = c.home_path.join(&id);
-        // Tantivy exige que le repertoire du bucket existe deja.
+        // Tantivy requires the bucket directory to exist already.
         std::fs::create_dir_all(&path)?;
         buckets.push(Bucket::open(&path, BucketKind::Hot, id, &self.schema)?);
         Ok(buckets.len() - 1)
     }
 
-    /// Bucket hot sans limite de temps, pour les dates qui n'ont pas leur place
-    /// ailleurs.
+    /// Hot bucket without a time limit, for the dates that have no place elsewhere.
     fn hot_de_quarantaine(&self, name: &str, buckets: &mut Vec<Bucket>) -> Result<usize> {
         if let Some(pos) = buckets.iter().position(|b| b.courant && b.quarantaine()) {
             return Ok(pos);
         }
-        // Un bucket encore vide change de role plutot que de rester la.
+        // A still empty bucket changes role rather than staying there.
         let vide = |b: &Bucket| b.kind == BucketKind::Hot && b.courant && b.docs == 0;
         if let Some(pos) = buckets.iter().position(vide) {
             let old = &mut buckets[pos];
@@ -349,8 +349,8 @@ impl IndexStore {
         self.creer_hot(name, buckets, &format!("{QUARANTAINE}v1_"))
     }
 
-    /// Bucket hot ou ecrire un lot de cette etendue. Rien si le lot doit etre
-    /// separe ; un evenement seul trouve toujours sa place.
+    /// Hot bucket where to write a batch of this extent. Nothing if the batch must be
+    /// split; a single event always finds its place.
     pub(super) fn placer(
         &self,
         name: &str,
@@ -359,7 +359,7 @@ impl IndexStore {
         c: &IndexConfig,
         seul: bool,
     ) -> Result<Option<usize>> {
-        // Un bucket hot d'une version d'avant ne recoit plus rien.
+        // A hot bucket of a previous version no longer receives anything.
         while let Some(pos) = buckets
             .iter()
             .position(|b| b.kind == BucketKind::Hot && !b.courant && b.docs > 0)
@@ -382,7 +382,7 @@ impl IndexStore {
         let normal = |b: &Bucket| b.kind == BucketKind::Hot && b.courant && !b.quarantaine();
         let elargi = |b: &Bucket| b.end_ms.max(e.fin).saturating_sub(b.start_ms.min(e.debut));
         let duree = c.max_hot_span_secs.saturating_mul(1000);
-        // Celui que ces dates etendent le moins ; un bucket vide en dernier.
+        // The one these dates stretch the least; an empty bucket last.
         let place = buckets
             .iter()
             .enumerate()
@@ -419,11 +419,10 @@ impl IndexStore {
         self.hot_de_quarantaine(name, buckets).map(Some)
     }
 
-    /// Fait rouler les buckets hot : ils deviennent warm, un nouveau hot est
-    /// cree.
+    /// Rolls the hot buckets: they become warm, a new hot one is created.
     pub fn roll(&self, name: &str) -> Result<()> {
-        // L'etat reste verrouille jusqu'a la reouverture : une recherche ne doit
-        // pas passer pendant que le bucket n'y figure plus.
+        // The state stays locked until reopening: a search must not pass while the bucket
+        // is no longer in it.
         let mut state = self.state.lock().unwrap();
         let buckets = state
             .get_mut(name)
@@ -438,8 +437,7 @@ impl IndexStore {
         self.ensure_index(name)
     }
 
-    /// Fait rouler un bucket hot qui n'est pas vide. En cas d'echec, il reste
-    /// hot.
+    /// Rolls a hot bucket that is not empty. On failure, it stays hot.
     pub(super) fn rouler(&self, name: &str, buckets: &mut Vec<Bucket>, pos: usize) -> Result<()> {
         buckets[pos].close_writer(self.config.mem_budget_bytes)?;
         let old = &buckets[pos];
@@ -474,8 +472,8 @@ impl IndexStore {
         }
     }
 
-    /// Applique la retention : les buckets warm en trop passent en cold, les
-    /// buckets trop vieux ou qui depassent la taille de l'index sont geles.
+    /// Applies retention: excess warm buckets go cold, buckets too old or exceeding the
+    /// index size are frozen.
     pub fn age_buckets(&self, name: &str) -> Result<()> {
         let now = crate::time::now_millis();
         let c = self.config_for(name);
@@ -485,8 +483,8 @@ impl IndexStore {
             let Some(buckets) = state.get_mut(name) else {
                 return Ok(());
             };
-            // Un index qui ne recoit plus rien doit aussi perdre ses vieux
-            // evenements : ils quittent d'abord leur bucket hot.
+            // An index that no longer receives anything must also lose its old events: they
+            // first leave their hot bucket.
             let a_rouler = |b: &Bucket| {
                 let repos = now.saturating_sub(b.ecrit_ms);
                 b.kind == BucketKind::Hot
@@ -500,8 +498,8 @@ impl IndexStore {
                     break;
                 }
             }
-            // Du plus ancien au plus recent. Un bucket restaure ne compte pas :
-            // il en chasserait d'autres.
+            // From oldest to newest. A restored bucket does not count: it would chase others
+            // out.
             let mut l: Vec<&Bucket> = buckets
                 .iter()
                 .filter(|b| b.kind != BucketKind::Thawed)
@@ -547,9 +545,9 @@ impl IndexStore {
         Ok(())
     }
 
-    /// Ramene chaque volume sous sa taille maximale, tous index confondus : le
-    /// bucket dont le dernier evenement est le plus ancien part d'abord. De
-    /// warm, il passe en cold si `coldPath` est ailleurs ; sinon il est gele.
+    /// Brings each volume back under its maximum size, all indexes together: the bucket
+    /// whose last event is the oldest goes first. From warm, it goes cold if
+    /// `coldPath` is elsewhere; otherwise it is frozen.
     pub fn age_volumes(&self) -> Result<()> {
         let mut limites: BTreeMap<&str, u64> = BTreeMap::new();
         for c in self.per_index.values() {
@@ -597,7 +595,7 @@ impl IndexStore {
         Ok(())
     }
 
-    /// Applique `action` a un bucket encore present, sous le verrou.
+    /// Applies `action` to a bucket still present, under the lock.
     fn avec<T>(
         &self,
         name: &str,
@@ -610,8 +608,7 @@ impl IndexStore {
         Some(action(buckets, pos))
     }
 
-    /// Le bucket reste cherchable pendant tout le deplacement ; en cas d'echec
-    /// il reste en warm.
+    /// The bucket stays searchable during the whole move; on failure it stays warm.
     fn passer_en_cold(&self, name: &str, from: &Path) {
         if self.en_gel(from) {
             return;
@@ -648,11 +645,11 @@ impl IndexStore {
                 })
                 .map(|_| true)
         });
-        // Disparu entre-temps, ou renomme : rien de plus a faire.
+        // Disappeared meanwhile, or renamed: nothing more to do.
         if renomme.transpose()?.unwrap_or(true) {
             return Ok(());
         }
-        // Un autre disque : la copie dure, la recherche lit encore l'original.
+        // Another disk: the copy lasts, search still reads the original.
         copier(from, &target)?;
         match self.avec(name, from, remplacer) {
             Some(Ok(())) => {
@@ -661,7 +658,7 @@ impl IndexStore {
                 }
                 Ok(())
             }
-            // Supprime entre-temps, ou copie illisible.
+            // Removed meanwhile, or unreadable copy.
             issue => {
                 enlever(&target)?;
                 issue.unwrap_or(Ok(()))
@@ -669,9 +666,9 @@ impl IndexStore {
         }
     }
 
-    /// Archive un bucket dans `coldToFrozenDir`, ou le confie a
-    /// `coldToFrozenScript` ; sans l'un ni l'autre, le supprime. En cas d'echec
-    /// il reste cherchable et le prochain passage recommence.
+    /// Archives a bucket into `coldToFrozenDir`, or hands it to `coldToFrozenScript`;
+    /// without either, deletes it. On failure it stays searchable and the next pass
+    /// starts again.
     fn geler(&self, name: &str, from: &Path) {
         let _garde = self.transferts.read().unwrap();
         if let Err(e) = self.essayer_de_geler(name, from) {
@@ -697,8 +694,8 @@ impl IndexStore {
             return Ok(());
         }
         copier(from, &target)?;
-        // Un original encore ouvert garderait sa place sans servir : il part
-        // avec son bucket ou l'archive est a refaire.
+        // An original still open would keep its place without serving: it goes with its
+        // bucket or the archive must be redone.
         if let Err(e) = self.supprimer_gele(name, from) {
             enlever(&target)?;
             return Err(e);
@@ -706,8 +703,8 @@ impl IndexStore {
         Ok(())
     }
 
-    /// Supprime un bucket, sur le disque et dans la liste. Il change d'abord de
-    /// nom : ce qui en resterait n'est plus lu.
+    /// Removes a bucket, on disk and in the list. It first changes name: what would
+    /// remain of it is no longer read.
     pub(super) fn supprimer_gele(&self, name: &str, from: &Path) -> Result<()> {
         let tmp = provisoire(from);
         vider(&tmp)?;
@@ -721,18 +718,18 @@ impl IndexStore {
         if parti == Some(false) {
             bail!("bucket encore utilise");
         }
-        // Le bucket n'est plus lu ; `nettoyer` finira au besoin.
+        // The bucket is no longer read; `nettoyer` will finish if need be.
         if let Err(e) = vider(&tmp) {
             tracing::debug!("{e:#}");
         }
         Ok(())
     }
 
-    /// Efface ce que des arrets brutaux ont laisse et reprend les buckets
-    /// redevenus lisibles. Reserve au serveur : une commande qui lit les memes
-    /// index pendant un deplacement ne doit rien effacer.
+    /// Erases what brutal stops left and takes back the buckets that became readable
+    /// again. Reserved to the server: a command reading the same indexes during a move
+    /// must erase nothing.
     pub fn nettoyer(&self) {
-        // Une copie en cours porte aussi un nom provisoire.
+        // A copy in progress also carries a temporary name.
         let Ok(_garde) = self.transferts.try_write() else {
             return;
         };
@@ -765,7 +762,7 @@ impl IndexStore {
         }
     }
 
-    /// Bucket en service dont ce repertoire, hors service, porte le nom.
+    /// Bucket in service whose name this directory, out of service, carries.
     fn jumeau(&self, index: &str, nom: &str, chemin: &Path) -> Option<PathBuf> {
         if !nom.starts_with("db_") && !nom.starts_with("rb_") {
             return None;
@@ -780,7 +777,7 @@ impl IndexStore {
         l.iter().find(meme).map(|b| b.path.clone())
     }
 
-    /// Un bucket illisible l'est-il encore ?
+    /// Is an unreadable bucket still so?
     fn repris(&self, index: &str, chemin: &Path) -> bool {
         if !chemin.exists() {
             return true;
@@ -807,10 +804,10 @@ impl IndexStore {
         true
     }
 
-    /// Buckets que vise une recherche.
+    /// Buckets a search targets.
     pub(super) fn a_chercher(&self, req: &SearchRequest) -> Result<Vec<Vise>> {
-        // Les evenements recents resident dans le writer non committe : on
-        // commit avant d'interroger les index.
+        // Recent events live in the uncommitted writer: commit before querying the
+        // indexes.
         self.commit()?;
         let vise = index_vises(req);
         let mut names = self.index_names();
@@ -829,7 +826,7 @@ impl IndexStore {
                 let Some(rangs) = req.part.rangs(b.cle, b.docs) else {
                     continue;
                 };
-                // Un bucket hors de la periode n'est pas ouvert.
+                // A bucket outside the time range is not opened.
                 if !secondaires.contains(&(name.clone(), b.id.clone()))
                     && req.earliest.is_none_or(|t| b.end_ms >= t)
                     && req.latest.is_none_or(|t| b.start_ms <= t)
@@ -847,9 +844,9 @@ impl IndexStore {
         Ok(buckets)
     }
 
-    /// Ouvre un bucket vise, la ou il est maintenant : il a pu rouler ou passer
-    /// en cold. `None` s'il vient d'etre gele ou s'il est illisible, ce que la
-    /// recherche signalera.
+    /// Opens a targeted bucket, where it is now: it may have rolled or gone cold.
+    /// `None` if it has just been frozen or if it is unreadable, which the search will
+    /// report.
     pub(super) fn ouvrir_vise(&self, v: &Vise) -> Option<Searcher> {
         let mut chemin = v.chemin.clone();
         let mut essais = 0;
@@ -858,7 +855,7 @@ impl IndexStore {
                 Ok(s) => return Some(s),
                 Err(e) => e,
             };
-            // Attend aussi la fin d'un deplacement en cours.
+            // Also waits for the end of a move in progress.
             let actuel = {
                 let state = self.state.lock().unwrap();
                 let l = state.get(&v.index)?;
@@ -887,7 +884,7 @@ fn ouvrir(chemin: &Path) -> Result<Searcher> {
     Ok(lecteur.searcher())
 }
 
-/// Index qu'une demande vise et a le droit de lire.
+/// Indexes a request targets and may read.
 pub(super) fn index_vises(req: &SearchRequest) -> impl Fn(&str) -> bool {
     let ens = |l: &[String]| l.iter().cloned().collect::<BTreeSet<_>>();
     let mut demandes = ens(&req.indexes);
@@ -902,8 +899,8 @@ pub(super) fn index_vises(req: &SearchRequest) -> impl Fn(&str) -> bool {
     }
 }
 
-/// Un passage en cold interrompu laisse le bucket dans les deux repertoires :
-/// un seul sert. A contenu egal, l'original, qui part en dernier.
+/// An interrupted move to cold leaves the bucket in both directories: only one
+/// serves. With equal content, the original, which goes last.
 fn garder_un_seul(buckets: &mut Vec<Bucket>, b: Bucket) {
     let double = |a: &Bucket| {
         a.kind == BucketKind::Warm
@@ -928,7 +925,7 @@ mod tests {
     use super::super::tests::{compter, event_at, test_dir};
     use super::*;
 
-    /// Un magasin neuf, `main` regle par `regler`.
+    /// A new store, `main` set by `regler`.
     fn magasin(nom: &str, regler: impl FnOnce(&mut IndexConfig)) -> IndexStore {
         let dir = test_dir(nom);
         let _ = std::fs::remove_dir_all(&dir);
@@ -943,7 +940,7 @@ mod tests {
         IndexStore::open_with(&dir, BucketConfig::default(), l).unwrap()
     }
 
-    /// Des buckets warm d'un evenement chacun, vieux de `jours`.
+    /// Warm buckets of one event each, `jours` old.
     fn anciens(store: &IndexStore, jours: &[i64]) {
         let now = crate::time::now_millis();
         for j in jours {
@@ -983,7 +980,7 @@ mod tests {
         let store = magasin("cycle-restaure", |_| {});
         anciens(&store, &[3, 2, 1]);
         let occupe = store.taille("main");
-        // La limite suffit aux trois buckets, pas a l'archive en plus.
+        // The limit is enough for the three buckets, not for the archive on top.
         let limite = |c: &mut IndexConfig| c.max_total_bytes = occupe + 1000;
         let warm = store.immutable_buckets()[0].2.clone();
         drop(store);
@@ -1003,7 +1000,7 @@ mod tests {
     fn des_dates_melangees_ne_font_pas_une_foule_de_buckets() {
         let store = magasin("cycle-melange", |_| {});
         let now = crate::time::now_millis();
-        // Vif et vieux en alternance, puis six epoques, plus que de buckets hot.
+        // Fresh and old alternately, then six epochs, more than there are hot buckets.
         let l: Vec<Event> = (0..300)
             .map(|i| {
                 let age = if i < 100 { i % 2 * 200 } else { i % 6 * 120 };
@@ -1018,7 +1015,7 @@ mod tests {
         for b in store.state.lock().unwrap()["main"].iter() {
             assert!(b.quarantaine() || b.end_ms - b.start_ms <= 90 * JOUR_MS);
         }
-        // Tout se relit au redemarrage, chaque bucket dans son role.
+        // Everything reads again at restart, each bucket in its role.
         drop(store);
         let store = rouvrir("cycle-melange", |_| {});
         store.write(&l).unwrap();
@@ -1059,7 +1056,7 @@ mod tests {
         store.roll("main").unwrap();
         store.age_buckets("main").unwrap();
         assert_eq!(compter(&store), 2);
-        // Dix jours apres la derniere ecriture, plus rien ne reste.
+        // Ten days after the last write, nothing remains.
         for b in store.state.lock().unwrap().get_mut("main").unwrap() {
             b.ecrit_ms -= 11 * JOUR_MS;
             b.end_ms = b.end_ms.max(now);
@@ -1080,7 +1077,7 @@ mod tests {
         store.age_buckets("main").unwrap();
         assert_eq!(compter(&store), 0);
         assert!(noms(&test_dir("cycle-calme").join("main/db")).is_empty());
-        // Sans evenement perime, seul `maxHotIdleSecs` fait rouler.
+        // Without expired events, only `maxHotIdleSecs` rolls.
         let store = magasin("cycle-calme", |c| c.max_hot_idle_secs = 60);
         store.write_event("main", &event_at("x", now)).unwrap();
         store.age_buckets("main").unwrap();
@@ -1099,7 +1096,7 @@ mod tests {
         sur_deux_disques(|| store.age_buckets("main").unwrap());
         assert_eq!(etats(&store), ["cold", "cold"]);
         assert_eq!(compter(&store), 2);
-        // Une recherche deja lancee suit les buckets la ou ils sont partis.
+        // A search already started follows the buckets where they went.
         let lus = vises
             .iter()
             .map(|v| store.ouvrir_vise(v).unwrap().num_docs());
@@ -1122,8 +1119,8 @@ mod tests {
         drop(store);
         let cold = test_dir(nom).join("main/colddb");
         let vers = |i: usize| cold.join(warm[i].file_name().unwrap());
-        // 0 : copie finie, original encore la. 1 : copie coupee, comme en
-        // laissait la version d'avant. 2 : copie en cours.
+        // 0: copy finished, original still there. 1: cut copy, as the previous version
+        // left them. 2: copy in progress.
         copie_brute(&warm[0], &vers(0));
         copie_brute(&warm[1], &vers(1));
         for f in std::fs::read_dir(vers(1)).unwrap().flatten() {
@@ -1155,7 +1152,7 @@ mod tests {
         anciens(&store, &[1]);
         let warm = store.immutable_buckets()[0].2.clone();
         drop(store);
-        // Un arret pendant la suppression de l'original.
+        // A stop during the removal of the original.
         let copie = test_dir(nom)
             .join("main/colddb")
             .join(warm.file_name().unwrap());
@@ -1195,12 +1192,12 @@ mod tests {
         assert!(store.avis(&demande("autre")).is_empty());
         store.nettoyer();
         assert!(warm.exists(), "jamais efface");
-        // Repare, il revient sans redemarrage.
+        // Repaired, it comes back without restart.
         std::fs::write(warm.join("meta.json"), &meta).unwrap();
         store.nettoyer();
         assert!(store.avis(&demande("main")).is_empty());
         assert_eq!(compter(&store), 2);
-        // Abime en marche : la recherche continue et le dit.
+        // Damaged while running: the search goes on and says so.
         std::fs::write(warm.join("meta.json"), &meta[..10]).unwrap();
         assert_eq!(compter(&store), 1);
         assert_eq!(store.avis(&demande("main")).len(), 1);
@@ -1220,12 +1217,12 @@ mod tests {
         };
         let store = magasin(nom, regler);
         anciens(&store, &[5]);
-        // Un fichier tient la place du dossier d'archives.
+        // A file stands in the place of the archive folder.
         std::fs::write(&gel, "x").unwrap();
         store.age_buckets("main").unwrap();
         assert_eq!(compter(&store), 1);
         std::fs::remove_file(&gel).unwrap();
-        // Un autre bucket porte deja ce nom dans l'archive : il reste entier.
+        // Another bucket already bears this name in the archive: it stays whole.
         let warm = store.immutable_buckets()[0].2.clone();
         let nom_warm = warm.file_name().unwrap().to_string_lossy().to_string();
         std::fs::create_dir_all(gel.join(&nom_warm)).unwrap();
@@ -1258,7 +1255,7 @@ mod tests {
         anciens(&store, &[5, 4, 3, 2, 1]);
         let un = store.taille("main") / 5;
         drop(store);
-        // Deux buckets et demi en warm, un et demi en cold.
+        // Two and a half buckets in warm, one and a half in cold.
         let store = rouvrir(nom, |c| {
             c.max_home_bytes = un * 5 / 2;
             c.max_cold_bytes = un * 3 / 2;
@@ -1275,7 +1272,7 @@ mod tests {
         assert_eq!(etats(&store).len(), 3);
     }
 
-    /// Un programme d'archivage dans `$SPLUNK_HOME/bin`.
+    /// An archiving program in `$SPLUNK_HOME/bin`.
     fn programme(home: &Path, windows: &str, unix: &str) -> ScriptDeGel {
         let (nom, texte) = match cfg!(windows) {
             true => ("gel.bat", format!("@echo off\r\n{windows}\r\n")),
@@ -1322,7 +1319,7 @@ mod tests {
         });
         anciens(&store, &[6, 5, 4, 3, 2]);
         store.age_buckets("main").unwrap();
-        // Trois a la fois, et tout se cherche encore.
+        // Three at a time, and everything is still searchable.
         assert_eq!(store.gels.lock().unwrap().len(), 3);
         assert_eq!(compter(&store), 5);
         store.age_buckets("main").unwrap();

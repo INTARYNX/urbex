@@ -1,5 +1,5 @@
-//! Formes communes de l'API REST de Splunk : appel authentifie, messages et
-//! listes d'objets, en Atom par defaut ou en JSON avec `output_mode=json`.
+//! Common forms of Splunk's REST API: authenticated call, messages and lists of
+//! objects, in Atom by default or in JSON with `output_mode=json`.
 
 use crate::api::AppState;
 use axum::extract::{Form, FromRequest, Query, Request};
@@ -15,16 +15,16 @@ use urbex_core::auth::Identity;
 pub type Params = HashMap<String, String>;
 pub type Reponse = Result<Response, Response>;
 
-/// Espace d'un appel : `/servicesNS/<compte>/<application>`. `-` et
-/// `/services` designent tous les espaces visibles.
+/// Namespace of a call: `/servicesNS/<account>/<application>`. `-` and `/services`
+/// designate all the visible namespaces.
 #[derive(Debug, Clone, Default)]
 pub struct Espace {
     pub compte: Option<String>,
     pub app: Option<String>,
 }
 
-/// Ramene `/servicesNS/<compte>/<application>/x` a `/services/x`, et garde
-/// l'espace demande.
+/// Brings `/servicesNS/<account>/<application>/x` back to `/services/x`, and keeps
+/// the namespace asked for.
 pub async fn lire_espace(mut requete: Request) -> Request {
     let uri = requete.uri();
     let Some(reste) = uri.path().strip_prefix("/servicesNS/") else {
@@ -49,7 +49,7 @@ pub async fn lire_espace(mut requete: Request) -> Request {
     requete
 }
 
-/// Un appel authentifie, avec ses parametres d'URL et de formulaire.
+/// An authenticated call, with its URL and form parameters.
 pub struct Appel {
     pub id: Identity,
     pub espace: Espace,
@@ -61,7 +61,7 @@ impl Appel {
         self.params.get(nom).map_or("", |v| v.trim())
     }
 
-    /// Exige une capacite.
+    /// Requires a capability.
     pub fn exiger(&self, app: &AppState, capacite: &str) -> Result<(), Response> {
         if self.id.can(capacite) {
             return Ok(());
@@ -91,7 +91,7 @@ impl Appel {
         )
     }
 
-    /// Liste d'objets : filtre `search`, puis `offset` et `count`.
+    /// List of objects: `search` filter, then `offset` and `count`.
     pub fn liste(&self, chemin: &str, mut entrees: Vec<Entree>) -> Response {
         if let Some(filtre) = self.params.get("search").filter(|f| !f.is_empty()) {
             entrees.retain(|e| e.correspond(filtre));
@@ -105,7 +105,7 @@ impl Appel {
         self.rendre(StatusCode::OK, chemin, &page, total, debut, par_page)
     }
 
-    /// Un seul objet.
+    /// A single object.
     pub fn objet(&self, code: StatusCode, chemin: &str, entree: Entree) -> Response {
         self.rendre(code, chemin, &[entree], 1, 0, 30)
     }
@@ -156,7 +156,7 @@ impl Appel {
     }
 }
 
-/// Taille d'un appel, celle d'une archive d'application.
+/// Size of a call, that of an application archive.
 const CORPS_MAX: usize = 128 << 20;
 
 impl FromRequest<Arc<AppState>> for Appel {
@@ -166,8 +166,8 @@ impl FromRequest<Arc<AppState>> for Appel {
         let mut params: Params = Query::try_from_uri(requete.uri())
             .map(|Query(p)| p)
             .unwrap_or_default();
-        // La commande `rest` porte le compte de sa recherche ; un appel du
-        // reseau ne peut pas poser d'extension.
+        // The `rest` command carries the account of its search; a call from the network
+        // cannot set an extension.
         let interne = requete.extensions().get::<Identity>().cloned();
         let id = match interne {
             Some(id) => Some(id),
@@ -182,7 +182,7 @@ impl FromRequest<Arc<AppState>> for Appel {
             .cloned()
             .unwrap_or_default();
         if requete.method() != Method::GET && est_formulaire(requete.headers()) {
-            // Le compte est connu : une recherche peut porter un fichier entier.
+            // The account is known: a search may carry a whole file.
             axum::extract::DefaultBodyLimit::max(CORPS_MAX).apply(&mut requete);
             let Form(paires) = Form::<Vec<(String, String)>>::from_request(requete, &())
                 .await
@@ -201,7 +201,7 @@ impl FromRequest<Arc<AppState>> for Appel {
     }
 }
 
-/// Parametres qui se repetent : `roles=a&roles=b`.
+/// Parameters that repeat: `roles=a&roles=b`.
 const REPETES: &[&str] = &[
     "roles",
     "capabilities",
@@ -219,23 +219,24 @@ fn est_formulaire(en_tetes: &HeaderMap) -> bool {
         .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"))
 }
 
-/// Cle du contenu d'un objet ou une route range ses actions ; elle ne sort pas.
+/// Key of the content of an object where a route puts its actions; it does not come
+/// out.
 pub const ACTIONS: &str = "urbex:actions";
-/// Cle du contenu d'un objet dont l'adresse ne finit pas par son nom.
+/// Key of the content of an object whose address does not end with its name.
 pub const ADRESSE: &str = "urbex:adresse";
 
-/// Un objet d'une liste.
+/// One object of a list.
 #[derive(Debug, Clone)]
 pub struct Entree {
     pub nom: String,
     pub proprietaire: String,
     pub app: String,
-    /// Absent pour les objets sans contenu, comme les tags.
+    /// Absent for objects without content, like tags.
     pub contenu: Option<Value>,
 }
 
 impl Entree {
-    /// Un objet du serveur, sans proprietaire.
+    /// An object of the server, without an owner.
     pub fn systeme(nom: impl Into<String>, contenu: Value) -> Entree {
         Entree {
             nom: nom.into(),
@@ -245,7 +246,7 @@ impl Entree {
         }
     }
 
-    /// Un nom seul.
+    /// A name alone.
     pub fn nue(nom: impl Into<String>) -> Entree {
         Entree {
             contenu: None,
@@ -253,13 +254,13 @@ impl Entree {
         }
     }
 
-    /// Filtre d'une liste : conditions `champ=motif`, `champ!=motif` ou texte libre,
-    /// reliees par `AND` (implicite), `OR`, `NOT` et des parentheses.
+    /// Filter of a list: conditions `field=pattern`, `field!=pattern` or free text,
+    /// joined by `AND` (implicit), `OR`, `NOT` and parentheses.
     fn correspond(&self, filtre: &str) -> bool {
         let mots = decouper_filtre(filtre);
         let mut reste = mots.as_slice();
         let mut garde = true;
-        // Une parenthese fermante en trop separe deux groupes.
+        // One closing parenthesis too many separates two groups.
         while !reste.is_empty() {
             garde &= self.un_de(&mut reste);
             reste = reste.get(1..).unwrap_or_default();
@@ -306,7 +307,7 @@ impl Entree {
 
     fn compare(&self, mot: &str) -> bool {
         use urbex_core::joker::suit_joker;
-        // Un mot entre guillemets est un texte, meme s'il contient `=`.
+        // A word between quotes is a text, even if it contains `=`.
         let coupe = mot.split_once('=').filter(|_| !mot.starts_with('"'));
         let Some((champ, motif)) = coupe else {
             let motif = format!("*{}*", mot.trim_matches(['*', '"'])).to_lowercase();
@@ -330,7 +331,7 @@ impl Entree {
                 None => self.contenu.as_ref().and_then(|v| v.get(c)).cloned(),
             },
         };
-        // Un champ absent ne convient ni a `=` ni a `!=`.
+        // An absent field matches neither `=` nor `!=`.
         let pareil = match valeur {
             None | Some(Value::Null) => return false,
             Some(Value::Bool(b)) => match motif.as_str() {
@@ -344,12 +345,12 @@ impl Entree {
         pareil == egal
     }
 
-    /// Droits lus par la route elle-meme, sous la cle `eai:acl` du contenu.
+    /// Rights read by the route itself, under the `eai:acl` key of the content.
     fn droits(&self) -> Option<&Value> {
         self.contenu.as_ref()?.get("eai:acl")
     }
 
-    /// Actions que la route offre sur l'objet, et la fin de leur adresse.
+    /// Actions the route offers on the object, and the end of their address.
     fn actions(&self) -> Vec<(&str, &str)> {
         let l = self.contenu.as_ref().and_then(|c| c.get(ACTIONS));
         let l = l.and_then(Value::as_object).into_iter().flatten();
@@ -362,7 +363,7 @@ impl Entree {
         let base = chemin.strip_suffix(&fin).unwrap_or(chemin);
         let mut base = base.to_string();
         if let (Some(d), Some(suite)) = (self.droits(), base.strip_prefix("/services/")) {
-            // Une vue partagee s'adresse chez `nobody`, quel que soit son proprietaire.
+            // A shared view is addressed under `nobody`, whatever its owner.
             let compte = match d["sharing"] == "user" {
                 true => &self.proprietaire,
                 false => crate::objets::PERSONNE,
@@ -454,7 +455,7 @@ impl Entree {
     }
 }
 
-/// Une valeur JSON en `s:dict` et `s:list`.
+/// A JSON value as `s:dict` and `s:list`.
 fn atom_valeur(v: &Value, x: &mut String) {
     match v {
         Value::Null => {}
@@ -482,12 +483,12 @@ fn atom_valeur(v: &Value, x: &mut String) {
     }
 }
 
-/// Texte echappe comme le fait l'API : l'apostrophe reste telle quelle.
+/// Text escaped as the API does: the apostrophe stays as it is.
 pub fn xml(t: &str) -> String {
     crate::rendu::xml(t).replace("&apos;", "'")
 }
 
-/// Encode un nom pour le chemin d'une URL.
+/// Encodes a name for the path of a URL.
 pub fn encoder(nom: &str) -> String {
     nom.bytes()
         .map(|b| match b {
@@ -519,7 +520,7 @@ pub fn message(code: StatusCode, genre: &str, texte: &str, params: &Params) -> R
     (code, [(CONTENT_TYPE, "text/xml; charset=UTF-8")], corps).into_response()
 }
 
-/// Mots d'un filtre : les parentheses se detachent, les guillemets gardent les espaces.
+/// Words of a filter: parentheses come apart, quotes keep the spaces.
 fn decouper_filtre(filtre: &str) -> Vec<String> {
     let mut mots = Vec::new();
     let mut mot = String::new();
@@ -563,7 +564,7 @@ mod tests {
         assert!(!e.correspond("absent=1"));
     }
 
-    // Regles relevees sur la liste des vues de Splunk 10.9.
+    // Rules observed on Splunk 10.9's list of views.
     #[test]
     fn le_filtre_combine_des_conditions() {
         let e = Entree::systeme(

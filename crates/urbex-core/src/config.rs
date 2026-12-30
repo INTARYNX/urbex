@@ -1,8 +1,8 @@
-//! Lecture des fichiers de configuration .conf de Splunk.
+//! Reading of Splunk's .conf configuration files.
 //!
-//! Format : stanzas [nom], paires clé = valeur, commentaires '#', une stanza
-//! [default] au plus par fichier. La précédence (system/local > apps/*/local >
-//! apps/*/default > system/default) est appliquée par le chargeur.
+//! Format: [name] stanzas, key = value pairs, '#' comments, at most one [default]
+//! stanza per file. Precedence (system/local > apps/*/local > apps/*/default >
+//! system/default) is applied by the loader.
 
 use crate::bases::Bases;
 use crate::cluster::ClusterConfig;
@@ -16,7 +16,7 @@ use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
 pub struct ConfFile {
-    /// Stanzas dans l'ordre de lecture ; la clé est le nom de stanza.
+    /// Stanzas in reading order; the key is the stanza name.
     pub stanzas: BTreeMap<String, BTreeMap<String, String>>,
 }
 
@@ -25,12 +25,12 @@ impl ConfFile {
         self.stanzas.get(stanza)?.get(key).map(|s| s.as_str())
     }
 
-    /// Valeur d'une cle, ou a defaut celle de la stanza [default].
+    /// Value of a key, or failing that that of the [default] stanza.
     pub fn valeur(&self, stanza: &str, key: &str) -> Option<&str> {
         self.get(stanza, key).or_else(|| self.get("default", key))
     }
 
-    /// Noms des stanzas, sans [default].
+    /// Names of the stanzas, without [default].
     pub fn noms(&self) -> impl Iterator<Item = &str> {
         self.stanzas
             .keys()
@@ -38,7 +38,7 @@ impl ConfFile {
             .filter(|n| *n != "default" && !n.is_empty())
     }
 
-    /// Cles d'une stanza, completees par celles de [default].
+    /// Keys of a stanza, completed by those of [default].
     pub fn cles(&self, stanza: &str) -> BTreeMap<&str, &str> {
         ["default", stanza]
             .iter()
@@ -48,7 +48,7 @@ impl ConfFile {
             .collect()
     }
 
-    /// Toutes les stanzas qui correspondent au préfixe (ex. "tcpout").
+    /// All the stanzas that match the prefix (e.g. "tcpout").
     pub fn stanzas_with_prefix(&self, prefix: &str) -> Vec<(&str, &BTreeMap<String, String>)> {
         self.stanzas
             .iter()
@@ -58,15 +58,15 @@ impl ConfFile {
     }
 }
 
-/// Booleen d'un .conf : `1`, `true`, `t`, `yes`, `enabled`.
+/// Boolean of a .conf: `1`, `true`, `t`, `yes`, `enabled`.
 pub fn booleen(v: &str) -> bool {
     ["1", "true", "t", "yes", "y", "enabled"]
         .iter()
         .any(|x| v.trim().eq_ignore_ascii_case(x))
 }
 
-/// Parse le contenu d'un .conf. Une ligne finie par `\` continue sur la
-/// suivante.
+/// Parses the content of a .conf. A line ending with `\` continues on the next
+/// one.
 pub fn parse_conf(content: &str) -> ConfFile {
     let mut file = ConfFile::default();
     let mut current = String::from("default");
@@ -101,8 +101,8 @@ pub fn parse_conf(content: &str) -> ConfFile {
     file
 }
 
-/// Remplace une stanza d'un .conf, ou la supprime, sans toucher au reste du
-/// fichier. Le fichier est cree s'il manque.
+/// Replaces a stanza of a .conf, or removes it, without touching the rest of the
+/// file. The file is created if missing.
 pub fn ecrire_stanza(
     chemin: &Path,
     nom: &str,
@@ -131,7 +131,7 @@ pub fn ecrire_stanza(
         texte += &format!("[{nom}]\n");
         for (k, v) in cles {
             let v = v.replace("\r\n", "\n").replace('\n', "\\\n");
-            // Un `\` final annoncerait une suite.
+            // A final `\` would announce a continuation.
             let fin = if v.ends_with('\\') { " " } else { "" };
             texte += &format!("{k} = {v}{fin}\n");
         }
@@ -140,30 +140,30 @@ pub fn ecrire_stanza(
     if let Some(dir) = chemin.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    // Par fichier temporaire : un arret brutal ne tronque rien.
+    // Through a temporary file: a brutal stop truncates nothing.
     let temporaire = chemin.with_extension("conf.tmp");
     std::fs::write(&temporaire, texte)?;
     Ok(std::fs::rename(&temporaire, chemin)?)
 }
 
-/// Charge un .conf depuis le disque.
+/// Loads a .conf from disk.
 pub fn load_conf(path: &Path) -> anyhow::Result<ConfFile> {
     let content = std::fs::read_to_string(path)?;
     Ok(parse_conf(&content))
 }
 
-/// Configuration effective, fusionnée selon la précédence de Splunk.
+/// Effective configuration, merged according to Splunk's precedence.
 #[derive(Debug, Clone, Default)]
 pub struct ConfTree {
-    /// chemin relatif (ex. "system/default/props.conf") -> contenu fusionné
+    /// relative path (e.g. "system/default/props.conf") -> merged content
     files: BTreeMap<PathBuf, ConfFile>,
-    /// Data models : nom -> contenu JSON le plus prioritaire.
+    /// Data models: name -> JSON content of highest priority.
     pub modeles: BTreeMap<String, String>,
-    /// Application de chaque data model, ou `system`.
+    /// Application of each data model, or `system`.
     pub apps_des_modeles: BTreeMap<String, String>,
 }
 
-/// Fichiers d'une extension dans un repertoire, absent compris.
+/// Files of an extension in a directory, absent included.
 fn fichiers(dir: &Path, extension: &str) -> anyhow::Result<Vec<String>> {
     if !dir.is_dir() {
         return Ok(Vec::new());
@@ -179,8 +179,8 @@ fn fichiers(dir: &Path, extension: &str) -> anyhow::Result<Vec<String>> {
     Ok(noms)
 }
 
-/// Applications en service, par ordre alphabetique : `[install] state` ne
-/// ferme pas, dans leur `app.conf`, celles que l'administrateur a coupees.
+/// Applications in service, in alphabetical order: `[install] state` does not
+/// close, in their `app.conf`, those the administrator turned off.
 pub fn applications(etc: &Path) -> Vec<String> {
     let mut noms: Vec<String> = std::fs::read_dir(etc.join("apps"))
         .into_iter()
@@ -192,7 +192,7 @@ pub fn applications(etc: &Path) -> Vec<String> {
     noms
 }
 
-/// Vrai si une application, ou une qui n'existe pas encore, est en service.
+/// True if an application, or one that does not exist yet, is in service.
 pub fn application_active(dossier: &Path) -> bool {
     let etat = ["local", "default"].iter().find_map(|c| {
         let conf = load_conf(&dossier.join(c).join("app.conf")).ok()?;
@@ -201,8 +201,8 @@ pub fn application_active(dossier: &Path) -> bool {
     etat.is_none_or(|e| !e.trim().eq_ignore_ascii_case("disabled"))
 }
 
-/// Rang de précédence d'un fichier : plus il est élevé, plus ses valeurs
-/// l'emportent sur celles des autres fichiers de même nom.
+/// Precedence rank of a file: the higher it is, the more its values win over
+/// those of the other files of the same name.
 fn precedence_rank(path: &Path) -> u8 {
     let parts: Vec<String> = path
         .components()
@@ -219,8 +219,8 @@ fn precedence_rank(path: &Path) -> u8 {
 }
 
 impl ConfTree {
-    /// Ajoute un fichier .conf en appliquant la précédence : un fichier de plus
-    /// haute priorité écrase les valeurs déjà connues.
+    /// Adds a .conf file applying precedence: a file of higher priority overwrites
+    /// the values already known.
     pub fn insert(&mut self, relative: PathBuf, file: ConfFile) {
         let entry = self.files.entry(relative.clone()).or_default();
         for (stanza, kv) in file.stanzas {
@@ -231,12 +231,12 @@ impl ConfTree {
         }
     }
 
-    /// Retire un fichier de l'arbre lu.
+    /// Removes a file from the tree read.
     pub fn oublier(&mut self, relative: &Path) {
         self.files.remove(relative);
     }
 
-    /// Retire tous les fichiers d'une application.
+    /// Removes all the files of an application.
     pub fn oublier_application(&mut self, nom: &str) {
         let dossier = Path::new("apps").join(nom);
         self.files.retain(|f, _| !f.starts_with(&dossier));
@@ -250,16 +250,15 @@ impl ConfTree {
         self.files.get(relative)
     }
 
-    /// Fichier fusionné par nom (ex. "props.conf"), tous emplacements confondus,
-    /// selon la précédence. C'est ce que voit réellement le moteur.
+    /// Merged file by name (e.g. "props.conf"), all locations together, according to
+    /// precedence. This is what the engine really sees.
     pub fn merged(&self, name: &str) -> ConfFile {
         let mut paths: Vec<&PathBuf> = self
             .files
             .keys()
             .filter(|p| p.file_name().and_then(|f| f.to_str()) == Some(name))
             .collect();
-        // La premiere application par ordre alphabetique gagne : elle passe
-        // donc en dernier.
+        // The first application in alphabetical order wins: it therefore goes last.
         paths.sort_by_key(|p| {
             let nom = p.to_string_lossy().to_string();
             (precedence_rank(p), std::cmp::Reverse(nom))
@@ -279,8 +278,8 @@ impl ConfTree {
         out
     }
 
-    /// Répertoire (`system` ou `apps/<app>`) du fichier le plus prioritaire qui
-    /// déclare une stanza.
+    /// Directory (`system` or `apps/<app>`) of the file of highest priority that
+    /// declares a stanza.
     pub fn application(&self, name: &str, stanza: &str) -> Option<PathBuf> {
         self.files
             .iter()
@@ -296,7 +295,7 @@ impl ConfTree {
             .and_then(|p| Some(p.parent()?.parent()?.to_path_buf()))
     }
 
-    /// Fichiers de ce nom qui declarent une stanza.
+    /// Files of this name that declare a stanza.
     pub fn declarations(&self, name: &str, stanza: &str) -> Vec<PathBuf> {
         self.files
             .iter()
@@ -308,12 +307,12 @@ impl ConfTree {
             .collect()
     }
 
-    /// Charge l'arborescence $SPLUNK_HOME/etc en appliquant la précédence :
+    /// Loads the $SPLUNK_HOME/etc tree applying precedence:
     /// system/local > apps/<app>/local > apps/<app>/default > system/default.
     pub fn load_etc(root: &Path) -> anyhow::Result<ConfTree> {
         let mut tree = ConfTree::default();
         let mut dossiers = vec![PathBuf::from("system/default")];
-        // Entre deux applications, la premiere par ordre alphabetique gagne.
+        // Between two applications, the first in alphabetical order wins.
         let mut apps = applications(root);
         apps.reverse();
         for couche in ["default", "local"] {
@@ -341,13 +340,13 @@ impl ConfTree {
     }
 }
 
-/// Un volume d'indexes.conf (`[volume:<nom>]`) : un emplacement que plusieurs
-/// index partagent, et sa taille maximale.
+/// A volume of indexes.conf (`[volume:<name>]`): a location several indexes share,
+/// and its maximum size.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Volume {
     pub nom: String,
     pub path: PathBuf,
-    /// `maxVolumeDataSizeMB` ; sans limite si la cle manque.
+    /// `maxVolumeDataSizeMB`; no limit if the key is missing.
     pub max_bytes: Option<u64>,
 }
 
@@ -376,45 +375,45 @@ impl Volume {
     }
 }
 
-/// Configuration d'un index, lue dans indexes.conf.
+/// Configuration of an index, read from indexes.conf.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndexConfig {
     pub name: String,
-    /// Repertoire des buckets hot et warm (`homePath`).
+    /// Directory of hot and warm buckets (`homePath`).
     pub home_path: PathBuf,
-    /// Repertoire des buckets cold (`coldPath`).
+    /// Directory of cold buckets (`coldPath`).
     pub cold_path: PathBuf,
-    /// Volumes de `homePath` et de `coldPath`, s'ils en citent un.
+    /// Volumes of `homePath` and `coldPath`, if they name one.
     pub home_volume: Option<Volume>,
     pub cold_volume: Option<Volume>,
-    /// Repertoire des buckets restaures (`thawedPath`).
+    /// Directory of restored buckets (`thawedPath`).
     pub thawed_path: PathBuf,
-    /// Index de metriques (`datatype = metric`).
+    /// Metrics index (`datatype = metric`).
     pub metriques: bool,
-    /// Taille d'un bucket hot avant roulement (`maxDataSize`).
+    /// Size of a hot bucket before rolling (`maxDataSize`).
     pub max_data_bytes: u64,
-    /// Etendue de temps d'un bucket hot (`maxHotSpanSecs`).
+    /// Time span of a hot bucket (`maxHotSpanSecs`).
     pub max_hot_span_secs: i64,
-    /// Buckets hot ouverts ensemble, sans celui de quarantaine (`maxHotBuckets`).
+    /// Hot buckets open together, without the quarantine one (`maxHotBuckets`).
     pub max_hot: usize,
-    /// Repos apres lequel un bucket hot roule (`maxHotIdleSecs`) ; 0 : jamais.
+    /// Idle time after which a hot bucket rolls (`maxHotIdleSecs`); 0: never.
     pub max_hot_idle_secs: i64,
-    /// Dates au-dela desquelles un evenement va dans le bucket de quarantaine
+    /// Dates beyond which an event goes into the quarantine bucket
     /// (`quarantinePastSecs`, `quarantineFutureSecs`).
     pub quarantine_past_secs: i64,
     pub quarantine_future_secs: i64,
-    /// Nombre de buckets warm avant passage en cold (`maxWarmDBCount`).
+    /// Number of warm buckets before going cold (`maxWarmDBCount`).
     pub max_warm: usize,
-    /// Age des evenements avant gel (`frozenTimePeriodInSecs`).
+    /// Age of the events before freezing (`frozenTimePeriodInSecs`).
     pub frozen_secs: i64,
-    /// Taille totale de l'index avant gel (`maxTotalDataSizeMB`).
+    /// Total size of the index before freezing (`maxTotalDataSizeMB`).
     pub max_total_bytes: u64,
-    /// Destination des buckets geles (`coldToFrozenDir`) ; sinon supprimes.
+    /// Destination of frozen buckets (`coldToFrozenDir`); otherwise deleted.
     pub frozen_dir: Option<PathBuf>,
-    /// Programme qui les archive (`coldToFrozenScript`), sans `frozen_dir`.
+    /// Program that archives them (`coldToFrozenScript`), without `frozen_dir`.
     pub frozen_script: Option<ScriptDeGel>,
-    /// Taille des buckets hot et warm (`homePath.maxDataSizeMB`), puis cold
-    /// (`coldPath.maxDataSizeMB`) ; 0 : sans limite.
+    /// Size of hot and warm buckets (`homePath.maxDataSizeMB`), then cold
+    /// (`coldPath.maxDataSizeMB`); 0: no limit.
     pub max_home_bytes: u64,
     pub max_cold_bytes: u64,
 }
@@ -422,7 +421,7 @@ pub struct IndexConfig {
 const MO: u64 = 1024 * 1024;
 
 impl IndexConfig {
-    /// Valeurs par defaut de Splunk, sous `$SPLUNK_DB/<nom>`.
+    /// Splunk's default values, under `$SPLUNK_DB/<name>`.
     pub fn defaut(name: &str, db: &Path) -> IndexConfig {
         let base = db.join(name);
         IndexConfig {
@@ -466,7 +465,7 @@ impl IndexConfig {
             }
             None => defaut,
         };
-        // `volume:<nom>/<chemin>` ; sans chemin, le nom de l'index.
+        // `volume:<name>/<path>`; without a path, the index name.
         let place = |cle: &str, defaut: PathBuf| -> anyhow::Result<(PathBuf, Option<Volume>)> {
             let Some(reference) = v(cle).and_then(|p| p.strip_prefix("volume:")) else {
                 return Ok((chemin(cle).unwrap_or(defaut), None));
@@ -517,40 +516,40 @@ impl IndexConfig {
     }
 }
 
-/// Un jeton de collecte (inputs.conf, [http://<nom>]).
+/// A collection token (inputs.conf, [http://<name>]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct JetonHec {
     pub nom: String,
     pub token: String,
     pub index: String,
-    /// Index permis ; tous si la liste est vide.
+    /// Allowed indexes; all if the list is empty.
     pub indexes: Vec<String>,
     pub sourcetype: String,
     pub source: String,
     pub host: String,
-    /// Accuses de reception (`useACK`).
+    /// Acknowledgements (`useACK`).
     pub accuses: bool,
 }
 
-/// Collecte HTTP (inputs.conf, [http]), sur son propre port.
+/// HTTP collection (inputs.conf, [http]), on its own port.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HecConfig {
     pub port: u16,
     pub tls: bool,
     pub jetons: Vec<JetonHec>,
-    /// Silence apres lequel un canal d'accuses s'oublie (`ackIdleCleanup`,
-    /// `maxIdleTime`) ; jamais par defaut.
+    /// Silence after which an acknowledgement channel is forgotten (`ackIdleCleanup`,
+    /// `maxIdleTime`); never by default.
     pub oubli_canal: Option<std::time::Duration>,
 }
 
 impl HecConfig {
-    /// La collecte est fermee tant que `[http] disabled = 0` n'est pas ecrit.
+    /// The collection is closed as long as `[http] disabled = 0` is not written.
     pub fn lire(conf: &ConfFile) -> Option<HecConfig> {
         let ferme = conf.get("http", "disabled").is_none_or(booleen);
         (!ferme).then(|| HecConfig::reglages(conf))
     }
 
-    /// Les reglages, meme si la collecte est fermee.
+    /// The settings, even if the collection is closed.
     pub fn reglages(conf: &ConfFile) -> HecConfig {
         let g = |cle: &str| conf.get("http", cle);
         let jetons = conf.noms().filter_map(|stanza| {
@@ -590,7 +589,7 @@ impl HecConfig {
     }
 }
 
-/// Duree d'un .conf : `3600`, `60s`, `30m`, `1h`, `2d`.
+/// Duration of a .conf: `3600`, `60s`, `30m`, `1h`, `2d`.
 pub fn duree(v: &str) -> Option<i64> {
     let v = v.trim();
     let fin = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
@@ -605,49 +604,49 @@ pub fn duree(v: &str) -> Option<i64> {
     n.checked_mul(unite)
 }
 
-/// Configuration effective du serveur, assemblée depuis les .conf.
+/// Effective configuration of the server, assembled from the .conf files.
 #[derive(Debug, Clone)]
 pub struct ServerSettings {
-    /// Adresse de gestion (web.conf, [settings] mgmtHostPort).
+    /// Management address (web.conf, [settings] mgmtHostPort).
     pub bind: String,
-    /// Adresse ou servir le front (web.conf, [settings] startwebserver, httpport,
-    /// server.socket_host) ; rien par defaut.
+    /// Address where to serve the front (web.conf, [settings] startwebserver,
+    /// httpport, server.socket_host); nothing by default.
     pub web: Option<String>,
-    /// Le front en TLS ([settings] enableSplunkWebSSL).
+    /// The front in TLS ([settings] enableSplunkWebSSL).
     pub web_tls: bool,
-    /// Nom du serveur (server.conf, [general] serverName).
+    /// Name of the server (server.conf, [general] serverName).
     pub nom: String,
-    /// Role du noeud (server.conf, [clustering]).
+    /// Role of the node (server.conf, [clustering]).
     pub cluster: ClusterConfig,
     /// Indexeurs interroges (distsearch.conf, [distributedSearch] servers).
     pub pairs_recherche: Vec<String>,
     /// Collecte HTTP (inputs.conf, [http]).
     pub hec: Option<HecConfig>,
-    /// Port de gestion en TLS (server.conf, [sslConfig] enableSplunkdSSL).
+    /// Management port in TLS (server.conf, [sslConfig] enableSplunkdSSL).
     pub tls: bool,
-    /// Un port `[tcp-ssl:]` ou `[splunktcp-ssl:]` se sert du certificat du serveur.
+    /// A `[tcp-ssl:]` or `[splunktcp-ssl:]` port uses the server's certificate.
     pub tcp_ssl: bool,
-    /// Certificat et cle du serveur (server.conf, [sslConfig] serverCert).
+    /// Certificate and key of the server (server.conf, [sslConfig] serverCert).
     pub certificat: PathBuf,
-    /// Autorite des autres noeuds (server.conf, [sslConfig] sslRootCAPath).
+    /// Authority of the other nodes (server.conf, [sslConfig] sslRootCAPath).
     pub autorite: Option<PathBuf>,
-    /// Controle leur certificat ([sslConfig] sslVerifyServerCert).
+    /// Check their certificate ([sslConfig] sslVerifyServerCert).
     pub verifier: bool,
-    /// Duree d'une session (server.conf, [general] sessionTimeout).
+    /// Duration of a session (server.conf, [general] sessionTimeout).
     pub session_timeout_secs: i64,
-    /// Extractions, eventtypes, tags et data models du search head.
+    /// Extractions, eventtypes, tags and data models of the search head.
     pub connaissances: Connaissances,
     /// Bases externes (db_connections.conf, identities.conf).
     pub bases: Bases,
     /// Base d'adresses IP (limits.conf, [iplocation] db_path).
     pub geoip: PathBuf,
-    /// Index declares dans indexes.conf.
+    /// Indexes declared in indexes.conf.
     pub indexes: Vec<IndexConfig>,
-    /// Decoupage et horodatage de l'indexeur (props.conf, transforms.conf).
+    /// Line breaking and timestamping of the indexer (props.conf, transforms.conf).
     pub analyse: Analyse,
 }
 
-/// Un GUID tire au hasard.
+/// A GUID drawn at random.
 pub fn guid_neuf() -> String {
     let mut o = [0u8; 16];
     getrandom::fill(&mut o).expect("source d'aleatoire disponible");
@@ -658,7 +657,7 @@ pub fn guid_neuf() -> String {
     format!("{a}-{b}-{c}-{d}-{e}")
 }
 
-/// Identifiant du noeud ou du forwarder, tire au premier demarrage et garde dans
+/// Identifier of the node or forwarder, drawn at the first start and kept in
 /// `etc/instance.cfg`.
 pub fn guid(etc: &Path) -> anyhow::Result<String> {
     let fichier = etc.join("instance.cfg");
@@ -699,7 +698,7 @@ impl Default for ServerSettings {
     }
 }
 
-/// Nom de la machine, valeur par defaut de `serverName`.
+/// Name of the machine, default value of `serverName`.
 fn machine() -> String {
     ["HOSTNAME", "COMPUTERNAME"]
         .iter()
@@ -710,7 +709,7 @@ fn machine() -> String {
         .unwrap_or_else(|| "urbex".into())
 }
 
-/// Dossier d'archive designe par `coldToFrozenDir`, ou la raison d'un refus.
+/// Archive folder designated by `coldToFrozenDir`, or the reason for a refusal.
 pub fn dossier_d_archive(v: &str, index: &str, home: &Path, db: &Path) -> Result<PathBuf, String> {
     if v.starts_with("volume:") {
         return Err("it cannot be on a volume".into());
@@ -725,7 +724,7 @@ pub fn dossier_d_archive(v: &str, index: &str, home: &Path, db: &Path) -> Result
     Ok(resolve_path(&v.replace("$_index_name", index), home, db))
 }
 
-/// Résout les variables d'environnement Splunk d'un chemin configuré.
+/// Resolves the Splunk environment variables of a configured path.
 fn resolve_path(value: &str, home: &Path, db: &Path) -> PathBuf {
     let v = value
         .replace("$SPLUNK_HOME", &home.to_string_lossy())
@@ -733,13 +732,13 @@ fn resolve_path(value: &str, home: &Path, db: &Path) -> PathBuf {
     PathBuf::from(v)
 }
 
-/// Emplacement du certificat cree au premier demarrage.
+/// Location of the certificate created at the first start.
 fn certificat_par_defaut(etc: &Path) -> PathBuf {
     etc.join("auth/server.pem")
 }
 
 impl ServerSettings {
-    /// Certificats que ce noeud accepte des autres.
+    /// Certificates this node accepts from others.
     pub fn confiance(&self) -> anyhow::Result<Confiance> {
         let lire = |p: &PathBuf| {
             std::fs::read(p).with_context(|| format!("sslRootCAPath : lecture de {}", p.display()))
@@ -750,8 +749,8 @@ impl ServerSettings {
         })
     }
 
-    /// Cree le certificat par defaut s'il manque et qu'un port s'en sert.
-    /// Un autre `serverCert` appartient a l'administrateur.
+    /// Creates the default certificate if it is missing and a port uses it. Another
+    /// `serverCert` belongs to the administrator.
     pub fn preparer_certificat(&self, etc: &Path) -> anyhow::Result<()> {
         let web = self.web.is_some() && self.web_tls;
         let utile = self.tls || web || self.tcp_ssl || self.hec.as_ref().is_some_and(|h| h.tls);
@@ -782,7 +781,7 @@ impl ServerSettings {
         creer_certificat(&etc.join("auth"), &noms)
     }
 
-    /// Charge la configuration depuis un répertoire $SPLUNK_HOME/etc.
+    /// Loads the configuration from a $SPLUNK_HOME/etc directory.
     pub fn load(etc: &Path, db_root: &Path) -> anyhow::Result<ServerSettings> {
         let tree = ConfTree::load_etc(etc)?;
         let home = etc.parent().unwrap_or(Path::new("."));
@@ -794,7 +793,7 @@ impl ServerSettings {
         }
         let reglage = |cle: &str| web.get("settings", cle).filter(|v| !v.is_empty());
         if reglage("startwebserver").is_some_and(booleen) {
-            // Splunk ecoute partout ; ici, comme la gestion, ce poste seulement.
+            // Splunk listens everywhere; here, like management, this computer only.
             let hote = reglage("server.socket_host").unwrap_or("127.0.0.1");
             let port = reglage("httpport").unwrap_or("8000");
             settings.web = Some(format!("{hote}:{port}"));
@@ -812,8 +811,8 @@ impl ServerSettings {
         settings.tls = vrai("enableSplunkdSSL");
         settings.verifier = vrai("sslVerifyServerCert");
         settings.certificat = chemin("serverCert").unwrap_or_else(|| certificat_par_defaut(etc));
-        // L'autorite du premier demarrage n'existe pas encore partout ; celle
-        // que l'administrateur designe doit exister.
+        // The authority of the first start does not exist everywhere yet; the one the
+        // administrator designates must exist.
         settings.autorite =
             chemin("sslRootCAPath").or_else(|| chemin("caCertFile").filter(|p| p.is_file()));
         if let Some(nom) = server.get("general", "serverName") {
@@ -847,7 +846,7 @@ impl ServerSettings {
         settings.bases = Bases::charger(etc, &tree)?;
         settings.bases.autorite = settings.autorite.clone();
         settings.bases.verifier = settings.verifier;
-        // Comme chez Splunk, `db_path` ne developpe pas $SPLUNK_HOME.
+        // As in Splunk, `db_path` does not expand $SPLUNK_HOME.
         settings.geoip = tree
             .merged("limits.conf")
             .get("iplocation", "db_path")
@@ -858,7 +857,7 @@ impl ServerSettings {
         let indexes = tree.merged("indexes.conf");
         settings.indexes = indexes
             .noms()
-            // [volume:x] et [provider:x] ne sont pas des index.
+            // [volume:x] and [provider:x] are not indexes.
             .filter(|n| !n.contains(':'))
             .filter(|n| !indexes.valeur(n, "disabled").is_some_and(booleen))
             .map(|n| {

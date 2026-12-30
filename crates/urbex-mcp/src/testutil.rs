@@ -1,17 +1,17 @@
-//! Outils partages par les tests du crate.
+//! Tools shared by the tests of the crate.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Compteur pour distinguer deux tests qui portent le meme nom.
+/// Counter to tell apart two tests that have the same name.
 static COMPTEUR: AtomicU64 = AtomicU64::new(0);
 
-/// Cree un dossier temporaire unique pour un test.
+/// Creates a unique temporary folder for a test.
 ///
-/// Le dossier est cree sous le repertoire temporaire du systeme et doit etre
-/// supprime par le test qui l'utilise. Le nom seul ne suffit pas : les tests
-/// d'un meme binaire tournent en parallele dans le meme processus, et deux
-/// tests qui partagent un nom se supprimeraient mutuellement leur dossier.
+/// The folder is created under the system's temporary directory and must be removed
+/// by the test that uses it. The name alone is not enough: the tests of one binary
+/// run in parallel in the same process, and two tests sharing a name would remove
+/// each other's folder.
 pub fn dossier_temporaire(nom: &str) -> PathBuf {
     let numero = COMPTEUR.fetch_add(1, Ordering::Relaxed);
     let base =

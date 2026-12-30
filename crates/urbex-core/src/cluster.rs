@@ -1,14 +1,14 @@
-//! Roles d'un cluster d'indexeurs : manager, pairs et search heads.
+//! Roles of an indexer cluster: manager, peers and search heads.
 //!
-//! Comme chez Splunk :
-//! - le **manager** ne detient pas de donnees. Il connait les pairs par leurs
-//!   battements, decide des copies manquantes (`replication_factor`) et
-//!   designe pour chaque bucket la copie primaire ;
-//! - un **pair** indexe, fait rouler ses buckets et les copie vers les pairs
-//!   que le manager designe. Il ne repond a une recherche que pour ses copies
-//!   primaires : aucun evenement n'est compte deux fois ;
-//! - un **search head** demande au manager la liste des pairs, puis les
-//!   interroge tous.
+//! As in Splunk:
+//! - the **manager** holds no data. It knows the peers by their heartbeats,
+//!   decides on the missing copies (`replication_factor`) and designates for each
+//!   bucket the primary copy;
+//! - a **peer** indexes, rolls its buckets and copies them to the peers the
+//!   manager designates. It only answers a search for its primary copies: no event
+//!   is counted twice;
+//! - a **search head** asks the manager for the list of peers, then queries them
+//!   all.
 
 use crate::backend::{Compte, DemandeDeComptes, InfoBucket, SearchRequest};
 use crate::config::ConfFile;
@@ -22,10 +22,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// Signature des archives de bucket.
+/// Signature of bucket archives.
 const MAGIC: &[u8; 5] = b"UPAK1";
 
-/// Role du noeud (`mode`).
+/// Role of the node (`mode`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]
@@ -35,27 +35,27 @@ pub enum Mode {
     SearchHead,
 }
 
-/// Configuration du cluster (server.conf, [clustering]).
+/// Cluster configuration (server.conf, [clustering]).
 #[derive(Debug, Clone, Default)]
 pub struct ClusterConfig {
     pub mode: Mode,
     pub manager_uri: String,
-    /// Nombre de copies d'un bucket dans le cluster, original compris.
+    /// Number of copies of a bucket in the cluster, original included.
     pub replication_factor: usize,
     pub search_factor: usize,
-    /// Secret partage des noeuds (`pass4SymmKey`).
+    /// Shared secret of the nodes (`pass4SymmKey`).
     pub secret: Option<String>,
-    /// Secondes entre deux battements.
+    /// Seconds between two heartbeats.
     pub heartbeat_period: u64,
-    /// Secondes sans battement avant de declarer un pair absent.
+    /// Seconds without a heartbeat before declaring a peer absent.
     pub heartbeat_timeout: i64,
-    /// Adresse `hote:port` que le pair annonce aux search heads.
+    /// `host:port` address the peer announces to search heads.
     pub adresse: Option<String>,
 }
 
 impl ClusterConfig {
-    /// Lit `[clustering]` ; les anciens noms `master`, `slave` et
-    /// `master_uri` restent acceptes, comme chez Splunk.
+    /// Reads `[clustering]`; the old names `master`, `slave` and `master_uri` are
+    /// still accepted, as in Splunk.
     pub fn lire(server: &ConfFile) -> Result<ClusterConfig> {
         let v = |cle: &str| {
             server
@@ -105,37 +105,37 @@ impl ClusterConfig {
     }
 }
 
-/// Un bucket : index et identifiant, le meme sur tous les pairs.
+/// A bucket: index and identifier, the same on all peers.
 pub type Cle = (String, String);
 
-/// Ce qu'un pair dit au manager a chaque battement.
+/// What a peer tells the manager at each heartbeat.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Battement {
     pub guid: String,
     pub nom: String,
-    /// Adresse de gestion : `https://hote:port`. Un hote vide est complete
-    /// par l'adresse d'ou vient l'appel.
+    /// Management address: `https://host:port`. An empty host is completed by the
+    /// address the call comes from.
     pub uri: String,
-    /// Buckets immuables que le pair detient.
+    /// Immutable buckets the peer holds.
     pub buckets: Vec<Cle>,
 }
 
-/// Copie demandee a un pair.
+/// Copy asked of a peer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Copie {
     pub bucket: Cle,
     pub vers: Vec<String>,
 }
 
-/// Ce que le manager repond.
+/// What the manager answers.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Consignes {
-    /// Copies que le pair ne doit pas chercher : une autre est primaire.
+    /// Copies the peer must not search: another one is primary.
     pub secondaires: Vec<Cle>,
     pub copies: Vec<Copie>,
 }
 
-/// Un pair connu du manager.
+/// A peer known to the manager.
 #[derive(Debug, Clone, Serialize)]
 pub struct Pair {
     pub nom: String,
@@ -144,10 +144,10 @@ pub struct Pair {
     pub vu_ms: i64,
 }
 
-/// Duree pendant laquelle une copie demandee n'est pas redemandee.
+/// Duration during which a copy asked for is not asked for again.
 const ATTENTE_COPIE_MS: i64 = 60_000;
 
-/// Etat du manager.
+/// State of the manager.
 #[derive(Debug, Default)]
 pub struct Registre {
     pairs: Mutex<BTreeMap<String, Pair>>,
@@ -166,7 +166,7 @@ impl Registre {
         self.pairs.lock().unwrap().clone()
     }
 
-    /// Enregistre un battement et rend les consignes du pair.
+    /// Records a heartbeat and returns the peer's instructions.
     pub fn battre(&self, config: &ClusterConfig, b: Battement, ms: i64) -> Consignes {
         self.pairs.lock().unwrap().insert(
             b.guid.clone(),
@@ -188,7 +188,7 @@ impl Registre {
         demandees.retain(|_, t| ms - *t < ATTENTE_COPIE_MS);
         let mut consignes = Consignes::default();
         for cle in &b.buckets {
-            // L'original est primaire tant que son pair repond.
+            // The original is primary as long as its peer answers.
             let rang = |g: &String| (!cle.1.ends_with(g.as_str()), score(&cle.1, g));
             let ont = &detenteurs[cle];
             if ont.iter().min_by_key(|g| rang(g)) != Some(&&b.guid) {
@@ -214,13 +214,13 @@ impl Registre {
         consignes
     }
 
-    /// Oublie les copies demandees d'un bucket, pour les redemander.
+    /// Forgets the copies asked for of a bucket, to ask for them again.
     pub fn relancer(&self) {
         self.demandees.lock().unwrap().clear();
     }
 }
 
-/// Archive un repertoire dans un conteneur compact.
+/// Archives a directory into a compact container.
 pub fn pack_dir(dir: &Path) -> Result<Vec<u8>> {
     let mut files = Vec::new();
     collect_files(dir, dir, &mut files)?;
@@ -249,7 +249,7 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> 
         if path.is_dir() {
             collect_files(root, &path, out)?;
         } else if path.is_file()
-            // Chaque pair refait les siens.
+            // Each peer remakes its own.
             && !path.file_name().is_some_and(|n| est_un_resume(&n.to_string_lossy()))
         {
             out.push(path.strip_prefix(root)?.to_path_buf());
@@ -258,7 +258,7 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> 
     Ok(())
 }
 
-/// Decompresse une archive dans un repertoire.
+/// Unpacks an archive into a directory.
 pub fn unpack_dir(bytes: &[u8], dest: &Path) -> Result<()> {
     if bytes.len() < 10 || &bytes[..5] != MAGIC {
         bail!("archive de bucket invalide");
@@ -284,11 +284,10 @@ pub fn unpack_dir(bytes: &[u8], dest: &Path) -> Result<()> {
             .get(pos..fin)
             .ok_or_else(|| anyhow!("archive tronquee"))?;
         pos = fin;
-        // On refuse les chemins qui sortent du repertoire de destination :
-        // chaque composante doit etre un nom simple (ni « .. », ni racine,
-        // ni prefixe de lecteur). Un simple starts_with ne suffirait pas :
-        // « dest/../ailleurs » commence bien par « dest » une fois compare
-        // composante par composante.
+        // Paths that leave the target directory are refused: each component must be a
+        // plain name (no "..", no root, no drive prefix). A mere starts_with would not be
+        // enough: "dest/../elsewhere" does start with "dest" once compared component by
+        // component.
         let nom_path = Path::new(&name);
         if name.is_empty()
             || !nom_path
@@ -332,7 +331,7 @@ fn read_u64(bytes: &[u8], pos: &mut usize) -> Result<u64> {
     Ok(u64::from_be_bytes(buf))
 }
 
-/// Hachage FNV-1a 64 bits, stable entre processus et plates-formes.
+/// 64-bit FNV-1a hashing, stable across processes and platforms.
 pub(crate) fn hash64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in bytes {
@@ -342,12 +341,12 @@ pub(crate) fn hash64(bytes: &[u8]) -> u64 {
     h
 }
 
-/// Score de placement d'un pair pour un bucket.
+/// Placement score of a peer for a bucket.
 fn score(bucket: &str, guid: &str) -> u64 {
     hash64(format!("{bucket}\0{guid}").as_bytes())
 }
 
-/// Client d'un autre noeud, qui s'identifie par le secret partage.
+/// Client of another node, which identifies itself by the shared secret.
 #[derive(Debug, Clone, Default)]
 pub struct Reseau {
     pub secret: Option<String>,
@@ -376,33 +375,32 @@ impl Reseau {
         Ok(serde_json::from_slice(&r.body)?)
     }
 
-    /// Annonce un pair au manager.
+    /// Announces a peer to the manager.
     pub fn battre(&self, manager: &str, b: &Battement) -> Result<Consignes> {
         self.json(manager, "/services/cluster/manager/peers", b)
     }
 
-    /// Adresses des pairs que le manager juge presents.
+    /// Addresses of the peers the manager deems present.
     pub fn pairs(&self, manager: &str) -> Result<Vec<String>> {
         self.json(manager, "/services/cluster/manager/generation", &())
     }
 
-    /// Evenements d'un indexeur pour une recherche.
+    /// Events of an indexer for a search.
     pub fn chercher(&self, uri: &str, r: &SearchRequest) -> Result<Vec<crate::event::Event>> {
         self.json(uri, "/services/streams/search", r)
     }
 
-    /// Buckets d'un indexeur, pour `dbinspect`.
+    /// Buckets of an indexer, for `dbinspect`.
     pub fn buckets(&self, uri: &str, r: &SearchRequest, examiner: bool) -> Result<Vec<InfoBucket>> {
         self.json(uri, "/services/streams/buckets", &(r, examiner))
     }
 
-    /// Comptes d'un indexeur ; `None` s'il ne sait pas les donner.
+    /// Counts of an indexer; `None` if it cannot give them.
     pub fn compter(&self, uri: &str, d: &DemandeDeComptes) -> Result<Option<Vec<Compte>>> {
         self.json(uri, "/services/streams/count", d)
     }
 
-    /// Ce que rendent les resumes d'un indexeur ; `None` s'il est trop ancien
-    /// pour en tenir.
+    /// What the summaries of an indexer return; `None` if it is too old to hold any.
     pub fn resumes(&self, uri: &str, d: &DemandeDeResumes) -> Result<Option<GroupesDeResumes>> {
         let chemin = "/services/streams/summaries";
         let r = self
@@ -415,7 +413,7 @@ impl Reseau {
         }
     }
 
-    /// Etendue des resumes d'un indexeur, pour chaque data model demande.
+    /// Extent of an indexer's summaries, for each data model asked for.
     pub fn etendues(
         &self,
         uri: &str,
@@ -424,8 +422,8 @@ impl Reseau {
         self.json(uri, "/services/streams/summaries/extent", &cibles)
     }
 
-    /// Confie un paquet de connaissances a un indexeur, s'il ne l'a pas deja.
-    /// Sans paquet, il oublie l'ancien.
+    /// Entrusts a bundle of knowledge to an indexer, if it does not already have it.
+    /// Without a bundle, it forgets the old one.
     pub fn confier(&self, uri: &str, guid: &str, paquet: Option<&(String, Vec<u8>)>) -> Result<()> {
         let empreinte = paquet.map_or("none", |p| &p.0);
         let chemin = format!("/services/streams/bundle/{guid}/{empreinte}");
@@ -440,7 +438,7 @@ impl Reseau {
         Ok(())
     }
 
-    /// Copie un bucket vers un pair.
+    /// Copies a bucket to a peer.
     pub fn envoyer(&self, uri: &str, cle: &Cle, archive: &[u8]) -> Result<()> {
         let chemin = format!("/services/cluster/peer/buckets/{}/{}", cle.0, cle.1);
         let r = self
@@ -483,7 +481,7 @@ mod tests {
         assert!(unpack_dir(b"pas une archive", Path::new(".")).is_err());
     }
 
-    /// Construit une archive UPAK1 d'un seul fichier au nom impose.
+    /// Builds a UPAK1 archive of a single file with an imposed name.
     fn archive_avec(nom: &str, contenu: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(b"UPAK1");
@@ -508,13 +506,13 @@ mod tests {
         );
         assert!(!base.join("evade.txt").exists());
 
-        // Un chemin absolu est refuse aussi.
+        // An absolute path is refused too.
         let absolu = base.join("absolu.txt");
         let archive = archive_avec(&absolu.to_string_lossy(), b"x");
         assert!(unpack_dir(&archive, &dest).is_err());
         assert!(!absolu.exists());
 
-        // Un nom simple reste accepte.
+        // A plain name stays accepted.
         let archive = archive_avec("sous/ok.txt", b"x");
         unpack_dir(&archive, &dest).unwrap();
         assert_eq!(std::fs::read(dest.join("sous/ok.txt")).unwrap(), b"x");
@@ -552,7 +550,7 @@ mod tests {
         let c = battre(&r, 2, "A", &["9_1_0_A"], 0);
         assert!(c.secondaires.is_empty());
         assert_eq!((c.copies.len(), c.copies[0].vers.len()), (1, 1));
-        // Une copie en cours n'est pas redemandee.
+        // A copy in progress is not asked for again.
         assert!(battre(&r, 2, "A", &["9_1_0_A"], 1000).copies.is_empty());
         let cible = if c.copies[0].vers[0].contains("//B") {
             "B"
@@ -564,8 +562,8 @@ mod tests {
         assert!(battre(&r, 2, "A", &["9_1_0_A"], 70_000)
             .secondaires
             .is_empty());
-        // Le pair d'origine disparait : la copie devient primaire, et une
-        // nouvelle copie part vers le troisieme pair.
+        // The original peer disappears: the copy becomes primary, and a new copy leaves
+        // for the third peer.
         let autre = if cible == "B" { "C" } else { "B" };
         battre(&r, 2, autre, &[], 140_000);
         let s = battre(&r, 2, cible, &["9_1_0_A"], 140_000);

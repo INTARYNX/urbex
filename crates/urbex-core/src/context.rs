@@ -1,9 +1,8 @@
-//! Contexte d'execution UPL : ressources annexes du moteur.
+//! UPL execution context: side resources of the engine.
 //!
-//! Le moteur UPL travaille sur un `Backend` qui sait chercher dans les
-//! index. Certaines commandes ont besoin de plus : une table de
-//! correspondance (KV store), un data model, des tags. Le contexte les
-//! reunit et est transmis au moteur.
+//! The UPL engine works on a `Backend` that can search in indexes. Some commands
+//! need more: a lookup table (KV store), a data model, tags. The context gathers
+//! them and is passed to the engine.
 
 use crate::bases::{Bases, Partagees};
 use crate::connaissances::Connaissances;
@@ -13,21 +12,21 @@ use anyhow::Result;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
-/// Ressources annexes disponibles pendant l'execution d'un pipeline.
+/// Side resources available during the execution of a pipeline.
 #[derive(Debug)]
 pub struct Contexte {
-    /// Extractions, eventtypes, tags et data models.
+    /// Extractions, eventtypes, tags and data models.
     connaissances: RwLock<Arc<Connaissances>>,
-    /// Tables de correspondance.
+    /// Lookup tables.
     pub kvstore: Mutex<KvStore>,
-    /// Bases de donnees externes.
+    /// External databases.
     pub bases: Partagees,
-    /// Lieux des adresses IP, pour `iplocation`.
+    /// Places of IP addresses, for `iplocation`.
     pub geoip: Geoip,
 }
 
 impl Contexte {
-    /// Construit un contexte sans aucune ressource.
+    /// Builds a context without any resource.
     pub fn empty() -> Arc<Contexte> {
         Arc::new(Contexte {
             connaissances: RwLock::default(),
@@ -37,7 +36,7 @@ impl Contexte {
         })
     }
 
-    /// Construit un contexte a partir de ses ressources.
+    /// Builds a context from its resources.
     pub fn new(
         connaissances: Connaissances,
         kvstore: KvStore,
@@ -52,7 +51,7 @@ impl Contexte {
         })
     }
 
-    /// Les connaissances de cet instant : une recherche garde les siennes.
+    /// The knowledge of this instant: a search keeps its own.
     pub fn connaissances(&self) -> Arc<Connaissances> {
         self.connaissances.read().unwrap().clone()
     }
@@ -61,25 +60,25 @@ impl Contexte {
         *self.connaissances.write().unwrap() = Arc::new(c);
     }
 
-    /// Les bases, telles qu'elles sont configurees a cet instant.
+    /// The databases, as they are configured at this instant.
     pub fn bases(&self) -> Bases {
         self.bases.read().unwrap().clone()
     }
 
-    /// Une copie d'une table de correspondance.
+    /// A copy of a lookup table.
     pub fn table(&self, name: &str) -> Option<KvTable> {
         let guard = self.kvstore.lock().ok()?;
         guard.get(name).cloned()
     }
 
-    /// Une table, nommee avec ou sans l'extension de son fichier.
+    /// A table, named with or without the extension of its file.
     pub fn trouver_table(&self, nom: &str) -> Option<KvTable> {
         self.table(nom)
             .or_else(|| self.table(nom.trim_end_matches(".csv")))
             .or_else(|| self.table(&format!("{nom}.csv")))
     }
 
-    /// Ecrit une table de correspondance.
+    /// Writes a lookup table.
     pub fn write_table(&self, table: KvTable) -> Result<()> {
         let mut guard = self
             .kvstore
@@ -88,8 +87,8 @@ impl Contexte {
         guard.put(table)
     }
 
-    /// Ajoute des lignes a une table, creee au besoin. Le verrou est garde de
-    /// la lecture a l'ecriture : deux ajouts simultanes ne se perdent pas.
+    /// Adds rows to a table, created if needed. The lock is held from reading to
+    /// writing: two simultaneous additions are not lost.
     pub fn completer_table(
         &self,
         name: &str,
@@ -107,7 +106,7 @@ impl Contexte {
         guard.put(table)
     }
 
-    /// Supprime une table de correspondance.
+    /// Removes a lookup table.
     pub fn remove_table(&self, name: &str) -> Result<bool> {
         let mut guard = self
             .kvstore
@@ -116,12 +115,12 @@ impl Contexte {
         guard.remove(name)
     }
 
-    /// Fichier d'une table de correspondance.
+    /// File of a lookup table.
     pub fn fichier_de_table(&self, name: &str) -> Option<PathBuf> {
         self.kvstore.lock().ok()?.fichier(name)
     }
 
-    /// Noms des tables de correspondance.
+    /// Names of the lookup tables.
     pub fn table_names(&self) -> Vec<String> {
         self.kvstore.lock().map(|g| g.names()).unwrap_or_default()
     }

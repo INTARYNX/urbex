@@ -1,9 +1,9 @@
-//! Acceleration des data models : `tstats` lit des resumes en colonnes, et les
-//! evenements eux-memes la ou il n'y en a pas encore.
+//! Data model acceleration: `tstats` reads column summaries, and the events
+//! themselves where there are none yet.
 //!
-//! Un resume ne change que la vitesse. Il porte l'empreinte du modele et des
-//! extractions : des qu'ils changent il n'est plus lu, puis il est refait. Tout
-//! calcul qu'il ne sait pas rendre a l'identique lit les evenements.
+//! A summary only changes speed. It carries the fingerprint of the model and of the
+//! extractions: as soon as they change it is no longer read, then it is rebuilt.
+//! Every computation it cannot give identically reads the events.
 
 mod colonnes;
 mod distants;
@@ -35,36 +35,36 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 
-/// A augmenter quand un resume ne se calcule plus pareil.
+/// To be increased when a summary is no longer computed the same way.
 const VERSION: u32 = 1;
 
-/// Evenements d'un bucket que couvre un fichier, au plus.
+/// Events of a bucket a file covers, at most.
 const BLOC: u64 = if cfg!(test) { 10 } else { 500_000 };
 
-/// Un bucket hot attend d'avoir autant de nouveaux evenements : les lire
-/// directement ne coute presque rien.
+/// A hot bucket waits to have this many new events: reading them directly costs
+/// almost nothing.
 const NOUVEAUX: u64 = if cfg!(test) { 4 } else { 20_000 };
 
-/// Cases au-dela desquelles les groupes passent par une table.
+/// Cells beyond which groups go through a table.
 const CASES: u64 = 1 << 22;
 
-/// Un objet racine que `tstats` lit.
+/// A root object `tstats` reads.
 pub(super) struct SurLeModele {
     modele: Modele,
     racine: Objet,
-    /// Sa recherche et sa periode ; `None` si une macro y met des commandes.
+    /// Its search and its time range; `None` if a macro puts commands in it.
     tete: Option<(Recherche, Periode)>,
-    /// Champs dont le modele a besoin ; `None` : peut-etre tous.
+    /// Fields the model needs; `None`: maybe all.
     utiles: Option<Noms>,
-    /// Celle de ses resumes, ou pourquoi il ne peut pas en avoir.
+    /// That of its summaries, or why it cannot have any.
     empreinte: Result<String, &'static str>,
-    /// Vrai si l'index par defaut du compte ne joue qu'en bloc.
+    /// True if the account's default index only applies as a whole.
     index_entier: bool,
     /// `summariesonly=t`
     seuls: bool,
 }
 
-/// L'objet et ses descendants.
+/// The object and its descendants.
 fn famille<'a>(m: &'a Modele, o: &'a Objet) -> Vec<&'a Objet> {
     let mut l = vec![o];
     for fils in m.enfants(o) {
@@ -73,7 +73,7 @@ fn famille<'a>(m: &'a Modele, o: &'a Objet) -> Vec<&'a Objet> {
     l
 }
 
-/// Champs que lisent les objets ; `None` si l'un peut tout lire.
+/// Fields the objects read; `None` if one may read everything.
 fn lus_par_les_objets(objets: &[&Objet]) -> Option<Noms> {
     let mut lus: Noms = METADONNEES.iter().map(|c| c.to_string()).collect();
     for o in objets {
@@ -97,14 +97,14 @@ fn lus_par_les_objets(objets: &[&Objet]) -> Option<Noms> {
     Some(lus)
 }
 
-/// Vrai si l'expression change d'un instant a l'autre.
+/// True if the expression changes from one instant to another.
 fn volatile(expression: &str) -> bool {
     static R: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)\b(now|time|random)\s*\(").unwrap());
     R.is_match(expression)
 }
 
-/// Vrai si l'expression depend du fuseau du compte.
+/// True if the expression depends on the account's time zone.
 fn locale(expression: &str) -> bool {
     static R: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?i)\b(strftime|strptime|relative_time)\s*\(").unwrap()
@@ -134,7 +134,7 @@ impl Moteur<'_> {
         let r = m.tete(args)?;
         let calculs = || objets.iter().flat_map(|o| &o.calculs);
         let connaissances = self.backend.context().map(|c| c.connaissances());
-        // Les `EVAL-` de `props.conf` qui donnent un champ utile.
+        // The `EVAL-` of `props.conf` that give a useful field.
         let des_props = || {
             let l = connaissances.iter().flat_map(|c| &c.props.0);
             l.flat_map(|(_, r)| &r.calculs)
@@ -170,8 +170,8 @@ impl Moteur<'_> {
             }
             Ok(format!("{:016x}", hash64(texte.as_bytes())))
         };
-        // Un index par defaut ajoute a une seule branche de la contrainte ne
-        // se retrouve pas bucket par bucket.
+        // A default index added to a single branch of the constraint cannot be found again
+        // bucket by bucket.
         let index_entier = recherche::analyser(args).is_ok_and(|brut| {
             let defaut = self.backend.index_defaut();
             let avant = format!("{:?}", brut.r);
@@ -201,7 +201,7 @@ impl SurLeModele {
         })
     }
 
-    /// Le plan calcule sur les evenements du modele que `ou` accepte.
+    /// The plan computes on the events of the model that `ou` accepts.
     pub fn reduire(
         &self,
         m: &Moteur,
@@ -230,7 +230,7 @@ impl SurLeModele {
         Ok(total)
     }
 
-    /// Les evenements eux-memes, avec les champs que lit le plan.
+    /// The events themselves, with the fields the plan reads.
     pub fn lignes(&self, m: &Moteur, ou: &Recherche, plan: &Plan) -> Result<Vec<Ligne>> {
         let (resumes, part) = self
             .dans_les_resumes(m, ou, plan, None, |l| l)?
@@ -258,21 +258,21 @@ impl SurLeModele {
         Ok(out)
     }
 
-    /// `summariesonly=t` n'ecarte les autres evenements que si les resumes
-    /// peuvent repondre. Sans acceleration, il n'en existe aucun.
+    /// `summariesonly=t` only sets the other events aside if the summaries can answer.
+    /// Without acceleration, there are none.
     fn seulement_les_resumes(&self, m: &Moteur, plan: &Plan) -> bool {
         self.seuls && (!self.modele.acceleration || self.lisibles(m, plan).is_some())
     }
 
-    /// L'empreinte des resumes, s'ils donnent le meme resultat que la lecture.
+    /// The fingerprint of the summaries, if they give the same result as reading.
     fn lisibles(&self, m: &Moteur, plan: &Plan) -> Option<&str> {
         let mut lus = Noms::new();
         let connus = plan.lus(&mut lus) && !lus.contains("_raw") && !plan.suit_l_ordre();
         if !self.modele.acceleration || !self.index_entier || !connus {
             return None;
         }
-        // Un resume ne garde que les metadonnees et les champs du modele : le
-        // filtre d'un role ne s'y juge que sur les metadonnees.
+        // A summary only keeps the metadata and the fields of the model: the filter of a
+        // role is only judged there on the metadata.
         if let Some(f) = m.backend.filtre() {
             let mut lus = Noms::new();
             recherche::analyser(&f).ok()?.r.lus(&mut lus);
@@ -283,8 +283,8 @@ impl SurLeModele {
         self.empreinte.as_deref().ok()
     }
 
-    /// Applique `traiter` aux evenements que des resumes couvrent, reunis quand
-    /// rien d'utile ne les distingue ; et dit ce qu'il reste a lire.
+    /// Applies `traiter` to the events summaries cover, joined when nothing useful
+    /// tells them apart; and says what remains to be read.
     fn dans_les_resumes<T: Send>(
         &self,
         m: &Moteur,
@@ -303,7 +303,7 @@ impl SurLeModele {
             return Ok(None);
         }
         let a_la_ms = lus.contains("_time");
-        // Le filtre se juge la ou est le resume : ses champs n'en sortent pas.
+        // The filter is judged where the summary is: its fields do not come out of it.
         let mut du_plan = Noms::new();
         plan.lus(&mut du_plan);
         lus.extend(du_plan.iter().cloned());
@@ -356,14 +356,14 @@ impl SurLeModele {
             for p in &mut l {
                 p.dater(grain_rendu);
             }
-            // Les groupes d'un indexeur se partagent entre les fils.
+            // The groups of an indexer are shared between threads.
             let lots = sur_les_lots(&l, 5_000, |lot| peser(lot.to_vec()));
             out.extend(lots);
         }
         Ok(Some((out, part)))
     }
 
-    /// Lit les evenements de `part` et leur donne les champs du modele.
+    /// Reads the events of `part` and gives them the fields of the model.
     fn en_direct<T: Send>(
         &self,
         m: &Moteur,
@@ -403,8 +403,8 @@ impl SurLeModele {
     }
 }
 
-/// Applique `lire` a chaque fichier. Rend ce qu'il en tire, et les premiers
-/// evenements de chaque bucket que cela couvre.
+/// Applies `lire` to each file. Returns what it draws from them, and the first
+/// events of each bucket this covers.
 fn lire_les_resumes<T: Send>(
     resumes: &[ResumeDeBucket],
     lire: impl Fn(&Path) -> Result<T> + Sync,
@@ -421,7 +421,7 @@ fn lire_les_resumes<T: Send>(
     let mut out = Vec::new();
     let mut rompu = None;
     for ((cle, chemin, a), lu) in fichiers.into_iter().zip(lots.into_iter().flatten()) {
-        // Ce qui suit un fichier illisible se lit directement.
+        // What follows an unreadable file is read directly.
         if rompu == Some(cle) {
             continue;
         }
@@ -444,8 +444,7 @@ fn seconde(t: i64) -> Val {
     Val::nb(t.div_euclid(1000) as f64)
 }
 
-/// Une ligne qui vaut pour `n` evenements, et leurs dates extremes en
-/// millisecondes.
+/// A row that counts for `n` events, and their extreme dates in milliseconds.
 #[derive(Debug, Clone)]
 struct Pesee {
     ligne: Ligne,
@@ -455,12 +454,12 @@ struct Pesee {
 }
 
 impl Pesee {
-    /// Vrai si ses evenements tombent dans deux intervalles.
+    /// True if its events fall into two intervals.
     fn a_cheval(&self, i: &Intervalle) -> bool {
         i.placer(&seconde(self.min)) != i.placer(&seconde(self.max))
     }
 
-    /// Donne a la ligne sa date, avec la precision demandee.
+    /// Gives the row its date, with the precision asked.
     fn dater(&mut self, grain: i64) {
         let t = match grain {
             0 => return,
@@ -471,16 +470,16 @@ impl Pesee {
     }
 }
 
-/// Ce qu'une recherche lit dans un resume.
+/// What a search reads in a summary.
 struct Demande {
     champs: Vec<String>,
-    /// Precision utile des dates, en millisecondes ; 0 : aucune date.
+    /// Useful precision of dates, in milliseconds; 0: no date.
     grain: i64,
     earliest: i64,
     latest: i64,
 }
 
-/// Evenements d'un resume que rien d'utile ne distingue.
+/// Events of a summary that nothing useful tells apart.
 struct Groupe {
     premier: usize,
     n: u64,
@@ -488,7 +487,7 @@ struct Groupe {
     max: i64,
 }
 
-/// Separe les groupes selon un critere de plus, de `cases` valeurs.
+/// Separates the groups according to one more criterion, of `cases` values.
 fn separer(groupes: &mut [u32], n: &mut u32, cases: u64, code: impl Fn(usize) -> u64) {
     const VIDE: u32 = u32::MAX;
     let total = u64::from(*n).checked_mul(cases);
@@ -516,8 +515,7 @@ fn separer(groupes: &mut [u32], n: &mut u32, cases: u64, code: impl Fn(usize) ->
 }
 
 impl Demande {
-    /// Lignes distinctes d'un resume et leurs nombres, des plus recentes aux
-    /// plus anciennes.
+    /// Distinct rows of a summary and their counts, from the most recent to the oldest.
     fn lire(&self, chemin: &Path, i: Option<&Intervalle>) -> Result<Vec<Pesee>> {
         let mut f = Fichier::ouvrir(chemin)?;
         let Some((min, max)) = f.dates() else {
@@ -565,7 +563,7 @@ impl Demande {
             let mut groupes: Vec<Groupe> = Vec::with_capacity(n as usize);
             for (g, i) in ids.iter().zip(&retenus) {
                 let t = temps[*i];
-                // Les numeros se suivent dans l'ordre ou ils apparaissent.
+                // Numbers follow each other in the order they appear.
                 if *g as usize == groupes.len() {
                     groupes.push(Groupe {
                         premier: *i,
@@ -581,7 +579,7 @@ impl Demande {
             groupes
         };
         let mut groupes = grouper(self.grain);
-        // Une tranche a cheval sur deux intervalles : a la seconde, plus aucune.
+        // A slice straddling two intervals: to the second, none any more.
         let a_cheval =
             |g: &Groupe| i.is_some_and(|i| i.placer(&seconde(g.min)) != i.placer(&seconde(g.max)));
         if self.grain > 1000 && groupes.iter().any(a_cheval) {
@@ -610,19 +608,19 @@ impl Demande {
 
 // --------------------------------------------------------- construction
 
-/// Etat des resumes d'un objet racine.
+/// State of the summaries of a root object.
 #[derive(Debug, Clone)]
 pub struct Etat {
     pub modele: String,
     pub racine: String,
-    /// Pourquoi il ne peut pas etre resume.
+    /// Why it cannot be summarized.
     pub refus: Option<String>,
     pub etendue: EtendueDesResumes,
-    /// Ce qu'il faut demander aux indexeurs pour connaitre les leurs.
+    /// What has to be asked of the indexers to know theirs.
     pub cible: Option<(SearchRequest, String)>,
 }
 
-/// Un magasin lu avec les connaissances d'un search head.
+/// A store read with the knowledge objects of a search head.
 struct Pour<'a> {
     store: &'a IndexStore,
     contexte: Option<Arc<Contexte>>,
@@ -638,7 +636,7 @@ impl Backend for Pour<'_> {
     }
 }
 
-/// Un moteur sur le magasin lui-meme, sans compte ni indexeur.
+/// An engine on the store itself, without account or indexer.
 fn moteur<'a>(backend: &'a dyn Backend, bilan: &'a Bilan) -> Moteur<'a> {
     Moteur {
         backend,
@@ -653,7 +651,7 @@ fn moteur<'a>(backend: &'a dyn Backend, bilan: &'a Bilan) -> Moteur<'a> {
     }
 }
 
-/// Les racines des modeles acceleres.
+/// The roots of the accelerated models.
 fn a_accelerer(m: &Moteur) -> Vec<(Modele, String, Result<SurLeModele>)> {
     let mut l = Vec::new();
     for modele in m.modeles().0.into_values().filter(|m| m.acceleration) {
@@ -673,11 +671,11 @@ fn a_accelerer(m: &Moteur) -> Vec<(Modele, String, Result<SurLeModele>)> {
     l
 }
 
-/// Met a jour les resumes de tous les modeles acceleres, et efface ceux qui ne
-/// servent plus. `arreter` l'interrompt.
+/// Updates the summaries of all the accelerated models, and erases those no longer
+/// used. `arreter` interrupts it.
 ///
-/// `autres` : les search heads que ce magasin sert, avec leurs modeles et leur
-/// fuseau.
+/// `autres`: the search heads this store serves, with their models and their time
+/// zone.
 pub fn entretenir(
     store: &IndexStore,
     autres: &[(Arc<Contexte>, Fuseau)],
@@ -697,7 +695,7 @@ pub fn entretenir(
         for (modele, racine, d) in au_fuseau(*fuseau, || a_accelerer(&m)) {
             match d.map(|d| (d.empreinte.clone(), d)) {
                 Ok((Ok(empreinte), d)) => {
-                    // La periode a resumer peut differer d'un search head a l'autre.
+                    // The time range to summarize may differ from one search head to another.
                     utiles.insert(empreinte.clone());
                     a_faire.push((modele.nom, racine, empreinte, d, backend, *fuseau));
                 }
@@ -709,7 +707,7 @@ pub fn entretenir(
         }
     }
     store.purger_les_resumes(&utiles);
-    // Les recherches passent d'abord : un quart des coeurs suffit.
+    // Searches go first: a quarter of the cores is enough.
     let coeurs = std::thread::available_parallelism().map_or(1, |n| n.get());
     sur_peu_de_fils(coeurs.div_ceil(4), || {
         for (modele, racine, empreinte, d, backend, fuseau) in a_faire {
@@ -732,12 +730,12 @@ fn resumer(
     let Some(req) = d.demande() else {
         return Ok(());
     };
-    // Les plus recents d'abord : ce sont les plus lus.
+    // The most recent first: they are the most read.
     for b in store.a_resumer(&req, empreinte)?.into_iter().rev() {
         let debut = |i: usize| i.checked_sub(1).map_or(0, |i| b.resume.fichiers[i].1);
         let faits = b.resume.fichiers.len();
         let mut rang = debut(faits);
-        // Le dernier fichier, s'il reste de la place, se complete.
+        // The last file, if there is room left, is filled up.
         let mut dernier = faits.checked_sub(1).map(|i| (debut(i), rang));
         while rang < b.docs && (!b.hot || b.docs - rang >= NOUVEAUX) {
             if arreter() {
@@ -766,8 +764,8 @@ fn resumer(
     Ok(())
 }
 
-/// Ajoute aux colonnes les evenements du modele parmi ces rangs d'un bucket.
-/// Faux si `arreter` l'a interrompu.
+/// Adds to the columns the events of the model among these ranks of a bucket. False
+/// if `arreter` interrupted it.
 fn lire_des_rangs(
     m: &Moteur,
     d: &SurLeModele,
@@ -780,7 +778,7 @@ fn lire_des_rangs(
         seul: Some((b.cle, de, a)),
         ..Default::default()
     };
-    // Tout le bucket, meme ce qui precede la periode a resumer.
+    // The whole bucket, even what precedes the time range to summarize.
     let toujours = Periode {
         earliest: None,
         latest: None,
@@ -809,7 +807,7 @@ fn lire_des_rangs(
     Ok(entier)
 }
 
-/// Etat des resumes de chaque modele accelere.
+/// State of the summaries of each accelerated model.
 pub fn etats(store: &IndexStore) -> Result<Vec<Etat>> {
     let bilan = Bilan::default();
     let m = moteur(store, &bilan);

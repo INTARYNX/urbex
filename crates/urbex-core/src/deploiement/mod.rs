@@ -1,10 +1,11 @@
-//! Distribution de la configuration aux forwarders, compatible avec le serveur
-//! de deploiement de Splunk : `serverclass.conf` dit quelles applications de
-//! `etc/deployment-apps` va chercher chaque machine.
+//! Distribution of the configuration to forwarders, compatible with Splunk's
+//! deployment server: `serverclass.conf` says which applications of
+//! `etc/deployment-apps` each machine fetches.
 //!
-//! Protocole releve entre un forwarder universel et un Splunk 10.9. Tout part
-//! du client : il se connecte, s'abonne, se presente, puis demande a chaque
-//! tour la liste de ses applications et telecharge celles qui ont change.
+//! Protocol observed between a universal forwarder and a Splunk 10.9. Everything
+//! starts from the client: it connects, subscribes, introduces itself, then at
+//! each turn asks for the list of its applications and downloads those that
+//! changed.
 
 pub mod classes;
 pub mod client;
@@ -13,12 +14,12 @@ pub mod paquet;
 pub const CONF: &str = "serverclass.conf";
 pub const CLIENT: &str = "deploymentclient.conf";
 
-/// Canaux du protocole ; la reponse arrive sur `<canal>/reply/<hote>/<nom>`.
+/// Channels of the protocol; the answer arrives on `<channel>/reply/<host>/<name>`.
 pub const BONJOUR: &str = "tenantService/handshake";
 pub const APPEL: &str = "deploymentServer/phoneHome/default";
 pub const BILAN: &str = "deploymentServer/phoneHome/default/metrics";
 
-/// Texte sur dans du XML, en contenu comme en attribut.
+/// Safe text inside XML, in content as in attribute.
 pub fn xml(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -34,7 +35,7 @@ pub fn xml(s: &str) -> String {
     out
 }
 
-/// Encode un morceau d'adresse.
+/// Encodes a piece of address.
 pub fn encoder(v: &str) -> String {
     v.bytes()
         .map(|b| match b {
@@ -46,7 +47,7 @@ pub fn encoder(v: &str) -> String {
         .collect()
 }
 
-/// Nom d'une classe ou d'une application, selon Splunk.
+/// Name of a class or an application, according to Splunk.
 pub fn nom_valide(nom: &str) -> bool {
     !nom.is_empty()
         && nom.len() <= 200

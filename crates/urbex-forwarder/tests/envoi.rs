@@ -1,4 +1,4 @@
-//! Le forwarder face a un indexeur simule.
+//! The forwarder facing a simulated indexer.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -31,8 +31,8 @@ fn lancer(rep: &Path) -> Forwarder {
     )
 }
 
-/// Repond `codes` tour a tour, puis 200 ; rend (chemin, jeton, corps). Les
-/// annonces du forwarder sont acceptees a part.
+/// Answers `codes` in turn, then 200; returns (path, token, body). The
+/// announcements of the forwarder are accepted apart.
 fn indexeur(ecoute: TcpListener, codes: Vec<u16>) -> Receiver<(String, String, String)> {
     recevoir(ecoute, codes, false)
 }
@@ -105,7 +105,7 @@ fn un_refus_est_retente_et_un_redemarrage_ne_renvoie_rien() {
         ),
     )
     .unwrap();
-    // Le premier indexeur n'existe pas : le second prend le relais.
+    // The first indexer does not exist: the second takes over.
     std::fs::write(
         local.join("outputs.conf"),
         format!("[httpout]\nhttpEventCollectorToken = abc\nuri = http://127.0.0.1:1, http://127.0.0.1:{port}\nbatchTimeout = 0\n"),
@@ -127,7 +127,7 @@ fn un_refus_est_retente_et_un_redemarrage_ne_renvoie_rien() {
             ("Splunk abc", "un\ndeux\n")
         );
     }
-    // Le temps d'enregistrer la position.
+    // Time to save the position.
     std::thread::sleep(Duration::from_millis(500));
     drop(f);
     let mut ouvert = std::fs::OpenOptions::new()
@@ -164,7 +164,7 @@ fn une_panne_de_l_indexeur_ne_perd_ni_ne_repete_rien() {
         format!("[httpout]\nhttpEventCollectorToken = abc\nuri = http://127.0.0.1:{port}\nbatchTimeout = 0\n"),
     )
     .unwrap();
-    // L'indexeur est absent, le forwarder redemarre, et le fichier grandit.
+    // The indexer is absent, the forwarder restarts, and the file grows.
     let f = lancer(&rep);
     std::thread::sleep(Duration::from_secs(3));
     drop(f);
@@ -180,7 +180,7 @@ fn une_panne_de_l_indexeur_ne_perd_ni_ne_repete_rien() {
     let recus = indexeur(TcpListener::bind(("127.0.0.1", port)).unwrap(), Vec::new());
     let mut texte = String::new();
     while let Ok((_, _, corps)) = recus.recv_timeout(Duration::from_secs(8)) {
-        // Un envoi ne coupe pas un evenement.
+        // A sending does not cut an event.
         assert!(corps.starts_with("2026-12-26 "), "{corps}");
         texte += &corps;
         if !texte.ends_with('\n') {
@@ -239,7 +239,8 @@ fn le_forwarder_s_annonce_sous_le_meme_guid() {
     assert_eq!((guids[0].len(), &guids[0]), (36, &guids[1]));
 }
 
-/// Un recepteur S2S : lit une connexion, accuse ou non, rend le texte recu.
+/// An S2S receiver: reads a connection, acknowledges or not, returns the text
+/// received.
 fn recepteur(ecoute: &TcpListener, accuse: bool) -> String {
     use urbex_core::s2s::{accuser, ecrire_message, Lecteur, Trame, CAPACITES};
     let (mut flux, _) = ecoute.accept().unwrap();
@@ -289,7 +290,7 @@ fn sans_accuse_tout_est_renvoye_meme_apres_un_redemarrage() {
     let outputs = format!("[tcpout:a]\nserver = 127.0.0.1:{port}\nuseACK = true\n");
     std::fs::write(local.join("outputs.conf"), outputs).unwrap();
     let f = lancer(&rep);
-    // La veille peut ouvrir la connexion avant les donnees.
+    // The watch may open the connection before the data.
     let suivant = |accuse| loop {
         let t = recepteur(&ecoute, accuse);
         if !t.is_empty() {

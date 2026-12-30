@@ -1,15 +1,14 @@
-//! Client HTTP minimal, avec TLS optionnel.
+//! Minimal HTTP client, with optional TLS.
 //!
-//! Une connexion TCP, une requete HTTP/1.1, une reponse lue en entier.
-//! Suffisant pour les echanges internes d'Urbex (replication, recherche
-//! distribuee) et pour les forwarders.
+//! A TCP connection, an HTTP/1.1 request, a response read entirely. Enough for
+//! Urbex's internal exchanges (replication, distributed search) and for the
+//! forwarders.
 //!
-//! Le corps est conserve tel quel en octets : une reponse binaire ou non
-//! UTF-8 n'est pas alteree. Les en-tetes Content-Length et
-//! Transfer-Encoding: chunked sont respectes ; sans eux, la reponse est lue
-//! jusqu'a la fermeture de la connexion.
+//! The body is kept as is in bytes: a binary or non-UTF-8 response is not altered.
+//! The Content-Length and Transfer-Encoding: chunked headers are honoured; without
+//! them, the response is read until the connection closes.
 //!
-//! Une URL https:// etablit une session TLS verifiee selon `Confiance`.
+//! An https:// URL sets up a TLS session verified according to `Confiance`.
 
 use crate::tls::{self, Confiance};
 use anyhow::{anyhow, Result};
@@ -17,7 +16,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-/// Reponse HTTP, reduite au code et au corps.
+/// HTTP response, reduced to the code and the body.
 #[derive(Debug)]
 pub struct HttpResponse {
     pub status: u16,
@@ -36,7 +35,7 @@ pub struct HttpClient {
     pub host: String,
     pub port: u16,
     pub token: Option<String>,
-    /// En-tetes propres au serveur appele, sans saut de ligne.
+    /// Headers specific to the server called, without line break.
     pub entetes: Vec<(String, String)>,
     pub timeout: Duration,
     pub tls: bool,
@@ -44,10 +43,10 @@ pub struct HttpClient {
 }
 
 impl HttpClient {
-    /// Construit un client a partir d'une URL (http://hote:port ou https://hote:port).
+    /// Builds a client from a URL (http://host:port or https://host:port).
     ///
-    /// Sans schema, https est suppose, comme entre deux splunkd. Le port par
-    /// defaut est 8089, et 443 apres https://.
+    /// Without a scheme, https is assumed, as between two splunkd. The default port is
+    /// 8089, and 443 after https://.
     pub fn from_url(url: &str) -> Result<HttpClient> {
         let lower = url.to_ascii_lowercase();
         let (reste, use_tls, port_defaut) = if lower.starts_with("https://") {
@@ -88,50 +87,50 @@ impl HttpClient {
         self
     }
 
-    /// Choisit les certificats acceptes.
+    /// Chooses the accepted certificates.
     pub fn with_confiance(mut self, confiance: &Confiance) -> Self {
         self.confiance = confiance.clone();
         self
     }
 
-    /// Ajoute une autorite de certification PEM en plus des racines webpki.
+    /// Adds a PEM certificate authority on top of the webpki roots.
     pub fn with_ca_pem(mut self, pem: &[u8]) -> Self {
         self.confiance.autorite = Some(pem.to_vec());
         self
     }
 
-    /// Envoie une requete POST et renvoie la reponse.
+    /// Sends a POST request and returns the response.
     pub fn post(&self, path: &str, content_type: &str, body: &[u8]) -> Result<HttpResponse> {
         self.request("POST", path, Some(content_type), body)
     }
 
-    /// Envoie des octets par PUT.
+    /// Sends bytes with PUT.
     pub fn put(&self, path: &str, body: &[u8]) -> Result<HttpResponse> {
         self.request("PUT", path, Some("application/octet-stream"), body)
     }
 
-    /// Envoie une requete GET et renvoie la reponse.
+    /// Sends a GET request and returns the response.
     pub fn get(&self, path: &str) -> Result<HttpResponse> {
         self.request("GET", path, None, &[])
     }
 
-    /// Envoie une requete DELETE et renvoie la reponse.
+    /// Sends a DELETE request and returns the response.
     pub fn delete(&self, path: &str) -> Result<HttpResponse> {
         self.request("DELETE", path, None, &[])
     }
 
-    /// Envoie un corps JSON par PUT.
+    /// Sends a JSON body with PUT.
     #[cfg(test)]
     pub(crate) fn put_json(&self, path: &str, body: &str) -> Result<HttpResponse> {
         self.request("PUT", path, Some("application/json"), body.as_bytes())
     }
 
-    /// Envoie une requete DELETE avec un corps JSON.
+    /// Sends a DELETE request with a JSON body.
     pub fn delete_json(&self, path: &str, body: &str) -> Result<HttpResponse> {
         self.request("DELETE", path, Some("application/json"), body.as_bytes())
     }
 
-    /// Etablit la connexion (TLS si besoin) et envoie la requete.
+    /// Sets up the connection (TLS if needed) and sends the request.
     fn request(
         &self,
         methode: &str,
@@ -157,7 +156,7 @@ impl HttpClient {
         }
     }
 
-    /// Ecrit la requete et lit la reponse sur un flux deja etabli.
+    /// Writes the request and reads the response on an already established stream.
     fn envoyer<S: Read + Write>(
         &self,
         flux: &mut S,
@@ -180,8 +179,8 @@ impl HttpClient {
             request.push_str(&format!("{nom}: {valeur}\r\n"));
         }
         request.push_str("Connection: close\r\n\r\n");
-        // La requete est ecrite en un seul bloc, corps binaire compris : le
-        // serveur peut la lire d'une traite.
+        // The request is written in a single block, binary body included: the server can
+        // read it in one go.
         let mut payload = Vec::from(request.as_bytes());
         payload.extend_from_slice(body);
         flux.write_all(&payload)?;
@@ -190,13 +189,13 @@ impl HttpClient {
         lire_reponse(flux)
     }
 
-    /// Envoie un corps JSON.
+    /// Sends a JSON body.
     pub fn post_json(&self, path: &str, body: &str) -> Result<HttpResponse> {
         self.post(path, "application/json", body.as_bytes())
     }
 }
 
-/// Cherche un motif d'octets dans un tampon.
+/// Looks for a byte pattern in a buffer.
 fn trouver(tampon: &[u8], motif: &[u8]) -> Option<usize> {
     if motif.is_empty() || tampon.len() < motif.len() {
         return None;
@@ -204,14 +203,14 @@ fn trouver(tampon: &[u8], motif: &[u8]) -> Option<usize> {
     tampon.windows(motif.len()).position(|f| f == motif)
 }
 
-/// Lit une reponse HTTP complete sur la connexion.
+/// Reads a complete HTTP response on the connection.
 ///
-/// Le corps est renvoye brut, sans transcodage : seuls les en-tetes sont
-/// interpretes comme du texte (ASCII).
+/// The body is returned raw, without transcoding: only the headers are interpreted
+/// as text (ASCII).
 fn lire_reponse<S: Read>(stream: &mut S) -> Result<HttpResponse> {
     let mut raw = Vec::new();
     let mut buffer = [0u8; 4096];
-    // 1. En-tetes : jusqu'a la ligne vide separatrice.
+    // 1. Headers: up to the empty separating line.
     let fin_entetes = loop {
         if let Some(pos) = trouver(&raw, b"\r\n\r\n") {
             break pos;
@@ -248,7 +247,7 @@ fn lire_reponse<S: Read>(stream: &mut S) -> Result<HttpResponse> {
             }
         }
     }
-    // 2. Corps : brut, decode des chunks si besoin.
+    // 2. Body: raw, chunks decoded if needed.
     let mut corps = raw.split_off(fin_entetes + 4);
     if chunked {
         corps = lire_chunked(&mut corps, stream)?;
@@ -274,17 +273,17 @@ fn lire_reponse<S: Read>(stream: &mut S) -> Result<HttpResponse> {
     })
 }
 
-/// Decode un corps Transfer-Encoding: chunked.
+/// Decodes a Transfer-Encoding: chunked body.
 ///
-/// `initial` contient les octets deja lus apres les en-tetes ; la fonction
-/// lit la suite sur la connexion au fur et a mesure.
+/// `initial` holds the bytes already read after the headers; the function reads the
+/// rest on the connection as it goes.
 fn lire_chunked<S: Read>(initial: &mut Vec<u8>, stream: &mut S) -> Result<Vec<u8>> {
     let mut tampon = std::mem::take(initial);
     let mut out = Vec::new();
     let mut pos = 0usize;
     let mut buffer = [0u8; 4096];
     loop {
-        // Ligne de taille : "<taille hexadecimale>[;extension]\r\n".
+        // Size line: "<hexadecimal size>[;extension]\r\n".
         let fin = loop {
             if let Some(p) = trouver(&tampon[pos..], b"\r\n") {
                 break pos + p;
@@ -301,10 +300,10 @@ fn lire_chunked<S: Read>(initial: &mut Vec<u8>, stream: &mut S) -> Result<Vec<u8
             .map_err(|_| anyhow!("taille de chunk illisible : {ligne}"))?;
         pos = fin + 2;
         if taille == 0 {
-            // Fin du corps : les eventuels trailers sont ignores.
+            // End of the body: any trailers are ignored.
             return Ok(out);
         }
-        // Le chunk et son CRLF final.
+        // The chunk and its final CRLF.
         while tampon.len() < pos + taille + 2 {
             let n = stream.read(&mut buffer)?;
             if n == 0 {
@@ -322,7 +321,7 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
 
-    /// Lit une requete HTTP complete sur un flux (test).
+    /// Reads a complete HTTP request on a stream (test).
     fn lire_requete<S: Read>(flux: &mut S) -> Vec<u8> {
         let mut request = Vec::new();
         let mut buffer = [0u8; 1024];
@@ -349,8 +348,8 @@ mod tests {
         request
     }
 
-    /// Demarre un serveur qui repond une seule fois avec `reponse` des que la
-    /// requete complete est recue. Renvoie le port et le thread.
+    /// Starts a server that answers only once with `reponse` as soon as the whole
+    /// request is received. Returns the port and the thread.
     fn serveur_unique(reponse: Vec<u8>) -> (u16, std::thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -367,7 +366,7 @@ mod tests {
         (port, handle)
     }
 
-    /// Serveur HTTPS unique avec un certificat auto-signe pour localhost.
+    /// Single HTTPS server with a self-signed certificate for localhost.
     fn serveur_tls_unique(reponse: Vec<u8>) -> (u16, Vec<u8>, std::thread::JoinHandle<Vec<u8>>) {
         let rcgen::CertifiedKey { cert, signing_key } =
             rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();

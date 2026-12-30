@@ -1,4 +1,4 @@
-//! Variables `$nom$` des messages et des parametres d'action.
+//! `$name$` variables of messages and action parameters.
 
 use std::collections::BTreeMap;
 use urbex_core::langage::temps::strftime;
@@ -6,15 +6,15 @@ use urbex_core::langage::temps::strftime;
 #[derive(Default)]
 pub struct Jetons {
     pub valeurs: BTreeMap<String, String>,
-    /// Champs du premier resultat, pour `$result.champ$`.
+    /// Fields of the first result, for `$result.field$`.
     pub premier: BTreeMap<String, String>,
-    /// Instant du declenchement, pour `$time:format$`.
+    /// Instant of the trigger, for `$time:format$`.
     pub instant: f64,
 }
 
 impl Jetons {
-    /// Remplace chaque variable ; une variable inconnue devient vide. Un `$`
-    /// qui n'en ouvre pas une reste tel quel.
+    /// Replaces each variable; an unknown variable becomes empty. A `$` that does not
+    /// open one stays as it is.
     pub fn remplacer(&self, texte: &str) -> String {
         let (mut out, mut reste) = (String::new(), texte);
         while let Some(i) = reste.find('$') {
@@ -43,7 +43,7 @@ impl Jetons {
     }
 }
 
-/// Un champ ou un format de date admet des espaces, un autre nom non.
+/// A field or a date format admits spaces, another name does not.
 fn est_un_nom(n: &str) -> bool {
     if n.contains(['\n', '\r']) {
         return false;

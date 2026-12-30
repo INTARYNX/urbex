@@ -1,14 +1,14 @@
-//! Compare le moteur `splunk` aux reponses d'un vrai Splunk.
+//! Compares the `splunk` engine with the answers of a real Splunk.
 //!
-//! `compat/reference.json` contient les reponses enregistrees par
-//! `compat/enregistrer.mjs` pour chaque recherche de `compat/corpus.txt`.
-//! `compat/ecarts.txt` liste les recherches dont l'ecart est connu : le test
-//! echoue si une autre recherche differe, ou si un ecart liste a disparu.
+//! `compat/reference.json` holds the answers recorded by `compat/enregistrer.mjs`
+//! for each search of `compat/corpus.txt`. `compat/ecarts.txt` lists the searches
+//! whose difference is known: the test fails if another search differs, or if a
+//! listed difference is gone.
 //!
-//! `reference.json` n'est pas dans le depot : sans lui, le test ne compare
-//! rien et passe. `enregistrer.mjs` le produit a partir d'un Splunk.
+//! `reference.json` is not in the repository: without it, the test compares nothing
+//! and passes. `enregistrer.mjs` produces it from a Splunk.
 //!
-//! Pour voir le detail : `COMPAT_RAPPORT=rapport.txt cargo test ...`.
+//! To see the details: `COMPAT_RAPPORT=rapport.txt cargo test ...`.
 
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +18,7 @@ use urbex_core::event::Event;
 use urbex_core::index::IndexStore;
 use urbex_core::langage::{completer, executer, verifier, Periode, Resultat};
 
-/// Champs internes de Splunk, sans equivalent.
+/// Internal fields of Splunk, without equivalent.
 const INTERNES: &[&str] = &[
     "_bkt",
     "_cd",
@@ -52,7 +52,7 @@ fn evenements() -> Vec<Event> {
             let champ = |k: &str| v[k].as_str().unwrap().to_string();
             let raw = match &v["event"] {
                 Value::String(s) => s.clone(),
-                // Le texte d'origine garde l'ordre des cles.
+                // The original text keeps the order of keys.
                 _ => l[l.find("\"event\":").unwrap() + 8..l.len() - 1].to_string(),
             };
             Event {
@@ -72,7 +72,7 @@ fn egaux(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    // Les moyennes different au dernier chiffre selon l'ordre des sommes.
+    // Means differ in the last digit according to the order of sums.
     let chiffres = |s: &str| s.chars().filter(char::is_ascii_digit).count();
     match (a.parse::<f64>(), b.parse::<f64>()) {
         (Ok(x), Ok(y)) if chiffres(a).max(chiffres(b)) >= 12 => {
@@ -93,7 +93,7 @@ fn valeurs(v: &Value) -> Vec<String> {
     }
 }
 
-/// Premiere difference entre les deux reponses.
+/// First difference between the two answers.
 fn difference(q: &str, attendu: &Value, r: &Resultat) -> Option<String> {
     let cols: Vec<&str> = attendu["champs"]
         .as_array()
@@ -107,8 +107,8 @@ fn difference(q: &str, attendu: &Value, r: &Resultat) -> Option<String> {
         .iter()
         .map(String::as_str)
         .filter(|c| !INTERNES.contains(c))
-        // Splunk n'extrait que les champs cites par la recherche ; urbex
-        // rend tous les champs des evenements.
+        // Splunk only extracts the fields cited by the search; urbex returns all the
+        // fields of events.
         .filter(|c| r.transformante || cols.contains(c))
         .collect();
     if cols != nous {
@@ -173,7 +173,7 @@ fn les_reponses_sont_celles_de_splunk() {
             (None, Ok(Err(e))) => Some(format!("erreur : {e}")),
             (None, Ok(Ok(r))) => difference(q, attendu, &r),
         };
-        // Une recherche tient sur une ligne dans la liste des ecarts.
+        // A search fits on one line in the list of differences.
         let cle = q.replace('\n', " ");
         let connu = ecarts.contains(&cle);
         match diff {

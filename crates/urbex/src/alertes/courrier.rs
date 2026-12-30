@@ -1,4 +1,4 @@
-//! Action `email` : compose le message et le confie au serveur SMTP.
+//! `email` action: composes the message and hands it to the SMTP server.
 
 use super::actions::{Action, Envoi};
 use super::conditions::{raison, toujours};
@@ -12,14 +12,14 @@ use urbex_core::langage::Resultat;
 use urbex_core::secrets;
 use urbex_core::tls::Confiance;
 
-/// Une liste d'adresses, separees par des virgules ou des points-virgules.
+/// A list of addresses, separated by commas or semicolons.
 fn liste(texte: &str) -> Vec<String> {
     let l = texte.split([',', ';']).map(str::trim);
     l.filter(|x| !x.is_empty()).map(str::to_string).collect()
 }
 
-/// `allowedDomainList` : une liste nommee l'emporte sur `allow_all`, et
-/// `deny_all` sur tout.
+/// `allowedDomainList`: a named list takes precedence over `allow_all`, and
+/// `deny_all` over everything.
 fn permis(adr: &str, domaines: &[String]) -> bool {
     let est = |mot: &str| domaines.iter().any(|d| d.eq_ignore_ascii_case(mot));
     if est("deny_all") {
@@ -36,7 +36,7 @@ fn permis(adr: &str, domaines: &[String]) -> bool {
     domaine.is_some_and(|(_, d)| nommes.any(|n| n.trim_start_matches('@').eq_ignore_ascii_case(d)))
 }
 
-/// Nom de ce noeud, tel qu'un en-tete l'admet.
+/// Name of this node, as a header admits it.
 fn nom_d_hote(nom: &str) -> String {
     let n: String = nom
         .chars()
@@ -59,8 +59,8 @@ fn serveur(e: &Envoi, a: &Action) -> Result<Serveur> {
         ),
         None => (adresse, if tls { 465 } else { 25 }),
     };
-    // Le compte de l'administrateur ne suit pas une recherche qui choisit son
-    // propre serveur.
+    // The administrator's account does not follow a search that chooses its own
+    // server.
     let nom = a.du_systeme("auth_username");
     let compte = if nom.is_empty() || a.remplace("mailserver") {
         None
@@ -95,7 +95,7 @@ fn serveur(e: &Envoi, a: &Action) -> Result<Serveur> {
     })
 }
 
-/// Colonnes et cellules des resultats joints au corps du message.
+/// Columns and cells of the results attached to the body of the message.
 fn tableau(r: &Resultat, max: usize) -> (Vec<&str>, Vec<Vec<String>>) {
     let evenements = !r.transformante && r.champs.iter().any(|c| c == "_raw");
     let colonnes: Vec<&str> = if evenements {
@@ -168,7 +168,7 @@ fn tableau_html(r: &Resultat, max: usize) -> String {
     out + "</table>\n"
 }
 
-/// Compose le message ; rien si aucun destinataire n'est permis.
+/// Composes the message; nothing if no recipient is allowed.
 fn composer(e: &Envoi, a: &Action) -> Result<Message> {
     let j = e.jetons(a);
     let genre = if toujours(&e.r) { "report" } else { "alert" };
@@ -197,7 +197,7 @@ fn composer(e: &Envoi, a: &Action) -> Result<Message> {
         d if d.contains('@') => d.to_string(),
         d => format!("{d}@{}", nom_d_hote(&e.app.noeud.nom)),
     };
-    // `subject` vaut pour les deux genres, sauf si useNSSubject les separe.
+    // `subject` applies to both kinds, unless useNSSubject separates them.
     let sujet = if a.actif("useNSSubject") {
         a.param(&format!("subject.{genre}"))
     } else {
@@ -216,7 +216,7 @@ fn composer(e: &Envoi, a: &Action) -> Result<Message> {
         let t = strftime(e.instant as f64, "%Y-%m-%d %H:%M:%S %Z");
         faits.push(("Trigger time", t.unwrap_or_default()));
     }
-    // Sans adresse de front, un lien ne menerait qu'a l'API.
+    // Without a front address, a link would only lead to the API.
     let mut liens: Vec<(&str, String)> = Vec::new();
     if !a.param("hostname").is_empty() {
         if a.actif("include.results_link") {

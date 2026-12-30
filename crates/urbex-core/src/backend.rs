@@ -1,4 +1,4 @@
-//! Ce que le moteur de recherche attend d'un magasin d'evenements.
+//! What the search engine expects from an event store.
 
 use crate::bases::federation::Federe;
 use crate::bases::mongodb::{self, Collection};
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Index a lire, selon leur `datatype`.
+/// Indexes to read, according to their `datatype`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum Genre {
     #[default]
@@ -25,61 +25,61 @@ pub enum Genre {
     Tous,
 }
 
-/// Contraintes indexables transmises au magasin. C'est aussi le corps de la
-/// recherche qu'un master de cluster envoie a ses pairs.
+/// Indexable constraints passed to the store. This is also the body of the
+/// search a cluster master sends to its peers.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SearchRequest {
-    /// Index demandes, jokers admis ; tous, sauf les internes, si vide.
+    /// Indexes asked for, wildcards allowed; all, except internal ones, if empty.
     pub indexes: Vec<String>,
-    /// Index que le compte a le droit de lire ; sans restriction si vide.
+    /// Indexes the account may read; no restriction if empty.
     pub permis: Vec<String>,
-    /// Index qu'il n'a pas le droit de lire ; ils l'emportent sur `permis`.
+    /// Indexes it may not read; they win over `permis`.
     pub interdits: Vec<String>,
     /// Bornes en millisecondes, incluses.
     pub earliest: Option<i64>,
     pub latest: Option<i64>,
-    /// Mots que l'index peut verifier ; l'appelant refiltre toujours.
+    /// Words the index can check; the caller always filters again.
     pub mots: Mots,
-    /// (champ, valeurs) : la metadonnee vaut l'une des valeurs, jokers admis,
-    /// sans tenir compte de la casse. Les entrees sont cumulees (ET).
+    /// (field, values): the metadata is one of the values, wildcards allowed,
+    /// whatever the case. Entries accumulate (AND).
     pub metadata_any: Vec<(String, Vec<String>)>,
-    /// Seuls la date, l'index et les metadonnees importent : ni texte brut ni
-    /// champs dans la reponse.
+    /// Only the date, the index and the metadata matter: neither raw text nor
+    /// fields in the answer.
     pub leger: bool,
     pub genre: Genre,
-    /// Taille de page visee.
+    /// Page size aimed at.
     pub limit: usize,
-    /// Ne vaut que dans ce processus.
+    /// Only holds in this process.
     #[serde(skip)]
     pub part: Part,
-    /// Ce que l'indexeur interroge a deja rendu par ses resumes.
+    /// What the queried indexer already returned through its summaries.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rendus: Option<Rendus>,
 }
 
-/// Les evenements d'un magasin qu'il reste a lire. Un bucket s'y designe par sa
-/// cle, un evenement par son rang d'arrivee dans le bucket.
+/// The events of a store that remain to be read. A bucket is designated there by
+/// its key, an event by its arrival rank in the bucket.
 #[derive(Debug, Clone, Default)]
 pub struct Part {
-    /// (bucket, n) : ses `n` premiers evenements sont connus par un resume.
+    /// (bucket, n): its first `n` events are known through a summary.
     pub couverts: Vec<(u64, u64)>,
-    /// (bucket, de, a) : rien d'autre que ces rangs, `a` exclu.
+    /// (bucket, from, to): nothing but these ranks, `to` excluded.
     pub seul: Option<(u64, u64, u64)>,
-    /// Ce que chaque indexeur a deja rendu, par adresse.
+    /// What each indexer already returned, by address.
     pub ailleurs: Vec<(String, Rendus)>,
 }
 
-/// Evenements que les resumes d'un indexeur ont deja donnes.
+/// Events the summaries of an indexer already gave.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Rendus {
-    /// Les cles des buckets ne valent que pour ce magasin, ouvert cette fois.
+    /// Bucket keys only hold for this store, opened this time.
     pub instance: u64,
-    /// Comme `Part::couverts`.
+    /// Like `Part::couverts`.
     pub couverts: Vec<(u64, u64)>,
 }
 
-/// Tous les evenements.
+/// All the events.
 pub static TOUT: Part = Part {
     couverts: Vec::new(),
     seul: None,
@@ -87,13 +87,13 @@ pub static TOUT: Part = Part {
 };
 
 impl Part {
-    /// Ce que cet indexeur a deja rendu.
+    /// What this indexer already returned.
     pub fn rendus_par(&self, adresse: &str) -> Option<Rendus> {
         let un = self.ailleurs.iter().find(|(a, _)| a == adresse);
         un.map(|(_, r)| r.clone())
     }
 
-    /// Rangs a lire dans un bucket de `docs` evenements ; `None` si aucun.
+    /// Ranks to read in a bucket of `docs` events; `None` if none.
     pub fn rangs(&self, cle: u64, docs: u64) -> Option<(u64, u64)> {
         if let Some((c, de, a)) = self.seul {
             return (c == cle).then_some((de, a));
@@ -105,74 +105,74 @@ impl Part {
     }
 }
 
-/// Resume d'un data model sur le debut d'un bucket.
+/// Summary of a data model over the start of a bucket.
 #[derive(Debug, Clone)]
 pub struct ResumeDeBucket {
-    /// Cle du bucket.
+    /// Key of the bucket.
     pub cle: u64,
-    /// Fichiers qui se suivent depuis le rang 0, et le rang ou chacun s'arrete.
+    /// Files that follow one another from rank 0, and the rank where each stops.
     pub fichiers: Vec<(PathBuf, u64)>,
 }
 
-/// Condition sur les mots d'un evenement. Elle peut en laisser passer trop,
-/// jamais trop peu.
+/// Condition on the words of an event. It may let too many through, never too
+/// few.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub enum Mots {
     #[default]
     Tout,
     Et(Vec<Mots>),
     Ou(Vec<Mots>),
-    /// Mots tous presents dans le texte brut.
+    /// Words all present in the raw text.
     Texte(Vec<String>),
-    /// Mots de la valeur d'un champ : dans le texte brut, ou dans les valeurs
-    /// que le texte n'ecrit pas ainsi.
+    /// Words of the value of a field: in the raw text, or in the values the text
+    /// does not write that way.
     Valeur(Vec<String>),
-    /// Forme courte d'un nombre que le texte ecrit autrement (`200.0`).
+    /// Short form of a number the text writes otherwise (`200.0`).
     Nombre(String),
-    /// Metadonnee (host, source, sourcetype) qui suit ce motif, sans tenir
-    /// compte de la casse.
+    /// Metadata (host, source, sourcetype) that follows this pattern, whatever the
+    /// case.
     Meta(String, String),
 }
 
-/// Un bucket, tel que `dbinspect` le montre.
+/// A bucket, as `dbinspect` shows it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct InfoBucket {
     pub index: String,
     pub serveur: String,
     pub numero: u64,
-    /// Noeud qui a cree le bucket ; vide s'il n'est pas connu.
+    /// Node that created the bucket; empty if unknown.
     pub guid: String,
     pub etat: String,
     pub chemin: String,
-    /// Dates du premier et du dernier evenement, en millisecondes.
+    /// Dates of the first and last event, in milliseconds.
     pub debut: i64,
     pub fin: i64,
-    /// Un index encore vide a un bucket sans evenement.
+    /// A still empty index has a bucket without events.
     pub evenements: u64,
     pub octets: u64,
-    /// Derniere modification du repertoire, en secondes.
+    /// Last modification of the directory, in seconds.
     pub modifie: i64,
-    /// Nombre de valeurs de host, source et sourcetype.
+    /// Number of values of host, source and sourcetype.
     pub distincts: [u64; 3],
-    /// Ce qui est abime, si l'examen a ete demande.
+    /// What is damaged, if the examination was asked for.
     pub degat: Option<String>,
 }
 
-/// Comptes demandes au magasin, sans lire les evenements.
+/// Counts asked from the store, without reading the events.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DemandeDeComptes {
-    /// Index, droits et periode ; les mots et les metadonnees n'y servent pas.
+    /// Index, rights and time range; words and metadata do not serve there.
     pub recherche: SearchRequest,
-    /// Metadonnees a distinguer, parmi host, source et sourcetype.
+    /// Metadata to tell apart, among host, source and sourcetype.
     pub par: Vec<String>,
-    /// Largeur des tranches de temps a distinguer, en millisecondes.
+    /// Width of the time slices to tell apart, in milliseconds.
     pub tranche: Option<i64>,
-    /// Dates du premier et du dernier evenement de chaque groupe.
+    /// Dates of the first and last event of each group.
     pub dates: bool,
 }
 
-/// Evenements qui partagent les metadonnees et la tranche demandees. Une
-/// metadonnee non demandee est vide ; une date non demandee vaut 0.
+/// Events that share the metadata and the slice asked for. A metadata not asked
+/// for is empty; a date not asked for is 0.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Compte {
     pub index: String,
@@ -184,12 +184,11 @@ pub struct Compte {
     pub max: i64,
 }
 
-/// Job dont `loadjob` relit les resultats.
+/// Job whose results `loadjob` reads again.
 #[derive(Debug, Clone, Copy)]
 pub enum RefJob<'a> {
     Sid(&'a str),
-    /// Derniere execution planifiee d'une recherche ; `rang` 1 designe la
-    /// precedente.
+    /// Last scheduled run of a search; `rang` 1 designates the previous one.
     Sauvegardee {
         compte: &'a str,
         app: &'a str,
@@ -198,85 +197,84 @@ pub enum RefJob<'a> {
     },
 }
 
-/// Magasin d'evenements, local (Tantivy) ou distribue.
+/// Event store, local (Tantivy) or distributed.
 pub trait Backend: Sync {
-    /// Une page d'evenements, du plus recent au plus ancien : les `limit`
-    /// derniers, et tous ceux qui partagent la milliseconde du plus ancien
-    /// d'entre eux. La page suivante se demande donc avec `latest` juste
-    /// avant cette date ; une page plus courte que `limit` est la derniere.
+    /// A page of events, newest first: the last `limit` ones, and all those that
+    /// share the millisecond of the oldest of them. The next page is therefore asked
+    /// with `latest` just before that date; a page shorter than `limit` is the last
+    /// one.
     fn search(&self, req: &SearchRequest) -> Result<Vec<Event>>;
 
-    /// Buckets des index de la demande, bornes comprises. `examiner` : relit
-    /// leurs fichiers pour trouver ceux qui sont abimes.
+    /// Buckets of the indexes of the request, bounds included. `examiner`: reads
+    /// their files again to find those that are damaged.
     fn buckets(&self, req: &SearchRequest, examiner: bool) -> Result<Vec<InfoBucket>> {
         let _ = (req, examiner);
         Ok(Vec::new())
     }
 
-    /// Comptes exacts des evenements ; `None` si le magasin ne sait pas les
-    /// donner : l'appelant lit alors les evenements.
+    /// Exact counts of the events; `None` if the store cannot give them: the caller
+    /// then reads the events.
     fn compter(&self, demande: &DemandeDeComptes) -> Result<Option<Vec<Compte>>> {
         let _ = demande;
         Ok(None)
     }
 
-    /// Resumes d'un data model dans les buckets que vise la demande ; aucun si
-    /// le magasin n'en tient pas.
+    /// Summaries of a data model in the buckets the request targets; none if the
+    /// store holds none.
     fn resumes(&self, req: &SearchRequest, empreinte: &str) -> Result<Vec<ResumeDeBucket>> {
         let _ = (req, empreinte);
         Ok(Vec::new())
     }
 
-    /// Ce que rendent les resumes des indexeurs distants, par adresse. Ceux qui
-    /// ne repondent pas n'y figurent pas : leurs evenements se lisent.
+    /// What the summaries of remote indexers return, by address. Those that do not
+    /// answer are not in it: their events are read.
     fn resumes_distants(&self, demande: &DemandeDeResumes) -> Vec<(String, GroupesDeResumes)> {
         let _ = demande;
         Vec::new()
     }
 
-    /// Ressources annexes : tables de correspondance, data models, tags.
-    /// Leur absence n'est pas une erreur : seules les commandes qui en ont
-    /// besoin echouent.
+    /// Side resources: lookup tables, data models, tags. Their absence is not an
+    /// error: only the commands that need them fail.
     fn context(&self) -> Option<Arc<Contexte>> {
         None
     }
 
-    /// Vrai si le compte a cette capacite ; hors serveur, rien ne la limite.
+    /// True if the account has this capability; outside a server, nothing limits it.
     fn peut(&self, capacite: &str) -> bool {
         let _ = capacite;
         true
     }
 
-    /// Index cherches quand la requete n'en nomme aucun
-    /// (`srchIndexesDefault`) ; tous si la liste est vide.
+    /// Indexes searched when the query names none (`srchIndexesDefault`); all if the
+    /// list is empty.
     fn index_defaut(&self) -> Vec<String> {
         Vec::new()
     }
 
-    /// Filtre impose par les roles du compte (`srchFilter`).
+    /// Filter imposed by the account's roles (`srchFilter`).
     fn filtre(&self) -> Option<String> {
         None
     }
 
-    /// Stanza de `macros.conf` : `nom`, ou `nom(2)` pour deux arguments.
+    /// Stanza of `macros.conf`: `name`, or `name(2)` for two arguments.
     fn macro_de(&self, stanza: &str) -> Option<Cles> {
         self.context()?.connaissances().macros.get(stanza).cloned()
     }
 
-    /// Parametres d'une recherche de `savedsearches.conf`.
+    /// Parameters of a search of `savedsearches.conf`.
     fn recherche_sauvegardee(&self, nom: &str) -> Option<Cles> {
         let _ = nom;
         None
     }
 
-    /// Resultats gardes d'un job que le compte a le droit de lire.
+    /// Kept results of a job the account may read.
     fn job(&self, job: &RefJob) -> Option<Arc<Resultat>> {
         let _ = job;
         None
     }
 
-    /// Lit une adresse de l'API de gestion : le nom du serveur, et le corps
-    /// JSON ou l'etat HTTP du refus.
+    /// Reads an address of the management API: the server name, and the JSON body or
+    /// the HTTP status of the refusal.
     fn rest(&self, adresse: &str) -> Result<(String, Result<serde_json::Value, String>)> {
         let _ = adresse;
         Err(anyhow::anyhow!(
@@ -284,8 +282,8 @@ pub trait Backend: Sync {
         ))
     }
 
-    /// Ouvre une connexion de `db_connections.conf`, avec les droits du
-    /// compte ; `delai` borne chaque requete, en secondes.
+    /// Opens a connection of `db_connections.conf`, with the rights of the account;
+    /// `delai` bounds each query, in seconds.
     fn base(&self, nom: &str, delai: u64) -> Result<Box<dyn Base>> {
         let c = self.context();
         c.map(|c| c.bases())
@@ -293,17 +291,17 @@ pub trait Backend: Sync {
             .ouvrir(nom, None, delai)
     }
 
-    /// La table d'un index federe, par son nom sans `federated:`.
+    /// The table of a federated index, by its name without `federated:`.
     fn federe(&self, nom: &str) -> Option<Federe> {
         self.context()?.bases().federe(nom).cloned()
     }
 
-    /// L'index federe d'un moteur de texte, par son nom sans `federated:`.
+    /// The federated index of a text engine, by its name without `federated:`.
     fn documents(&self, nom: &str) -> Option<Documents> {
         self.context()?.bases().documents(nom).cloned()
     }
 
-    /// Sa source, ouverte avec son compte.
+    /// Its source, opened with its account.
     fn source_de_documents(&self, d: &Documents, delai: u64) -> Result<Client> {
         match self.context() {
             Some(c) => c.bases().joindre_documents(d, None, delai),
@@ -311,12 +309,12 @@ pub trait Backend: Sync {
         }
     }
 
-    /// L'index federe d'une collection MongoDB, par son nom sans `federated:`.
+    /// The federated index of a MongoDB collection, by its name without `federated:`.
     fn collection(&self, nom: &str) -> Option<Collection> {
         self.context()?.bases().collection(nom).cloned()
     }
 
-    /// Sa source, ouverte avec son compte.
+    /// Its source, opened with its account.
     fn joindre_collection(&self, d: &Collection, delai: u64) -> Result<mongodb::Client> {
         match self.context() {
             Some(c) => c.bases().joindre_collection(d, None, delai),
@@ -324,48 +322,48 @@ pub trait Backend: Sync {
         }
     }
 
-    /// L'index federe d'un autre Splunk, par son nom sans `federated:`.
+    /// The federated index of another Splunk, by its name without `federated:`.
     fn splunk(&self, nom: &str) -> Option<Splunk> {
         self.context()?.bases().splunk(nom).cloned()
     }
 
-    /// Sa source, ouverte avec le compte de service du fournisseur.
+    /// Its source, opened with the service account of the provider.
     fn joindre_splunk(&self, s: &Splunk) -> Result<splunk::Client> {
         let c = self.context();
         c.map(|c| c.bases()).unwrap_or_default().joindre_splunk(s)
     }
 
-    /// Vrai si le compte peut lire cet index ; hors serveur, rien ne le limite.
+    /// True if the account may read this index; outside a server, nothing limits it.
     fn index_lisible(&self, index: &str) -> bool {
         let _ = index;
         true
     }
 
-    /// Une sortie de `db_outputs.conf` et sa base, avec les droits du compte.
+    /// An output of `db_outputs.conf` and its database, with the rights of the account.
     fn sortie_de_base(&self, nom: &str) -> Result<(Sortie, Box<dyn Base>)> {
         let c = self.context();
         let bases = c.map(|c| c.bases()).unwrap_or_default();
         bases.sortie(nom, None)
     }
 
-    /// Une correspondance de `db_lookups.conf`, avec les droits du compte.
+    /// A lookup of `db_lookups.conf`, with the rights of the account.
     fn consultation(&self, nom: &str) -> Result<Consultation> {
         let c = self.context();
         let bases = c.map(|c| c.bases()).unwrap_or_default();
         bases.consultation(nom, None)
     }
 
-    /// Information a joindre aux resultats.
+    /// Information to attach to the results.
     fn informer(&self, texte: String) {
         tracing::info!("{texte}");
     }
 
-    /// Message a joindre aux resultats.
+    /// Message to attach to the results.
     fn avertir(&self, texte: String) {
         tracing::warn!("{texte}");
     }
 
-    /// Ajoute des evenements a un index (commande `collect`).
+    /// Adds events to an index (`collect` command).
     fn collect(&self, index: &str, events: &[Event]) -> Result<()> {
         let _ = (index, events);
         Err(anyhow::anyhow!(

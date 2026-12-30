@@ -1,5 +1,5 @@
-//! Bases de donnees externes, configurees comme dans DB Connect :
-//! `db_connections.conf`, `identities.conf` et les droits de `metadata/*.meta`.
+//! External databases, configured as in DB Connect: `db_connections.conf`,
+//! `identities.conf` and the rights of `metadata/*.meta`.
 
 pub mod clickhouse;
 pub(crate) mod dates;
@@ -25,25 +25,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-/// Lignes rendues par une base : un texte par colonne, `None` si elle est nulle.
+/// Rows returned by a database: a text per column, `None` if it is null.
 pub type Rangee = Vec<Option<String>>;
 
-/// Ce que la traduction doit savoir du type d'une colonne.
+/// What the translation must know of the type of a column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Classe {
     Entier,
     Decimal,
-    /// Flottant sur 8 octets.
+    /// 8-byte float.
     Double,
-    /// Flottant sur 4 octets : son ecriture ne vaut pas sa valeur sur 8.
+    /// 4-byte float: its writing is not worth its value on 8.
     Simple,
     Texte,
-    /// Date sans heure ; ecrite en ISO 8601.
+    /// Date without time; written in ISO 8601.
     Date,
-    /// Date et heure.
+    /// Date and time.
     Instant,
-    /// Date et heure qu'urbex change de fuseau apres lecture : la base ne peut
-    /// ni la comparer ni la regrouper a sa place.
+    /// Date and time urbex moves to another time zone after reading: the database can
+    /// neither compare nor group it in its place.
     Convertie,
     Booleen,
     Autre,
@@ -62,15 +62,15 @@ impl Classe {
 pub struct Colonne {
     pub nom: String,
     pub classe: Classe,
-    /// Decimales declarees, si la base les fixe par colonne.
+    /// Declared decimals, if the database fixes them per column.
     pub echelle: u32,
-    /// Texte de la plus grande taille permise.
+    /// Text of the largest size allowed.
     pub long: bool,
-    /// Date et heure qui portent leur fuseau.
+    /// Date and time that carry their time zone.
     pub situee: bool,
-    /// Texte complete par des espaces, que les comparaisons d'Oracle ignorent.
+    /// Text padded with spaces, which Oracle comparisons ignore.
     pub bourree: bool,
-    /// Texte dans le jeu de caracteres national d'Oracle.
+    /// Text in Oracle's national character set.
     pub nationale: bool,
 }
 
@@ -88,36 +88,36 @@ impl Colonne {
     }
 }
 
-/// Une base ouverte pour une recherche. Seul `ecrire` peut la modifier.
+/// A database opened for a search. Only `ecrire` can change it.
 pub trait Base {
     fn dialecte(&self) -> &'static dyn dialecte::Dialecte;
 
-    /// Colonnes d'une requete, sans l'executer. Refuse un texte qui contient
-    /// plusieurs instructions.
+    /// Columns of a query, without running it. Refuses a text that holds several
+    /// statements.
     fn decrire(&mut self, sql: &str) -> Result<Vec<Colonne>>;
 
-    /// Execute une requete et rend ses `max` premieres lignes.
+    /// Runs a query and returns its first `max` rows.
     fn lire(&mut self, sql: &str, max: usize) -> Result<Vec<Rangee>>;
 
-    /// Joue des textes SQL d'urbex dans une seule transaction : tout est ecrit,
-    /// ou rien.
+    /// Plays SQL texts of urbex's in a single transaction: everything is written, or
+    /// nothing.
     fn ecrire(&mut self, textes: &[String]) -> Result<()>;
 
-    /// Ecrit des lignes dans la table d'une sortie, toutes ou aucune.
-    /// `colonnes` : celles de la table, dans l'ordre de la sortie.
+    /// Writes rows into the table of an output, all or none. `colonnes`: those of the
+    /// table, in the order of the output.
     fn inscrire(&mut self, s: &Sortie, colonnes: &[Colonne], lignes: &[Rangee]) -> Result<()> {
         let _ = colonnes;
         let textes = s.textes(self.dialecte(), lignes);
         self.ecrire(&textes)
     }
 
-    /// Faux pour tout calculer sur les lignes lues, sans traduire en SQL.
+    /// False to compute everything on the rows read, without translating into SQL.
     fn traduit(&self) -> bool {
         true
     }
 }
 
-/// Une stanza de `db_connections.conf` et l'identite qu'elle nomme.
+/// A stanza of `db_connections.conf` and the identity it names.
 #[derive(Clone, Default, PartialEq)]
 pub struct Connexion {
     pub nom: String,
@@ -131,13 +131,13 @@ pub struct Connexion {
     identite: String,
     active: bool,
     lecture_seule: bool,
-    /// `timezone` : fuseau des dates de la base qui n'en portent pas.
+    /// `timezone`: time zone of the database's dates that carry none.
     fuseau: String,
     /// `localTimezoneConversionEnabled`.
     convertit: bool,
 }
 
-/// Types de connexion compris, sous leurs noms de DB Connect.
+/// Connection types understood, under their DB Connect names.
 pub const GENRES: &[&str] = &[
     "postgres",
     "generic_mssql",
@@ -154,12 +154,11 @@ pub fn genre_inconnu(genre: &str) -> String {
     )
 }
 
-/// Fuseau des dates d'une connexion.
+/// Time zone of the dates of a connection.
 #[derive(Debug, Clone, Copy)]
 pub struct Heure {
     pub fuseau: Fuseau,
-    /// Rendre toutes les dates a l'heure du serveur, pas seulement l'instant
-    /// des evenements.
+    /// Return all dates at the server's time, not only the instant of events.
     pub toutes: bool,
 }
 
@@ -178,7 +177,7 @@ impl Connexion {
     }
 }
 
-/// Pour Java, `UTC+2` est a l'est, comme `GMT+2` ; pour `TZ`, a l'ouest.
+/// For Java, `UTC+2` is to the east, like `GMT+2`; for `TZ`, to the west.
 pub fn fuseau_de_java(v: &str) -> Option<Fuseau> {
     match v.strip_prefix("UTC") {
         Some(r) if r.starts_with(['+', '-']) => Fuseau::lire(&format!("GMT{r}")),
@@ -186,41 +185,41 @@ pub fn fuseau_de_java(v: &str) -> Option<Fuseau> {
     }
 }
 
-/// Sans le mot de passe.
+/// Without the password.
 impl std::fmt::Debug for Connexion {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Connexion({} : {} {})", self.nom, self.genre, self.hote)
     }
 }
 
-/// Les bases du serveur : l'API les change, les recherches et les entrees
-/// voient la suite.
+/// The server's databases: the API changes them, searches and inputs see what
+/// follows.
 pub type Partagees = Arc<RwLock<Bases>>;
 
-/// Connexions declarees, et qui peut s'en servir.
+/// Declared connections, and who may use them.
 #[derive(Clone, Default)]
 pub struct Bases {
     connexions: BTreeMap<String, Connexion>,
     sorties: ConfFile,
     consultations: ConfFile,
-    /// Index federes, par nom sans `federated:`.
+    /// Federated indexes, by name without `federated:`.
     federes: federation::Federes,
-    /// Roles lecteurs, par objet : `db_connections/<nom>`, `identities/<nom>`,
-    /// `db_outputs/<nom>`, `db_lookups/<nom>`, `db_inputs/<nom>`.
+    /// Reader roles, per object: `db_connections/<name>`, `identities/<name>`,
+    /// `db_outputs/<name>`, `db_lookups/<name>`, `db_inputs/<name>`.
     lecteurs: Roles,
     ecrivains: Roles,
     secret: String,
-    /// Autorite des certificats, `[sslConfig] sslRootCAPath`.
+    /// Authority of the certificates, `[sslConfig] sslRootCAPath`.
     pub autorite: Option<PathBuf>,
-    /// `[sslConfig] sslVerifyServerCert` : vaut entre serveurs Splunk, donc
-    /// aussi pour une source `type = splunk`.
+    /// `[sslConfig] sslVerifyServerCert`: applies between Splunk servers, hence also
+    /// to a `type = splunk` source.
     pub verifier: bool,
 }
 
-/// Roles qui ont un droit, par objet.
+/// Roles that have a right, per object.
 type Roles = BTreeMap<String, BTreeSet<String>>;
 
-/// Sans le secret.
+/// Without the secret.
 impl std::fmt::Debug for Bases {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Bases({:?})", self.connexions.values())
@@ -237,7 +236,7 @@ const OBJETS: &[&str] = &[
 const LECTEURS: &[&str] = &["admin", "db_connect_admin", "db_connect_user"];
 const ECRIVAINS: &[&str] = &["admin", "db_connect_admin"];
 
-/// Lecteurs et ecrivains des objets, `local.meta` passant apres `default.meta`.
+/// Readers and writers of objects, `local.meta` coming after `default.meta`.
 fn lire_droits(etc: &Path) -> Result<(Roles, Roles)> {
     let (mut lecteurs, mut ecrivains) = (Roles::new(), Roles::new());
     let mut dirs = vec![etc.join("system/metadata")];
@@ -250,7 +249,7 @@ fn lire_droits(etc: &Path) -> Result<(Roles, Roles)> {
                 let genre = objet.split('/').next().unwrap_or_default();
                 let concerne = OBJETS.contains(&genre);
                 if let Some(l) = cles.get("access").filter(|_| concerne) {
-                    // Un droit illisible n'ouvre rien.
+                    // An unreadable right opens nothing.
                     ecrivains.insert(objet.clone(), roles(l, "write").unwrap_or_default());
                     lecteurs.insert(objet, roles(l, "read").unwrap_or_default());
                 }
@@ -261,7 +260,7 @@ fn lire_droits(etc: &Path) -> Result<(Roles, Roles)> {
 }
 
 impl Bases {
-    /// Lit la configuration et chiffre les mots de passe encore en clair.
+    /// Reads the configuration and encrypts the passwords still in clear.
     pub fn charger(etc: &Path, arbre: &ConfTree) -> Result<Bases> {
         let conf = arbre.merged("db_connections.conf");
         let identites = arbre.merged("identities.conf");
@@ -296,7 +295,7 @@ impl Bases {
                 secrets::proteger(&secret, &d.join(f), "password")?;
             }
         }
-        // Les mots de passe qu'ils lisent sont maintenant chiffres.
+        // The passwords they read are now encrypted.
         let proteges = ConfTree::load_etc(etc)?;
         let federes = federation::lire(
             &proteges.merged("federated.conf"),
@@ -317,32 +316,32 @@ impl Bases {
         })
     }
 
-    /// Un index federe declare.
+    /// A declared federated index.
     pub fn federe(&self, nom: &str) -> Option<&federation::Federe> {
         self.federes.tables.get(nom)
     }
 
-    /// Un index federe d'un moteur de texte.
+    /// A federated index of a text engine.
     pub fn documents(&self, nom: &str) -> Option<&opensearch::Documents> {
         self.federes.documents.get(nom)
     }
 
-    /// Un index federe d'une collection MongoDB.
+    /// A federated index of a MongoDB collection.
     pub fn collection(&self, nom: &str) -> Option<&mongodb::Collection> {
         self.federes.collections.get(nom)
     }
 
-    /// Un index federe d'un autre Splunk.
+    /// A federated index of another Splunk.
     pub fn splunk(&self, nom: &str) -> Option<&splunk::Splunk> {
         self.federes.splunks.get(nom)
     }
 
-    /// Ouvre un autre Splunk avec le compte de service du fournisseur : comme
-    /// chez Splunk, le droit sur l'index federe suffit.
+    /// Opens another Splunk with the service account of the provider: as in Splunk,
+    /// the right on the federated index is enough.
     pub fn joindre_splunk(&self, s: &splunk::Splunk) -> Result<splunk::Client> {
         let mot_de_passe = secrets::dechiffrer(&self.secret, &s.mot_de_passe)
             .map_err(|e| anyhow!("federated.conf [provider://{}] : {e}", s.fournisseur))?;
-        // Une autorite propre a la source n'a de sens que verifiee.
+        // An authority of the source's own only makes sense if verified.
         let verifier = s.verifier.unwrap_or(self.verifier || s.autorite.is_some());
         let autorite = s.autorite.as_ref().or(self.autorite.as_ref());
         let lire = |f: &PathBuf| std::fs::read(f).map_err(|e| anyhow!("{} : {e}", f.display()));
@@ -354,8 +353,7 @@ impl Bases {
             .map_err(|e| anyhow!("Cannot connect to '{}': {e:#}", s.fournisseur))
     }
 
-    /// Le mot de passe en clair de l'identite d'un fournisseur, si le compte a
-    /// le droit de s'en servir.
+    /// The password in clear of the identity of a provider, if the account may use it.
     fn ouvrir_l_identite(
         &self,
         identite: &str,
@@ -373,7 +371,7 @@ impl Bases {
         }
     }
 
-    /// Ouvre une collection MongoDB, avec les memes droits.
+    /// Opens a MongoDB collection, with the same rights.
     pub fn joindre_collection(
         &self,
         c: &mongodb::Collection,
@@ -388,8 +386,8 @@ impl Bases {
             .map_err(|e| anyhow!("Cannot connect to '{}': {e:#}", c.fournisseur))
     }
 
-    /// Ouvre la source d'un moteur de texte avec son compte. Comme pour une
-    /// base, il faut le droit sur l'identite dont elle se sert.
+    /// Opens the source of a text engine with its account. As for a database, the
+    /// right on the identity it uses is needed.
     pub fn joindre_documents(
         &self,
         d: &opensearch::Documents,
@@ -404,19 +402,19 @@ impl Bases {
             .map_err(|e| anyhow!("Cannot connect to '{}': {e:#}", d.fournisseur))
     }
 
-    /// Vrai si l'un de ces roles peut creer, changer ou retirer cet objet.
+    /// True if one of these roles may create, change or remove this object.
     pub fn modifiable(&self, genre: &str, nom: &str, roles: &BTreeSet<String>) -> bool {
         droit(&self.ecrivains, ECRIVAINS, genre, nom, roles)
     }
 
-    /// `roles` : ceux du compte, herites compris ; `None` pour le systeme.
+    /// `roles`: those of the account, inherited ones included; `None` for the system.
     pub fn permis(&self, genre: &str, nom: &str, roles: Option<&BTreeSet<String>>) -> bool {
         roles.is_none_or(|r| droit(&self.lecteurs, LECTEURS, genre, nom, r))
     }
 
-    /// Une connexion, si ce compte peut la lire, elle et son identite.
+    /// A connection, if this account may read it, and its identity.
     pub fn connexion(&self, nom: &str, roles: Option<&BTreeSet<String>>) -> Result<&Connexion> {
-        // Le meme message pour une connexion absente ou interdite.
+        // The same message for a missing or forbidden connection.
         self.connexions
             .get(nom)
             .filter(|c| {
@@ -428,7 +426,7 @@ impl Bases {
             })
     }
 
-    /// Refuse un objet absent ou interdit, avec le meme message.
+    /// Refuses a missing or forbidden object, with the same message.
     fn exiger(
         &self,
         conf: &ConfFile,
@@ -443,7 +441,7 @@ impl Bases {
         bail!("The {quoi} '{nom}' does not exist or you do not have permission to use it.")
     }
 
-    /// Une correspondance de `db_lookups.conf`, au nom d'un compte.
+    /// A lookup of `db_lookups.conf`, in the name of an account.
     pub fn consultation(
         &self,
         nom: &str,
@@ -453,7 +451,7 @@ impl Bases {
         Consultation::lire(&self.consultations, nom)
     }
 
-    /// Une sortie de `db_outputs.conf`, et sa base prete a etre ecrite.
+    /// An output of `db_outputs.conf`, and its database ready to be written.
     pub fn sortie(
         &self,
         nom: &str,
@@ -466,7 +464,7 @@ impl Bases {
         Ok((s, base))
     }
 
-    /// Ouvre une connexion au nom d'un compte, pour y lire.
+    /// Opens a connection in the name of an account, to read there.
     pub fn ouvrir(
         &self,
         nom: &str,
@@ -480,8 +478,8 @@ impl Bases {
         })
     }
 
-    /// Ouvre une connexion pour une entree. Ses dates restent celles de la
-    /// base, qui relira la derniere.
+    /// Opens a connection for an input. Its dates stay those of the database, which
+    /// will read the last one again.
     pub fn ouvrir_brute(&self, nom: &str, delai: u64) -> Result<(Box<dyn Base>, Heure)> {
         self.joindre(nom, None, delai, false)
     }
@@ -508,7 +506,7 @@ impl Bases {
             "postgres" => {
                 postgres::Postgres::ouvrir(c, &mot_de_passe, ca, delai).map(|b| Box::new(b) as _)
             }
-            // Les pilotes de DB Connect pour SQL Server : Microsoft et jTDS.
+            // DB Connect's drivers for SQL Server: Microsoft and jTDS.
             "generic_mssql" | "mssql" => {
                 sqlserver::SqlServer::ouvrir(c, &mot_de_passe, ca, delai, ecriture)
                     .map(|b| Box::new(b) as _)
@@ -525,7 +523,7 @@ impl Bases {
     }
 }
 
-/// Droit de l'objet, sinon de son genre, sinon les roles par defaut.
+/// Right of the object, otherwise of its kind, otherwise the default roles.
 fn droit(
     ecrits: &Roles,
     defaut: &[&str],
@@ -609,7 +607,7 @@ mod tests {
         b.lecteurs.insert("db_connections/ventes".into(), l);
         assert!(permis(&b, &["compta"]));
         assert!(!permis(&b, &["db_connect_user"]));
-        // L'identite a ses propres droits.
+        // The identity has its own rights.
         let e = |nom: &str, roles| b.ouvrir(nom, roles, 1).err().unwrap().to_string();
         let compta = r(&["compta"]);
         assert!(e("ventes", Some(&compta)).contains("permission"));
@@ -626,7 +624,7 @@ mod tests {
         );
         let l = lire_connexions(&conf, &ConfFile::default());
         let lue = |nom: &str| l[nom].heure().map(|h| (h.fuseau, h.toutes));
-        // Sans fuseau, celui du serveur : rien a convertir.
+        // Without a time zone, the server's: nothing to convert.
         assert_eq!(lue("vide").unwrap(), (Fuseau::Fixe(0), false));
         assert!(!lue("paris").unwrap().1);
         assert_eq!(lue("est").unwrap(), (Fuseau::Fixe(120), true));
@@ -652,7 +650,7 @@ mod tests {
         let compta = BTreeSet::from(["compta".to_string()]);
         b.lecteurs.insert("db_outputs/s".into(), compta);
         assert!(e(&b, "s", "admin").contains("The output"));
-        // Lire la sortie ne suffit pas : il faut aussi lire sa connexion.
+        // Reading the output is not enough: its connection must be readable too.
         assert!(e(&b, "s", "compta").contains("The connection"));
     }
 }

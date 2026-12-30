@@ -1,6 +1,6 @@
-//! Dates : `strftime`, `strptime`, decalages (`-1d@d`) et largeurs de seau.
-//! Les instants sont en secondes depuis 1970 ; jours, semaines et mois suivent
-//! l'heure du compte, ou du serveur, changements d'heure compris.
+//! Dates: `strftime`, `strptime`, offsets (`-1d@d`) and bucket widths. Instants are
+//! in seconds since 1970; days, weeks and months follow the time of the account, or
+//! of the server, time changes included.
 
 use crate::time::{fuseau_courant, now_millis};
 use chrono::{
@@ -13,18 +13,18 @@ fn utc(t: f64) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp(s as i64, nanos)
 }
 
-/// L'instant, a l'heure de la recherche.
+/// The instant, at the time of the search.
 pub fn date(t: f64) -> Option<DateTime<FixedOffset>> {
     utc(t).map(|d| fuseau_courant().date(d))
 }
 
-/// Instant ou commence un jour ; 1 h quand le changement d'heure saute minuit.
+/// Instant a day starts; 1 a.m. when the time change skips midnight.
 fn minuit(j: NaiveDate) -> f64 {
     let t = j.and_time(chrono::NaiveTime::MIN);
     (fuseau_courant().instant(t) / 1000) as f64
 }
 
-/// Meme heure murale, un autre jour. Le debut d'un jour donne un debut de jour.
+/// Same wall clock time, another day. The start of a day gives a start of day.
 fn autre_jour(t: f64, vers: impl Fn(NaiveDate) -> Option<NaiveDate>) -> f64 {
     let Some(d) = date(t.floor()) else { return t };
     let Some(j) = vers(d.date_naive()) else {
@@ -45,11 +45,11 @@ pub fn maintenant() -> f64 {
     now_millis().div_euclid(1000) as f64
 }
 
-/// `2026-12-20T10:00:00.000+00:00`, forme de `_time` dans les resultats.
+/// `2026-12-20T10:00:00.000+00:00`, the form of `_time` in results.
 pub fn iso(t: f64) -> String {
     let ms = (t * 1000.0).floor() as i64;
-    // 1797806767.1 n'est pas representable : l'arrondi au dix-millieme de
-    // milliseconde evite d'afficher .099.
+    // 1797806767.1 is not representable: rounding to the ten-thousandth of a
+    // millisecond avoids displaying .099.
     let ms = if (t * 1000.0 - ms as f64) > 0.999 {
         ms + 1
     } else {
@@ -154,7 +154,7 @@ const JOURS: [&str; 7] = [
     "saturday",
 ];
 
-/// Lit une date ; ce qui suit la fin du format est ignore.
+/// Reads a date; what follows the end of the format is ignored.
 pub fn strptime(texte: &str, format: &str) -> Option<f64> {
     let format = format
         .replace("%F", "%Y-%m-%d")
@@ -294,7 +294,7 @@ pub fn strptime(texte: &str, format: &str) -> Option<f64> {
     let d = NaiveDate::from_ymd_opt(an, mois, j)?.and_hms_opt(h, mi, se.min(59))?;
     let fuseau = decalage.map_or_else(fuseau_courant, crate::time::Fuseau::Fixe);
     let t = (fuseau.instant_tardif(d) / 1000) as f64 + frac;
-    // Une heure sans date est la derniere passee.
+    // A time without a date is the last one past.
     Some(if !date_lue && t > maintenant() {
         decaler_jours(t, -1)
     } else {
@@ -328,19 +328,19 @@ fn unite(nom: &str) -> Option<Unite> {
     })
 }
 
-/// Largeur de seau : `6h`, `1mon`, `30`.
+/// Bucket width: `6h`, `1mon`, `30`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pas {
     pub n: f64,
     pub unite: Unite,
-    /// Rang d'un jour, ou d'un mois, ou commence une tranche. Sans lui, celui
-    /// du debut de la recherche, ou 1970.
+    /// Rank of a day, or of a month, where a slice starts. Without it, that of the start
+    /// of the search, or 1970.
     origine: Option<i64>,
 }
 
 impl Pas {
     pub fn lire(s: &str) -> Option<Pas> {
-        // `1w@w1` : des semaines qui commencent le lundi.
+        // `1w@w1`: weeks that start on Monday.
         if let Some((p, j)) = s.split_once("@w") {
             let j = if j.is_empty() { 0 } else { j.parse().ok()? };
             let p = Pas::lire(p).filter(|p| p.unite == Unite::Semaine && (0..=7).contains(&j))?;
@@ -353,7 +353,7 @@ impl Pas {
         let n = if i == 0 { 1.0 } else { s[..i].parse().ok()? };
         (n > 0.0).then_some(())?;
         let unite = unite(&s[i..].to_lowercase())?;
-        // Splunk refuse les mois qui ne divisent pas l'annee.
+        // Splunk refuses months that do not divide the year.
         if unite == Unite::Mois(1) && n < 12.0 && 12.0 % n != 0.0 {
             return None;
         }
@@ -364,8 +364,8 @@ impl Pas {
         })
     }
 
-    /// Les tranches de plusieurs jours, semaines ou mois partent du jour, ou
-    /// du mois, ou commence la recherche.
+    /// Slices of several days, weeks or months start from the day, or the month, where
+    /// the search starts.
     pub fn aligne(self, debut: Option<f64>) -> Pas {
         let debut = debut.filter(|t| *t > 0.0 && self.origine.is_none());
         let origine = debut.and_then(date).and_then(|d| match self.unite {
@@ -387,7 +387,7 @@ impl Pas {
         }
     }
 
-    /// Pas choisi pour couvrir `etendue` en `bins` seaux au plus.
+    /// Step chosen to cover `etendue` in `bins` buckets at most.
     pub fn automatique(etendue: f64, bins: usize, min: f64) -> Pas {
         const PAS: [f64; 9] = [1.0, 5.0, 10.0, 30.0, 60.0, 300.0, 600.0, 1800.0, 3600.0];
         for p in PAS.into_iter().filter(|p| *p >= min) {
@@ -403,15 +403,15 @@ impl Pas {
         }
     }
 
-    /// Debut d'une tranche de `n` jours ; `origine` est le rang, depuis 1970,
-    /// d'un jour ou une tranche commence.
+    /// Start of a slice of `n` days; `origine` is the rank, since 1970, of a day where a
+    /// slice starts.
     fn plancher_en_jours(t: f64, n: f64, origine: i64) -> f64 {
         let Some(j) = date(t).map(|d| d.date_naive()) else {
             return t;
         };
         let rang = rang_du_jour(j) - origine;
         let reste = rang as f64 - (rang as f64 / n).floor() * n;
-        // Un nombre de jours fractionnaire (`0.5d`) tombe dans la journee.
+        // A fractional number of days (`0.5d`) falls within the day.
         let debut = minuit(j - Duration::days(reste.ceil() as i64));
         let dans_le_jour = (reste.ceil() - reste) * 86400.0;
         if dans_le_jour == 0.0 && n.fract() == 0.0 {
@@ -422,12 +422,12 @@ impl Pas {
         base + ((t - base) / p + 1e-9).floor() * p
     }
 
-    /// Debut du seau qui contient `t`.
+    /// Start of the bucket that contains `t`.
     pub fn plancher(&self, t: f64) -> f64 {
         match self.unite {
             Unite::Fixe(u) => {
                 let p = u * self.n;
-                // Marge contre les fractions binaires (0.3 / 0.1).
+                // Margin against binary fractions (0.3 / 0.1).
                 (t / p + 1e-9).floor() * p
             }
             Unite::Jour => Pas::plancher_en_jours(t, self.n, self.origine.unwrap_or(0)),
@@ -468,7 +468,7 @@ fn en_jours(t: f64, n: f64) -> f64 {
     }
 }
 
-/// Le 4 janvier 1970 etait un dimanche.
+/// 4 January 1970 was a Sunday.
 const DIMANCHE: i64 = 3;
 
 fn rang_du_jour(j: NaiveDate) -> i64 {
@@ -488,7 +488,7 @@ fn debut_mois(rang: i64) -> f64 {
     .map_or(0.0, minuit)
 }
 
-/// Un jour qui manque deborde : le 30 mars moins un mois est le 2 mars.
+/// A missing day overflows: 30 March minus one month is 2 March.
 pub fn decaler_mois(t: f64, n: i64) -> f64 {
     let m = Months::new(n.unsigned_abs() as u32);
     autre_jour(t, |j| {
@@ -502,7 +502,7 @@ pub fn decaler_mois(t: f64, n: i64) -> f64 {
     })
 }
 
-/// Applique un modificateur de temps : `-1d@d+2h`, `@w1`, `+1mon`.
+/// Applies a time modifier: `-1d@d+2h`, `@w1`, `+1mon`.
 pub fn decaler(t: f64, modif: &str) -> Option<f64> {
     let mut r = modif.trim();
     let mut t = t;
@@ -523,7 +523,7 @@ pub fn decaler(t: f64, modif: &str) -> Option<f64> {
                 let ecart = (7 + j.weekday().num_days_from_sunday() - cible) % 7;
                 t = minuit(j - Duration::days(i64::from(ecart)));
             } else if unite(&u)? == Unite::Fixe(3600.0) {
-                // L'heure murale : elle commence a la demie en Inde.
+                // Wall clock time: it starts on the half hour in India.
                 let d = f64::from(date(t)?.offset().local_minus_utc());
                 t = ((t + d) / 3600.0).floor() * 3600.0 - d;
             } else {
@@ -549,7 +549,7 @@ pub fn decaler(t: f64, modif: &str) -> Option<f64> {
                 Unite::Jour => en_jours(t, n),
                 Unite::Semaine => en_jours(t, n * 7.0),
                 Unite::Mois(m) => {
-                    // Cale ensuite sur le mois, le 30 mars moins un mois est en fevrier.
+                    // Then aligned on the month, 30 March minus one month is in February.
                     let suite = r.strip_prefix('@').and_then(|s| {
                         let fin = s.find(['+', '-', '@']).unwrap_or(s.len());
                         unite(&s[..fin].to_lowercase())
@@ -568,8 +568,8 @@ pub fn decaler(t: f64, modif: &str) -> Option<f64> {
     Some(t)
 }
 
-/// Borne `earliest` / `latest` : epoch, `now`, decalage ou date
-/// `mm/jj/aaaa:hh:mm:ss`.
+/// `earliest` / `latest` bound: epoch, `now`, offset or date
+/// `mm/dd/yyyy:hh:mm:ss`.
 pub fn borne(s: &str, maintenant: f64) -> Option<f64> {
     let s = s.trim();
     if s.is_empty() {
@@ -602,7 +602,7 @@ mod tests {
         strftime(t, "%F %T %z").unwrap()
     }
 
-    /// Une heure murale du fuseau en cours.
+    /// A wall clock time of the current time zone.
     fn le(s: &str) -> f64 {
         strptime(s, "%Y-%m-%d %H:%M").unwrap()
     }
@@ -618,7 +618,7 @@ mod tests {
             );
             assert_eq!(iso(t), "2026-10-26T08:33:20.000+01:00");
             assert_eq!(strptime("2026-10-26 08:33:20", "%F %T"), Some(t));
-            // Un fuseau ecrit l'emporte.
+            // A written time zone wins.
             assert_eq!(strptime("2026-10-26 07:33:20 +0000", "%F %T %z"), Some(t));
             assert_eq!(borne("10/26/2026:08:33:20", 0.0), Some(t));
         });
@@ -630,7 +630,7 @@ mod tests {
     #[test]
     fn les_jours_suivent_le_changement_d_heure() {
         a("Europe/Paris", || {
-            // Le 25 octobre 2026 dure 25 h, le 29 mars 23 h.
+            // 25 October 2026 lasts 25 h, 29 March 23 h.
             let t = le("2026-10-26 12:00");
             for (modif, attendu) in [
                 ("@d", "2026-10-26 00:00:00 +0100"),
@@ -655,7 +655,7 @@ mod tests {
                 assert_eq!(lu(debut)[..19], format!("{} 00:00:00", &d[..10]));
                 assert_eq!((jour.suivant(debut) - debut) / 3600.0, duree, "{d}");
             }
-            // Les tranches de plusieurs jours s'enchainent sans trou.
+            // Slices of several days follow each other without a gap.
             for p in ["2d", "1w", "1mon", "1q"].map(|p| Pas::lire(p).unwrap()) {
                 let mut t = p.plancher(le("2026-01-15 10:00"));
                 for _ in 0..12 {
@@ -669,7 +669,7 @@ mod tests {
 
     #[test]
     fn minuit_peut_ne_pas_exister() {
-        // Au Caire, l'heure d'ete commence a minuit le 24 avril 2026.
+        // In Cairo, daylight saving time starts at midnight on 24 April 2026.
         a("Africa/Cairo", || {
             let jour = Pas::lire("1d").unwrap();
             let debut = jour.plancher(le("2026-04-24 15:00"));
@@ -694,7 +694,7 @@ mod tests {
         });
     }
 
-    // Releve sur Splunk 10.9 avec un compte a l'heure de Paris.
+    // Observed on Splunk 10.9 with an account at Paris time.
     #[test]
     fn les_tranches_partent_du_debut_de_la_recherche() {
         a("Europe/Paris", || {
@@ -719,7 +719,7 @@ mod tests {
         });
     }
 
-    // Releve sur Splunk 10.9.
+    // Observed on Splunk 10.9.
     #[test]
     fn un_jour_qui_manque_deborde_sur_le_mois_suivant() {
         for (de, modif, attendu) in [

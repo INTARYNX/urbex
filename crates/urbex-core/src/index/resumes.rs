@@ -1,8 +1,9 @@
-//! Fichiers des resumes de data models. Chacun couvre une suite de rangs d'un
-//! bucket, et vit dans son repertoire : il disparait avec lui.
+//! Files of data model summaries. Each covers a run of ranks of a bucket, and lives
+//! in its directory: it disappears with it.
 //!
-//! Son nom, `resume.<empreinte>.<de>-<a>`, dit ce qu'il resume. L'empreinte
-//! change avec le modele et les extractions : un resume perime n'est plus lu.
+//! Its name, `resume.<fingerprint>.<from>-<to>`, says what it summarises. The
+//! fingerprint changes with the model and the extractions: an obsolete summary is
+//! no longer read.
 
 use super::*;
 
@@ -13,7 +14,7 @@ pub(crate) fn est_un_resume(nom: &str) -> bool {
     nom.starts_with(PREFIXE)
 }
 
-/// Empreinte et rangs d'un fichier, d'apres son nom.
+/// Fingerprint and ranks of a file, from its name.
 fn lire_nom(nom: &str) -> Option<(&str, u64, u64)> {
     let (empreinte, rangs) = nom.strip_prefix(PREFIXE)?.split_once('.')?;
     let (de, a) = rangs.split_once('-')?;
@@ -27,8 +28,8 @@ fn presents(dossier: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Fichiers d'une empreinte qui se suivent depuis le rang 0. Une fusion coupee
-/// en laisse deux pour les memes rangs : le plus long sert.
+/// Files of a fingerprint that follow one another from rank 0. A cut merge leaves
+/// two for the same ranks: the longest serves.
 fn suite(dossier: &Path, empreinte: &str) -> Vec<(PathBuf, u64)> {
     let noms = presents(dossier);
     let miens = noms.iter().filter_map(|n| Some((n, lire_nom(n)?)));
@@ -45,20 +46,20 @@ fn suite(dossier: &Path, empreinte: &str) -> Vec<(PathBuf, u64)> {
     out
 }
 
-/// Un bucket dont les evenements peuvent etre resumes.
+/// A bucket whose events can be summarised.
 #[derive(Debug, Clone)]
 pub struct AResumer {
     pub index: String,
     pub cle: u64,
     pub chemin: PathBuf,
-    /// Il recoit encore des evenements.
+    /// It still receives events.
     pub hot: bool,
     /// Evenements enregistres.
     pub docs: u64,
     pub resume: ResumeDeBucket,
 }
 
-/// Ce que des resumes couvrent.
+/// What summaries cover.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Etendue {
     pub buckets: u64,
@@ -77,9 +78,8 @@ impl std::ops::AddAssign for Etendue {
 }
 
 impl IndexStore {
-    /// La demande d'un search head, sans les evenements que les resumes lui ont
-    /// deja donnes. Echoue si ce magasin a ete rouvert depuis : les cles de ses
-    /// buckets ont change.
+    /// The request of a search head, without the events the summaries already gave it.
+    /// Fails if this store has been reopened since: the keys of its buckets changed.
     pub fn reprendre(&self, mut req: SearchRequest) -> Result<SearchRequest> {
         if let Some(r) = req.rendus.take() {
             anyhow::ensure!(
@@ -91,14 +91,14 @@ impl IndexStore {
         Ok(req)
     }
 
-    /// Buckets que vise la demande, avec ce qui en est deja resume.
+    /// Buckets the request targets, with what is already summarised of them.
     pub fn a_resumer(&self, req: &SearchRequest, empreinte: &str) -> Result<Vec<AResumer>> {
         let vises = self.a_chercher(req)?;
         let state = self.state.lock().unwrap();
         let mut out = Vec::new();
         for v in vises {
             let mut l = state.get(&v.index).into_iter().flatten();
-            // Un bucket d'avant `_ordre` ne se lit pas par rangs.
+            // A bucket older than `_ordre` cannot be read by ranks.
             let Some(b) = l.find(|b| b.cle == v.cle && b.courant) else {
                 continue;
             };
@@ -132,8 +132,8 @@ impl IndexStore {
             .collect())
     }
 
-    /// Ecrit le resume des rangs `de..a`, puis retire ceux qu'il remplace. Le
-    /// bucket a pu changer de place : l'ecriture echoue, et sera refaite.
+    /// Writes the summary of ranks `de..a`, then removes those it replaces. The bucket
+    /// may have changed place: the write fails, and will be redone.
     pub fn ecrire_un_resume(
         &self,
         b: &AResumer,
@@ -156,7 +156,7 @@ impl IndexStore {
         Ok(())
     }
 
-    /// Efface les resumes dont l'empreinte n'est pas dans `utiles`.
+    /// Erases the summaries whose fingerprint is not in `utiles`.
     pub fn purger_les_resumes(&self, utiles: &HashSet<String>) {
         let state = self.state.lock().unwrap();
         let chemins: Vec<PathBuf> = state.values().flatten().map(|b| b.path.clone()).collect();
@@ -170,7 +170,7 @@ impl IndexStore {
         }
     }
 
-    /// Ce que couvrent les resumes d'une empreinte.
+    /// What the summaries of a fingerprint cover.
     pub fn etendue_des_resumes(&self, req: &SearchRequest, empreinte: &str) -> Result<Etendue> {
         let mut e = Etendue::default();
         let mut l = self.a_resumer(req, empreinte)?;

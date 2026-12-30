@@ -1,5 +1,5 @@
-//! Un autre Splunk, ou un autre urbex, par son API de recherche. urbex n'y
-//! fait que chercher.
+//! Another Splunk, or another urbex, through its search API. urbex only searches
+//! there.
 
 use super::opensearch::adresse;
 use crate::http::{HttpClient, HttpResponse};
@@ -12,10 +12,10 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// Lignes rendues par appel : Splunk n'en donne pas plus.
+/// Rows returned per call: Splunk gives no more.
 const PAGE: usize = 50_000;
 
-/// Champs internes de Splunk, sans usage hors de lui.
+/// Splunk internal fields, of no use outside it.
 const INTERNES: &[&str] = &[
     "_bkt",
     "_cd",
@@ -28,27 +28,27 @@ const INTERNES: &[&str] = &[
     "_tc",
 ];
 
-/// Un index d'un autre Splunk, sous un nom federe.
+/// An index of another Splunk, under a federated name.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Splunk {
     pub fournisseur: String,
     pub hote: String,
     pub port: u16,
     pub ssl: bool,
-    /// Autorite du certificat de la source.
+    /// Authority of the source's certificate.
     pub autorite: Option<PathBuf>,
-    /// Verifier son certificat ; sinon, le reglage du serveur.
+    /// Verify its certificate; otherwise, the server's setting.
     pub verifier: Option<bool>,
     pub compte: String,
-    /// Chiffre tant que la source n'est pas ouverte.
+    /// Encrypted as long as the source is not opened.
     pub mot_de_passe: String,
-    /// Application dont les objets de connaissance servent.
+    /// Application whose knowledge objects serve.
     pub application: String,
-    /// Index lu la-bas.
+    /// Index read over there.
     pub index: String,
 }
 
-/// Sans le mot de passe.
+/// Without the password.
 impl std::fmt::Debug for Splunk {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -59,28 +59,28 @@ impl std::fmt::Debug for Splunk {
     }
 }
 
-/// Ce que l'on demande a la source.
+/// What is asked of the source.
 #[derive(Debug, Clone, Default)]
 pub struct Demande {
     pub requete: String,
-    /// Bornes en millisecondes ; la fin est exclue.
+    /// Bounds in milliseconds; the end is excluded.
     pub debut: Option<i64>,
     pub fin: Option<i64>,
-    /// Fuseau du compte, sous sa forme POSIX.
+    /// Time zone of the account, in its POSIX form.
     pub fuseau: Option<String>,
-    /// Vrai pour recevoir tous les champs des evenements.
+    /// True to receive all the fields of the events.
     pub tous_les_champs: bool,
 }
 
-/// Ce qu'elle rend.
+/// What it returns.
 #[derive(Debug, Default)]
 pub struct Reponse {
-    /// Champs, dans l'ordre d'affichage.
+    /// Fields, in display order.
     pub champs: Vec<String>,
     pub lignes: Vec<Ligne>,
-    /// Evenements lus par la source.
+    /// Events read by the source.
     pub evenements: usize,
-    /// Genre et texte de ses messages.
+    /// Kind and text of its messages.
     pub messages: Vec<(String, String)>,
 }
 
@@ -94,7 +94,7 @@ fn formulaire(champs: &[(&str, &str)]) -> String {
     champs.iter().map(coder).collect::<Vec<_>>().join("&")
 }
 
-/// Les messages d'une reponse, erreurs comprises.
+/// The messages of an answer, errors included.
 fn messages(v: &Value) -> Vec<(String, String)> {
     let l = v["messages"].as_array().into_iter().flatten();
     l.filter_map(|m| {
@@ -123,7 +123,7 @@ fn texte(v: &Value) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Arrete la recherche distante quand on ne la suit plus.
+/// Stops the remote search when it is no longer followed.
 struct Suivi<'a> {
     client: &'a Client,
     chemin: String,
@@ -131,7 +131,7 @@ struct Suivi<'a> {
 
 impl Drop for Suivi<'_> {
     fn drop(&mut self) {
-        // Sans reponse, `auto_cancel` puis `timeout` l'effacent.
+        // Without an answer, `auto_cancel` then `timeout` erase it.
         let _ = self.client.http.delete(&self.chemin);
     }
 }
@@ -142,7 +142,7 @@ impl Client {
         let schema = if d.ssl { "https" } else { "http" };
         let mut http = HttpClient::from_url(&format!("{schema}://{}:{}", d.hote, d.port))?
             .with_confiance(confiance);
-        // Une recherche se suit par des appels courts.
+        // A search is followed by short calls.
         http.timeout = Duration::from_secs(60);
         let compte = STANDARD.encode(format!("{}:{mot_de_passe}", d.compte));
         http.entetes
@@ -168,10 +168,10 @@ impl Client {
         Ok(v)
     }
 
-    /// Execute une recherche et rend toutes ses lignes.
+    /// Runs a search and returns all its rows.
     pub fn chercher(&self, d: &Demande) -> Result<Reponse> {
         self.executer(d).map_err(|e| {
-            // Le certificat livre avec Splunk n'est signe par aucune autorite connue.
+            // The certificate shipped with Splunk is signed by no known authority.
             match format!("{e:#}").contains("invalid peer certificate") {
                 true => {
                     e.context("set sslRootCAPath, or sslVerifyServerCert = false, on the provider")
@@ -234,7 +234,7 @@ impl Client {
         Ok(out)
     }
 
-    /// Etat final d'une recherche.
+    /// Final state of a search.
     fn attendre(&self, chemin: &str) -> Result<Value> {
         let mut pause = Duration::from_millis(20);
         loop {
@@ -249,7 +249,7 @@ impl Client {
         }
     }
 
-    /// Ajoute les lignes suivantes, et dit combien.
+    /// Adds the next rows, and says how many.
     fn page(&self, chemin: &str, out: &mut Reponse) -> Result<usize> {
         let adresse = format!(
             "{chemin}/results?output_mode=json&count={PAGE}&offset={}",

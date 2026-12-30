@@ -1,5 +1,5 @@
-//! `anomalydetection` : lignes dont les valeurs sont rares ou eloignees des autres. Les formules sont relevees
-//! sur les reponses de Splunk.
+//! `anomalydetection`: rows whose values are rare or far from the others. The
+//! formulas are observed on Splunk's answers.
 
 use super::commandes::{outlier, poser};
 use super::geo::option;
@@ -13,7 +13,7 @@ pub(super) fn commande(args: &str, mut tab: Tab) -> Result<Tab> {
     let methode = Options::des_mots(m.clone(), &["method"]);
     let genre = methode.ou("method", "histogram").to_lowercase();
     if genre == "iqr" {
-        // `filter`, l'action par defaut des autres methodes, est toleree.
+        // `filter`, the default action of the other methods, is tolerated.
         let mut reste = methode.reste;
         reste.retain(|x| !x.eq_ignore_ascii_case("action=filter"));
         outlier(&reste.join(" "), &mut tab)?;
@@ -69,7 +69,7 @@ pub(super) fn commande(args: &str, mut tab: Tab) -> Result<Tab> {
             histogramme(champs, tab, &action, seuil, abaisser)
         }
     };
-    // Un champ que les lignes gardees n'ont pas reste une colonne.
+    // A field the kept rows do not have remains a column.
     if rendu.cols.is_empty() && action != "summary" {
         avant.extend(rendu.colonnes());
         avant.sort();
@@ -79,13 +79,13 @@ pub(super) fn commande(args: &str, mut tab: Tab) -> Result<Tab> {
     Ok(rendu)
 }
 
-/// Les valeurs d'un champ, ligne par ligne.
+/// The values of a field, row by row.
 struct Champ {
     nom: String,
     textes: Vec<Option<String>>,
-    /// Lignes ou le champ n'est ni absent ni vide.
+    /// Rows where the field is neither absent nor empty.
     n: usize,
-    /// Nombres des lignes remplies, s'ils le sont tous.
+    /// Numbers of the filled rows, if they all are.
     nombres: Option<Vec<f64>>,
 }
 
@@ -110,12 +110,12 @@ impl Champ {
         m
     }
 
-    /// Probabilite de la valeur de chaque ligne : frequence de sa valeur ou,
-    /// pour des nombres, de son intervalle.
+    /// Probability of the value of each row: frequency of its value or, for numbers, of
+    /// its interval.
     fn probabilites(&self) -> Vec<f64> {
         let total = self.textes.len();
         let manquants = total - self.n;
-        // Chaque valeur distincte ajoute 0,1 a son compte.
+        // Each distinct value adds 0.1 to its count.
         let lisser = |compte: usize, distincts: usize| {
             (compte as f64 + 0.1) / (self.n as f64 + 0.1 * distincts as f64)
         };
@@ -124,7 +124,7 @@ impl Champ {
             let distincts = comptes.len() + usize::from(manquants > 0);
             let compte = |t: &Option<String>| match t {
                 None => manquants,
-                // Un texte vide compte comme absent, mais ne se retrouve pas.
+                // An empty text counts as absent, but is not found again.
                 Some(t) => comptes.get(t.as_str()).copied().unwrap_or(0),
             };
             return self
@@ -136,7 +136,7 @@ impl Champ {
         let min = v.iter().copied().fold(f64::INFINITY, f64::min);
         let (_, ecart) = moyenne_et_ecart(v);
         let largeur = 3.5 * ecart / (total as f64).cbrt();
-        // Sans largeur, seule compte la derniere ecriture du nombre.
+        // Without a width, only the last writing of the number counts.
         let dernier = self.textes.last().cloned().flatten().unwrap_or_default();
         let place = |x: f64| match largeur > 0.0 {
             true => ((x - min) / largeur).floor() as i64,
@@ -150,7 +150,7 @@ impl Champ {
         v.iter()
             .zip(textes)
             .map(|(x, t)| {
-                // Un nombre borde de blancs ne se retrouve pas non plus.
+                // A number surrounded by blanks is not found again either.
                 let compte = match t.trim() == t {
                     true => comptes[&place(*x)],
                     false => 0,
@@ -161,7 +161,7 @@ impl Champ {
     }
 }
 
-/// Moyenne et ecart-type de l'echantillon.
+/// Mean and standard deviation of the sample.
 fn moyenne_et_ecart(v: &[f64]) -> (f64, f64) {
     let n = v.len() as f64;
     if v.iter().all(|x| *x == v[0]) {
@@ -174,7 +174,7 @@ fn moyenne_et_ecart(v: &[f64]) -> (f64, f64) {
 
 fn dec(v: f64, n: usize) -> Val {
     let s = format!("{v:.n$}");
-    // Splunk n'ecrit pas « -0.0000 ».
+    // Splunk does not write "-0.0000".
     Val::Txt(match s.trim_start_matches(['-', '0', '.']).is_empty() {
         true => s.trim_start_matches('-').into(),
         false => s,
@@ -205,8 +205,8 @@ fn histogramme(
         Some(p) => p.ln(),
         None => {
             let formule = q1 - 1.5 * (q3 - q1);
-            // `cutoff` retient la plus petite probabilite, ou la troisieme a
-            // partir de 10 000 lignes, si cela laisse moins d'anomalies.
+            // `cutoff` keeps the smallest probability, or the third from 10,000 rows on, if
+            // that leaves fewer anomalies.
             let bas = tries[if n < 10_000 { 0 } else { 2 }];
             match abaisser && jusqu_a(bas) < jusqu_a(formule) {
                 true => bas,
@@ -225,7 +225,7 @@ fn histogramme(
         ])];
         return tab;
     }
-    // Plus forte probabilite de chaque champ depuis la premiere ligne.
+    // Highest probability of each field since the first row.
     let mut max = vec![0.0f64; champs.len()];
     let mut lignes = Vec::new();
     for (i, mut l) in std::mem::take(&mut tab.lignes).into_iter().enumerate() {
@@ -255,11 +255,11 @@ fn histogramme(
     tab
 }
 
-/// Probabilite qu'une loi normale depasse `z` ecarts-types, `z` positif.
+/// Probability that a normal law exceeds `z` standard deviations, `z` positive.
 fn queue_normale(z: f64) -> f64 {
     let densite = (-z * z / 2.0).exp() / (2.0 * std::f64::consts::PI).sqrt();
     if z < 3.0 {
-        // Serie de la fonction de repartition.
+        // Series of the distribution function.
         let (mut terme, mut somme, mut k) = (z, z, 1.0);
         while terme > 1e-17 {
             k += 2.0;
@@ -272,19 +272,19 @@ fn queue_normale(z: f64) -> f64 {
     densite / fraction
 }
 
-/// Lignes qu'il faut a un champ pour que `zscore` le retienne.
+/// Rows a field needs for `zscore` to keep it.
 const LIGNES_MIN: usize = 100;
-/// Part d'anomalies au-dela de laquelle un champ est ignore.
+/// Share of anomalies beyond which a field is ignored.
 const ANOMALIES_MAX: f64 = 0.05;
-/// Part moyenne minimale des valeurs normales d'un champ.
+/// Minimum average share of normal values of a field.
 const NORMALE_MIN: f64 = 0.01;
 
-/// Ce que `zscore` sait d'un champ. Une frequence se juge a la moyenne des
-/// comptes, un nombre a sa place dans une loi normale.
+/// What `zscore` knows of a field. A frequency is judged against the mean of
+/// counts, a number against its place in a normal law.
 struct Bilan<'a> {
     champ: &'a Champ,
     comptes: BTreeMap<&'a str, usize>,
-    /// Compte moyen des valeurs frequentes.
+    /// Average count of frequent values.
     usuel: f64,
     moyenne: f64,
     ecart: f64,
@@ -305,7 +305,7 @@ impl<'a> Bilan<'a> {
             .map(|c| *c as f64)
             .filter(|c| c / moyen > seuil)
             .collect();
-        // A 1, le seuil ne laisse aucune valeur normale.
+        // At 1, the threshold leaves no normal value.
         let connu = seuil < 1.0;
         let soutien = n / total;
         let mut b = Bilan {
@@ -343,7 +343,7 @@ impl<'a> Bilan<'a> {
     }
 
     fn queue(&self, x: f64) -> f64 {
-        // Passer par le complement donne 0 aux valeurs tres eloignees.
+        // Going through the complement gives 0 to very distant values.
         1.0 - (1.0 - queue_normale((x - self.moyenne).abs() / self.ecart))
     }
 

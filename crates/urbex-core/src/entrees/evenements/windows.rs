@@ -1,4 +1,4 @@
-//! Lecture des journaux par l'API de Windows (`wevtapi`).
+//! Reading of the logs through the Windows API (`wevtapi`).
 
 use super::super::{livrer, Arret, Donnees, Sortie};
 use super::{Evenement, Journal};
@@ -21,8 +21,8 @@ use windows_sys::Win32::System::EventLog::{
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-/// Evenements demandes a la fois : au-dela, de gros evenements depassent ce
-/// que Windows accepte de rendre d'un coup.
+/// Events asked at once: beyond that, large events exceed what Windows agrees to
+/// return in one go.
 const LOT: usize = 32;
 
 fn large(t: &str) -> Vec<u16> {
@@ -37,7 +37,7 @@ fn code(e: &std::io::Error) -> u32 {
     e.raw_os_error().unwrap_or(0) as u32
 }
 
-/// Une poignee du journal, fermee a la fin.
+/// A handle of the log, closed at the end.
 struct Poignee(EVT_HANDLE);
 
 impl Poignee {
@@ -51,23 +51,23 @@ impl Poignee {
 
 impl Drop for Poignee {
     fn drop(&mut self) {
-        // SAFETY: poignee valide, fermee une seule fois.
+        // SAFETY: valid handle, closed only once.
         unsafe { EvtClose(self.0) };
     }
 }
 
-/// Le signal « des evenements sont arrives ».
+/// The "events have arrived" signal.
 struct Signal(HANDLE);
 
 impl Drop for Signal {
     fn drop(&mut self) {
-        // SAFETY: poignee valide, fermee une seule fois.
+        // SAFETY: valid handle, closed only once.
         unsafe { CloseHandle(self.0) };
     }
 }
 
-/// Appelle une fonction de Windows avec un tampon, agrandi si besoin.
-/// `f(taille, tampon, besoin)`, en caracteres.
+/// Calls a Windows function with a buffer, enlarged if needed.
+/// `f(size, buffer, needed)`, in characters.
 fn avec_tampon(
     tampon: &mut Vec<u16>,
     mut f: impl FnMut(u32, *mut u16, &mut u32) -> bool,
@@ -94,23 +94,23 @@ fn avec_tampon(
 fn rendre(h: &Poignee, forme: u32, tampon: &mut Vec<u16>) -> std::io::Result<String> {
     avec_tampon(tampon, |taille, t, besoin| {
         let (mut octets, mut n) = (0, 0);
-        // SAFETY: le tampon fait `taille` caracteres de deux octets.
+        // SAFETY: the buffer holds `taille` two-byte characters.
         let ok = unsafe { EvtRender(0, h.0, forme, taille * 2, t.cast(), &mut octets, &mut n) };
         *besoin = octets.div_ceil(2);
         ok != 0
     })
 }
 
-/// Nom et sorte d'un compte.
+/// Name and kind of an account.
 fn compte(sid: &str) -> Option<(String, i32)> {
     let mut p = null_mut();
-    // SAFETY: `sid` finit par un zero ; `p` est libere plus bas.
+    // SAFETY: `sid` ends with a zero; `p` is freed below.
     if unsafe { ConvertStringSidToSidW(large(sid).as_ptr(), &mut p) } == 0 {
         return None;
     }
     let (mut nom, mut domaine) = ([0u16; 257], [0u16; 257]);
     let (mut n, mut d, mut sorte) = (257, 257, 0);
-    // SAFETY: les tailles annoncees sont celles des tampons.
+    // SAFETY: the announced sizes are those of the buffers.
     let ok = unsafe {
         let ok = LookupAccountSidW(
             null(),
@@ -127,14 +127,14 @@ fn compte(sid: &str) -> Option<(String, i32)> {
     (ok != 0).then(|| (String::from_utf16_lossy(&nom[..n as usize]), sorte))
 }
 
-/// Un journal ouvert, a partir de la position notee.
+/// An open log, from the noted position.
 struct Lecture<'a> {
     journal: &'a Journal,
     abonnement: Poignee,
     signal: Signal,
     repere: Poignee,
     fichier: PathBuf,
-    /// Textes de chaque programme ; `None` s'il n'est pas installe.
+    /// Texts of each program; `None` if it is not installed.
     programmes: HashMap<String, Option<Poignee>>,
     comptes: HashMap<String, Option<(String, i32)>>,
     tampon: Vec<u16>,
@@ -154,8 +154,8 @@ impl<'a> Lecture<'a> {
             }
             _ => None,
         };
-        // Une position illisible est oubliee : le journal est relu.
-        // SAFETY: le texte finit par un zero ; nul demande un repere vide.
+        // An unreadable position is forgotten: the log is read again.
+        // SAFETY: the text ends with a zero; null asks for an empty bookmark.
         let lire = |t: Option<&str>| unsafe {
             let t = t.map(large);
             Poignee::ouvrir(EvtCreateBookmark(t.as_ref().map_or(null(), |t| t.as_ptr())))
@@ -173,7 +173,7 @@ impl<'a> Lecture<'a> {
         }
         let signal = Signal(signal);
         let reprise = depart == EvtSubscribeStartAfterBookmark;
-        // SAFETY: les poignees et les textes vivent pendant l'appel.
+        // SAFETY: the handles and texts live during the call.
         let h = unsafe {
             EvtSubscribe(
                 0,
@@ -207,12 +207,12 @@ impl<'a> Lecture<'a> {
         })
     }
 
-    /// Les evenements suivants, vide s'il n'y en a pas encore.
+    /// The next events, empty if there are none yet.
     fn suivants(&mut self) -> Result<Vec<Poignee>> {
         loop {
             let mut l = [0isize; LOT];
             let mut n = 0;
-            // SAFETY: `lot` ne depasse pas la taille du tableau.
+            // SAFETY: `lot` does not exceed the size of the array.
             let ok = unsafe {
                 EvtNext(
                     self.abonnement.0,
@@ -238,9 +238,9 @@ impl<'a> Lecture<'a> {
         }
     }
 
-    /// Le XML d'un evenement avec ses textes, si son programme les donne.
+    /// The XML of an event with its texts, if its program gives them.
     fn avec_textes(&mut self, h: &Poignee, xml: &str) -> Option<String> {
-        // Un evenement transmis par une autre machine a deja les siens.
+        // An event forwarded by another machine already has its own.
         if xml.contains("<RenderingInfo") {
             return None;
         }
@@ -249,13 +249,13 @@ impl<'a> Lecture<'a> {
         let nom = nom[1..].split(guillemet).next()?;
         let programme = self.programmes.entry(nom.to_string()).or_insert_with(|| {
             let nom = nom.replace("&amp;", "&");
-            // SAFETY: le nom finit par un zero.
+            // SAFETY: the name ends with a zero.
             let h = unsafe { EvtOpenPublisherMetadata(0, large(&nom).as_ptr(), null(), 0, 0) };
             Poignee::ouvrir(h).ok()
         });
         let programme = programme.as_ref()?.0;
         avec_tampon(&mut self.tampon, |taille, t, besoin| {
-            // SAFETY: le tampon fait `taille` caracteres.
+            // SAFETY: the buffer holds `taille` characters.
             let ok = unsafe {
                 EvtFormatMessage(
                     programme,
@@ -274,7 +274,7 @@ impl<'a> Lecture<'a> {
         .ok()
     }
 
-    /// L'evenement a livrer : machine, instant et texte. Rien s'il est filtre.
+    /// The event to deliver: machine, instant and text. Nothing if it is filtered.
     fn convertir(&mut self, h: &Poignee) -> Result<Option<(String, i64, String)>> {
         let xml = rendre(h, EvtRenderEventXml, &mut self.tampon)?;
         let riche = match self.journal.textes() {
@@ -283,7 +283,7 @@ impl<'a> Lecture<'a> {
         };
         let mut e = match Evenement::lire(riche.as_deref().unwrap_or(&xml)) {
             Ok(e) => e,
-            // Le XML brut vaut mieux qu'un evenement perdu.
+            // The raw XML is better than a lost event.
             Err(e) => {
                 tracing::warn!("{} : evenement illisible : {e:#}", self.journal.canal);
                 return Ok(Some((String::new(), crate::time::now_millis(), xml)));
@@ -312,9 +312,8 @@ impl<'a> Lecture<'a> {
         Ok(std::fs::rename(&temporaire, &self.fichier)?)
     }
 
-    /// Suit le journal jusqu'a l'arret. La position n'est notee qu'une fois
-    /// les evenements a l'abri : un arret brutal peut en relire, jamais en
-    /// sauter.
+    /// Follows the log until stop. The position is only noted once the events are
+    /// safe: a brutal stop may read some again, never skip any.
     fn suivre(&mut self, sortie: &dyn Sortie, arret: &Arret) -> Result<()> {
         let sorte = self.journal.sorte();
         let source = format!("{sorte}:{}", self.journal.canal);
@@ -336,7 +335,7 @@ impl<'a> Lecture<'a> {
                     lot.entry(host).or_default().push((temps, texte));
                 }
                 lus += 1;
-                // SAFETY: les deux poignees sont ouvertes.
+                // SAFETY: both handles are open.
                 if unsafe { EvtUpdateBookmark(self.repere.0, h.0) } == 0 {
                     return Err(erreur()).context("position");
                 }
@@ -386,7 +385,7 @@ mod tests {
     use super::super::super::essais::{dossier, lire, Recus};
     use super::*;
 
-    /// Lit le vrai journal `System` de cette machine, sans y ecrire.
+    /// Reads the real `System` log of this machine, without writing there.
     #[test]
     fn un_journal_se_lit_et_reprend_ou_il_en_etait() {
         let d = dossier("journal-windows");
@@ -394,7 +393,7 @@ mod tests {
             let inputs = format!("[WinEventLog://System]\nindex = win\nhost = h\n{suite}");
             lire(&d.join("etc"), &inputs).journaux.remove(0)
         };
-        // Lit un lot puis s'arrete ; rend les numeros d'enregistrement.
+        // Reads a batch then stops; returns the record numbers.
         let tour = |j: &Journal| -> Vec<u64> {
             let (sortie, arret) = (
                 Recus {
@@ -433,9 +432,9 @@ mod tests {
         let un = tour(&lire(""));
         let deux = tour(&lire("renderXml = 1\n"));
         assert!(un.windows(2).all(|p| p[0] < p[1]));
-        // Ni trou ni doublon a la reprise.
+        // Neither gap nor duplicate when resuming.
         assert!(deux[0] > *un.last().unwrap() && deux[0] < un.last().unwrap() + 50);
-        // Un journal absent est une erreur, pas une panique.
+        // A missing log is an error, not a panic.
         let mut absent = lire("");
         absent.canal = "Urbex-Absent".into();
         assert!(Lecture::ouvrir(&absent, &d).is_err());

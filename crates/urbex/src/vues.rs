@@ -1,6 +1,6 @@
-//! Vues `data/ui/views/*.xml`, et leur partage. Une vue privee est dans
-//! `etc/users/<compte>/<application>/local`, une vue partagee dans
-//! `etc/apps/<application>`, avec ses droits dans `metadata/local.meta`.
+//! `data/ui/views/*.xml` views, and their sharing. A private view is in
+//! `etc/users/<account>/<application>/local`, a shared view in
+//! `etc/apps/<application>`, with its rights in `metadata/local.meta`.
 
 use crate::api::AppState;
 use crate::objets::{interdit, nom_de_fichier, panne, Objets, PERSONNE};
@@ -36,18 +36,18 @@ struct Vue {
     proprietaire: String,
     /// `None` : privee.
     partage: Option<Partage>,
-    /// Privee, elle garde les droits de son dernier partage.
+    /// Private, it keeps the rights of its last sharing.
     gardes: Option<Acces>,
-    /// Fichier d'ou elle est lue.
+    /// File it is read from.
     fichier: PathBuf,
 }
 
 struct Partage {
     acces: Acces,
     global: bool,
-    /// Livree avec l'application : elle ne peut ni se supprimer ni devenir privee.
+    /// Shipped with the application: it can neither be removed nor become private.
     livree: bool,
-    /// Roles qui ecrivent dans l'application.
+    /// Roles that write in the application.
     ecrivains: BTreeSet<String>,
 }
 
@@ -72,7 +72,7 @@ fn admin(a: &Appel) -> bool {
     a.id.can("admin_all_objects")
 }
 
-/// Splunk rend une liste vide sous la forme `[""]`.
+/// Splunk returns an empty list in the form `[""]`.
 fn liste(roles: &BTreeSet<String>) -> Vec<&str> {
     match roles.is_empty() {
         true => vec![""],
@@ -81,15 +81,15 @@ fn liste(roles: &BTreeSet<String>) -> Vec<&str> {
 }
 
 impl Vue {
-    /// Droits du partage, ou ceux qu'une vue privee a gardes.
+    /// Rights of the sharing, or those a private view has kept.
     fn acces(&self) -> Option<&Acces> {
         self.partage
             .as_ref()
             .map_or(self.gardes.as_ref(), |p| Some(&p.acces))
     }
 
-    /// Le compte modifie cette vue. Une vue privee visible est la sienne, ou
-    /// celle d'un autre pour un administrateur.
+    /// The account modifies this view. A visible private view is its own, or that of
+    /// another one for an administrator.
     fn modifiable(&self, a: &Appel) -> bool {
         self.partage.as_ref().is_none_or(|p| {
             admin(a)
@@ -98,7 +98,7 @@ impl Vue {
         })
     }
 
-    /// Le compte peut partager dans cette application.
+    /// The account can share in this application.
     fn partageable(&self, a: &Appel, objets: &Objets) -> bool {
         let app = match &self.partage {
             Some(p) => p.ecrivains.clone(),
@@ -177,7 +177,7 @@ fn vues(objets: &Objets, a: &Appel) -> Result<Vec<Vue>, Response> {
         for nom in noms {
             let deja = out.iter_mut().find(|v| v.nom == nom && v.app == c.app);
             if let Some(v) = deja {
-                // La couche `default` vient apres `local`.
+                // The `default` layer comes after `local`.
                 if let Some(p) = &mut v.partage {
                     p.livree = true;
                 }
@@ -228,7 +228,7 @@ fn vues(objets: &Objets, a: &Appel) -> Result<Vec<Vue>, Response> {
             }
         }
     }
-    // Celles de l'application demandee passent avant les vues globales.
+    // Those of the requested application come before the global views.
     out.sort_by_key(|v| demandee.is_some_and(|x| x != v.app));
     Ok(out)
 }
@@ -297,7 +297,7 @@ fn existe(a: &Appel, nom: &str) -> Response {
     )
 }
 
-/// Vrai si l'appel vise les objets partages : `/servicesNS/nobody/...`.
+/// True if the call targets the shared objects: `/servicesNS/nobody/...`.
 fn vise_les_partagees(a: &Appel) -> bool {
     a.espace.compte.as_deref() == Some(PERSONNE)
 }
@@ -316,7 +316,7 @@ async fn modifier(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Rep
             }
             app.objets.dossier(&v.app).join("local").join(DOSSIER)
         }
-        // Dans l'espace d'un compte, il en fait sa propre version.
+        // In the space of an account, it makes its own version of it.
         Some(_) => app.objets.cible(&a)?.dir.join(DOSSIER),
     };
     ecrire(&app, &a, &nom, &dir, StatusCode::OK)
@@ -366,8 +366,8 @@ async fn lire_droits(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> 
     rendre_droits(&app, &a, &trouver(&app, &a, &nom)?)
 }
 
-/// `sharing`, `owner`, `perms.read`, `perms.write` : deplace la vue et ecrit
-/// ses droits.
+/// `sharing`, `owner`, `perms.read`, `perms.write`: moves the view and writes its
+/// rights.
 async fn partager(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
     let refus = |t: String| a.erreur(StatusCode::BAD_REQUEST, &t);
     let v = trouver(&app, &a, &nom)?;
@@ -385,7 +385,7 @@ async fn partager(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Rep
         return Err(refus(format!("Invalid sharing: '{partage}'.")));
     }
     if proprietaire != v.proprietaire {
-        // Donner un objet, ou prendre celui d'un autre.
+        // Giving an object away, or taking someone else's.
         if !admin(&a) {
             return Err(interdit(&a));
         }
@@ -431,7 +431,7 @@ async fn partager(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Rep
             dossier_prive(objets, &proprietaire, &v.app)
         }
         _ => {
-            // Deja partagee, elle ne change pas de place.
+            // Already shared, it does not change place.
             if v.partage.is_none() && !v.partageable(&a, objets) {
                 return Err(interdit(&a));
             }
@@ -451,7 +451,7 @@ async fn partager(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Rep
             return Err(existe(&a, &nom));
         }
         let faire = || -> anyhow::Result<()> {
-            // Les droits d'abord : la vue n'est jamais ouverte plus largement.
+            // Rights first: the view is never opened more widely.
             if partage != "user" || acces.is_some() {
                 let mut cles = BTreeMap::from([
                     ("owner".to_string(), proprietaire.clone()),
@@ -484,7 +484,7 @@ async fn partager(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Rep
             .avec("object", format!("{}/{nom}", v.app))
             .avec("sharing", partage),
     );
-    // Relue ou elle est maintenant, que l'appelant la voie encore ou non.
+    // Read again where it is now, whether the caller still sees it or not.
     let meta = Metadata::charger(&objets.dossier(&v.app));
     let objet = stanza(&nom);
     let neuve = Vue {

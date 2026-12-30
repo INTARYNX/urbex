@@ -1,5 +1,5 @@
-//! Regroupements que l'index sait faire seul : des comptes par metadonnee et
-//! par tranche de temps. Tout autre calcul lit les evenements.
+//! Groupings the index can do alone: counts by metadata and by time slice. Every
+//! other computation reads the events.
 
 use super::agregats::{Accu, Agregat, Arg, Plan, Reduit, Resume, F};
 use super::enrichir::Prets;
@@ -18,17 +18,17 @@ use std::sync::atomic::Ordering;
 
 const COLONNES: [&str; 3] = ["host", "source", "sourcetype"];
 
-/// Ce qui ramene les dates des lignes a la seconde, ou plus large.
+/// What brings the dates of rows down to the second, or coarser.
 type Arrondi<'a> = Option<&'a dyn Fn(&mut Vec<Ligne>)>;
 
-/// Metadonnees dont tous les evenements d'un groupe partagent la valeur.
+/// Metadata of which all the events of a group share the value.
 fn constante(champ: &str) -> bool {
     champ == "index" || COLONNES.contains(&champ)
 }
 
-/// Vrai si le resultat ne depend que du nombre d'evenements et de leurs dates
-/// extremes, dans un groupe ou les metadonnees sont constantes. Une date non
-/// arrondie s'affiche avec les decimales de tous les evenements : `secondes`.
+/// True if the result only depends on the number of events and their extreme dates,
+/// in a group where metadata are constant. An unrounded date is displayed with the
+/// decimals of all the events: `secondes`.
 fn calculable(a: &Agregat, secondes: bool) -> bool {
     match (&a.f, &a.arg) {
         (F::Count, Arg::Rien) => true,
@@ -38,8 +38,8 @@ fn calculable(a: &Agregat, secondes: bool) -> bool {
     }
 }
 
-/// Largeur, en millisecondes, de tranches dont aucune n'est a cheval sur deux
-/// intervalles ; `ajuster` arrondit d'abord les dates a la seconde.
+/// Width, in milliseconds, of slices none of which straddles two intervals;
+/// `ajuster` first rounds dates to the second.
 pub(super) fn tranche(p: &Pas) -> i64 {
     match p.unite {
         Unite::Fixe(u) if (u * p.n).fract() == 0.0 && u * p.n < 1e9 => (u * p.n) as i64 * 1000,
@@ -58,10 +58,10 @@ fn ligne(c: &Compte, t: i64) -> Ligne {
     ])
 }
 
-/// Resultat du plan sur tous les evenements d'un groupe ; `None` s'ils ne
-/// tombent pas tous dans la meme case.
+/// Result of the plan on all the events of a group; `None` if they do not all fall
+/// into the same cell.
 fn reduire_un_compte(plan: &Plan, c: &Compte, arrondir: Arrondi) -> Option<Reduit> {
-    // Le premier et le dernier evenement encadrent tous les autres.
+    // The first and the last event frame all the others.
     let mut extremes = vec![ligne(c, c.min), ligne(c, c.max)];
     if let Some(f) = arrondir {
         f(&mut extremes);
@@ -86,8 +86,8 @@ fn reduire_un_compte(plan: &Plan, c: &Compte, arrondir: Arrondi) -> Option<Redui
 }
 
 impl Moteur<'_> {
-    /// Comme `reduire_la_lecture`, mais demande des comptes a l'index quand ils
-    /// donnent exactement le meme resultat.
+    /// Like `reduire_la_lecture`, but asks the index for counts when they give exactly
+    /// the same result.
     pub(super) fn reduire_les_comptes<'a>(
         &self,
         r: &Recherche,
@@ -111,8 +111,8 @@ impl Moteur<'_> {
         rendu
     }
 
-    /// Le plan calcule sur des comptes de l'index ; `None` s'il faut lire les
-    /// evenements. `arrondir` ramene les dates a la seconde, ou plus large.
+    /// The plan computes on counts from the index; `None` if the events have to be
+    /// read. `arrondir` brings dates down to the second, or coarser.
     pub(super) fn compter(
         &self,
         r: &Recherche,
@@ -121,11 +121,11 @@ impl Moteur<'_> {
         i: Option<&Intervalle>,
         arrondir: Arrondi,
     ) -> Result<Option<Reduit>> {
-        // Les comptes du magasin ignorent les tables federees.
+        // The counts of the store ignore federated tables.
         if super::bases::est_federee(&r.r) {
             return Ok(None);
         }
-        // Un filtre refuse l'est par la lecture normale.
+        // A refused filter is refused by the normal reading.
         let filtree;
         let r = if lecture.sans_filtre {
             r
@@ -136,7 +136,7 @@ impl Moteur<'_> {
             filtree = f;
             &filtree
         };
-        // Une condition ne se juge que sur ce que tout un groupe partage.
+        // A condition is only judged on what a whole group shares.
         let mut lus = Noms::new();
         r.r.lus(&mut lus);
         if !lus.iter().all(|c| constante(c))
@@ -150,20 +150,18 @@ impl Moteur<'_> {
         }
         let pas = match (i, plan.pas()) {
             (Some(Intervalle::Temps(p)), _) | (None, Some(p)) => Some(p),
-            // Presque chaque evenement aurait son groupe.
+            // Almost every event would have its own group.
             (None, None) if plan.groupe_par("_time") => return Ok(None),
             _ => None,
         };
-        // En millisecondes, comme les dates : une borne plus fine se verifie
-        // sur chaque evenement.
+        // In milliseconds, like dates: a finer bound is checked on each event.
         let ms = |t: f64| (t * 1000.0).round() as i64;
         let bornes = [self.periode.earliest, self.periode.latest];
         let exacte = |t: &f64| ms(*t) as f64 / 1000.0 == *t;
         if !lus.iter().all(|c| de_l_index(c)) || !bornes.iter().flatten().all(exacte) {
             return Ok(None);
         }
-        // Une regle peut changer une metadonnee : son travail se juge alors
-        // sur chaque origine.
+        // A rule may change a metadata field: its work is then judged on each origin.
         let contexte = self.backend.context().map(|c| c.connaissances());
         let prets = contexte
             .as_ref()
@@ -193,7 +191,7 @@ impl Moteur<'_> {
             if prets.as_ref().is_some_and(change) {
                 return Ok(None);
             }
-            // Les bornes sont deja appliquees ; restent les metadonnees.
+            // The bounds are already applied; the metadata remain.
             if !r.r.accepte(&ligne(c, c.min)) {
                 continue;
             }
