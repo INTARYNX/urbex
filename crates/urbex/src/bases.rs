@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use urbex_core::audit::AuditEvent;
-use urbex_core::bases::{fuseau_de_java, Bases};
+use urbex_core::bases::{fuseau_de_java, genre_inconnu, Bases, GENRES};
 use urbex_core::config::{booleen, ecrire_stanza, load_conf, ConfFile, ConfTree};
 use urbex_core::secrets;
 
@@ -290,10 +290,8 @@ fn valider(
         }
         CONNEXIONS => {
             let t = voulu("connection_type")?;
-            if !matches!(t, "postgres" | "generic_mssql" | "mssql" | "clickhouse") {
-                return Err(format!(
-                    "The connection type '{t}' is not supported: use postgres, generic_mssql or clickhouse."
-                ));
+            if !GENRES.contains(&t) {
+                return Err(genre_inconnu(t));
             }
             voulu("host")?;
             if !v("port").is_empty() && !v("port").parse::<u16>().is_ok_and(|p| p > 0) {
@@ -375,16 +373,16 @@ fn supprimer(app: &AppState, a: &Appel, genre: &str, nom: &str) -> Reponse {
     Ok(a.liste(&chemin(genre), Vec::new()))
 }
 
-/// Ouvre la connexion, et y joue `SELECT 1`.
+/// Ouvre la connexion, et y joue une requete sans table.
 async fn essayer(State(app): App, AxPath(nom): AxPath<String>, a: Appel) -> Reponse {
     let bases = app.contexte.bases();
     let roles = a.id.tous_les_roles.clone();
     let cible = nom.clone();
     let debut = std::time::Instant::now();
     let r = tokio::task::spawn_blocking(move || {
-        bases
-            .ouvrir(&cible, Some(&roles), 10)?
-            .lire("SELECT 1 AS n", 1)
+        let mut base = bases.ouvrir(&cible, Some(&roles), 10)?;
+        let essai = base.dialecte().essai();
+        base.lire(essai, 1)
     })
     .await
     .map_err(|e| panne(&a, e))?;

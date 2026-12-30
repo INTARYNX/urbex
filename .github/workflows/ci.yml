@@ -65,6 +65,14 @@ jobs:
               -e MSSQL_MEMORY_LIMIT_MB=2048 mcr.microsoft.com/mssql/server:2022-latest
             pret: >-
               docker exec base /opt/mssql-tools18/bin/sqlcmd -C -b -S 127.0.0.1 -U sa -P Urbex-test-1 -Q "SELECT 1"
+          - base: Oracle
+            essai: oracle_
+            variable: URBEX_TEST_ORACLE
+            acces: 127.0.0.1:51521:urbex:urbex_test:FREEPDB1
+            serveur: >-
+              -p 127.0.0.1:51521:1521 -e ORACLE_PASSWORD=urbex_test -e APP_USER=urbex
+              -e APP_USER_PASSWORD=urbex_test gvenzl/oracle-free:23-slim-faststart
+            pret: docker exec base healthcheck.sh
           - base: OpenSearch
             essai: opensearch_rend_ce_que_rendent_ses_documents
             variable: URBEX_TEST_OPENSEARCH

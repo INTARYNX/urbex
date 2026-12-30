@@ -1,8 +1,8 @@
 //! La traduction s'eprouve sur un vrai PostgreSQL : chaque recherche se joue
 //! traduite, puis calculee ici sur les lignes lues, et doit rendre la meme
-//! reponse. `URBEX_TEST_POSTGRES` et `URBEX_TEST_SQLSERVER`, de la forme
-//! `hote:port:compte:mot_de_passe:base`, designent les serveurs ; sans elles,
-//! ces tests ne font rien.
+//! reponse. `URBEX_TEST_POSTGRES`, `URBEX_TEST_SQLSERVER`, `URBEX_TEST_ORACLE` et
+//! `URBEX_TEST_CLICKHOUSE`, de la forme `hote:port:compte:mot_de_passe:base`,
+//! designent les serveurs ; sans elles, ces tests ne font rien.
 
 use super::*;
 use crate::backend::{Backend, SearchRequest};
@@ -10,6 +10,7 @@ use crate::bases::clickhouse::ClickHouse;
 use crate::bases::dialecte::{Dialecte, Postgres as LanguePostgres, SqlServer as LangueSqlServer};
 use crate::bases::federation::Federe;
 use crate::bases::objets::{Consultation, Sortie};
+use crate::bases::oracle::Oracle;
 use crate::bases::postgres::Postgres;
 use crate::bases::sqlserver::SqlServer;
 use crate::bases::{Colonne, Connexion, Convertie};
@@ -98,6 +99,9 @@ impl Base for Reelle {
     fn ecrire(&mut self, textes: &[String]) -> Result<()> {
         self.0.lock().unwrap().ecrire(textes)
     }
+    fn inscrire(&mut self, s: &Sortie, colonnes: &[Colonne], lignes: &[Rangee]) -> Result<()> {
+        self.0.lock().unwrap().inscrire(s, colonnes, lignes)
+    }
     fn traduit(&self) -> bool {
         self.1
     }
@@ -108,6 +112,7 @@ enum Sorte {
     Postgres,
     SqlServer,
     ClickHouse,
+    Oracle,
 }
 
 /// Ouvre la base decrite par `hote:port:compte:mot_de_passe:base`.
@@ -121,6 +126,7 @@ fn joindre_base(p: &[String], sorte: Sorte, delai: u64) -> Result<Box<dyn Base +
         Sorte::SqlServer => Box::new(SqlServer::ouvrir(&c, &p[3], None, delai, true)?),
         Sorte::Postgres => Box::new(Postgres::ouvrir(&c, &p[3], None, delai)?),
         Sorte::ClickHouse => Box::new(ClickHouse::ouvrir(&c, &p[3], None, delai)?),
+        Sorte::Oracle => Box::new(Oracle::ouvrir(&c, &p[3], None, delai)?),
     })
 }
 
@@ -759,6 +765,246 @@ fn clickhouse_rend_ce_que_rendent_ses_lignes() {
     juger(faux);
 }
 
+const DONNEES_ORACLE: &str = r#"
+INSERT INTO ventes SELECT i,
+  DECODE(MOD(i, 19), 0, 'Paris', 1, 'PARIS', 2, 'paris', 3, 'Lyon', 4, 'L''Isle', 5, '100%', 6, 'a_b',
+    7, 'é', 8, 'É', 9, NULL, 10, 'back\slash', 11, 'x"y', 12, '12', 13, 'Paris ', 14, 'axb', 15, 'a_bc',
+    16, 'axbc', 17, 'a', '[a]'),
+  DECODE(MOD(i, 9), 0, N'200', 1, N'200.0', 2, N'2e2', 3, N'abc', 4, N'ABC', 5, N'010', 6, NULL,
+    7, N'-5', N'10.0.0.1'),
+  CASE WHEN MOD(i, 11) = 0 THEN NULL ELSE MOD(i * 37, 1000) / 7 - 20 END,
+  DECODE(MOD(i, 7), 0, 1, 1, 1.5, 2, 2.25, 3, NULL, 4, 100, 5, -3, 0.001),
+  CASE MOD(i, 9) WHEN 0 THEN 0.1d WHEN 1 THEN 0.25d WHEN 2 THEN 1e-5d WHEN 3 THEN BINARY_DOUBLE_NAN
+    WHEN 4 THEN NULL WHEN 5 THEN 1e20d WHEN 6 THEN -7d WHEN 7 THEN BINARY_DOUBLE_INFINITY ELSE 3d END,
+  CASE MOD(i, 5) WHEN 0 THEN 0.1f WHEN 1 THEN 0.25f WHEN 2 THEN NULL WHEN 3 THEN 3f ELSE 1.1f END,
+  9007199254740990 + MOD(i, 5),
+  CASE WHEN MOD(i, 13) = 0 THEN NULL ELSE DATE '2025-12-28' + MOD(i, 12) + MOD(i, 3) / 4 END,
+  TIMESTAMP '2026-01-01 00:00:00' + MOD(i, 50) * INTERVAL '0 00:37:01.5' DAY TO SECOND,
+  TIMESTAMP '2026-01-01 00:00:00 +02:00' + MOD(i, 40) * INTERVAL '1' HOUR,
+  CASE MOD(i, 3) WHEN 0 THEN TRUE WHEN 1 THEN FALSE END,
+  DECODE(MOD(i, 3), 0, 'Rouge', 1, 'bleu', NULL),
+  DECODE(MOD(i, 2), 0, 'ab', 'cd'), HEXTORAW('0' || MOD(i, 3)), 'n' || MOD(i, 4),
+  1766188800 + i * 5003.25
+FROM (SELECT LEVEL AS i FROM dual CONNECT BY LEVEL <= 700)
+"#;
+
+#[test]
+fn oracle_rend_ce_que_rendent_ses_lignes() {
+    let Some(p) = acces("URBEX_TEST_ORACLE") else {
+        return;
+    };
+    // Des tables a soi, dans le schema du compte.
+    let table = format!("urbex_test_{}", std::process::id());
+    let mut c = joindre_base(&p, Sorte::Oracle, 60).unwrap();
+    let booleens = oracle_a_des_booleens(&mut *c);
+    let mut lot = |q: &str| {
+        let q = match booleens {
+            true => q.to_string(),
+            false => sans_booleen(q),
+        };
+        c.ecrire(&[q.replace("ventes", &table)]).unwrap()
+    };
+    lot(
+        "CREATE TABLE ventes (\"id\" NUMBER(9), \"ville\" VARCHAR2(30), \"code\" NVARCHAR2(20), \
+         \"montant\" NUMBER(10,2), \"libre\" NUMBER, \"double\" BINARY_DOUBLE, \"simple\" BINARY_FLOAT, \
+         \"grand\" NUMBER(19), \"jour\" DATE, \"heure\" TIMESTAMP(3), \
+         \"heure_tz\" TIMESTAMP WITH TIME ZONE, \"actif\" BOOLEAN, \"teinte\" VARCHAR2(4000), \
+         \"fixe\" CHAR(6), \"extra\" RAW(16), \"Nom Etrange\" VARCHAR2(100), \"_time\" NUMBER)",
+    );
+    lot(DONNEES_ORACLE);
+    let faux = comparer(&p, &table, Sorte::Oracle);
+    lot(
+        "CREATE VIEW ventes_hotes AS SELECT \"id\", \"code\" AS \"host\", \"ville\", \"teinte\", \
+         \"montant\", \"heure_tz\" FROM ventes",
+    );
+    lot(
+        "CREATE VIEW ventes_datees AS SELECT \"id\", \"ville\", \"code\", \"montant\", \"libre\", \
+         \"double\", \"simple\", \"grand\", \"jour\", \"heure\", \"heure_tz\", \"actif\", \"teinte\", \
+         \"fixe\", \"extra\", \"Nom Etrange\" FROM ventes",
+    );
+    comparer_federes(&p, &table, Sorte::Oracle);
+    lot("DROP VIEW ventes_hotes");
+    lot("DROP VIEW ventes_datees");
+    let n = c.lire(&format!("SELECT count(*) FROM {table}"), 1).unwrap();
+    c.ecrire(&[format!("DROP TABLE {table} PURGE")]).unwrap();
+    assert_eq!(n[0][0].as_deref(), Some("700"));
+    juger(faux);
+}
+
+/// Oracle n'en a que depuis la version 23.
+fn oracle_a_des_booleens(c: &mut dyn Base) -> bool {
+    c.decrire("SELECT TRUE AS a FROM dual").is_ok()
+}
+
+fn sans_booleen(q: &str) -> String {
+    q.replace("BOOLEAN", "VARCHAR2(5)")
+        .replace("THEN TRUE", "THEN 'true'")
+        .replace("THEN FALSE", "THEN 'false'")
+}
+
+/// Les types propres a Oracle, `dbxoutput` et `dbxlookup lookup=`.
+#[test]
+fn oracle_garde_ce_qu_on_y_ecrit() {
+    let Some(p) = acces("URBEX_TEST_ORACLE") else {
+        return;
+    };
+    let table = &format!("urbex_test_{}_sorties", std::process::id());
+    let base = joindre_base(&p, Sorte::Oracle, 60).unwrap();
+    let base = std::sync::Arc::new(Mutex::new(base));
+    let booleens = oracle_a_des_booleens(&mut **base.lock().unwrap());
+    let lot = |q: String| {
+        let q = match booleens {
+            true => q,
+            false => sans_booleen(&q),
+        };
+        base.lock().unwrap().ecrire(&[q]).unwrap()
+    };
+    let lire = |q: &str| -> Vec<String> {
+        let l = base.lock().unwrap().lire(q, 1_000_000).unwrap();
+        let l = l.into_iter().map(|l| {
+            let l: Vec<String> = l.into_iter().map(|v| v.unwrap_or("-".into())).collect();
+            l.join(",")
+        });
+        l.collect()
+    };
+    let types = "SELECT DATE '2026-01-05' AS a, 0.50 AS b, -1200 AS c, INTERVAL '1 02:03:04.5' DAY TO SECOND AS d, \
+                 INTERVAL '1-2' YEAR TO MONTH AS e, TO_CLOB('é') AS f, HEXTORAW('00FF') AS g, '' AS h, \
+                 JSON('{\"x\":[1.5,\"é\",null]}') AS i, TO_BLOB(HEXTORAW('0A')) AS j, EMPTY_CLOB() AS k, \
+                 1e-130 AS m, TIMESTAMP '2026-07-01 00:00:00 Europe/Paris' AS n \
+                 FROM dual";
+    assert_eq!(
+        lire(types),
+        [format!(
+            "2026-01-05 00:00:00,0.5,-1200,1 2:3:4.5,1-2,é,00FF,-,{{\"x\":[1.5,\"é\",null]}},0A,-,\
+             0.{}1,2026-06-30 22:00:00+00",
+            "0".repeat(129)
+        )]
+    );
+    let xml = "SELECT XMLTYPE('<a>1</a>') AS l FROM dual";
+    let e = base.lock().unwrap().decrire(xml).unwrap_err().to_string();
+    assert!(e.contains("XMLTYPE of the column 'L'"), "{e}");
+    lot(format!(
+        "CREATE TABLE {table} (\"id\" NUMBER(9) NOT NULL, \"nom\" VARCHAR2(4000), \"montant\" NUMBER(10,2), \
+         \"quand\" TIMESTAMP WITH TIME ZONE, \"mur\" TIMESTAMP, \"jour\" DATE, \"ok\" BOOLEAN, \
+         \"Le Nom\" NVARCHAR2(20), \"long\" CLOB, \"fixe\" CHAR(6), CHECK (\"montant\" < 5000))"
+    ));
+    let objets = format!(
+        "{SORTIES}\n[longs]\nconnection = c\ntable_name = TABLE\ncustomized_mappings = id:id:4,t:long:12\n\
+         [fixes]\nconnection = c\ntable_name = TABLE\nusing_upsert = 1\nunique_key = fixe\n\
+         customized_mappings = id:id:4,f:fixe:1,t:long:12\n\
+         [seule]\nconnection = c\ntable_name = TABLE\nusing_upsert = 1\nunique_key = id\n\
+         customized_mappings = id:id:4\n"
+    );
+    let s = Serveur {
+        reelle: Some(base.clone()),
+        traduit: true,
+        objets: objets.replace("TABLE", table),
+        ..Default::default()
+    };
+    let jouer = |q: &str| executer(&s, q, TOUJOURS, 1_000_000);
+    let colonnes = |l: &str| {
+        let l: Vec<String> = l.split(", ").map(|c| format!("\"{c}\"")).collect();
+        lire(&format!(
+            "SELECT {} FROM {table} ORDER BY \"id\", \"montant\"",
+            l.join(", ")
+        ))
+    };
+    let vider = || lot(format!("DELETE FROM {table}"));
+
+    jouer(
+        "| makeresults count=2 | streamstats count as id | eval _time=1766188800.5+id, \
+         nom=if(id=1, \"L'Isle'); DELETE FROM x; -- é中\\\\\", null()), montant=id*1.25, \
+         ok=if(id=1,\"true\",\"false\"), \"Le Champ\"=\"中\" | dbxoutput output=ajout",
+    )
+    .unwrap();
+    // Un DATE garde l'heure, sans ses fractions.
+    assert_eq!(
+        colonnes("id, nom, montant, quand, mur, jour, ok, Le Nom"),
+        [
+            "1,L'Isle'); DELETE FROM x; -- é中\\,1.25,2025-12-20 00:00:01.5+00,2025-12-20 00:00:01.5,\
+             2025-12-20 00:00:01,true,中",
+            "2,-,2.5,2025-12-20 00:00:02.5+00,2025-12-20 00:00:02.5,2025-12-20 00:00:02,false,中",
+        ]
+    );
+
+    vider();
+    let paris = Serveur {
+        reelle: Some(base.clone()),
+        traduit: true,
+        objets: s.objets.clone(),
+        fuseau: Fuseau::lire("Europe/Paris"),
+        ..Default::default()
+    };
+    let q = "| makeresults | eval id=1, _time=1766185200.5 | dbxoutput output=ajout";
+    executer(&paris, q, TOUJOURS, 1000).unwrap();
+    assert_eq!(colonnes("mur"), ["2025-12-20 00:00:00.5"]);
+
+    // La derniere valeur d'une cle l'emporte ; une cle absente s'ajoute.
+    vider();
+    jouer("| makeresults | eval id=1, montant=1 | dbxoutput output=cle").unwrap();
+    let suite = "| makeresults count=4 | streamstats count as n | eval id=if(n>2, n, 2), \
+                 nom=\"n\".n, montant=n | dbxoutput output=cle";
+    for _ in 0..2 {
+        jouer(suite).unwrap();
+        let attendu = ["1,-,1", "2,n2,2", "3,n3,3", "4,n4,4"];
+        assert_eq!(colonnes("id, nom, montant"), attendu);
+    }
+    let r = jouer(
+        "| makeresults count=3 | streamstats count as n | eval client=n+2 \
+         | dbxlookup lookup=noms | table client nom_client",
+    )
+    .unwrap();
+    let noms: Vec<_> = lignes(&r).into_iter().flatten().collect();
+    assert_eq!(noms.iter().filter(|p| p.0 == "nom_client").count(), 2);
+    let suite = "| makeresults count=3 | eval id=9 | dbxoutput output=seule";
+    jouer(suite).unwrap();
+    assert_eq!(colonnes("id").iter().filter(|v| *v == "9").count(), 1);
+
+    // Une ligne refusee annule sa transaction, pas les precedentes.
+    vider();
+    let faux = "| makeresults count=5 | streamstats count as id | eval montant=if(id=4, 9999, id)";
+    for sortie in ["ajout", "cle"] {
+        let e = jouer(&format!("{faux} | dbxoutput output={sortie}")).unwrap_err();
+        assert!(format!("{e:#}").contains("Nothing was written"), "{e:#}");
+        assert!(colonnes("id").is_empty());
+    }
+    let e = jouer(&format!("{faux} | dbxoutput output=lots")).unwrap_err();
+    assert!(format!("{e:#}").contains("Only the first 2 rows"), "{e:#}");
+    assert_eq!(colonnes("id"), ["1", "2"]);
+
+    // Une cle CHAR, et de longs textes.
+    vider();
+    for (sortie, taille) in [("longs", 200_000), ("fixes", 1_000), ("fixes", 5_000)] {
+        let t = "é".repeat(taille / 2);
+        let q =
+            format!("| makeresults | eval id=1, f=\"ab\", t=\"{t}\" | dbxoutput output={sortie}");
+        jouer(&q).unwrap();
+        let l = colonnes("long");
+        assert!(
+            l.contains(&t),
+            "{sortie} {taille} : {:?}",
+            l.iter().map(String::len)
+        );
+    }
+    assert_eq!(
+        colonnes("fixe").iter().filter(|v| *v == "ab    ").count(),
+        1
+    );
+
+    vider();
+    let q = "| makeresults count=20000 | streamstats count as id | eval montant=1, nom=\"abc\"";
+    for sortie in ["ajout", "cle"] {
+        let t = std::time::Instant::now();
+        jouer(&format!("{q} | dbxoutput output={sortie}")).unwrap();
+        println!("{sortie} : 20 000 lignes en {:?}", t.elapsed());
+        assert_eq!(colonnes("id").len(), 20_000);
+        if sortie == "ajout" {
+            lot(format!("CREATE INDEX i_{table} ON {table} (\"id\")"));
+        }
+    }
+    lot(format!("DROP TABLE {table} PURGE"));
+}
+
 fn juger((faux, total): (Vec<String>, usize)) {
     assert!(
         faux.is_empty(),
@@ -885,6 +1131,21 @@ fn comparer(ici: &[String], table: &str, sorte: Sorte) -> (Vec<String>, usize) {
     ] {
         suites.push(format!("ENTIERE {q}"));
     }
+    if sorte == Sorte::Oracle {
+        // Un nom sans guillemets y passe en majuscules.
+        for s in suites.iter_mut() {
+            for (nu, cite) in [
+                (
+                    "DISTINCT id, montant AS m",
+                    r#"DISTINCT \"id\", \"montant\" AS \"m\""#,
+                ),
+                ("ORDER BY id", r#"ORDER BY \"id\""#),
+                ("ORDER BY montant, id", r#"ORDER BY \"montant\", \"id\""#),
+            ] {
+                *s = s.replace(nu, cite);
+            }
+        }
+    }
     let faire = |suites: &[String], fuseau| -> Vec<String> {
         let (a, b) = (serveur(true, fuseau), serveur(false, fuseau));
         let mut faux = Vec::new();
@@ -946,6 +1207,22 @@ fn comparer(ici: &[String], table: &str, sorte: Sorte) -> (Vec<String>, usize) {
             ] {
                 assert!(b.lire(&q.replace("ventes", table), 10).is_err(), "{q}");
             }
+        }
+        Sorte::Oracle => {
+            for q in [
+                "INSERT INTO ventes (\"id\") VALUES (1)",
+                "TRUNCATE TABLE ventes",
+                "DROP TABLE ventes",
+                "BEGIN DELETE FROM ventes; COMMIT; END;",
+                "SELECT * FROM ventes FOR UPDATE",
+                "WITH FUNCTION f RETURN NUMBER IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN \
+                 DELETE FROM ventes; COMMIT; RETURN 1; END; SELECT f() AS a FROM dual",
+            ] {
+                assert!(b.lire(&q.replace("ventes", table), 10).is_err(), "{q}");
+            }
+            // Une requete trop longue s'arrete, et n'empeche pas d'en ouvrir une autre.
+            let longue = "SELECT COUNT(*) FROM all_objects a, all_objects b, all_objects c";
+            assert!(b.lire(longue, 10).is_err());
         }
         Sorte::SqlServer => {}
     }

@@ -197,7 +197,7 @@ demandent le serveur, et `savedsearch` n'existe pas dans le serveur MCP.
 
 ## Index fédérés
 
-`index=federated:<nom>` lit une table SQL (PostgreSQL, SQL Server, ClickHouse), des index
+`index=federated:<nom>` lit une table SQL (PostgreSQL, SQL Server, Oracle, ClickHouse), des index
 OpenSearch et Elasticsearch, une collection MongoDB, ou l'index d'un autre Splunk ou urbex, comme un index : la recherche s'écrit en UPL, avec les commandes habituelles.
 
 ```ini
@@ -432,6 +432,8 @@ dans un message `INFO`.
 - SQL Server : `sum`, `min`, `max`, `range` d'un `float`, tout calcul sur un `real` et les
   conditions sur un `uniqueidentifier` se font dans urbex. Une requête terminée par
   `ORDER BY` ne reçoit que les calculs et `head` ; mettre les conditions dans son texte.
+- Oracle : `sum`, `min`, `max`, `range` d'un `BINARY_DOUBLE`, tout calcul sur un `BINARY_FLOAT` et les
+  conditions sur un `CLOB`, un `RAW` ou un intervalle se font dans urbex. `ORDER BY` : comme SQL Server.
 - Sans `maxrows`, urbex lit au plus 100 000 lignes et le signale. Un calcul traduit porte sur
   toutes ; DB Connect, lui, n'en compterait que 100 000. Avec `maxrows`, les deux se limitent à ce nombre.
 - `timeout` vaut 600 s ; `params="a,b"` remplace les `?` de la requête. `fetchsize`, `wrap` et
@@ -453,14 +455,14 @@ dans un message `INFO`.
   les lots précédents restent, et le message dit combien de lignes.
 - Avec `using_upsert`, urbex remplace les lignes dont la colonne `unique_key` a la même
   valeur et ajoute les autres. La table n'a pas besoin d'index unique, mais sans index chaque
-  ligne la parcourt. Sur PostgreSQL, deux recherches simultanées peuvent ajouter la même clé
+  ligne la parcourt. Sur PostgreSQL et Oracle, deux recherches simultanées peuvent ajouter la même clé
   si aucun index unique ne l'interdit.
 - La documentation de DB Connect ne dit pas ce que deviennent les champs absents, les erreurs et
   les lignes après `dbxoutput` : ces règles sont celles d'urbex.
 
 `cargo test -p urbex-core --lib bases` joue environ 2 390 recherches traduites puis non
-traduites, et exige la même réponse. Les serveurs se donnent dans `URBEX_TEST_POSTGRES` et
-`URBEX_TEST_SQLSERVER` et `URBEX_TEST_CLICKHOUSE` (port HTTP), sous la forme `hôte:port:compte:mot_de_passe:base` ; sans elles, ces
-tests ne font rien. Sur PostgreSQL et ClickHouse, le test crée sa propre base ; sur SQL Server, une table
+traduites, et exige la même réponse. Les serveurs se donnent dans `URBEX_TEST_POSTGRES`,
+`URBEX_TEST_SQLSERVER`, `URBEX_TEST_ORACLE` (la base est le nom de service) et `URBEX_TEST_CLICKHOUSE` (port HTTP), sous la forme `hôte:port:compte:mot_de_passe:base` ; sans elles, ces
+tests ne font rien. Sur PostgreSQL et ClickHouse, le test crée sa propre base ; sur SQL Server et Oracle, des tables
 dans la base donnée. Il les supprime. La CI joue à chaque poussée ces comparaisons
-sur PostgreSQL, SQL Server, ClickHouse, OpenSearch, Elasticsearch et MongoDB (`URBEX_TEST_MONGODB`), dans des containers.
+sur PostgreSQL, SQL Server, Oracle, ClickHouse, OpenSearch, Elasticsearch et MongoDB (`URBEX_TEST_MONGODB`), dans des containers.

@@ -1,6 +1,7 @@
 //! Sorties (`db_outputs.conf`) et correspondances (`db_lookups.conf`) de DB
 //! Connect, et le SQL qui ecrit des lignes dans une table.
 
+use super::dialecte::Dialecte;
 use super::{Base, Colonne};
 use crate::config::{booleen, ConfFile};
 use crate::time::Fuseau;
@@ -125,8 +126,7 @@ impl Sortie {
     }
 
     /// Textes SQL qui ecrivent ces lignes, a jouer dans une transaction.
-    pub fn textes(&self, base: &dyn Base, lignes: &[Vec<Option<String>>]) -> Vec<String> {
-        let d = base.dialecte();
+    pub fn textes(&self, d: &dyn Dialecte, lignes: &[Vec<Option<String>>]) -> Vec<String> {
         let noms: Vec<String> = self.colonnes.iter().map(|c| d.nom(&c.1)).collect();
         let (table, liste) = (&self.table, noms.join(", "));
         let valeur = |v: &Option<String>| match v {

@@ -8,6 +8,7 @@ pub mod federation;
 pub mod mongodb;
 pub mod objets;
 pub mod opensearch;
+pub mod oracle;
 pub mod postgres;
 pub mod splunk;
 pub mod sql;
@@ -67,6 +68,10 @@ pub struct Colonne {
     pub long: bool,
     /// Date et heure qui portent leur fuseau.
     pub situee: bool,
+    /// Texte complete par des espaces, que les comparaisons d'Oracle ignorent.
+    pub bourree: bool,
+    /// Texte dans le jeu de caracteres national d'Oracle.
+    pub nationale: bool,
 }
 
 impl Colonne {
@@ -77,6 +82,8 @@ impl Colonne {
             echelle: 0,
             long: false,
             situee: false,
+            bourree: false,
+            nationale: false,
         }
     }
 }
@@ -95,6 +102,14 @@ pub trait Base {
     /// Joue des textes SQL d'urbex dans une seule transaction : tout est ecrit,
     /// ou rien.
     fn ecrire(&mut self, textes: &[String]) -> Result<()>;
+
+    /// Ecrit des lignes dans la table d'une sortie, toutes ou aucune.
+    /// `colonnes` : celles de la table, dans l'ordre de la sortie.
+    fn inscrire(&mut self, s: &Sortie, colonnes: &[Colonne], lignes: &[Rangee]) -> Result<()> {
+        let _ = colonnes;
+        let textes = s.textes(self.dialecte(), lignes);
+        self.ecrire(&textes)
+    }
 
     /// Faux pour tout calculer sur les lignes lues, sans traduire en SQL.
     fn traduit(&self) -> bool {
@@ -120,6 +135,23 @@ pub struct Connexion {
     fuseau: String,
     /// `localTimezoneConversionEnabled`.
     convertit: bool,
+}
+
+/// Types de connexion compris, sous leurs noms de DB Connect.
+pub const GENRES: &[&str] = &[
+    "postgres",
+    "generic_mssql",
+    "mssql",
+    "oracle",
+    "oracle_service",
+    "clickhouse",
+];
+
+pub fn genre_inconnu(genre: &str) -> String {
+    format!(
+        "The connection type '{genre}' is not supported: use postgres, generic_mssql, oracle, \
+         oracle_service or clickhouse."
+    )
 }
 
 /// Fuseau des dates d'une connexion.
@@ -483,9 +515,10 @@ impl Bases {
             }
             "clickhouse" => clickhouse::ClickHouse::ouvrir(c, &mot_de_passe, ca, delai)
                 .map(|b| Box::new(b) as _),
-            autre => bail!(
-                "The connection type '{autre}' is not supported: use postgres, generic_mssql or clickhouse."
-            ),
+            "oracle" | "oracle_service" => {
+                oracle::Oracle::ouvrir(c, &mot_de_passe, ca, delai).map(|b| Box::new(b) as _)
+            }
+            autre => bail!("{}", genre_inconnu(autre)),
         };
         let base = base.map_err(|e| anyhow!("Cannot connect to '{nom}': {e:#}"))?;
         Ok((base, heure))

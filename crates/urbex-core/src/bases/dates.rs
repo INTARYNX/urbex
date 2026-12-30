@@ -1,6 +1,7 @@
 //! Dates d'une base rendues a l'heure du serveur (`localTimezoneConversionEnabled`).
 
 use super::dialecte::Dialecte;
+use super::objets::Sortie;
 use super::{Base, Classe, Colonne, Rangee};
 use crate::time::{fuseau_du_serveur, Fuseau};
 use anyhow::Result;
@@ -66,6 +67,10 @@ impl Base for Convertie {
 
     fn ecrire(&mut self, textes: &[String]) -> Result<()> {
         self.base.ecrire(textes)
+    }
+
+    fn inscrire(&mut self, s: &Sortie, colonnes: &[Colonne], lignes: &[Rangee]) -> Result<()> {
+        self.base.inscrire(s, colonnes, lignes)
     }
 
     fn traduit(&self) -> bool {
