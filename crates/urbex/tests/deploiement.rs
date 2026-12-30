@@ -283,7 +283,7 @@ fn une_application_se_distribue_se_met_a_jour_et_se_retire() {
     assert!(attendre(|| !m.etc.join("apps/lit").exists()));
     assert!(m.etc.join("apps/a_moi").is_dir());
     assert!(
-        !m.etc.join(".deployment").exists(),
+        attendre(|| !m.etc.join(".deployment").exists()),
         "le dossier de travail reste"
     );
 

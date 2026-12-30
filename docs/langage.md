@@ -346,8 +346,14 @@ federated.rawfield = message
 - Une condition ou un calcul peut manquer un document dont la valeur est dans un tableau de
   tableaux, ou dont un nom de champ contient un point. Si l'échantillon montre un tel champ, urbex
   ne confie aucun calcul dessus.
-- Pas encore : les adresses `mongodb+srv://`, et une date gardée en texte.
-- Essayé sur MongoDB 8.0.
+- Avec `replicaSet`, une seule adresse de `hostPort` suffit pour trouver les autres. urbex lit le
+  primaire, et un secondaire quand il n'y en a plus : les recherches continuent pendant une
+  élection, ou sans majorité. Un secondaire peut avoir un peu de retard.
+- urbex rejoint les membres par les noms que donne `rs.conf()` : ils doivent se résoudre depuis
+  urbex, et figurer dans leurs certificats.
+- Un serveur injoignable se dit après 10 s, avec la cause.
+- Pas encore : les adresses `mongodb+srv://`, un certificat client, et une date gardée en texte.
+- Essayé sur MongoDB 8.0, seul et en replica set de trois membres, sans chiffrement et en TLS.
 
 ### Un autre Splunk, ou un autre urbex
 
