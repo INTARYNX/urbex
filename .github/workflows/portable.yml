@@ -63,12 +63,35 @@ jobs:
       - name: Construire urbex
         run: URBEX_FRONT="$PWD/front/web/dist" cargo build --release --locked -p urbex
 
+      - name: Installer cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+
+      - name: Reunir
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          case "$GITHUB_REF" in
+            refs/tags/*) [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Cargo.toml dit $version"; exit 1; } ;;
+          esac
+          nom="urbex-$version-${{ matrix.nom }}"
+          echo "NOM=$nom" >> "$GITHUB_ENV"
+          mkdir -p "$nom/modules"
+          cp "target/release/${{ matrix.programme }}" "$nom/"
+          cp LICENSE "$nom/LICENSE.txt"
+          sed "s/@VERSION@/$version/" release/README.txt > "$nom/README.txt"
+          cargo about generate -c release/about.toml -m crates/urbex/Cargo.toml release/about.hbs > "$nom/THIRD-PARTY.txt"
+          # Le paquet requirejs n'a pas son texte de licence.
+          cp release/requirejs-LICENSE.txt front/web/node_modules/requirejs/LICENSE
+          for p in svelte jquery backbone underscore requirejs world-atlas; do
+            printf '\n%80s\n%s (web pages)\n%80s\n' '' "$p" '' | tr ' ' '=' >> "$nom/THIRD-PARTY.txt"
+            cat front/web/node_modules/$p/LICENSE* >> "$nom/THIRD-PARTY.txt"
+          done
+          tar -czf "$nom/modules/urbex_sqlserver.tgz" -C front/examples urbex_sqlserver
+
       - name: Essayer
         run: |
-          mkdir -p paquet/modules
-          cp "target/release/${{ matrix.programme }}" LICENSE* paquet/
-          tar -czf paquet/modules/urbex_sqlserver.tgz -C front/examples urbex_sqlserver
-          "paquet/${{ matrix.programme }}" portable --no-browser --dir "$RUNNER_TEMP/essai" &
+          "$NOM/${{ matrix.programme }}" portable --no-browser --dir "$RUNNER_TEMP/essai" &
           fiche="$RUNNER_TEMP/essai/var/run/urbex/portable.json"
           for i in $(seq 60); do [ -s "$fiche" ] && break; sleep 1; done
           url=$(sed 's/.*"url":"\([^"]*\)".*/\1/' "$fiche")
@@ -76,14 +99,16 @@ jobs:
           curl -sf "${url}services/auth/portable" | grep -q true
           kill %1
 
-      # Le tar garde le droit d'execution, que l'archive de GitHub perd.
       - name: Empaqueter
-        if: runner.os != 'Windows'
         run: |
-          tar -czf urbex-${{ matrix.nom }}.tar.gz -C paquet .
-          rm -r paquet && mkdir paquet && mv urbex-${{ matrix.nom }}.tar.gz paquet/
+          mkdir archive
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a -tzip "archive/$NOM.zip" "$NOM" > /dev/null
+          else
+            tar -czf "archive/$NOM.tar.gz" "$NOM"
+          fi
 
       - uses: actions/upload-artifact@v7
         with:
           name: urbex-${{ matrix.nom }}
-          path: paquet
+          path: archive

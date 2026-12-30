@@ -34,7 +34,23 @@ fn liste(nom: &str, dir: Option<&Path>) -> String {
     out + "];\n"
 }
 
+/// Ce que Windows montre du programme : icone, nom, version.
+fn fiche_windows() {
+    println!("cargo:rerun-if-changed=urbex.ico");
+    if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|s| s == "windows") {
+        let mut r = winresource::WindowsResource::new();
+        r.set_icon("urbex.ico")
+            .set("ProductName", "urbex")
+            .set("FileDescription", "urbex")
+            .set("CompanyName", "INTARYNX")
+            .set("LegalCopyright", "MIT licence")
+            .set("OriginalFilename", "urbex.exe");
+        r.compile().expect("ressources Windows");
+    }
+}
+
 fn main() {
+    fiche_windows();
     println!("cargo:rerun-if-env-changed=URBEX_FRONT");
     let front = std::env::var_os("URBEX_FRONT").filter(|v| !v.is_empty());
     let front = front.map(PathBuf::from);

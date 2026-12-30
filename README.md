@@ -103,9 +103,12 @@ jouees sur un vrai Splunk 10.9, 2 200 reponses sont identiques. Les commandes, l
 
 ## Sans installation
 
+**Telecharger** : [versions publiees](https://github.com/INTARYNX/urbex/releases), pour Windows, Linux et
+macOS. Elles ne sont pas encore signees : voir [Code signing policy](docs/code-signing.md).
+
 Un seul programme : on le lance, le navigateur s'ouvre deja connecte. On y depose un
 journal, un CSV ou un JSON, et on cherche. Reglages et donnees vont dans `urbex-data`,
-a cote ; supprimer ce dossier efface tout. Les ports pris sont remplaces.
+a cote ; supprimer ce dossier efface tout. Les ports pris sont remplaces. Pour le construire :
 
 ```bash
 (cd ../urbex-front/web && npm ci && npm run build)
