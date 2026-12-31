@@ -919,6 +919,20 @@ curl -k -u admin $A/db_connect/dbxproxy/inputs/orders/status        # last run
 - This is not DB Connect's API, which has its own routes and JSON. Only the path
   `…/connections/<name>/status` resembles it; the answer is urbex's.
 
+### Searches run at once: `limits.conf`
+
+A search over many events holds some hundreds of megabytes. urbex runs one per core, two at
+least; the others wait their turn, so a dashboard of many panels does not use up the memory.
+
+```
+# limits.conf
+[search]
+base_max_searches = 0
+max_searches_per_cpu = 1
+```
+
+As in Splunk, the limit is `base_max_searches` plus `max_searches_per_cpu` per core.
+
 ### IP addresses: `limits.conf`
 
 `iplocation` reads a geolocation database in MMDB format. Urbex ships none: download one

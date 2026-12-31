@@ -49,6 +49,8 @@ struct Session {
 pub struct AppState {
     pub store: Arc<IndexStore>,
     pub jobs: Arc<JobManager>,
+    /// Searches allowed to run at the same time; the others wait.
+    pub places: Arc<tokio::sync::Semaphore>,
     pub comptes: RwLock<Comptes>,
     pub annuaires: Annuaires,
     pub saml: Saml,
@@ -103,6 +105,9 @@ impl AppState {
         Arc::new(AppState {
             store,
             jobs: JobManager::new(),
+            places: Arc::new(tokio::sync::Semaphore::new(crate::recherche::places(
+                &o.etc,
+            ))),
             comptes: RwLock::new(comptes),
             annuaires: Annuaires::new(o.strategies),
             saml: Saml::new(o.fournisseur),

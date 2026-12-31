@@ -4,6 +4,7 @@
 //! `output_mode` chooses the form; without it, it is XML, as in Splunk.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::extract::{Path as AxPath, State};
@@ -15,6 +16,7 @@ use serde_json::{json, Map, Value};
 use tokio::task::JoinHandle;
 use urbex_core::audit::AuditEvent;
 use urbex_core::auth::Identity;
+use urbex_core::config::ConfTree;
 use urbex_core::langage::{self as moteur, Periode, Resultat, MAX_EVENEMENTS};
 use urbex_core::time::{au_fuseau, Fuseau};
 
@@ -84,6 +86,27 @@ fn tranche(params: &Params, defaut: usize) -> (usize, usize) {
 
 // ------------------------------------------------------------- execution
 
+/// Searches run at once: each one holds some hundreds of megabytes. As in Splunk,
+/// `base_max_searches` plus `max_searches_per_cpu` per core, but by default one per
+/// core, and two at least.
+pub fn places(etc: &Path) -> usize {
+    let conf = ConfTree::load_etc(etc).map(|c| c.merged("limits.conf"));
+    let lire = |cle: &str| conf.as_ref().ok()?.get("search", cle)?.trim().parse().ok();
+    let coeurs = std::thread::available_parallelism().map_or(1, |n| n.get());
+    compter_les_places(
+        lire("base_max_searches"),
+        lire("max_searches_per_cpu"),
+        coeurs,
+    )
+}
+
+fn compter_les_places(base: Option<usize>, par_coeur: Option<usize>, coeurs: usize) -> usize {
+    match (base, par_coeur) {
+        (None, None) => coeurs.max(2),
+        _ => (base.unwrap_or(0) + par_coeur.unwrap_or(1) * coeurs).max(1),
+    }
+}
+
 /// Runs a search outside the asynchronous thread, with the account's rights;
 /// without an account, without restriction.
 async fn executer(
@@ -107,7 +130,13 @@ async fn executer(
         r.infos = std::mem::take(&mut *grappe.infos.lock().unwrap());
         Ok(r)
     };
-    tokio::task::spawn_blocking(move || au_fuseau(fuseau, chercher))
+    let place = app.places.clone().acquire_owned().await;
+    // Given back when the search ends, even if nobody waits for its result anymore.
+    let chercher = move || {
+        let _place = place;
+        au_fuseau(fuseau, chercher)
+    };
+    tokio::task::spawn_blocking(chercher)
         .await
         .map_err(|e| format!("recherche interrompue : {e}"))?
 }
@@ -467,4 +496,17 @@ async fn resume(State(app): App, AxPath(sid): AxPath<String>, a: Appel) -> Repon
         );
     }
     Ok(Json(json!({ "event_count": r.lignes.len(), "fields": sortie })).into_response())
+}
+
+#[cfg(test)]
+mod tests_places {
+    use super::compter_les_places;
+
+    #[test]
+    fn une_recherche_par_coeur_sauf_reglage() {
+        assert_eq!(compter_les_places(None, None, 1), 2);
+        assert_eq!(compter_les_places(None, None, 8), 8);
+        assert_eq!(compter_les_places(Some(6), None, 2), 8);
+        assert_eq!(compter_les_places(Some(0), Some(0), 4), 1);
+    }
 }
