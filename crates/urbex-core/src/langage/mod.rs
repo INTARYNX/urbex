@@ -11,6 +11,7 @@ mod enrichir;
 mod expr;
 mod flux;
 mod geo;
+mod geom;
 mod graphes;
 mod json;
 mod kmeans;

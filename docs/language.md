@@ -51,7 +51,7 @@ Supported: `abstract` `accum` `addcoltotals` `addinfo` `addtotals` `anomalydetec
 `cluster` `collect` `contingency` `convert` `correlate` `datamodel` `dbinspect` `dbxlookup`
 `dbxoutput` `dbxquery` `dedup` `delta` `eval` `eventcount` `eventstats` `extract` (`kv`)
 `fieldformat` `fields` `fieldsummary` `filldown` `fillnull` `foreach` `format` `gentimes`
-`geostats` `head` `highlight` `iconify` `inputlookup` `iplocation` `join` `kmeans` `loadjob`
+`geom` (`geo_countries` only) `geostats` `head` `highlight` `iconify` `inputlookup` `iplocation` `join` `kmeans` `loadjob`
 `lookup` `makecontinuous` `makemv` `makeresults` `map` `mcatalog` `metadata` `mstats`
 `multikv` `multisearch` `mvcombine` `mvexpand` `nomv` `outlier` `outputlookup` `pivot`
 `predict` `rangemap` `rare` `regex` `rename` `replace` `rest` `return` `reverse` `rex`

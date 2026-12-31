@@ -1020,6 +1020,32 @@ fn un_agregat_ne_prend_pas_le_nom_d_un_groupe() {
 }
 
 #[test]
+fn geom_dessine_les_pays_nommes() {
+    let b = faux();
+    let pays = |nom: &str, suite: &str| {
+        jouer(
+            &b,
+            &format!("| makeresults | eval Country=\"{nom}\" | table Country | geom geo_countries featureIdField=Country{suite}"),
+        )
+    };
+    let debut = " | eval g=substr(geom,1,22) | table Country featureCollection _featureIdField g";
+    assert_eq!(
+        pays("Republic of Korea", debut),
+        ["Republic of Korea|geo_countries|Country|{\"type\":\"MultiPolygon\""]
+    );
+    // An unknown name keeps its row, without outline.
+    assert_eq!(
+        pays("Nowhere", " | where isnull(geom) | table Country"),
+        ["Nowhere"]
+    );
+    let toutes = pays(
+        "France",
+        " allfeatures=true | stats count dc(geom) as contours",
+    );
+    assert_eq!(toutes, ["241|241"]);
+}
+
+#[test]
 fn iplocation_situe_les_adresses() {
     let geoip = Geoip::new(base_d_essai("urbex-iplocation"));
     let b = Faux {
