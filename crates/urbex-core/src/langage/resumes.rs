@@ -631,6 +631,15 @@ impl Backend for Pour<'_> {
         self.store.search(req)
     }
 
+    fn search_par_tranches(
+        &self,
+        req: &SearchRequest,
+        tranche: usize,
+        recevoir: &mut dyn FnMut(Vec<Event>) -> Result<bool>,
+    ) -> Result<()> {
+        self.store.search_par_tranches(req, tranche, recevoir)
+    }
+
     fn context(&self) -> Option<Arc<Contexte>> {
         self.contexte.clone()
     }

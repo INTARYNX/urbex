@@ -128,6 +128,11 @@ impl Noeud {
     }
 
     /// Indexers to query, and the message of an unreachable manager.
+    /// True if this node has no other indexer to ask.
+    fn seul(&self) -> bool {
+        matches!(self.cluster.mode, Mode::Peer | Mode::Disabled) && self.pairs_recherche.is_empty()
+    }
+
     fn indexeurs(&self) -> (BTreeSet<String>, Option<String>) {
         let mut uris: BTreeSet<String> = self.pairs_recherche.iter().cloned().collect();
         let mut avis = None;
@@ -462,6 +467,26 @@ impl Backend for Grappe {
             e.host = self.noeud.nom.clone();
         }
         self.store.collect(index, &events)
+    }
+
+    fn search_par_tranches(
+        &self,
+        req: &SearchRequest,
+        tranche: usize,
+        recevoir: &mut dyn FnMut(Vec<Event>) -> anyhow::Result<bool>,
+    ) -> anyhow::Result<()> {
+        // The pages of several indexers are merged whole.
+        if !self.noeud.seul() {
+            recevoir(self.search(req)?)?;
+            return Ok(());
+        }
+        let Some(req) = self.restreindre(req) else {
+            recevoir(Vec::new())?;
+            return Ok(());
+        };
+        self.store.search_par_tranches(&req, tranche, recevoir)?;
+        self.signaler_les_illisibles(&req);
+        Ok(())
     }
 
     fn search(&self, req: &SearchRequest) -> anyhow::Result<Vec<Event>> {

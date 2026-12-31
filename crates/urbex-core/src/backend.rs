@@ -205,6 +205,20 @@ pub trait Backend: Sync {
     /// one.
     fn search(&self, req: &SearchRequest) -> Result<Vec<Event>>;
 
+    /// The same page, handed over in slices of `tranche` events at most, newest first,
+    /// so that a store can avoid holding all of it. `recevoir` returns false to stop.
+    /// An empty page is one empty slice.
+    fn search_par_tranches(
+        &self,
+        req: &SearchRequest,
+        tranche: usize,
+        recevoir: &mut dyn FnMut(Vec<Event>) -> Result<bool>,
+    ) -> Result<()> {
+        let _ = tranche;
+        recevoir(self.search(req)?)?;
+        Ok(())
+    }
+
     /// Buckets of the indexes of the request, bounds included. `examiner`: reads
     /// their files again to find those that are damaged.
     fn buckets(&self, req: &SearchRequest, examiner: bool) -> Result<Vec<InfoBucket>> {
