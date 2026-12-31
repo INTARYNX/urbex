@@ -53,8 +53,13 @@ fn maintenant() -> i64 {
     Utc::now().timestamp_millis()
 }
 
+/// Under this number of rows, a result costs too little to be forgotten early.
+const GROS: usize = 1_000;
+
 #[derive(Default)]
 struct Depot {
+    /// Rows that large results may hold, all jobs together; 0 for no limit.
+    quota: usize,
     jobs: HashMap<String, Arc<Job>>,
     /// Execution tasks, to be able to interrupt a running search.
     taches: HashMap<String, tokio::task::AbortHandle>,
@@ -65,6 +70,33 @@ impl Depot {
     fn modifier(&mut self, sid: &str, f: impl FnOnce(&mut Job)) -> bool {
         let job = self.jobs.get_mut(sid).map(Arc::make_mut);
         job.map(f).is_some()
+    }
+
+    /// Forgets the jobs whose large results were used longest ago, while they hold more
+    /// than the quota together. The job named `garde` stays.
+    fn liberer(&mut self, garde: &str) {
+        if self.quota == 0 {
+            return;
+        }
+        let mut gros: Vec<(i64, u64, String, usize)> = self
+            .jobs
+            .values()
+            .filter_map(|j| {
+                let n = j.resultat.as_ref()?.lignes.len();
+                (n > GROS).then(|| (j.touche, j.rang, j.sid.clone(), n))
+            })
+            .collect();
+        gros.sort();
+        let mut total: usize = gros.iter().map(|g| g.3).sum();
+        for (_, _, sid, n) in gros {
+            if total <= self.quota {
+                break;
+            }
+            if sid != garde {
+                self.supprimer(&sid);
+                total -= n;
+            }
+        }
     }
 
     fn supprimer(&mut self, sid: &str) -> bool {
@@ -84,6 +116,12 @@ pub struct JobManager {
 impl JobManager {
     pub fn new() -> Arc<JobManager> {
         Arc::new(JobManager::default())
+    }
+
+    /// Bounds the rows that large results keep in memory, as Splunk bounds the disk
+    /// that jobs use.
+    pub fn limiter(&self, lignes: usize) {
+        self.depot.lock().unwrap().quota = lignes;
     }
 
     /// Registers a new job in the Running state, and forgets the expired jobs.
@@ -197,6 +235,7 @@ impl JobManager {
                 Err(e) => (j.state, j.error) = (JobState::Failed, Some(e)),
             }
         });
+        d.liberer(sid);
     }
 
     /// List of the jobs (most recent first).
@@ -232,6 +271,32 @@ mod tests {
         assert!(!mgr.finalize("inconnu"));
         assert!(mgr.delete(&job.sid));
         assert!(!mgr.delete(&job.sid));
+    }
+
+    #[test]
+    fn les_plus_vieux_gros_resultats_sont_oublies() {
+        let mgr = JobManager::new();
+        mgr.limiter(5_000);
+        let finir = |n: usize| {
+            let sid = mgr.create("admin", "a", false, None).sid.clone();
+            let r = Resultat {
+                lignes: vec![Default::default(); n],
+                ..Default::default()
+            };
+            mgr.finish(&sid, Ok(r));
+            sid
+        };
+        let (petit, vieux, moyen) = (finir(10), finir(3_000), finir(2_000));
+        assert!(mgr.get(&vieux).is_some());
+        let neuf = finir(3_000);
+        assert!(mgr.get(&vieux).is_none());
+        for sid in [&petit, &moyen, &neuf] {
+            assert!(mgr.get(sid).is_some());
+        }
+        // Alone above the quota, the last one stays.
+        let enorme = finir(9_000);
+        assert!(mgr.get(&enorme).is_some());
+        assert!(mgr.get(&neuf).is_none());
     }
 
     #[test]

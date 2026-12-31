@@ -104,10 +104,13 @@ impl AppState {
         comptes: Comptes,
         o: Options,
     ) -> Arc<AppState> {
+        let max_evenements = crate::recherche::max_evenements(&o.etc);
+        let jobs = JobManager::new();
+        jobs.limiter(2 * max_evenements);
         Arc::new(AppState {
             store,
-            jobs: JobManager::new(),
-            max_evenements: crate::recherche::max_evenements(&o.etc),
+            jobs,
+            max_evenements,
             places: Arc::new(tokio::sync::Semaphore::new(crate::recherche::places(
                 &o.etc,
             ))),

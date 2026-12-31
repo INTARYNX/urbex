@@ -938,6 +938,9 @@ memory as long as its job, ten minutes after its last use. `max_count` says how 
 500,000 by default, as in Splunk; on a small server, lower it. Statistics such as `stats`
 and `timechart` still count every event.
 
+All jobs together keep twice `max_count` events: beyond, the large results used longest
+ago are forgotten before their ten minutes.
+
 ```
 # limits.conf
 [search]
