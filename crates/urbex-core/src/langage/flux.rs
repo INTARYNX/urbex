@@ -164,6 +164,8 @@ fn ligne_a_ligne(nom: &str, args: &str) -> bool {
         "search" | "where" | "eval" | "regex" | "rex" | "spath" | "extract" | "kv" | "xmlkv"
         | "strcat" | "makemv" | "mvexpand" | "rangemap" | "highlight" | "iconify" | "abstract"
         | "lookup" | "tags" | "iplocation" => true,
+        // `allfeatures` adds rows once all of them are known.
+        "geom" => !args.to_ascii_lowercase().contains("allfeatures"),
         // A wildcard expands according to the fields of all the rows.
         "fields" | "table" | "rename" | "convert" | "replace" => !args.contains('*'),
         "fillnull" => !Options::lire(args, &["value"]).reste.is_empty(),

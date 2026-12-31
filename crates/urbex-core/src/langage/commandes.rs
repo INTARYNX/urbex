@@ -17,7 +17,7 @@ use anyhow::{anyhow, bail, Result};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-const CONNUES: &str = " abstract accum addcoltotals addinfo addtotals anomalydetection append appendcols appendpipe autoregress bin \
+const CONNUES: &str = " geom abstract accum addcoltotals addinfo addtotals anomalydetection append appendcols appendpipe autoregress bin \
 bucket chart cluster collect contingency convert correlate datamodel dbinspect dbxlookup dbxoutput dbxquery dedup \
 delta discretize eval eventcount eventstats extract fieldformat fields fieldsummary filldown fillnull \
 foreach format from gentimes geostats head highlight iconify inputlookup iplocation join kmeans kv loadjob \
@@ -29,7 +29,7 @@ xpath xyseries ";
 
 /// Commands of Splunk that urbex does not offer.
 const ABSENTES: &str = " analyzefields anomalies anomalousvalue arules associate audit bucketdir cofilter diff dump erex \
-findtypes folderize gauge geom geomfilter history input inputcsv localize localop mcollect meventcollect \
+findtypes folderize gauge geomfilter history input inputcsv localize localop mcollect meventcollect \
 mpreview msearch nearestneighbor outputcsv outputtext overlap rawstats redistribute relevancy reltime \
 require run script scrub searchtxn sendalert sendemail setfields tscollect typeahead typelearner typer \
 walklex x11 ";
@@ -2527,6 +2527,7 @@ impl Moteur<'_> {
             "tstats" => return self.tstats(args),
             "metadata" | "eventcount" => return self.metadonnees(nom, args),
             "lookup" => return self.lookup(args, tab),
+            "geom" => return self.geom(args, tab),
             "iplocation" => return self.iplocation(args, tab),
             "dbxlookup" => return self.dbxlookup(args, tab),
             "dbxoutput" => self.dbxoutput(args, &tab)?,
