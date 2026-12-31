@@ -63,6 +63,8 @@ pub struct Resultat {
     pub evenements: usize,
     /// True if a command missed some events: the result is partial.
     pub tronque: bool,
+    /// Events an event search could keep.
+    pub limite: usize,
     /// Messages for the user, for example an unreachable indexer.
     pub avis: Vec<String>,
     /// Information, for example the SQL sent to a database.
@@ -250,6 +252,7 @@ pub fn executer(
     r.transformante = est_transformante(backend, requete);
     r.evenements = bilan.lus.load(Ordering::Relaxed);
     r.tronque = bilan.tronque.load(Ordering::Relaxed);
+    r.limite = limite;
     Ok(r)
 }
 
