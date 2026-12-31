@@ -100,6 +100,21 @@ pub fn places(etc: &Path) -> usize {
     )
 }
 
+/// Events an event search keeps, the most recent ones: `max_count`, as in Splunk. They
+/// stay in memory as long as the job. Statistics count every event.
+pub fn max_evenements(etc: &Path) -> usize {
+    let conf = ConfTree::load_etc(etc).map(|c| c.merged("limits.conf"));
+    let lu = || {
+        conf.as_ref()
+            .ok()?
+            .get("search", "max_count")?
+            .trim()
+            .parse()
+            .ok()
+    };
+    lu().filter(|n| *n > 0).unwrap_or(MAX_EVENEMENTS)
+}
+
 fn compter_les_places(base: Option<usize>, par_coeur: Option<usize>, coeurs: usize) -> usize {
     match (base, par_coeur) {
         (None, None) => coeurs.max(2),
@@ -120,10 +135,11 @@ async fn executer(
     let demande = params.get("tz").and_then(|v| Fuseau::d_une_recherche(v));
     let fuseau = demande.or_else(|| app.objets.fuseau(&id.as_ref()?.username));
     let grappe = Grappe::du_serveur(app, id);
+    let limite = app.max_evenements;
     let chercher = move || {
         let periode = Periode::lire(&de, &a);
-        let mut r = moteur::executer(&grappe, &requete, periode, MAX_EVENEMENTS)
-            .map_err(|e| e.to_string())?;
+        let mut r =
+            moteur::executer(&grappe, &requete, periode, limite).map_err(|e| e.to_string())?;
         r.avis = std::mem::take(&mut *grappe.avis.lock().unwrap());
         r.avis.sort();
         r.avis.dedup();

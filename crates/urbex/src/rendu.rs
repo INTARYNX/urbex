@@ -2,7 +2,7 @@
 //! Splunk 10.9. The API and the command line share it.
 
 use serde_json::{json, Value};
-use urbex_core::langage::{Ligne, Resultat, MAX_EVENEMENTS};
+use urbex_core::langage::{Ligne, Resultat};
 
 /// What is rendered: a slice of a result.
 pub struct Rendu<'a> {
@@ -18,7 +18,8 @@ pub struct Rendu<'a> {
 pub fn messages(r: &Resultat) -> Vec<Value> {
     let tronque = r.tronque.then(|| {
         format!(
-            "Resultat partiel : seuls les {MAX_EVENEMENTS} evenements les plus recents sont pris en compte."
+            "Resultat partiel : seuls les {} evenements les plus recents sont pris en compte.",
+            r.limite
         )
     });
     let avis = tronque.iter().chain(&r.avis).map(|t| ("WARN", t));

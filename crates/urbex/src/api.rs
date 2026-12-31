@@ -51,6 +51,8 @@ pub struct AppState {
     pub jobs: Arc<JobManager>,
     /// Searches allowed to run at the same time; the others wait.
     pub places: Arc<tokio::sync::Semaphore>,
+    /// Events an event search keeps.
+    pub max_evenements: usize,
     pub comptes: RwLock<Comptes>,
     pub annuaires: Annuaires,
     pub saml: Saml,
@@ -105,6 +107,7 @@ impl AppState {
         Arc::new(AppState {
             store,
             jobs: JobManager::new(),
+            max_evenements: crate::recherche::max_evenements(&o.etc),
             places: Arc::new(tokio::sync::Semaphore::new(crate::recherche::places(
                 &o.etc,
             ))),

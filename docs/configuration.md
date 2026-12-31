@@ -933,6 +933,17 @@ max_searches_per_cpu = 1
 
 As in Splunk, the limit is `base_max_searches` plus `max_searches_per_cpu` per core.
 
+An event search (one that does not compute statistics) keeps its most recent events in
+memory as long as its job, ten minutes after its last use. `max_count` says how many,
+500,000 by default, as in Splunk; on a small server, lower it. Statistics such as `stats`
+and `timechart` still count every event.
+
+```
+# limits.conf
+[search]
+max_count = 50000
+```
+
 ### IP addresses: `limits.conf`
 
 `iplocation` reads a geolocation database in MMDB format. Urbex ships none: download one
