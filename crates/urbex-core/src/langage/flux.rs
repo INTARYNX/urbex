@@ -12,13 +12,18 @@ use super::utiles::{de_l_index, Noms};
 use super::valeur::Ligne;
 use super::{crochets, graphes, metriques, mots, Moteur, Options, Tab};
 use crate::backend::{Genre, SearchRequest};
+use crate::event::Event;
 use crate::parallele::sur_les_lots;
 use anyhow::{bail, Result};
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
 /// Size of a page: enough to keep all cores busy, without loading everything. Tests
 /// reduce it to go through several.
 const PAGE: usize = if cfg!(test) { 7 } else { 200_000 };
+
+/// Events read and processed at once within a page: what a search holds in memory.
+const TRANCHE_LUE: usize = if cfg!(test) { 4 } else { 20_000 };
 
 /// Below this, a batch is not worth a thread.
 const LOT: usize = if cfg!(test) { 3 } else { 500 };
@@ -521,51 +526,83 @@ impl Moteur<'_> {
         }
         let mut lus = 0;
         loop {
-            let mut events = match &mut distant {
-                Some(d) => self.lire_la_source(&mut **d, req.earliest, req.latest)?,
-                None => self.backend.search(&req)?,
-            };
-            // A rule may draw these fields from the text.
-            if distant.is_none() && req.leger && !prets.sans_texte(&events) {
-                req.leger = false;
-                events = self.backend.search(&req)?;
-            }
-            // The database itself does not pass from one thread to another.
-            let table = distant.as_ref().map(|d| (d.colonnes(), d.datee()));
-            let lots = sur_les_lots(&events, LOT, |lot| -> Result<(usize, T)> {
-                let mut m = Moteur { ..*self };
-                let mut lignes = if mesures {
-                    lot.iter().flat_map(metriques::points).collect()
-                } else {
-                    m.enrichir(&prets, lot)?
+            // The number of events of the page and the date of its oldest one.
+            let (mut recus, mut plus_ancien) = (0, None);
+            let mut arret = false;
+            // Processes a slice of the page; false once enough was received.
+            let mut tranche =
+                |events: Vec<Event>, table: Option<(&HashSet<String>, bool)>| -> Result<bool> {
+                    recus += events.len();
+                    plus_ancien = events.last().map(|e| e.time).or(plus_ancien);
+                    let lots = sur_les_lots(&events, LOT, |lot| -> Result<(usize, T)> {
+                        let mut m = Moteur { ..*self };
+                        let mut lignes = if mesures {
+                            lot.iter().flat_map(metriques::points).collect()
+                        } else {
+                            m.enrichir(&prets, lot)?
+                        };
+                        if let Some((colonnes, datee)) = table {
+                            for (l, e) in lignes.iter_mut().zip(lot) {
+                                faire_foi(colonnes, e, l);
+                                if !datee {
+                                    l.remove("_time");
+                                }
+                            }
+                        }
+                        lignes.retain(|l| r.accepte(l));
+                        Ok((lignes.len(), traiter(&mut m, lignes)?))
+                    });
+                    for lot in lots {
+                        let (n, x) = lot?;
+                        lus += n;
+                        if !recevoir(x)? {
+                            arret = true;
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
                 };
-                if let Some((colonnes, datee)) = table {
-                    for (l, e) in lignes.iter_mut().zip(lot) {
-                        faire_foi(colonnes, e, l);
-                        if !datee {
-                            l.remove("_time");
+            match &mut distant {
+                Some(d) => {
+                    let events = self.lire_la_source(&mut **d, req.earliest, req.latest)?;
+                    // The database itself does not pass from one thread to another.
+                    tranche(events, Some((d.colonnes(), d.datee())))?;
+                }
+                None => {
+                    // Events read without their text are small: the page is taken whole,
+                    // to see whether a rule draws the useful fields from the text.
+                    let mut legers = None;
+                    if req.leger {
+                        let events = self.backend.search(&req)?;
+                        if prets.sans_texte(&events) {
+                            legers = Some(events);
+                        } else {
+                            req.leger = false;
+                        }
+                    }
+                    match legers {
+                        Some(events) => {
+                            tranche(events, None)?;
+                        }
+                        None => {
+                            self.backend
+                                .search_par_tranches(&req, TRANCHE_LUE, &mut |events| {
+                                    tranche(events, None)
+                                })?
                         }
                     }
                 }
-                lignes.retain(|l| r.accepte(l));
-                Ok((lignes.len(), traiter(&mut m, lignes)?))
-            });
-            for lot in lots {
-                let (n, x) = lot?;
-                lus += n;
-                if !recevoir(x)? {
-                    return Ok(lus);
-                }
+            }
+            if arret {
+                return Ok(lus);
             }
             // A table is read in one go.
-            let dernier = events
-                .last()
-                .filter(|_| distant.is_none() && events.len() >= req.limit);
-            let Some(dernier) = dernier else {
+            let Some(dernier) = plus_ancien.filter(|_| distant.is_none() && recus >= req.limit)
+            else {
                 return Ok(lus);
             };
-            req.latest = Some(dernier.time - 1);
-            if req.earliest.is_some_and(|e| e >= dernier.time) {
+            req.latest = Some(dernier - 1);
+            if req.earliest.is_some_and(|e| e >= dernier) {
                 return Ok(lus);
             }
             req.limit = (req.limit * 8).min(PAGE);

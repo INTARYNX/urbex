@@ -1352,12 +1352,12 @@ fn lire_reperes(
 /// Blocks of texts kept decompressed, per segment and per thread.
 const BLOCS_EN_CACHE: usize = 20;
 
-impl Backend for IndexStore {
-    fn context(&self) -> Option<Arc<Contexte>> {
-        self.context.clone()
-    }
+/// The open buckets, and the events found in them.
+type Trouves = (BTreeMap<usize, (String, Searcher)>, Vec<Repere>);
 
-    fn search(&self, req: &SearchRequest) -> Result<Vec<Event>> {
+impl IndexStore {
+    /// The events of a page, in order, without reading them.
+    fn reperer(&self, req: &SearchRequest) -> Result<Trouves> {
         let limite = req.limit.max(1);
         let buckets = self.a_chercher(req)?;
         // From newest to oldest: the page fills up without opening the buckets that all
@@ -1386,14 +1386,50 @@ impl Backend for IndexStore {
             ouverts.insert(i, (vise.index.clone(), chercheur));
         }
         ordonner(&ouverts, &mut reperes);
-        let lots = crate::parallele::sur_les_lots(&reperes, 2_000, |lot| {
-            lire_reperes(&ouverts, lot, req.leger)
-        });
-        let mut out = Vec::with_capacity(reperes.len());
-        for lot in lots {
-            out.append(&mut lot?);
+        Ok((ouverts, reperes))
+    }
+}
+
+fn lire_en_parallele(
+    ouverts: &BTreeMap<usize, (String, Searcher)>,
+    reperes: &[Repere],
+    leger: bool,
+) -> Result<Vec<Event>> {
+    let lots =
+        crate::parallele::sur_les_lots(reperes, 2_000, |lot| lire_reperes(ouverts, lot, leger));
+    let mut out = Vec::with_capacity(reperes.len());
+    for lot in lots {
+        out.append(&mut lot?);
+    }
+    Ok(out)
+}
+
+impl Backend for IndexStore {
+    fn context(&self) -> Option<Arc<Contexte>> {
+        self.context.clone()
+    }
+
+    fn search(&self, req: &SearchRequest) -> Result<Vec<Event>> {
+        let (ouverts, reperes) = self.reperer(req)?;
+        lire_en_parallele(&ouverts, &reperes, req.leger)
+    }
+
+    fn search_par_tranches(
+        &self,
+        req: &SearchRequest,
+        tranche: usize,
+        recevoir: &mut dyn FnMut(Vec<Event>) -> Result<bool>,
+    ) -> Result<()> {
+        let (ouverts, reperes) = self.reperer(req)?;
+        if reperes.is_empty() {
+            recevoir(Vec::new())?;
         }
-        Ok(out)
+        for lot in reperes.chunks(tranche.max(1)) {
+            if !recevoir(lire_en_parallele(&ouverts, lot, req.leger)?)? {
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn buckets(&self, req: &SearchRequest, examiner: bool) -> Result<Vec<InfoBucket>> {
@@ -1536,6 +1572,45 @@ mod tests {
         store.write_event("main", &sample_event()).unwrap();
         store.state.lock().unwrap().get_mut("main").unwrap()[0].abandonner_writer();
         assert_eq!(compter(&store), 8);
+    }
+
+    #[test]
+    fn la_lecture_par_tranches_rend_la_meme_page() {
+        let dir = test_dir("tranches");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = IndexStore::open(&dir, BucketConfig::default()).unwrap();
+        for i in 0..25 {
+            let mut e = sample_event();
+            // Several events share a millisecond, across the edge of the page.
+            e.time += i / 4;
+            e.raw = format!("evenement {i}");
+            store.write_event("main", &e).unwrap();
+        }
+        store.commit().unwrap();
+        let req = SearchRequest {
+            limit: 10,
+            ..Default::default()
+        };
+        let textes = |l: &[Event]| l.iter().map(|e| e.raw.clone()).collect::<Vec<_>>();
+        let page = textes(&store.search(&req).unwrap());
+        let mut tranches = Vec::new();
+        store
+            .search_par_tranches(&req, 3, &mut |l| {
+                assert!(l.len() <= 3);
+                tranches.extend(textes(&l));
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(tranches, page);
+        // Stops when told to.
+        let mut recues = 0;
+        store
+            .search_par_tranches(&req, 3, &mut |_| {
+                recues += 1;
+                Ok(false)
+            })
+            .unwrap();
+        assert_eq!(recues, 1);
     }
 
     /// Hot bucket of `main`.
